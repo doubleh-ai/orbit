@@ -103,10 +103,19 @@ export default function App() {
 
   useEffect(() => {
     if (boot !== "ready") return;
+    let seenBundle: number | null = null;
     const es = new EventSource("/api/events/stream");
     es.onmessage = (ev) => {
       try {
-        if (JSON.parse(ev.data).revision !== rev.current) void reload();
+        const msg = JSON.parse(ev.data) as { revision?: number; bundle?: number };
+        if (typeof msg.bundle === "number" && msg.bundle > 0) {
+          if (seenBundle !== null && msg.bundle !== seenBundle) {
+            window.location.reload();
+            return;
+          }
+          seenBundle = msg.bundle;
+        }
+        if (msg.revision !== undefined && msg.revision !== rev.current) void reload();
       } catch {
         /* ignore malformed frame */
       }

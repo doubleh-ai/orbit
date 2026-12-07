@@ -740,10 +740,14 @@ def chat_action(message_id: int, body: Decision, ctx=Depends(auth)):
 async def events(request: Request, ctx=Depends(auth)):
     async def gen():
         last = -1
+        last_bundle = -1
         while not await request.is_disconnected():
-            if _revision["n"] != last:
+            index = config.WEB_DIST / "index.html"
+            bundle = index.stat().st_mtime_ns if index.is_file() else 0
+            if _revision["n"] != last or bundle != last_bundle:
                 last = _revision["n"]
-                yield f"data: {json.dumps({'revision': last})}\n\n"
+                last_bundle = bundle
+                yield f"data: {json.dumps({'revision': last, 'bundle': bundle})}\n\n"
             else:
                 yield ": ping\n\n"
             await asyncio.sleep(2)

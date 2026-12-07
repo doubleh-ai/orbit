@@ -109,8 +109,8 @@ export function AgentsView() {
             {state.channels.map((c) => (
               <div key={c.id} className="list-row">
                 <strong className="grow">{c.label}</strong>
-                <label className="switch"><input type="checkbox" checked={c.enabled} onChange={(e) => run(() => api(`/api/channels/${c.id}`, "PATCH", { enabled: e.target.checked }))} /><span /> {t("enabled")}</label>
-                <label className="switch"><input type="checkbox" checked={c.respect_focus_dnd} onChange={(e) => run(() => api(`/api/channels/${c.id}`, "PATCH", { respect_focus_dnd: e.target.checked }))} /><span /> {t("respectDnd")}</label>
+                <label className="switch"><input type="checkbox" checked={c.enabled} onChange={(e) => run(() => api(`/api/channels/${c.id}`, "PATCH", { enabled: e.target.checked }))} /> {t("enabled")}</label>
+                <label className="switch"><input type="checkbox" checked={c.respect_focus_dnd} onChange={(e) => run(() => api(`/api/channels/${c.id}`, "PATCH", { respect_focus_dnd: e.target.checked }))} /> {t("respectDnd")}</label>
               </div>
             ))}
           </section>
