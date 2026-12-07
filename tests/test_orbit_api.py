@@ -573,3 +573,22 @@ def test_production_bootstrap_invite_gate_and_ops_console(tmp_path, monkeypatch)
 
         bak = c.get("/api/ops/backup.db", headers=ops_h)
         assert bak.status_code == 200 and bak.content.startswith(b"SQLite format 3\x00")
+
+
+def test_smart_llm_proxy_routing_and_gemini_normalization(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORBIT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ORBIT_LLM_PROXY", "http://127.0.0.1:7890")
+    from server import db as orbit_db, ops
+
+    orbit_db.init_db()
+    with orbit_db.get_db() as conn:
+        ops.set_setting(conn, "llm_provider", "gemini")
+        ops.set_setting(conn, "llm_base_url", "https://generativelanguage.googleapis.com/v1beta")
+        cfg = ops.get_llm_config(conn)
+        assert cfg["base_url"] == "https://generativelanguage.googleapis.com/v1beta/openai"
+        assert cfg["effective_proxy"] == "http://127.0.0.1:7890"
+
+    assert ops._is_domestic_host("https://api.deepseek.com/v1/models") is True
+    assert ops._is_domestic_host("https://api.minimaxi.com/v1/chat/completions") is True
+    assert ops._is_domestic_host("https://api.openai.com/v1/models") is False
+    assert ops._is_domestic_host("https://generativelanguage.googleapis.com/v1beta/openai/models") is False

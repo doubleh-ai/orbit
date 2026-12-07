@@ -73,14 +73,20 @@ def _try_live_summary(prompt: str, context_note: str, model: str, db=None) -> st
         "max_tokens": 120,
         "temperature": 0.3,
     }
+    target = f"{base_url}/chat/completions"
+    opener = ops.build_llm_opener(target, cfg["effective_proxy"])
     req = urllib.request.Request(
-        f"{base_url}/chat/completions",
+        target,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "Orbit-LivingOS/1.0",
+        },
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
+        with opener.open(req, timeout=6.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         text = data["choices"][0]["message"]["content"].strip()
         return text[:260] if text else None

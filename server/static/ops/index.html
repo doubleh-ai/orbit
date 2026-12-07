@@ -93,6 +93,13 @@
           <span class="badge" id="circuitBadge">—</span>
         </div>
 
+        <div class="row-gap wrap" id="llmPresets">
+          <button type="button" class="btn sm" data-preset="openai">OpenAI</button>
+          <button type="button" class="btn sm" data-preset="gemini">Gemini</button>
+          <button type="button" class="btn sm" data-preset="deepseek">DeepSeek</button>
+          <button type="button" class="btn sm" data-preset="minimax">MiniMax</button>
+        </div>
+
         <form class="stack" id="llmForm">
           <div class="grid-2-tight">
             <label class="field">
@@ -107,6 +114,10 @@
           <label class="field">
             <span data-i18n="llmBase">Base URL</span>
             <input type="url" name="llm_base_url" placeholder="https://api.deepseek.com/v1" />
+          </label>
+          <label class="field">
+            <span data-i18n="llmProxy">HTTP 代理（留空走系统默认；填 DIRECT 强制直连）</span>
+            <input type="text" name="llm_proxy_url" placeholder="http://127.0.0.1:7890" />
           </label>
           <div class="grid-2-tight">
             <label class="field">

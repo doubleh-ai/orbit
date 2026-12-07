@@ -9,6 +9,8 @@ import secrets
 import sqlite3
 import tempfile
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,6 +27,11 @@ from .security import hash_password
 START_TIME = time.time()
 STATIC_DIR = Path(__file__).resolve().parent / "static" / "ops"
 TABLES = ("users", "sessions", "projects", "tasks", "schedule_blocks", "trip_items", "life_vault", "llm_ledger")
+DOMESTIC_DIRECT_HOSTS = (
+    "localhost", "127.0.0.1", "::1",
+    "api.deepseek.com", "api.minimaxi.com", "api.minimax.chat",
+    "open.bigmodel.cn", "dashscope.aliyuncs.com", "ark.cn-beijing.volces.com",
+)
 
 
 class OpsBody(BaseModel):
@@ -37,6 +44,7 @@ class OpsSettingsPatch(OpsBody):
     llm_base_url: str | None = Field(default=None, max_length=240)
     llm_model: str | None = Field(default=None, max_length=80)
     llm_api_key: str | None = Field(default=None, max_length=240)
+    llm_proxy_url: str | None = Field(default=None, max_length=240)
     global_monthly_budget_cny: float | None = Field(default=None, ge=0.0, le=100000.0)
 
 
@@ -110,6 +118,7 @@ def get_llm_config(db=None) -> dict:
     db_base = get_setting(db, "llm_base_url") if db is not None else ""
     db_model = get_setting(db, "llm_model") if db is not None else ""
     db_key = get_setting(db, "llm_api_key") if db is not None else ""
+    db_proxy = get_setting(db, "llm_proxy_url") if db is not None else ""
     db_budget = get_setting(db, "global_monthly_budget_cny") if db is not None else ""
 
     api_key = (
@@ -121,7 +130,20 @@ def get_llm_config(db=None) -> dict:
     ).strip()
     provider = (db_provider or os.environ.get("ORBIT_LLM_PROVIDER", "") or ("gemini" if (not db_key and os.environ.get("GEMINI_API_KEY")) else "openai-compatible")).strip()
     base_url = (db_base or os.environ.get("ORBIT_LLM_BASE_URL", "https://api.openai.com/v1")).strip().rstrip("/")
+    if "generativelanguage.googleapis.com" in base_url and "/openai" not in base_url:
+        base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+    elif provider.lower() == "gemini" and not db_base and "openai.com" in base_url:
+        base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
     model = (db_model or os.environ.get("ORBIT_LLM_MODEL", "")).strip()
+    env_proxy = (
+        os.environ.get("ORBIT_LLM_PROXY")
+        or os.environ.get("https_proxy")
+        or os.environ.get("HTTPS_PROXY")
+        or os.environ.get("http_proxy")
+        or os.environ.get("HTTP_PROXY")
+        or ""
+    ).strip()
+    effective_proxy = "" if db_proxy.upper() == "DIRECT" else (db_proxy.strip() or env_proxy)
     raw_budget = db_budget if db_budget != "" else os.environ.get("ORBIT_GLOBAL_BUDGET_CNY", "50")
     try:
         budget = max(0.0, float(raw_budget))
@@ -132,8 +154,21 @@ def get_llm_config(db=None) -> dict:
         "base_url": base_url,
         "model": model,
         "api_key": api_key,
+        "proxy_url": db_proxy.strip(),
+        "effective_proxy": effective_proxy,
         "global_monthly_budget_cny": budget,
     }
+
+
+def _is_domestic_host(url: str) -> bool:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return any(host == d or host.endswith(f".{d}") for d in DOMESTIC_DIRECT_HOSTS)
+
+
+def build_llm_opener(target_url: str, effective_proxy: str) -> urllib.request.OpenerDirector:
+    if not effective_proxy or _is_domestic_host(target_url):
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(urllib.request.ProxyHandler({"http": effective_proxy, "https": effective_proxy}))
 
 
 def month_total_cost_cny(db) -> float:
@@ -272,6 +307,8 @@ def ops_state(principal: str = Depends(require_ops)):
             "model": llm_cfg["model"],
             "has_api_key": bool(llm_cfg["api_key"]),
             "masked_api_key": mask_secret(llm_cfg["api_key"]),
+            "proxy_url": llm_cfg["proxy_url"],
+            "effective_proxy": llm_cfg["effective_proxy"],
             "global_monthly_budget_cny": budget,
             "month_cost_cny": month_cost,
             "circuit_open": bool(budget > 0 and month_cost >= budget),
@@ -302,6 +339,11 @@ def ops_patch_settings(body: OpsSettingsPatch, _principal: str = Depends(require
                 delete_setting(db, "llm_api_key")
             elif body.llm_api_key != "":
                 set_setting(db, "llm_api_key", body.llm_api_key)
+        if body.llm_proxy_url is not None:
+            if body.llm_proxy_url in ("", "__CLEAR__"):
+                delete_setting(db, "llm_proxy_url")
+            else:
+                set_setting(db, "llm_proxy_url", body.llm_proxy_url)
         if body.global_monthly_budget_cny is not None:
             set_setting(db, "global_monthly_budget_cny", f"{body.global_monthly_budget_cny:.2f}")
     return {"ok": True}
@@ -371,14 +413,50 @@ def ops_test_llm(_principal: str = Depends(require_ops)):
         return {"ok": True, "latency_ms": 0, "mode": "local_planner", "detail": "No API key configured; local context planner active."}
     t0 = time.monotonic()
     url = f"{cfg['base_url']}/models"
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {cfg['api_key']}"}, method="GET")
+    opener = build_llm_opener(url, cfg["effective_proxy"])
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {cfg['api_key']}",
+            "User-Agent": "Orbit-LivingOS/1.0",
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
     try:
-        with urllib.request.urlopen(req, timeout=4.0) as resp:
+        with opener.open(req, timeout=6.0) as resp:
             ms = int((time.monotonic() - t0) * 1000)
-            return {"ok": 200 <= resp.status < 300, "latency_ms": ms, "mode": "live_gateway", "detail": f"HTTP {resp.status} ({cfg['provider']})"}
+            body = resp.read().decode("utf-8", errors="ignore")
+            detail = f"HTTP {resp.status} ({cfg['provider']})"
+            try:
+                parsed = json.loads(body)
+                data = parsed.get("data") if isinstance(parsed, dict) else None
+                if isinstance(data, list) and data:
+                    ids = [str(m.get("id", "")) for m in data if isinstance(m, dict) and m.get("id")]
+                    if cfg["model"] and ids and cfg["model"] not in ids:
+                        sample = ", ".join(ids[:4])
+                        detail = f"HTTP {resp.status} OK · 注意当前模型 '{cfg['model']}' 不在可用列表中（示例：{sample}）"
+                    else:
+                        detail = f"HTTP {resp.status} OK ({cfg['provider']} · {len(ids)} models)"
+            except Exception:
+                pass
+            return {"ok": 200 <= resp.status < 300, "latency_ms": ms, "mode": "live_gateway", "detail": detail}
+    except urllib.error.HTTPError as exc:
+        ms = int((time.monotonic() - t0) * 1000)
+        err_body = ""
+        try:
+            raw = exc.read().decode("utf-8", errors="ignore")
+            parsed = json.loads(raw)
+            err_obj = parsed.get("error") if isinstance(parsed, dict) else None
+            if isinstance(err_obj, dict):
+                err_body = str(err_obj.get("message") or err_obj.get("code") or "")
+        except Exception:
+            pass
+        detail = f"HTTP {exc.code}: {err_body or exc.reason}"[:180]
+        return {"ok": False, "latency_ms": ms, "mode": "live_gateway", "detail": detail}
     except Exception as exc:
         ms = int((time.monotonic() - t0) * 1000)
-        return {"ok": False, "latency_ms": ms, "mode": "live_gateway", "detail": str(exc)[:140]}
+        return {"ok": False, "latency_ms": ms, "mode": "live_gateway", "detail": str(exc)[:180]}
 
 
 @router.post("/rotate-bridge-key")

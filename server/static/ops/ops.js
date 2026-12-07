@@ -23,6 +23,7 @@
       llmProvider: "网关类型",
       llmModel: "默认模型",
       llmBase: "Base URL",
+      llmProxy: "HTTP 代理（留空走系统默认；填 DIRECT 强制直连）",
       llmKey: "API Key（留空不改）",
       llmBudget: "全站月度硬顶 (¥)",
       saveLlm: "保存模型配置",
@@ -82,6 +83,7 @@
       llmProvider: "Provider",
       llmModel: "Default Model",
       llmBase: "Base URL",
+      llmProxy: "HTTP Proxy (blank = system default; DIRECT = bypass)",
       llmKey: "API Key (blank keeps current)",
       llmBudget: "Global Monthly Cap (CNY)",
       saveLlm: "Save Gateway",
@@ -311,6 +313,8 @@
     form.elements.llm_provider.value = state.llm.provider || "";
     form.elements.llm_model.value = state.llm.model || "";
     form.elements.llm_base_url.value = state.llm.base_url || "";
+    form.elements.llm_proxy_url.value = state.llm.proxy_url || "";
+    form.elements.llm_proxy_url.placeholder = state.llm.effective_proxy || "http://127.0.0.1:7890";
     form.elements.llm_api_key.value = "";
     form.elements.global_monthly_budget_cny.value = String(state.llm.global_monthly_budget_cny);
     $("llmKeyMask").textContent = state.llm.has_api_key ? `Key: ${state.llm.masked_api_key}` : "Key: —";
@@ -420,6 +424,23 @@
       } catch (e) { showToast(e.message); }
     });
 
+    const PRESETS = {
+      openai: { provider: "openai", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+      gemini: { provider: "gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash" },
+      deepseek: { provider: "deepseek", base: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+      minimax: { provider: "minimax", base: "https://api.minimaxi.com/v1", model: "MiniMax-Text-01" },
+    };
+    document.querySelectorAll("#llmPresets button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = PRESETS[btn.dataset.preset];
+        if (!p) return;
+        const f = $("llmForm");
+        f.elements.llm_provider.value = p.provider;
+        f.elements.llm_base_url.value = p.base;
+        f.elements.llm_model.value = p.model;
+      });
+    });
+
     $("llmForm").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const fd = new FormData(ev.currentTarget);
@@ -427,6 +448,7 @@
         llm_provider: String(fd.get("llm_provider") || "").trim(),
         llm_model: String(fd.get("llm_model") || "").trim(),
         llm_base_url: String(fd.get("llm_base_url") || "").trim(),
+        llm_proxy_url: String(fd.get("llm_proxy_url") || "").trim(),
         global_monthly_budget_cny: Number(fd.get("global_monthly_budget_cny") || 0),
       };
       const key = String(fd.get("llm_api_key") || "").trim();
