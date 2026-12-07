@@ -43,6 +43,8 @@
   justify-content: space-between;
 }
 
+.trip-ledger-heading h3 { flex: 1 1 140px; }
+
 .trip-expense-confirm {
   overflow-wrap: anywhere;
 }

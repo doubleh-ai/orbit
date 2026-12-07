@@ -1,5 +1,6 @@
 """Schedule helpers: conflicts, reflow, free slots, inbound/outbound ICS, and trip timezone jumps."""
 
+import hmac
 import json
 import re
 from datetime import UTC, date, datetime, time, timedelta
@@ -51,7 +52,9 @@ def week_schedule(db, user_id: int, start: date) -> dict:
         "SELECT * FROM schedule_blocks WHERE user_id=? AND date BETWEEN ? AND ? ORDER BY date,start_time,id",
         (user_id, days[0]["date"], days[-1]["date"]),
     ):
-        by_date[row["date"]]["blocks"].append({**block_row(row), "start_time": row["start_time"], "end_time": row["end_time"]})
+        day = by_date.get(row["date"])
+        if day is not None:
+            day["blocks"].append({**block_row(row), "start_time": row["start_time"], "end_time": row["end_time"]})
     for day in days:
         human_blocks = [block for block in day["blocks"] if block["track"] == "human"]
         day["total_busy_min"] = _covered_minutes(human_blocks)
@@ -162,14 +165,15 @@ def planned_hours(db, user_id: int, day: str) -> float:
 
 
 def _ics_text(value: str) -> str:
-    return value.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", " ")
+    return value.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r", " ").replace("\n", " ")
 
 
-def ics_feed(rows, owner: str, tz: str = "Asia/Shanghai") -> str:
+def ics_feed(rows, calendar_token: str, tz: str = "Asia/Shanghai") -> str:
     zone = ZoneInfo(tz)
+    uid_key = calendar_token.encode()
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//doubleh//Orbit//EN", "CALSCALE:GREGORIAN",
-             f"X-WR-CALNAME:Orbit · {_ics_text(owner)}"]
+             "X-WR-CALNAME:Orbit"]
     for r in rows:
         day = date.fromisoformat(r["date"])
 
@@ -177,9 +181,10 @@ def ics_feed(rows, owner: str, tz: str = "Asia/Shanghai") -> str:
             h, m = value.split(":")
             return datetime.combine(day, time(int(h), int(m)), tzinfo=zone).astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
 
+        event_uid = hmac.digest(uid_key, str(r["id"]).encode(), "sha256").hex()
         lines += [
             "BEGIN:VEVENT",
-            f"UID:orbit-block-{r['id']}@{config.public_domain()}",
+            f"UID:{event_uid}@{config.public_domain()}",
             f"DTSTAMP:{stamp}",
             f"DTSTART:{utc(r['start_time'])}",
             f"DTEND:{utc(r['end_time'])}",
@@ -195,7 +200,7 @@ def memory_blocked_windows(db, user_id: int, day: str) -> list[tuple[int, int]]:
     weekday = date.fromisoformat(day).weekday()
     rows = db.execute(
         "SELECT rule_json FROM companion_memories WHERE user_id=? AND active=1 "
-        "AND (category='schedule_rule' OR TRIM(rule_json) NOT IN ('', '{}'))",
+        "AND category IN ('preference','schedule_rule') AND TRIM(rule_json) NOT IN ('', '{}')",
         (user_id,),
     ).fetchall()
     windows = []

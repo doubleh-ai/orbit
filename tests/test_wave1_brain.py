@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -39,6 +40,26 @@ def test_memory_crud_and_user_isolation(owner, member):
     assert member.get("/api/state").json()["memories"] == [patched]
     assert member.delete(path).status_code == 200
     assert member.get("/api/memories").json() == []
+
+
+def test_only_scheduling_memory_categories_block_time(member):
+    response = member.post("/api/memories", {"category": "fact", "content": "Friday afternoon"})
+    assert response.status_code == 201
+    memory = response.json()
+    assert memory["rule_json"] == {}
+    member_id = member.get("/api/me").json()["user"]["id"]
+    memory_url = f"/api/memories/{memory['id']}"
+    # Former versions could save a parsed window even for a fact.
+    with db.get_db() as conn:
+        conn.execute("UPDATE companion_memories SET rule_json=? WHERE id=?", (
+            json.dumps(agent_brain.parse_memory_rule(memory["content"])), memory["id"],
+        ))
+        assert schedule.memory_blocked_windows(conn, member_id, "2030-01-18") == []
+    assert member.patch(memory_url, {"category": "schedule_rule"}).json()["rule_json"] == {
+        "blocked_weekdays": [4], "start_min": 720, "end_min": 1440,
+    }
+    with db.get_db() as conn:
+        assert schedule.memory_blocked_windows(conn, member_id, "2030-01-18") == [(720, 1440)]
 
 
 @pytest.mark.parametrize(("content", "weekdays", "start", "end"), [
@@ -190,6 +211,7 @@ def test_duty_gears_and_undo(owner, member, monkeypatch):
     assert response.status_code == 200, response.text
     shadow, = response.json()["runs"]
     assert (shadow["gear"], shadow["action_type"], shadow["undo_payload"]) == ("shadow", "observe", {})
+    assert member.post(duty_url, {"agent_key": "navi"}).json()["runs"] == []
     after = member.get(state_url).json()
     assert after["schedule"] == before["schedule"] and after["triage"] == before["triage"]
     assert after["tasks"] == before["tasks"]
@@ -219,6 +241,7 @@ def test_duty_gears_and_undo(owner, member, monkeypatch):
     undone = member.post(auto_undo).json()
     assert undone["status"] == "undone" and undone["undone_at"]
     assert member.post(auto_undo).status_code == 409
+    assert member.post(duty_url, {"agent_key": "navi"}).json()["runs"] == []
     after_undo = member.get(state_url).json()
     assert after_undo["schedule"] == before["schedule"]
     assert {run["id"]: run["status"] for run in after_undo["autopilot_runs"]} == {
@@ -322,6 +345,27 @@ def test_monthly_budget_uses_local_remember_fallback(member, monkeypatch, cap):
     assert not gateway.requests
     memory, = member.get("/api/memories").json()
     assert memory["content"] == "I prefer written follow-ups" and memory["source"] == "chat"
+    entry = member.get("/api/state").json()["llm_ledger"][0]
+    assert (entry["model"], entry["cost_cny"], entry["prompt_tokens"], entry["completion_tokens"]) == ("orbit-local", 0, 0, 0)
+    with db.get_db() as conn:
+        assert ops.month_total_cost_cny(conn) == 1
+
+
+def test_daily_agent_spend_uses_users_local_day(member):
+    tz = "Pacific/Auckland"
+    preferences = member.patch("/api/me/preferences", {"home_timezone": tz})
+    assert preferences.status_code == 200
+    uid = member.get("/api/me").json()["user"]["id"]
+    now = datetime.now(ZoneInfo(tz))
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    with db.get_db() as conn:
+        conn.executemany(
+            "INSERT INTO llm_ledger(user_id,agent_slug,model,cost_cny,created_at) VALUES(?,'navi','fixture-model',?,?)",
+            [(uid, 2, int(midnight.timestamp()) - 1), (uid, 3, int(midnight.timestamp()))],
+        )
+    state = member.get("/api/state").json()
+    assert {row["slug"]: row["today_cost_cny"] for row in state["agents"]}["navi"] == 3
+    assert [row["cost_cny"] for row in state["llm_ledger"]] == [3, 2]
 
 
 def test_periodic_duty_pass_only_processes_active_users(app, member):
@@ -354,11 +398,14 @@ def test_explicit_task_creates_only_the_user_named_task(member, monkeypatch, liv
     if live:
         gateway = _mock_live_gateway(monkeypatch, json.dumps({
             "reply": "I drafted a new task.",
-            "actions": [{"type": "create_task", "title": "Unrelated model suggestion", "priority": "p1"}],
+            "actions": [
+                {"type": "create_task", "title": "Unrelated model suggestion", "priority": "p1"},
+                {"type": "save_memory", "agent_key": "orbit", "category": "fact", "content": "Another suggestion"},
+            ],
         }))
         uid = member.get("/api/me").json()["user"]["id"]
         with db.get_db() as conn:
-            conn.execute("UPDATE personal_agents SET today_cost_cny=99 WHERE user_id=? AND slug='navi'", (uid,))
+            conn.execute("UPDATE personal_agents SET today_cost_cny=99,autonomy_gear='autopilot' WHERE user_id=? AND slug='navi'", (uid,))
     response = member.post("/api/chat/send", {"message": "帮我建一个任务：整理发布文档"})
     assert response.status_code == 200, response.text
     result, = response.json()["action_results"]
@@ -368,6 +415,70 @@ def test_explicit_task_creates_only_the_user_named_task(member, monkeypatch, liv
     assert task["priority"] == "P2"
     if live:
         assert len(gateway.requests) == 1
+        assert member.get("/api/memories").json() == []
+
+
+def test_live_task_update_supports_owned_unassigned_tasks(member, owner, monkeypatch):
+    task = next(row for row in member.get("/api/state").json()["tasks"] if row["priority"] == "P0")
+    task_id, original_status = task["id"], task["status"]
+    task_url = f"/api/tasks/{task_id}"
+    assert member.patch(task_url, {"project_id": None}).json()["project_id"] is None
+    gateway = _mock_live_gateway(monkeypatch, json.dumps({
+        "reply": "I suggest starting review.",
+        "actions": [{"type": "update_task", "task_id": task_id, "status": "review"}],
+    }))
+    response = member.post("/api/chat/send", {"message": "Move my unsorted task to review"})
+    assert response.status_code == 200, response.text
+    reply = response.json()["messages"][-1]
+    assert reply["action_results"][0]["status"] == "queued"
+    request_data = json.loads(gateway.requests[0]["messages"][-1]["content"])
+    assert any(row["id"] == task_id and row["project_id"] is None for row in request_data["workspace"]["tasks"])
+    assert owner.get(f"{task_url}/details").status_code == 404
+    action_url = f"/api/chat/messages/{reply['id']}/action"
+    assert member.post(action_url, {"action": "approve"}).json()["action_state"] == "applied"
+    assert member.get(f"{task_url}/details").json()["task"]["status"] == "review"
+    assert member.post(action_url, {"action": "dismiss"}).json()["action_state"] == "undone"
+    assert member.get(f"{task_url}/details").json()["task"]["status"] == original_status
+
+
+def test_chat_handles_project_removed_during_gateway_wait(member, monkeypatch):
+    project = member.post("/api/projects", {"name": "Temporary work"})
+    assert project.status_code == 201
+    project_id = project.json()["id"]
+    before = member.get("/api/state").json()["messages"]
+
+    def finish_gateway(*_):
+        with db.get_db() as conn:
+            conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
+        return None
+
+    monkeypatch.setattr("server.llm.try_live_plan", finish_gateway)
+    result = member.post("/api/chat/send", {"project_id": project_id, "message": "Review temporary work"})
+    assert result.status_code == 404
+    assert member.get("/api/state").json()["messages"] == before
+
+
+def test_local_manifest_rechecks_schedule_and_preserves_edited_block(member, monkeypatch):
+    monkeypatch.setattr("server.llm.try_live_plan", lambda *args: None)
+    response = member.post("/api/chat/send", {"message": "Break down the release and schedule a focus block"})
+    assert response.status_code == 200, response.text
+    reply = response.json()["messages"][-1]
+    step = next(step for step in reply["action"]["steps"] if step["kind"] == "create_block")
+    action_url = f"/api/chat/messages/{reply['id']}/action"
+    state_url = f"/api/state?schedule_date={step['date']}"
+    tasks_before = member.get(state_url).json()["tasks"]
+
+    rule = member.post("/api/memories", {"content": f"No meetings {step['start']}-{step['end']}"}).json()
+    assert member.post(action_url, {"action": "approve"}).status_code == 409
+    assert member.get(state_url).json()["tasks"] == tasks_before
+    assert member.delete(f"/api/memories/{rule['id']}").status_code == 200
+
+    assert member.post(action_url, {"action": "approve"}).json()["action_state"] == "applied"
+    after = member.get(state_url).json()
+    block = next(row for row in after["schedule"] if row["title"]["zh"] == step["title"])
+    assert member.patch(f"/api/schedule/blocks/{block['id']}", {"start": "22:00", "end": "23:00"}).status_code == 200
+    assert member.post(action_url, {"action": "dismiss"}).status_code == 409
+    assert member.get(state_url).json()["tasks"] == after["tasks"]
 
 
 def test_shadow_chat_observes_without_workspace_mutations(member, monkeypatch):
@@ -431,6 +542,12 @@ def test_live_manifest_applies_and_reverses_normalized_actions(member, monkeypat
     assert state["trip_items"][0]["kind"] == "stay"
     assert state["life_vault"][0]["title"]["en"] == "Travel document"
     assert state["memories"][0]["agent_key"] == "atlas"
+    replacement = member.post("/api/schedule/blocks", {
+        "title": "New commitment", "date": day, "start": "09:00", "end": "10:00",
+    }).json()
+    assert member.post(apply_url, {"action": "dismiss"}).status_code == 409
+    assert member.get(state_url).json()["memories"] == state["memories"]
+    assert member.delete(f"/api/schedule/blocks/{replacement['id']}").status_code == 200
     undone = member.post(apply_url, {"action": "dismiss"}).json()
     assert undone["action_state"] == "undone"
     assert {r["status"] for r in undone["action_results"]} == {"undone"}

@@ -210,7 +210,7 @@ export function ScheduleView() {
         </button>
         {s.track === "human" && s.kind === "focus" && !compact && (
           <div className="blk-acts">
-            <button type="button" className="blk-btn" title="+30m" onClick={() => void nudgeBlock(s, 30)}>+30</button>
+            <button type="button" className="blk-btn" aria-label={t("moveBlockLater")} title={t("moveBlockLater")} onClick={() => void nudgeBlock(s, 30)}>+30</button>
             <button type="button" className="blk-btn" title={t("close")} aria-label={t("close")} onClick={() => void run(() => api(`/api/schedule/blocks/${s.id}`, "DELETE"))}><CloseIcon size={11} /></button>
           </div>
         )}

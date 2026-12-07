@@ -143,6 +143,12 @@ def add_trip_expense(db, pid, payer, amount, currency, category, zh, en, *, user
 
 
 def _seed_demo_reflection(db, owner: int, lang: str, today: date) -> None:
+    seeded = db.execute(
+        "INSERT INTO system_settings(key,value,updated_at) VALUES(?,'1',?) ON CONFLICT(key) DO NOTHING",
+        (f"demo_reflection_seeded:{owner}", _now()),
+    )
+    if not seeded.rowcount:
+        return
     stamp = utc_stamp(datetime.now(UTC))
     if not db.execute("SELECT 1 FROM habits WHERE user_id=? LIMIT 1", (owner,)).fetchone():
         habits = [

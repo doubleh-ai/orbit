@@ -9,7 +9,7 @@ User=orbit
 Group=orbit
 WorkingDirectory=/opt/orbit
 EnvironmentFile=/etc/orbit/orbit.env
-ExecStart=/opt/orbit/.venv/bin/uvicorn server.app:app --host 127.0.0.1 --port 8095 --proxy-headers --forwarded-allow-ips=127.0.0.1
+ExecStart=/opt/orbit/.venv/bin/uvicorn server.app:app --host localhost --port 8095 --proxy-headers
 Restart=on-failure
 RestartSec=3
 

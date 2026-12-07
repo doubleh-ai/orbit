@@ -6,16 +6,12 @@ import { CheckIcon, GlobeIcon, MoonIcon, OrbitMark, SunIcon } from "./Icons";
 
 interface MeetSlot {
   host_start: string;
-  host_end: string;
   guest_start: string;
   guest_end: string;
   day_delta: number;
   golden: boolean;
 }
 interface MeetData {
-  token: string;
-  host_name: string;
-  host_tz: string;
   host_city: string;
   guest_tz: string;
   guest_city: string;
@@ -51,20 +47,27 @@ export function GuestMeetView({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    let active = true;
     const qs = guestTz ? `?guest_tz=${encodeURIComponent(guestTz)}` : "";
     api<MeetData>(`/api/public/meet/${encodeURIComponent(token)}${qs}`)
       .then((res) => {
+        if (!active) return;
         setData(res);
-        if (!guestTz) setGuestTz(res.guest_tz);
-        if (res.slots.length > 0 && !res.slots.some((s) => s.host_start === picked)) {
-          setPicked(res.slots[0].host_start);
-        }
+        setErr("");
+        setPicked((selected) => res.slots.some((slot) => slot.host_start === selected) ? selected : res.slots[0]?.host_start ?? "");
       })
-      .catch(() => setErr(t("actionFailed")));
+      .catch(() => {
+        if (!active) return;
+        setData(null);
+        setErr("actionFailed");
+      });
+    return () => { active = false; };
   }, [token, guestTz]);
 
+  const loadingSlots = !!data && !!guestTz && data.guest_tz !== guestTz;
+
   async function submit() {
-    if (!data || !picked || !name.trim()) return;
+    if (!data || loadingSlots || !picked || !name.trim()) return;
     setBusy(true);
     setErr("");
     try {
@@ -76,7 +79,7 @@ export function GuestMeetView({
       });
       setDone(true);
     } catch {
-      setErr(t("actionFailed"));
+      setErr("actionFailed");
     } finally {
       setBusy(false);
     }
@@ -92,15 +95,15 @@ export function GuestMeetView({
         <div className="login-brand">
           <span className="brand-mark"><OrbitMark size={26} /></span>
           <div>
-            <h1>{data ? data.title[locale] : "Orbit Meet"}</h1>
-            <p className="muted small">{data ? `${data.host_name} · ${data.target_date} · ${data.duration_min}m` : t("guestMeetSubtitle")}</p>
+            <h1>{data?.title[locale] || data?.title[locale === "zh" ? "en" : "zh"] || t("guestMeetTitle")}</h1>
+            {data && <p className="muted small">{data.target_date} · {t("guestMeetDuration", { min: data.duration_min })}</p>}
           </div>
         </div>
         <p className="muted small">{t("guestMeetSubtitle")}</p>
-        {err && <div className="notice warn">{err}</div>}
+        {err && <div className="notice warn" role="status">{t(err)}</div>}
         {done && data ? (
           <div className="stack">
-            <div className="notice"><CheckIcon size={16} /> {t("guestDone", { host: data.host_name })}</div>
+            <div className="notice"><CheckIcon size={16} /> {t("guestDone")}</div>
             <a className="btn wide" href="/">{t("backToOrbit")}</a>
           </div>
         ) : data && (
@@ -116,16 +119,19 @@ export function GuestMeetView({
             </div>
             <div className="field">
               <span>{t("guestPickSlot")}</span>
-              <div className="meet-slots">
+              {data.slots.length === 0 && <p className="muted small">{t("guestNoSlots")}</p>}
+              <div className="meet-slots" aria-busy={loadingSlots}>
                 {data.slots.map((s) => (
                   <button
                     key={s.host_start}
                     type="button"
                     className="meet-slot"
                     data-on={picked === s.host_start}
+                    disabled={loadingSlots}
                     onClick={() => setPicked(s.host_start)}
                   >
                     <strong className="tnum">{s.guest_start}–{s.guest_end} {data.guest_city}</strong>
+                    {s.day_delta !== 0 && <small className="tnum">{t("guestSlotDayOffset", { days: s.day_delta > 0 ? `+${s.day_delta}` : s.day_delta })}</small>}
                     <small className="tnum muted">{s.host_start} {data.host_city}{s.golden ? ` · ${t("guestGolden")}` : ""}</small>
                   </button>
                 ))}
@@ -133,7 +139,7 @@ export function GuestMeetView({
             </div>
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("guestNamePh")} maxLength={40} />
             <input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("guestNotePh")} maxLength={160} />
-            <button type="button" className="btn primary wide" disabled={busy || !name.trim() || !picked} onClick={() => void submit()}>
+            <button type="button" className="btn primary wide" disabled={busy || loadingSlots || !name.trim() || !picked} onClick={() => void submit()}>
               {t("guestConfirm")}
             </button>
           </div>

@@ -1,10 +1,10 @@
 import { Check, ListChecks, LoaderCircle, MessageSquare, Plus, Sparkles, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import type { Project, Task, TaskComment, TaskDetails, TaskSubtask } from "../types";
-import { Seg, Select } from "../ui";
+import { Seg, Select, useModalFocus } from "../ui";
 
 const statuses = [
   { id: "backlog", key: "colBacklog" },
@@ -80,8 +80,7 @@ export function TaskDrawer({ task, canWrite, projects, onClose }: {
   const [commentText, setCommentText] = useState("");
   const [pending, setPending] = useState<"fields" | "notes" | "subtasks" | "forge" | "comments" | "delete" | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const drawerRef = useRef<HTMLDivElement>(null);
+  const drawerRef = useModalFocus(onClose);
   const path = `/api/tasks/${task.id}`;
 
   useEffect(() => {
@@ -93,39 +92,6 @@ export function TaskDrawer({ task, canWrite, projects, onClose }: {
     });
     return () => { active = false; };
   }, [path, retry]);
-
-  useEffect(() => {
-    const previous = document.activeElement;
-    closeRef.current?.focus();
-    return () => {
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
-    };
-  }, []);
-
-  useEffect(() => {
-    function handleDialogKey(event: KeyboardEvent) {
-      const drawer = drawerRef.current;
-      if (!drawer || event.defaultPrevented) return;
-      if (event.key === "Escape" && !drawer.querySelector('.select-btn[aria-expanded="true"]')) {
-        event.preventDefault();
-        onClose();
-      }
-      if (event.key !== "Tab") return;
-      const candidates = Array.from(drawer.querySelectorAll<HTMLElement>("button:enabled, input:enabled:not([type=hidden]), textarea:enabled"));
-      const first = candidates[0];
-      const last = candidates[candidates.length - 1];
-      const active = document.activeElement;
-      if (event.shiftKey && (active === first || !drawer.contains(active))) {
-        event.preventDefault();
-        last?.focus();
-      } else if (!event.shiftKey && (active === last || !drawer.contains(active))) {
-        event.preventDefault();
-        first?.focus();
-      }
-    }
-    window.addEventListener("keydown", handleDialogKey);
-    return () => window.removeEventListener("keydown", handleDialogKey);
-  }, [onClose]);
 
   async function mutate<T>(mode: NonNullable<typeof pending>, request: () => Promise<T>, apply: (result: T) => void) {
     if (pending) return;
@@ -207,7 +173,7 @@ export function TaskDrawer({ task, canWrite, projects, onClose }: {
       <div ref={drawerRef} className="modal work-task-drawer" role="dialog" aria-modal="true" aria-labelledby="work-task-drawer-title" onMouseDown={(event) => event.stopPropagation()}>
         <header className="modal-hd work-task-drawer-header">
           <h2 id="work-task-drawer-title">{t("workInspector")}</h2>
-          <button ref={closeRef} type="button" className="icon-btn" aria-label={t("close")} onClick={onClose}><X size={19} strokeWidth={1.65} /></button>
+          <button type="button" className="icon-btn" aria-label={t("close")} onClick={onClose}><X size={19} strokeWidth={1.65} /></button>
         </header>
 
         {!details ? <div className="work-drawer-section" role="status">

@@ -55,7 +55,8 @@ export default function App() {
   const [desktop, setDesktop] = useState(() => window.matchMedia(DESKTOP).matches);
   const suspended = useRef(false);
   const rev = useRef(-1);
-  const authed = useRef(false);
+  const userId = useRef<number | null>(null);
+  const stateRequest = useRef(0);
   const schedDateRef = useRef("");
 
   const t = useMemo(() => makeT(locale), [locale]);
@@ -69,34 +70,54 @@ export default function App() {
     document.documentElement.classList.toggle("dark", theme === "dark");
     localStorage.setItem("orbit.theme", theme);
   }, [theme]);
+  useEffect(() => {
+    localStorage.removeItem("orbit.offline_snapshot");
+  }, []);
 
   const toast = useCallback((m: string) => {
     setToastMsg(m);
     window.setTimeout(() => setToastMsg((cur) => (cur === m ? "" : cur)), 2400);
   }, []);
 
+  const clearSession = useCallback(() => {
+    userId.current = null;
+    stateRequest.current++;
+    schedDateRef.current = "";
+    setCsrf("");
+    setScheduleDateState("");
+    setDockOpen(false);
+    setRitual(null);
+    setPasteDraft(null);
+    setPalette(false);
+    setOffline(false);
+    setState(null);
+    setBoot("login");
+  }, []);
+
   const reload = useCallback(async (overrideDate?: string) => {
+    if (userId.current === null) return;
+    const request = ++stateRequest.current;
     const targetDate = overrideDate !== undefined ? overrideDate : schedDateRef.current;
     const qs = targetDate ? `?schedule_date=${encodeURIComponent(targetDate)}` : "";
     try {
       const next = await api<AppState>(`/api/state${qs}`);
+      if (request !== stateRequest.current) return;
+      if (next.user.id !== userId.current) {
+        clearSession();
+        return;
+      }
       rev.current = next.revision;
       setOffline(false);
       setState(next);
-      try { localStorage.setItem("orbit.offline_snapshot", JSON.stringify(next)); } catch { /* ignore quota */ }
     } catch (e) {
+      if (request !== stateRequest.current) return;
       if (e instanceof ApiError && e.status === 401) {
-        authed.current = false;
-        setBoot("login");
+        clearSession();
       } else {
-        const cached = localStorage.getItem("orbit.offline_snapshot");
-        if (cached) {
-          setOffline(true);
-          try { setState(JSON.parse(cached) as AppState); } catch { /* ignore */ }
-        }
+        setOffline(true);
       }
     }
-  }, []);
+  }, [clearSession]);
 
   const setScheduleDate = useCallback((d: string) => {
     schedDateRef.current = d;
@@ -117,10 +138,10 @@ export default function App() {
 
   const enter = useCallback((user: UserInfo, csrf: string) => {
     setCsrf(csrf);
-    authed.current = true;
+    userId.current = user.id;
     setLocale(user.locale);
     setTheme(user.theme);
-    void reload().then(() => setBoot("ready"));
+    void reload().then(() => { if (userId.current === user.id) setBoot("ready"); });
   }, [reload]);
 
   useEffect(() => {
@@ -178,7 +199,7 @@ export default function App() {
   }, []);
 
   const savePrefs = useCallback((body: Record<string, unknown>) => {
-    if (!authed.current) return Promise.resolve();
+    if (userId.current === null) return Promise.resolve();
     return api("/api/me/preferences", "PATCH", body).catch(() => undefined);
   }, []);
   const toggleLang = useCallback(() => {
@@ -204,10 +225,7 @@ export default function App() {
   const setHome = useCallback((tz: string) => { void api("/api/me/preferences", "PATCH", { home_timezone: tz }).then(() => reload()); }, [reload]);
   const logout = async () => {
     await api("/api/auth/logout", "POST").catch(() => undefined);
-    authed.current = false;
-    setDockOpen(false);
-    setState(null);
-    setBoot("login");
+    clearSession();
   };
 
   useEffect(() => {

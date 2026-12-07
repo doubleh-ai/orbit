@@ -29,30 +29,17 @@ def gateway_status(db=None) -> dict:
     return {"mode": "local_planner", "provider": "orbit-local", "label": {"zh": "本地上下文规划引擎（配置 API Key 自动切换真模型）", "en": "Local context planner (set API key for live LLM)"}}
 
 
-def choose_model(agent_row) -> tuple[str, bool]:
-    """Select primary model, or automatically fall back when budget is reached."""
-    if not agent_row:
-        return "deepseek-v4-flash", False
-    today_cost = float(agent_row["today_cost_cny"] or 0.0)
-    budget = float(agent_row["monthly_budget_cny"] or 10.0)
-    if budget > 0 and today_cost >= budget:
-        return agent_row["fallback_model"] or agent_row["primary_model"] or "minimax-m4", True
-    return agent_row["primary_model"] or "deepseek-v4-flash", False
-
-
-def record_usage(db, uid: int, slug: str, model: str, mode: str, prompt_tokens: int, completion_tokens: int, summary: str) -> float:
-    rate = MODEL_RATE_CNY_PER_1K.get(model, 0.0025)
-    cost = round(max(0.001, ((prompt_tokens + completion_tokens) / 1000.0) * rate), 4)
+def record_usage(db, uid: int, slug: str, model: str, mode: str, prompt_tokens: int, completion_tokens: int,
+                 summary: str, *, billable: bool = True) -> None:
+    cost = 0.0
+    if billable:
+        rate = MODEL_RATE_CNY_PER_1K.get(model, 0.0025)
+        cost = round(max(0.001, ((prompt_tokens + completion_tokens) / 1000.0) * rate), 4)
     db.execute(
         "INSERT INTO llm_ledger(user_id,agent_slug,model,mode,prompt_tokens,completion_tokens,cost_cny,summary,created_at)"
         " VALUES(?,?,?,?,?,?,?,?,?)",
         (uid, slug, model, mode, prompt_tokens, completion_tokens, cost, summary[:120], int(time.time())),
     )
-    db.execute(
-        "UPDATE personal_agents SET today_cost_cny = ROUND(today_cost_cny + ?, 4) WHERE user_id=? AND slug=?",
-        (cost, uid, slug),
-    )
-    return cost
 
 
 _PLAN_INSTRUCTIONS = """You are Orbit's workspace planner. Match the requested language.
@@ -63,7 +50,7 @@ Use only IDs present in the workspace for updates and trip items, and use dates 
 Return an empty actions list when the request does not warrant any changes.
 Available action formats (use one actual value wherever options are shown):
 {"type":"create_task","title":"...","priority":"p1|p2|p3","due_date":"YYYY-MM-DD or empty"}
-{"type":"update_task","task_id":123,"status":"todo|in_progress|done"}
+{"type":"update_task","task_id":123,"status":"todo|in_progress|review|done"}
 {"type":"create_block","title":"...","date":"YYYY-MM-DD","start_time":"HH:MM","end_time":"HH:MM","kind":"deep|meeting|life"}
 {"type":"move_block","block_id":123,"date":"YYYY-MM-DD","start_time":"HH:MM","end_time":"HH:MM"}
 {"type":"create_trip_item","trip_id":123,"title":"...","kind":"flight|hotel|activity"}
@@ -295,9 +282,10 @@ def workspace_context_snapshot(db, uid: int, user: dict, today_str: str) -> dict
     limit = float(user["daily_capacity_hours"] or 5.0)
     free = schedule.find_free_slots(db, uid, today_str, duration_min=60)
     open_tasks = db.execute(
-        "SELECT COUNT(*) FROM tasks t JOIN project_members m ON m.project_id=t.project_id "
-        "WHERE m.user_id=? AND t.status IN ('backlog','in_progress') AND t.priority IN ('P0','P1')",
-        (uid,),
+        "SELECT COUNT(*) FROM tasks t LEFT JOIN project_members m ON m.project_id=t.project_id AND m.user_id=? "
+        "WHERE (m.user_id IS NOT NULL OR (t.project_id IS NULL AND t.owner_id=?)) "
+        "AND t.status IN ('backlog','in_progress') AND t.priority IN ('P0','P1')",
+        (uid, uid),
     ).fetchone()[0]
     vault_warn = db.execute(
         "SELECT title_zh, title_en, expiry_date FROM life_vault WHERE user_id=? ORDER BY expiry_date LIMIT 1",
@@ -314,10 +302,5 @@ def workspace_context_snapshot(db, uid: int, user: dict, today_str: str) -> dict
     }
 
 
-def meter_agent_reply(db, uid: int, slug: str, mode: str, prompt: str, reply: str) -> tuple[str, bool]:
-    row = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug=?", (uid, slug)).fetchone()
-    model, fell_back = choose_model(row)
-    p_tok = max(48, len(prompt) * 2 + 120)
-    c_tok = max(36, len(reply) * 2 + 40)
-    record_usage(db, uid, slug, model, mode, p_tok, c_tok, prompt)
-    return model, fell_back
+def record_local_reply(db, uid: int, slug: str, mode: str, prompt: str) -> None:
+    record_usage(db, uid, slug, "orbit-local", mode, 0, 0, prompt, billable=False)

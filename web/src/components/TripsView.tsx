@@ -72,6 +72,7 @@ export function TripsView() {
   const [expAmt, setExpAmt] = useState("");
   const [expCur, setExpCur] = useState("JPY");
   const [expPayer, setExpPayer] = useState("");
+  const [addingExpense, setAddingExpense] = useState(false);
   const [finderOpen, setFinderOpen] = useState(false);
   const [originQ, setOriginQ] = useState("KIX");
   const [destQ, setDestQ] = useState("PVG");
@@ -94,7 +95,6 @@ export function TripsView() {
     if (!trip) return;
     let alive = true;
     setFlightDate(trip.end_date || trip.start_date || state.today);
-    if (!expPayer) setExpPayer(state.user.username);
     api<RadarData>(`/api/trips/${trip.id}/radar`)
       .then((data) => { if (alive) setRadar(data); })
       .catch(() => { if (alive) setRadar(null); });
@@ -465,7 +465,10 @@ export function TripsView() {
 
       {subTab === "ledger" && (() => {
         const expSum = state.trip_expenses[trip.id];
-        const memberOpts = trip.members.map((m) => ({ value: m.username, label: m.display_name }));
+        const payerOptions = trip.members.length
+          ? trip.members.map((m) => ({ value: m.username, label: m.display_name }))
+          : [{ value: state.user.username, label: state.user.display_name }];
+        const payer = payerOptions.some((option) => option.value === expPayer) ? expPayer : state.user.username;
         return (
           <div className="stack-lg">
             <section className="card metric-strip metric-strip-3">
@@ -491,17 +494,22 @@ export function TripsView() {
                 <form className="expense-form" onSubmit={async (e) => {
                   e.preventDefault();
                   const amt = Number(expAmt);
-                  if (!expTitle.trim() || !amt || amt <= 0) return;
-                  const ok = await run(() => api(`/api/trips/${trip.id}/expenses`, "POST", {
-                    payer: expPayer || state.user.username, amount: amt, currency: expCur, category: "dining", title: expTitle.trim(),
-                  }));
-                  if (ok) { setExpTitle(""); setExpAmt(""); }
+                  if (addingExpense || !expTitle.trim() || !Number.isFinite(amt) || amt <= 0) return;
+                  setAddingExpense(true);
+                  try {
+                    const ok = await run(() => api(`/api/trips/${trip.id}/expenses`, "POST", {
+                      payer, amount: amt, currency: expCur, category: "dining", title: expTitle.trim(),
+                    }));
+                    if (ok) { setExpTitle(""); setExpAmt(""); }
+                  } finally {
+                    setAddingExpense(false);
+                  }
                 }}>
-                  <input value={expTitle} onChange={(e) => setExpTitle(e.target.value)} placeholder={t("expenseTitlePh")} maxLength={100} />
-                  <input type="number" step="any" min="1" value={expAmt} onChange={(e) => setExpAmt(e.target.value)} placeholder="12000" aria-label={t("expenseAmount")} />
-                  <Select ariaLabel={t("expenseCurrency")} value={expCur} onChange={setExpCur} options={["JPY", "CNY", "USD", "EUR", "GBP", "HKD", "SGD"].map((c) => ({ value: c, label: c }))} />
-                  <Select ariaLabel={t("expensePayer")} value={expPayer || state.user.username} onChange={setExpPayer} options={memberOpts.length ? memberOpts : [{ value: state.user.username, label: state.user.display_name }]} />
-                  <button className="btn primary">{t("addExpense")}</button>
+                  <input value={expTitle} onChange={(e) => setExpTitle(e.target.value)} placeholder={t("expenseTitlePh")} aria-label={t("expenseTitlePh")} maxLength={100} required disabled={addingExpense} />
+                  <input type="number" step="any" min="0" max="10000000" value={expAmt} onChange={(e) => setExpAmt(e.target.value)} placeholder="12000" aria-label={t("expenseAmount")} required disabled={addingExpense} />
+                  <Select ariaLabel={t("expenseCurrency")} value={expCur} onChange={setExpCur} disabled={addingExpense} options={["JPY", "CNY", "USD", "EUR", "GBP", "HKD", "SGD"].map((c) => ({ value: c, label: c }))} />
+                  <Select ariaLabel={t("expensePayer")} value={payer} onChange={setExpPayer} disabled={addingExpense} options={payerOptions} />
+                  <button className="btn primary" disabled={addingExpense || Number(expAmt) <= 0}>{t("addExpense")}</button>
                 </form>
               </section>
             )}
@@ -726,10 +734,10 @@ export function TripsView() {
         </Modal>
       )}
       {expenseToDelete?.project_id === trip.id && (
-        <Modal title={t("deleteExpense")} closeLabel={t("close")} onClose={() => setExpenseToDelete(null)}>
+        <Modal title={t("deleteExpense")} closeLabel={t("close")} onClose={() => { if (!deletingExpense) setExpenseToDelete(null); }}>
           <p className="trip-expense-confirm">{t("confirmDeleteExpense", { title: b(expenseToDelete.title) })}</p>
           <div className="row-gap wrap end">
-            <button type="button" className="btn" onClick={() => setExpenseToDelete(null)}>{t("cancel")}</button>
+            <button type="button" className="btn" onClick={() => setExpenseToDelete(null)} disabled={deletingExpense}>{t("cancel")}</button>
             <button type="button" className="btn trip-danger" disabled={deletingExpense} onClick={() => void deleteExpense()}>
               <Trash2 size={14} strokeWidth={1.65} /> {t("deleteExpense")}
             </button>

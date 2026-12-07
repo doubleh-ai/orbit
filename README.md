@@ -23,7 +23,7 @@ Open-source, self-hosted human–agent Living OS across **Work**, **Trips**, **L
 python3 -m venv .venv
 .venv/bin/pip install fastapi "uvicorn[standard]" pydantic pytest httpx
 npm install --prefix web && npm run build --prefix web
-ORBIT_DEMO=1 .venv/bin/uvicorn server.app:app --host 127.0.0.1 --port 8095
+ORBIT_DEMO=1 .venv/bin/uvicorn server.app:app --host localhost --port 8095
 .venv/bin/python -m pytest -q
 ```
 
@@ -34,9 +34,9 @@ ORBIT_DEMO=1 .venv/bin/uvicorn server.app:app --host 127.0.0.1 --port 8095
 | `ORBIT_PUBLIC_DOMAIN` | `orbit.local` | Public hostname used in ICS UIDs and invite links |
 | `ORBIT_DEMO` | `0` | Must be `0` in production (disables one-click demo login) |
 | `ORBIT_COOKIE_SECURE` | `0` | Set to `1` behind HTTPS |
-| `ORBIT_OPS_TOKEN` | *(empty)* | Required 32+ byte secret injected by reverse proxy for `/api/ops/*` |
+| `ORBIT_OPS_TOKEN` | *(empty)* | Required 32+ byte secret injected by the reverse proxy for `/api/ops/*` in production and for audit, snapshots, and backups in demo mode |
 | `ORBIT_BRIDGE_KEY` | *(empty)* | Optional fallback key for `POST /api/bridge/prism` (can also be rotated in Ops UI) |
-| `ORBIT_LLM_API_KEY` | *(empty)* | Optional live OpenAI-compatible / DeepSeek / MiniMax / Gemini key (also configurable in Ops UI) |
+| `ORBIT_LLM_API_KEY` | *(empty)* | Optional API key for the selected gateway (also configurable in Ops UI). Set it explicitly for a custom gateway. |
 
 Generic self-hosting templates are provided in [deploy/orbit.service.example](deploy/orbit.service.example) and [deploy/nginx.example.conf](deploy/nginx.example.conf).
 

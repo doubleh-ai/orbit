@@ -125,6 +125,25 @@ def test_shared_task_details_isolate_each_members_subtasks_and_comments(owner, m
     assert owner.delete(f"{url}/comments/{member_comment['id']}").status_code == 404
 
 
+def test_viewer_can_timebox_privately_without_changing_shared_task(owner, member):
+    project_id = next(project["id"] for project in _ok(owner.get("/api/state"))["projects"] if project["slug"] == "orbit-launch")
+    url, task_id = _task(owner, project_id=project_id)
+    _created(owner.post(f"/api/projects/{project_id}/members", {"username": "wave2-member", "role": "viewer"}))
+    day = "2030-01-16"
+    payload = {"task_id": task_id, "date": day, "duration_min": 15}
+
+    block = _created(member.post("/api/schedule/timebox", payload))
+    assert (block["start"], block["end"]) == ("09:00", "09:15")
+    assert _ok(owner.get(f"{url}/details"))["task"]["status"] == "backlog"
+    assert _ok(owner.get(f"/api/schedule/week?start_date={day}"))["days"][0]["blocks"] == []
+    assert _ok(member.get(f"/api/schedule/week?start_date={day}"))["days"][0]["blocks"][0]["task_id"] == task_id
+
+    _created(member.post("/api/memories", {"content": "No meetings 00:00-24:00"}))
+    assert member.post("/api/schedule/timebox", payload).status_code == 409
+    assert member.post("/api/schedule/timebox", {**payload, "start": "11:30"}).status_code == 422
+    assert member.post("/api/schedule/timebox", {**payload, "date": "2030-02-30"}).status_code == 422
+
+
 @pytest.mark.parametrize("locale,title,note", [
     ("en", "Review the release checklist", "Verify the rollback steps."),
     ("zh", "检查发布清单", "核对回滚步骤。"),
@@ -221,6 +240,7 @@ def test_week_is_sorted_counts_unique_human_busy_time_and_is_private(owner, memb
 
         add_block(conn, member_id, day, "10:15", "11:00", "会议", "Meeting", "human", "meeting")
         add_block(conn, member_id, day, "12:00", "12:30", "巡检", "Duty", "agent", "agent_duty")
+        add_block(conn, member_id, f"{day}0", "09:00", "10:00", "旧数据", "Legacy row", "human", "focus")
 
     url = "/api/schedule/week"
     week = _ok(member.get(f"{url}?start_date={day}"))
@@ -234,6 +254,7 @@ def test_week_is_sorted_counts_unique_human_busy_time_and_is_private(owner, memb
     today = date.fromisoformat(_ok(member.get("/api/state"))["today"])
     assert _ok(member.get(url))["start_date"] == (today - timedelta(days=today.weekday())).isoformat()
     assert member.get(f"{url}?start_date=2027-02-30").status_code == 422
+    assert member.get(f"{url}?start_date=9999-12-31").status_code == 422
 
     anonymous = Session(app)
     try:
@@ -241,6 +262,12 @@ def test_week_is_sorted_counts_unique_human_busy_time_and_is_private(owner, memb
         assert anonymous.get("/api/schedule/focus-sessions").status_code == 401
     finally:
         anonymous.close()
+
+
+@pytest.mark.parametrize("day", ["2027-02-30", "20270104", "0001-01-01", "9999-12-31"])
+def test_state_rejects_invalid_schedule_dates(member, day):
+    response = member.get(f"/api/state?schedule_date={day}")
+    assert response.status_code == 422
 
 
 def test_focus_sessions_are_scoped_and_update_today_week_and_state(owner, member):
@@ -272,6 +299,9 @@ def test_focus_sessions_are_scoped_and_update_today_week_and_state(owner, member
     assert (cancelled["today_focus_min"], cancelled["week_focus_min"]) == (45, 45)
     assert owner.post(url, {**entry(today), "block_id": block_id}).status_code == 404
     assert owner.post(url, {**entry(today), "task_id": task_id}).status_code == 404
+    assert member.post(url, {**entry(today), "block_id": 2**63}).status_code == 422
+    _, other_task_id = _task(member, title="Review different work")
+    assert member.post(url, {**entry(today), "block_id": block_id, "task_id": other_task_id}).status_code == 422
 
     sessions = _ok(member.get(url))
     assert (sessions["today_focus_min"], sessions["week_focus_min"]) == (45, 45)
@@ -317,9 +347,11 @@ def test_migrate_existing_task_table_without_rebuilding(tmp_path, monkeypatch):
       project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
       title_en TEXT NOT NULL
     );
+    CREATE TABLE system_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
     INSERT INTO users (id) VALUES (9);
     INSERT INTO projects (id,owner_id) VALUES (4,9);
     INSERT INTO tasks (id,project_id,title_en) VALUES (6,4,'Keep my task');
+    INSERT INTO system_settings VALUES ('llm_model', 'migration-fixture-model', 42);
     """
     with sqlite3.connect(tmp_path / "orbit.db") as conn:
         conn.executescript(legacy)
@@ -330,6 +362,9 @@ def test_migrate_existing_task_table_without_rebuilding(tmp_path, monkeypatch):
     with db.get_db() as conn:
         row = conn.execute("SELECT title_en,project_id,notes_md,estimate_min FROM tasks WHERE id=6").fetchone()
         assert tuple(row) == ("Keep my task", 4, "", 30)
+        assert tuple(conn.execute("SELECT id,is_owner,is_active FROM users").fetchone()) == (9, 0, 1)
+        llm_setting = conn.execute("SELECT value,updated_at FROM system_settings WHERE key='llm_model'").fetchone()
+        assert tuple(llm_setting) == ("migration-fixture-model", 42)
         assert conn.execute("SELECT rootpage FROM sqlite_schema WHERE name='tasks'").fetchone()[0] == rootpage
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         conn.execute("DELETE FROM projects WHERE id=4")

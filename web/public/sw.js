@@ -1,4 +1,4 @@
-const CACHE = "orbit-shell-v2";
+const CACHE = "orbit-shell-v3";
 const SHELL = ["/", "/favicon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
@@ -20,11 +20,13 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
+  const guestLink = url.searchParams.has("meet") || url.searchParams.has("trip");
+  const shellAsset = url.pathname === "/" || url.pathname.startsWith("/assets/") || url.pathname.endsWith(".svg");
 
   event.respondWith(
     fetch(req)
       .then((res) => {
-        if (res.ok && (url.pathname === "/" || url.pathname.startsWith("/assets/") || url.pathname.endsWith(".svg"))) {
+        if (res.ok && shellAsset && !guestLink && !/\bno-store\b/i.test(res.headers.get("Cache-Control") || "")) {
           const copy = res.clone();
           caches.open(CACHE).then((cache) => cache.put(req, copy)).catch(() => undefined);
         }

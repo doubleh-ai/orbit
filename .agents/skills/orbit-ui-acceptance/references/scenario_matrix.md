@@ -1,6 +1,6 @@
 # Orbit Chrome Multi-Scenario Acceptance Matrix
 
-Use native Playwright locator APIs (`boundingBox()`, `innerText()`, `click()`, `fill()`) — never `page.evaluate` — against `http://127.0.0.1:8095`.
+Use native Playwright locator APIs (`boundingBox()`, `innerText()`, `click()`, `fill()`) — never `page.evaluate` — against `http://localhost:8095`.
 
 ## Viewport Matrix
 | ID | Viewport | Dock State | Languages | Themes | Purpose |

@@ -14,6 +14,7 @@ export function Select({
   onChange,
   name,
   ariaLabel,
+  disabled = false,
   variant = "default",
 }: {
   value?: string;
@@ -22,6 +23,7 @@ export function Select({
   onChange?: (value: string) => void;
   name?: string;
   ariaLabel?: string;
+  disabled?: boolean;
   variant?: "default" | "inline";
 }) {
   const [inner, setInner] = useState(defaultValue ?? options[0]?.value ?? "");
@@ -44,10 +46,11 @@ export function Select({
     const minW = variant === "inline" ? 210 : rect.width;
     const width = Math.min(Math.max(rect.width, minW), vw - 24);
     const left = Math.min(Math.max(12, rect.left), vw - width - 12);
-    const spaceBelow = vh - rect.bottom - 12;
-    const spaceAbove = rect.top - 12;
-    const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
-    const maxHeight = Math.min(264, Math.max(120, (openUp ? spaceAbove : spaceBelow) - 8));
+    const spaceBelow = vh - rect.bottom - 18;
+    const spaceAbove = rect.top - 18;
+    const preferredHeight = Math.min(264, options.length * 35 + 10);
+    const openUp = spaceBelow < preferredHeight && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(0, Math.min(264, openUp ? spaceAbove : spaceBelow));
     setMenuStyle(
       openUp
         ? { left, bottom: vh - rect.top + 6, width, maxHeight }
@@ -98,12 +101,17 @@ export function Select({
       window.removeEventListener("resize", onResize);
       window.removeEventListener("scroll", onScroll, true);
     };
-  }, [open, variant]);
+  }, [open, variant, options.length]);
 
   useEffect(() => {
     if (!open || !menuRef.current) return;
     const el = menuRef.current.querySelector<HTMLElement>(`[data-idx="${activeIdx}"]`);
-    el?.scrollIntoView({ block: "nearest" });
+    if (!el) return;
+    const menu = menuRef.current;
+    const option = el.getBoundingClientRect();
+    const bounds = menu.getBoundingClientRect();
+    if (option.top < bounds.top) menu.scrollTop -= bounds.top - option.top;
+    if (option.bottom > bounds.bottom) menu.scrollTop += option.bottom - bounds.bottom;
   }, [open, activeIdx]);
 
   function onBtnKeyDown(e: KeyboardEvent<HTMLButtonElement>) {
@@ -134,6 +142,7 @@ export function Select({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={ariaLabel}
+        disabled={disabled || options.length === 0}
         onClick={() => (open ? setOpen(false) : openMenu())}
         onKeyDown={onBtnKeyDown}
       >
@@ -158,6 +167,7 @@ export function Select({
               data-idx={idx}
               className="select-opt"
               aria-selected={o.value === cur}
+              tabIndex={-1}
               data-active={idx === activeIdx}
               onMouseEnter={() => setActiveIdx(idx)}
               onClick={(e) => {
@@ -191,17 +201,62 @@ export function Seg<T extends string>({ value, options, onChange, label }: {
   );
 }
 
+export function useModalFocus(onClose: () => void) {
+  const modalRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  const previousFocus = useRef(document.activeElement);
+
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
+  useEffect(() => {
+    const modal = modalRef.current;
+    const previous = previousFocus.current;
+    if (!modal) return;
+
+    const focusable = () => Array.from(modal.querySelectorAll<HTMLElement>(
+      'button, input:not([type="hidden"]), textarea, a[href], [tabindex]',
+    )).filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length);
+    if (!modal.contains(document.activeElement)) focusable()[0]?.focus({ preventScroll: true });
+
+    function handleKey(event: globalThis.KeyboardEvent) {
+      if (event.defaultPrevented || !modal?.contains(document.activeElement)) return;
+      if (event.key === "Escape" && !modal.querySelector('.select-btn[aria-expanded="true"]')) {
+        event.preventDefault();
+        closeRef.current();
+      }
+      if (event.key !== "Tab") return;
+      const elements = focusable();
+      const first = elements[0];
+      const last = elements[elements.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    }
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+
+  return modalRef;
+}
+
 export function Modal({ title, onClose, children, closeLabel }: { title: string; onClose: () => void; children: ReactNode; closeLabel: string }) {
-  return (
+  const modal = useModalFocus(onClose);
+  return createPortal(
     <div className="scrim" onMouseDown={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(e) => e.stopPropagation()}>
+      <div ref={modal} className="modal" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-hd">
           <h2>{title}</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label={closeLabel}><CloseIcon size={18} /></button>
         </div>
         {children}
       </div>
-    </div>
+    </div>, document.body,
   );
 }
 

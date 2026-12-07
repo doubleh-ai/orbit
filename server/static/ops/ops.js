@@ -1,6 +1,19 @@
 (() => {
   const I18N = {
     zh: {
+      loading: "正在载入…",
+      systemSummary: "系统概览",
+      maxUses: "最多使用次数",
+      expiryDays: "有效天数",
+      inviteUsed: "已用完",
+      inviteExpired: "已过期",
+      projects: "个项目",
+      sessions: "个会话",
+      calls: "次调用",
+      tokens: "个词元",
+      prunedSessions: "已清理 {n} 个会话",
+      copyFailed: "未能复制链接",
+      opsLedgerUnavailable: "记录暂时无法载入，请刷新重试。",
       opsSnapshotsTitle: "服务端滚动快照库（保留最近 7 份）",
       opsSnapshotCreate: "立即创建快照",
       opsSnapshotName: "快照文件",
@@ -15,6 +28,7 @@
       opsSnapshotDeleted: "已删除快照",
       opsAuditTitle: "运维操作审计日志",
       opsAuditAction: "操作",
+      opsAuditActor: "操作者",
       opsAuditTarget: "对象",
       opsAuditDetail: "详情",
       opsAuditEmpty: "暂无运维操作记录",
@@ -31,6 +45,9 @@
       opsAuditBridgeRotate: "轮换桥接密钥",
       opsAuditBridgeTest: "测试桥接",
       opsAuditSessionPrune: "清理过期会话",
+      opsAuditSnapshotPrune: "滚动清理快照",
+      opsAuditSnapshotDownload: "下载快照",
+      opsAuditBackupDownload: "下载热备",
       opsAuditLocalPlanner: "本地规划器已启用",
       opsAuditLiveGateway: "网关连接成功",
       opsAuditGatewayFailed: "网关连接失败",
@@ -97,6 +114,19 @@
       bridgeOnce: "新桥接密钥（仅展示一次，请立即保存）：",
     },
     en: {
+      loading: "Loading…",
+      systemSummary: "System summary",
+      maxUses: "Maximum uses",
+      expiryDays: "Days until expiry",
+      inviteUsed: "Used up",
+      inviteExpired: "Expired",
+      projects: "projects",
+      sessions: "sessions",
+      calls: "calls",
+      tokens: "tokens",
+      prunedSessions: "Expired sessions removed ({n})",
+      copyFailed: "Could not copy the link",
+      opsLedgerUnavailable: "These records couldn’t load. Refresh to try again.",
       opsSnapshotsTitle: "Server Snapshot Vault (Latest 7)",
       opsSnapshotCreate: "Create Snapshot",
       opsSnapshotName: "Snapshot",
@@ -111,6 +141,7 @@
       opsSnapshotDeleted: "Snapshot deleted",
       opsAuditTitle: "Operations Audit Log",
       opsAuditAction: "Action",
+      opsAuditActor: "Actor",
       opsAuditTarget: "Target",
       opsAuditDetail: "Detail",
       opsAuditEmpty: "No operations recorded yet",
@@ -127,6 +158,9 @@
       opsAuditBridgeRotate: "Bridge key rotated",
       opsAuditBridgeTest: "Bridge tested",
       opsAuditSessionPrune: "Expired sessions pruned",
+      opsAuditSnapshotPrune: "Snapshot pruned",
+      opsAuditSnapshotDownload: "Snapshot downloaded",
+      opsAuditBackupDownload: "Live backup downloaded",
       opsAuditLocalPlanner: "Local planner active",
       opsAuditLiveGateway: "Gateway connected",
       opsAuditGatewayFailed: "Gateway connection failed",
@@ -210,6 +244,9 @@
     session_prune: "opsAuditSessionPrune",
     snapshot_create: "opsSnapshotCreated",
     snapshot_delete: "opsSnapshotDeleted",
+    snapshot_prune: "opsAuditSnapshotPrune",
+    snapshot_download: "opsAuditSnapshotDownload",
+    backup_download: "opsAuditBackupDownload",
   };
 
   const auditDetails = {
@@ -226,6 +263,8 @@
   let state = null;
   let snapshots = [];
   let auditEntries = [];
+  let snapshotsUnavailable = false;
+  let auditUnavailable = false;
   let snapshotBusy = false;
   let toastTimer = 0;
 
@@ -239,11 +278,15 @@
 
   function applyI18n() {
     document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
+    document.title = t("title");
     document.querySelectorAll("[data-i18n]").forEach((el) => {
       el.textContent = t(el.dataset.i18n);
     });
     document.querySelectorAll("[data-i18n-ph]").forEach((el) => {
       el.placeholder = t(el.dataset.i18nPh);
+    });
+    document.querySelectorAll("[data-i18n-label]").forEach((el) => {
+      el.setAttribute("aria-label", t(el.dataset.i18nLabel));
     });
     applyTheme();
   }
@@ -311,15 +354,18 @@
   }
 
   function fmtDateTime(value) {
+    const time = new Date(value);
+    if (Number.isNaN(time.getTime())) return "—";
     return new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en", {
       dateStyle: "medium", timeStyle: "medium", hourCycle: "h23",
-    }).format(new Date(value));
+    }).format(time);
   }
 
   function renderSnapshots() {
-    $("createSnapshotBtn").disabled = snapshotBusy;
-    $("snapshotEmpty").hidden = snapshots.length > 0;
-    $("snapshotTable").hidden = snapshots.length === 0;
+    $("createSnapshotBtn").disabled = snapshotBusy || snapshotsUnavailable;
+    $("snapshotEmpty").hidden = !snapshotsUnavailable && snapshots.length > 0;
+    $("snapshotEmpty").textContent = t(snapshotsUnavailable ? "opsLedgerUnavailable" : "opsSnapshotEmpty");
+    $("snapshotTable").hidden = snapshotsUnavailable || snapshots.length === 0;
     $("snapshotRows").replaceChildren(...snapshots.map((snapshot) => {
       const row = el("tr");
       row.setAttribute("role", "row");
@@ -356,12 +402,13 @@
   }
 
   function renderAudit() {
-    $("auditEmpty").hidden = auditEntries.length > 0;
-    $("auditTable").hidden = auditEntries.length === 0;
+    $("auditEmpty").hidden = !auditUnavailable && auditEntries.length > 0;
+    $("auditEmpty").textContent = t(auditUnavailable ? "opsLedgerUnavailable" : "opsAuditEmpty");
+    $("auditTable").hidden = auditUnavailable || auditEntries.length === 0;
     $("auditRows").replaceChildren(...auditEntries.map((entry) => {
       const row = el("tr");
       row.setAttribute("role", "row");
-      const action = ledgerCell();
+      const action = ledgerCell("opsAuditAction");
       const key = auditActions[entry.action];
       const badge = el("span", "badge", key ? t(key) : entry.action);
       badge.title = entry.action;
@@ -369,6 +416,7 @@
       row.append(
         ledgerCell("opsEntryTime", fmtDateTime(entry.created_at), "tnum"),
         action,
+        ledgerCell("opsAuditActor", entry.actor || "—"),
         ledgerCell("opsAuditTarget", entry.target || "—", "tnum"),
         ledgerCell("opsAuditDetail", auditDetail(entry), "muted"),
       );
@@ -379,11 +427,12 @@
   async function refreshAudit() {
     const data = await opsFetch("./audit?limit=50");
     auditEntries = data.entries;
+    auditUnavailable = false;
     renderAudit();
   }
 
   async function mutateSnapshot(path, method, message) {
-    if (snapshotBusy) return;
+    if (snapshotBusy || snapshotsUnavailable) return;
     snapshotBusy = true;
     renderSnapshots();
     try {
@@ -401,11 +450,12 @@
 
   function render() {
     applyI18n();
-    if (!state) return;
     renderSnapshots();
     renderAudit();
+    if (!state) return;
     $("subMeta").textContent = `${state.public_domain} · rev ${state.version} · up ${fmtUptime(state.uptime_sec)}`;
     $("principalPill").textContent = state.principal;
+    $("principalPill").title = state.principal;
     const totalSess = state.users.reduce((a, u) => a + u.active_sessions, 0);
     $("kpiUsers").textContent = `${state.table_counts.users} / ${totalSess}`;
     $("kpiGate").textContent = modeLabel(state.registration.effective_mode);
@@ -430,14 +480,18 @@
         info.appendChild(el("span", "small muted", `${inv.label || "—"} · ${inv.used_count}/${inv.max_uses}`));
         row.appendChild(info);
         if (inv.expired || inv.exhausted) {
-          row.appendChild(el("span", "badge warn", inv.exhausted ? "Used" : "Expired"));
+          row.appendChild(el("span", "badge warn", t(inv.exhausted ? "inviteUsed" : "inviteExpired")));
         } else {
           const copyBtn = el("button", "btn sm", t("copyLink"));
           copyBtn.type = "button";
-          copyBtn.addEventListener("click", () => {
+          copyBtn.addEventListener("click", async () => {
             const origin = state.public_domain.includes(".") ? `https://${state.public_domain}` : window.location.origin;
-            navigator.clipboard?.writeText(`${origin}/?invite=${inv.code}`).catch(() => undefined);
-            showToast(t("copied"));
+            try {
+              await navigator.clipboard.writeText(`${origin}/?invite=${encodeURIComponent(inv.code)}`);
+              showToast(t("copied"));
+            } catch {
+              showToast(t("copyFailed"));
+            }
           });
           row.appendChild(copyBtn);
         }
@@ -465,7 +519,7 @@
         const info = el("div", "grow");
         const title = el("strong", "", `${u.display_name} (@${u.username})`);
         info.appendChild(title);
-        info.appendChild(el("div", "small muted tnum", `${u.home_timezone} · ${u.project_count} proj · ${u.active_sessions} sess · ¥${u.total_cost_cny.toFixed(2)}`));
+        info.appendChild(el("div", "small muted tnum", `${u.home_timezone} · ${u.project_count} ${t("projects")} · ${u.active_sessions} ${t("sessions")} · ¥${u.total_cost_cny.toFixed(2)}`));
         row.appendChild(info);
         if (u.is_owner) row.appendChild(el("span", "badge ok", t("owner")));
         if (!u.is_active) row.appendChild(el("span", "badge danger", t("disabled")));
@@ -508,15 +562,6 @@
       });
     }
 
-    // LLM Form
-    const form = $("llmForm");
-    form.elements.llm_provider.value = state.llm.provider || "";
-    form.elements.llm_model.value = state.llm.model || "";
-    form.elements.llm_base_url.value = state.llm.base_url || "";
-    form.elements.llm_proxy_url.value = state.llm.proxy_url || "";
-    form.elements.llm_proxy_url.placeholder = state.llm.effective_proxy || "http://127.0.0.1:7890";
-    form.elements.llm_api_key.value = "";
-    form.elements.global_monthly_budget_cny.value = String(state.llm.global_monthly_budget_cny);
     $("llmKeyMask").textContent = state.llm.has_api_key ? `Key: ${state.llm.masked_api_key}` : "Key: —";
     const cb = $("circuitBadge");
     cb.textContent = state.llm.circuit_open ? t("circuitOpen") : t("circuitOk");
@@ -530,7 +575,7 @@
       state.finops_by_model.forEach((m) => {
         const row = el("div", "list-row");
         row.appendChild(el("strong", "grow tnum", m.model));
-        row.appendChild(el("span", "small muted tnum", `${m.calls} calls · ${m.tokens} tok`));
+        row.appendChild(el("span", "small muted tnum", `${m.calls} ${t("calls")} · ${m.tokens} ${t("tokens")}`));
         row.appendChild(el("strong", "tnum", `¥${m.cost_cny.toFixed(4)}`));
         ml.appendChild(row);
       });
@@ -574,19 +619,33 @@
   }
 
   async function load() {
-    try {
-      const [nextState, vault, audit] = await Promise.all([
-        opsFetch("./state"), opsFetch("./snapshots"), opsFetch("./audit?limit=50"),
-      ]);
-      state = nextState;
-      snapshots = vault.snapshots;
-      auditEntries = audit.entries;
-      render();
-    } catch (e) {
-      $("healthPill").textContent = "ERR";
-      $("healthPill").className = "pill danger";
-      showToast(e.message);
+    const [nextState, vault, audit] = await Promise.allSettled([
+      opsFetch("./state"), opsFetch("./snapshots"), opsFetch("./audit?limit=50"),
+    ]);
+    snapshotsUnavailable = vault.status === "rejected";
+    auditUnavailable = audit.status === "rejected";
+    snapshots = vault.status === "fulfilled" ? vault.value.snapshots : [];
+    auditEntries = audit.status === "fulfilled" ? audit.value.entries : [];
+
+    const health = $("healthPill");
+    if (nextState.status === "fulfilled") {
+      state = nextState.value;
+      const form = $("llmForm");
+      form.elements.llm_provider.value = state.llm.provider || "";
+      form.elements.llm_model.value = state.llm.model || "";
+      form.elements.llm_base_url.value = state.llm.base_url || "";
+      form.elements.llm_proxy_url.value = state.llm.proxy_url || "";
+      form.elements.llm_proxy_url.placeholder = state.llm.effective_proxy || "http://localhost:7890";
+      form.elements.llm_api_key.value = "";
+      form.elements.global_monthly_budget_cny.value = String(state.llm.global_monthly_budget_cny);
+      health.textContent = "OK";
+      health.className = "pill ok";
+    } else {
+      health.textContent = "ERR";
+      health.className = "pill danger";
+      showToast(nextState.reason.message);
     }
+    render();
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -713,7 +772,7 @@
     $("pruneBtn").addEventListener("click", async () => {
       try {
         const r = await opsFetch("./prune-sessions", "POST", {});
-        showToast(`Pruned ${r.deleted}`);
+        showToast(t("prunedSessions").replace("{n}", r.deleted));
         await load();
       } catch (e) { showToast(e.message); }
     });

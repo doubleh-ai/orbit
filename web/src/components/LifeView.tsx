@@ -45,6 +45,7 @@ function Rhythm() {
   const spaces = state.projects.filter((p) => p.domain === "life");
   const [pid, setPid] = useState<number | null>(null);
   const space = spaces.find((p) => p.id === pid) ?? spaces[0];
+  const canWrite = space?.role !== "viewer";
   const agents = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
   const tasks = state.tasks.filter((x) => x.project_id === space?.id);
   const groups = [
@@ -83,11 +84,11 @@ function Rhythm() {
                 <p className="muted">{b(space.description)}</p>
               </div>
             </div>
-            <form className="proj-quick-add" onSubmit={(e) => { e.preventDefault(); void add(e.currentTarget); }}>
+            {canWrite && <form className="proj-quick-add" onSubmit={(e) => { e.preventDefault(); void add(e.currentTarget); }}>
               <Plus size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
               <input name="title" className="plain" placeholder={t("lifePh")} maxLength={120} aria-label={t("lifePh")} />
               <button className="btn primary sm">{t("add")}</button>
-            </form>
+            </form>}
           </section>
           <div className="grid-3">
             {groups.map((g) => (
@@ -101,7 +102,7 @@ function Rhythm() {
                   const agent = agents[k.assignee];
                   return (
                     <label key={k.id} className="list-row check">
-                      <input type="checkbox" checked={k.status === "done"} onChange={(e) => void toggle(k.id, e.target.checked)} />
+                      <input type="checkbox" checked={k.status === "done"} disabled={!canWrite} onChange={(e) => void toggle(k.id, e.target.checked)} />
                       <span className="box"><Check size={14} strokeWidth={ICON_STROKE} aria-hidden="true" /></span>
                       <span className="grow" data-done={k.status === "done"}>{b(k.title)}</span>
                       {agent ? <MascotAvatar url={agent.avatar_url} name={agent.name} size={22} ring={false} /> : <Monogram name={k.assignee || "?"} size={22} />}

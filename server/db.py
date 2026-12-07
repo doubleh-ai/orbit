@@ -214,6 +214,7 @@ CREATE TABLE IF NOT EXISTS llm_ledger (
   summary TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS llm_ledger_user_created ON llm_ledger(user_id, created_at);
 CREATE TABLE IF NOT EXISTS notification_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -370,11 +371,11 @@ CREATE INDEX IF NOT EXISTS ops_audit_logs_created ON ops_audit_logs(created_at D
 @contextmanager
 def get_db():
     conn = sqlite3.connect(config.db_path(), timeout=5)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=5000")
     try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
         yield conn
         conn.commit()
     except Exception:
@@ -421,8 +422,7 @@ def _allow_unassigned_tasks(db) -> None:
 
 def init_db() -> None:
     with get_db() as db:
-        db.executescript(SCHEMA)
-        db.execute("BEGIN IMMEDIATE")
+        db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
         _ensure_column(db, "notification_channels", "webhook_url", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "agent_messages", "applied_refs_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(db, "users", "is_owner", "INTEGER NOT NULL DEFAULT 0")
@@ -431,6 +431,8 @@ def init_db() -> None:
         _ensure_column(db, "autopilot_runs", "title_en", "TEXT")
         _ensure_column(db, "autopilot_runs", "summary_zh", "TEXT")
         _ensure_column(db, "autopilot_runs", "summary_en", "TEXT")
+        _ensure_column(db, "autopilot_runs", "duty_key", "TEXT NOT NULL DEFAULT ''")
+        db.execute("CREATE INDEX IF NOT EXISTS autopilot_runs_user_duty ON autopilot_runs(user_id, duty_key)")
         _allow_unassigned_tasks(db)
         _ensure_column(db, "tasks", "notes_md", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "tasks", "estimate_min", "INTEGER NOT NULL DEFAULT 30")

@@ -579,7 +579,7 @@ def test_production_bootstrap_invite_gate_and_ops_console(tmp_path, monkeypatch)
 
 def test_smart_llm_proxy_routing_and_gemini_normalization(tmp_path, monkeypatch):
     monkeypatch.setenv("ORBIT_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("ORBIT_LLM_PROXY", "http://127.0.0.1:7890")
+    monkeypatch.setenv("ORBIT_LLM_PROXY", "http://localhost:7890")
     monkeypatch.setenv("ORBIT_LLM_API_KEY", "environment-key")
     from server import db as orbit_db, ops
 
@@ -592,7 +592,7 @@ def test_smart_llm_proxy_routing_and_gemini_normalization(tmp_path, monkeypatch)
         cfg = ops.get_llm_config(conn)
         assert (cfg["api_key"], cfg["model"]) == ("saved-gateway-key", "saved-gateway-model")
         assert cfg["base_url"] == "https://generativelanguage.googleapis.com/v1beta/openai"
-        assert cfg["effective_proxy"] == "http://127.0.0.1:7890"
+        assert cfg["effective_proxy"] == "http://localhost:7890"
 
     assert ops._is_domestic_host("https://api.deepseek.com/v1/models") is True
     assert ops._is_domestic_host("https://api.minimaxi.com/v1/chat/completions") is True
@@ -611,7 +611,11 @@ def test_smart_llm_proxy_routing_and_gemini_normalization(tmp_path, monkeypatch)
     ({"ORBIT_LLM_BASE_URL": "https://generativelanguage.googleapis.com/v1beta", "OPENAI_API_KEY": "openai-key"},
      ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "", "")),
     ({"ORBIT_LLM_BASE_URL": "https://example.org/v1", "ORBIT_LLM_PROVIDER": "deepseek", "DEEPSEEK_API_KEY": "deepseek-key"},
-     ("deepseek", "https://example.org/v1", "deepseek-key", "")),
+     ("deepseek", "https://example.org/v1", "", "")),
+    ({"ORBIT_LLM_BASE_URL": "http://api.deepseek.com/v1", "ORBIT_LLM_PROVIDER": "deepseek", "DEEPSEEK_API_KEY": "deepseek-key"},
+     ("deepseek", "http://api.deepseek.com/v1", "", "")),
+    ({"ORBIT_LLM_BASE_URL": "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY": "deepseek-key"},
+     ("deepseek", "https://api.deepseek.com/v1", "deepseek-key", "")),
     ({"DEEPSEEK_API_KEY": "deepseek-key", "ORBIT_LLM_MODEL": "configured-model"},
      ("deepseek", "https://api.deepseek.com/v1", "deepseek-key", "configured-model")),
 ])

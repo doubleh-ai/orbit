@@ -103,9 +103,13 @@ def create_memory(db, user_id: int, agent_key: str, category: str, content: str,
     db.execute(
         "INSERT INTO companion_memories(id,user_id,agent_key,category,content,rule_json,importance,source,created_at,updated_at) "
         "VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (memory_id, user_id, agent_key, category, content, json.dumps(parse_memory_rule(content)), importance, source, now, now),
+        (memory_id, user_id, agent_key, category, content, memory_rule_json(category, content), importance, source, now, now),
     )
     return memory_row(db.execute("SELECT * FROM companion_memories WHERE id=? AND user_id=?", (memory_id, user_id)).fetchone())
+
+
+def memory_rule_json(category: str, content: str) -> str:
+    return json.dumps(parse_memory_rule(content)) if category in ("preference", "schedule_rule") else "{}"
 
 
 def build_user_context(db, user_id: int, lang: str) -> dict:
@@ -132,9 +136,11 @@ def build_user_context(db, user_id: int, lang: str) -> dict:
         "tasks": rows(
             f"SELECT t.id,t.project_id,substr(t.title_{suffix},1,80) AS title,"
             "CASE t.status WHEN 'backlog' THEN 'todo' ELSE t.status END AS status,"
-            "CASE t.priority WHEN 'P0' THEN 'p1' WHEN 'P1' THEN 'p2' ELSE 'p3' END AS priority,t.due_date,m.role "
-            "FROM tasks t JOIN project_members m ON m.project_id=t.project_id WHERE m.user_id=? AND t.status!='done' "
-            "ORDER BY t.priority,t.due_date='',t.due_date,t.id LIMIT 8", (user_id,),
+            "CASE t.priority WHEN 'P0' THEN 'p1' WHEN 'P1' THEN 'p2' ELSE 'p3' END AS priority,t.due_date,"
+            "COALESCE(m.role,'owner') AS role FROM tasks t "
+            "LEFT JOIN project_members m ON m.project_id=t.project_id AND m.user_id=? "
+            "WHERE (m.user_id IS NOT NULL OR (t.project_id IS NULL AND t.owner_id=?)) AND t.status!='done' "
+            "ORDER BY t.priority,t.due_date='',t.due_date,t.id LIMIT 8", (user_id, user_id),
         ),
         "trips": rows(
             f"SELECT p.id,substr(p.name_{suffix},1,70) AS title,p.start_date,p.end_date,m.role "
@@ -168,7 +174,7 @@ def explicit_chat_action(text: str, agent_key: str) -> dict | None:
 _ACTION_TYPES = frozenset(("create_task", "update_task", "create_block", "move_block", "create_trip_item", "create_vault_item", "save_memory"))
 # Gateway categories are normalized to the existing Work, Schedule, Trip and Life Vault schemas.
 _PRIORITIES = {"p1": "P0", "p2": "P1", "p3": "P2"}
-_TASK_STATES = {"todo": "backlog", "in_progress": "in_progress", "done": "done"}
+_TASK_STATES = {"todo": "backlog", "in_progress": "in_progress", "review": "review", "done": "done"}
 _BLOCK_KINDS = {"deep": "focus", "meeting": "meeting", "life": "focus"}
 _TRIP_KINDS = {"flight": "transit", "hotel": "stay", "activity": "activity"}
 _VAULT_KINDS = {"document": "document", "warranty": "document", "subscription": "subscription"}
@@ -225,8 +231,10 @@ def guard_action(db, user_id: int, action, project_id: int | None) -> dict | Non
     if kind == "update_task":
         task_id, status = _ref(action, "task_id"), _text(action, "status")
         task = db.execute(
-            "SELECT t.title_zh,t.title_en FROM tasks t JOIN project_members m ON t.project_id=m.project_id "
-            "WHERE t.id=? AND m.user_id=? AND m.role IN ('owner','editor')", (task_id, user_id),
+            "SELECT t.title_zh,t.title_en FROM tasks t "
+            "LEFT JOIN project_members m ON m.project_id=t.project_id AND m.user_id=? "
+            "WHERE t.id=? AND (m.role IN ('owner','editor') OR (t.project_id IS NULL AND t.owner_id=?))",
+            (user_id, task_id, user_id),
         ).fetchone()
         if task and status in _TASK_STATES:
             return {**clean, "task_id": task_id, "status": status, "title": task["title_zh"], "title_en": task["title_en"]}
@@ -346,7 +354,7 @@ def run_chat_plan(db, user_id: int, agent_key: str, gear: str, lang: str, projec
             proposed = guard_action(db, user_id, same_type[0], project_id)
             if proposed and proposed["title"].casefold() == explicit["title"].casefold():
                 explicit = {**explicit, "priority": proposed["priority"], "due_date": proposed["due_date"]}
-        candidates = [explicit, *(a for a in candidates if a not in same_type)]
+        candidates = [explicit]
     for idx, raw in enumerate(candidates[:MAX_PLAN_ACTIONS]):
         action = guard_action(db, user_id, raw, project_id)
         if not action:

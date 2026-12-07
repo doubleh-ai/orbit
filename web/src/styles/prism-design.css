@@ -1,11 +1,11 @@
 /* doubleh Orbit — Prism family editorial design system (botanical paper / obsidian glass) */
 :root {
-  --bg: #f6f7f2; --bg2: #eef1ea; --bg3: #e4e9de; --surface: #ffffff;
+  --bg: #f7f8f4; --bg2: #eef1ea; --bg3: #e4e9de; --surface: #ffffff;
   --border: #dfe4da; --border2: #c6d2c0;
-  --text: #1f2e25; --text2: #4b5d52; --text3: #748477;
-  --accent: #2a6653; --accent-hover: #215242; --accent-bg: #ecf4eb; --accent-ink: #ffffff;
+  --text: #1f2e25; --text2: #4b5d52; --text3: #5e6e63;
+  --accent: #2d6b58; --accent-hover: #215242; --accent-bg: #ecf4eb; --accent-ink: #ffffff;
   --amber: #946200; --amber-bg: #fbf4e4; --danger: #b42318; --danger-bg: #fcf0ef;
-  --glass: rgba(246, 247, 242, 0.84); --glow: rgba(42, 102, 83, 0.055);
+  --glass: rgba(247, 248, 244, 0.84); --glow: rgba(45, 107, 88, 0.055);
   --shadow: 0 1px 2px rgba(18, 32, 24, 0.035), 0 4px 12px rgba(18, 32, 24, 0.025);
   --rail-w: 184px; --dock-w: clamp(328px, 29vw, 380px); --r: 11px; --r-sm: 8px;
   --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -15,12 +15,12 @@
   color-scheme: light;
 }
 html.dark {
-  --bg: #0f1114; --bg2: #15181d; --bg3: #1e222a; --surface: #181c22;
+  --bg: #101114; --bg2: #15181d; --bg3: #1e222a; --surface: #181c22;
   --border: rgba(255, 255, 255, 0.08); --border2: rgba(138, 187, 158, 0.28);
-  --text: #eaefe9; --text2: #a8b5ad; --text3: #748279;
+  --text: #eaefe9; --text2: #a8b5ad; --text3: #8b9a90;
   --accent: #8abb9e; --accent-hover: #9ecbb0; --accent-bg: rgba(138, 187, 158, 0.11); --accent-ink: #0f1a14;
   --amber: #e5b567; --amber-bg: rgba(229, 181, 103, 0.12); --danger: #f08c84; --danger-bg: rgba(240, 140, 132, 0.12);
-  --glass: rgba(15, 17, 20, 0.82); --glow: rgba(138, 187, 158, 0.05);
+  --glass: rgba(16, 17, 20, 0.82); --glow: rgba(138, 187, 158, 0.05);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.34), 0 6px 18px rgba(0, 0, 0, 0.24);
   color-scheme: dark;
 }
@@ -121,7 +121,6 @@ html.dark .rail { background: linear-gradient(180deg, #14171c 0%, #111318 100%);
 .seg button.is-on { background: var(--surface); color: var(--accent); font-weight: 620; box-shadow: 0 1px 2px rgba(18, 32, 24, 0.1); }
 .seg-label-short { display: none; }
 input { height: 36px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--border2); background: var(--surface); min-width: 0; width: 100%; max-width: 100%; }
-select { height: 36px; padding: 7px 11px; line-height: 20px; border-radius: 8px; border: 1px solid var(--border2); background: var(--surface); min-width: 0; width: 100%; max-width: 100%; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; cursor: pointer; }
 .select-btn { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; max-width: 100%; height: 36px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--border2); background: var(--surface); color: var(--text); font-size: 14px; line-height: 1.2; text-align: left; min-width: 0; transition: border-color 0.15s, background 0.15s; }
 .select-btn:hover, .select-btn[aria-expanded="true"] { border-color: var(--accent); }
 .select-btn.inline { width: auto; max-width: min(200px, 48vw); height: 28px; padding: 0 5px; border: 0; border-radius: 6px; background: transparent; gap: 5px; }

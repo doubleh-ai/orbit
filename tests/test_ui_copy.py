@@ -1,0 +1,36 @@
+import json
+import re
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+JSON_STRING = r'"(?:[^"\\]|\\.)*"'
+
+
+def test_ops_console_copy_matches_bilingual_dictionary():
+    ops = (ROOT / "server/static/ops/ops.js").read_text(encoding="utf-8")
+    markup = (ROOT / "server/static/ops/index.html").read_text(encoding="utf-8")
+    web = (ROOT / "web/src/i18n/dictionary.ts").read_text(encoding="utf-8")
+    inline = {}
+    for language in ("zh", "en"):
+        start = f"    {language}: {{\n"
+        block = ops.split(start, 1)[1].split("\n    },", 1)[0]
+        entries = re.findall(rf"^      (\w+): ({JSON_STRING}),$", block, re.MULTILINE)
+        assert len(entries) == len(block.splitlines())
+        inline[language] = {key: json.loads(value) for key, value in entries}
+        assert len(inline[language]) == len(entries)
+
+    assert inline["zh"].keys() == inline["en"].keys()
+    markup_keys = set(re.findall(r'data-i18n(?:-label|-ph)?="(\w+)"', markup))
+    assert markup_keys <= inline["zh"].keys()
+    dictionary = {
+        key: (json.loads(zh), json.loads(en))
+        for key, zh, en in re.findall(
+            rf"^  (ops\w+): {{ zh: ({JSON_STRING}), en: ({JSON_STRING}) }},$",
+            web,
+            re.MULTILINE,
+        )
+    }
+    for key, zh in inline["zh"].items():
+        dictionary_key = key if key.startswith("ops") else f"ops{key[0].upper()}{key[1:]}"
+        assert dictionary[dictionary_key] == (zh, inline["en"][key])

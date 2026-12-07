@@ -65,6 +65,7 @@ export function GuestTripView({ token, t, locale, theme, toggleLang, toggleTheme
   const [copyFeedback, setCopyFeedback] = useState<"tripPassCopied" | "actionFailed" | "">("");
 
   useEffect(() => {
+    if (!token) return;
     let active = true;
     api<TripPass>(`/api/public/trip/${encodeURIComponent(token)}`)
       .then((data) => { if (active) setPass(data); })
@@ -75,9 +76,11 @@ export function GuestTripView({ token, t, locale, theme, toggleLang, toggleTheme
   const bi = (value: Bi) => value[locale] || value[locale === "zh" ? "en" : "zh"];
   const trip = pass?.trip;
   const formatter = new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", { timeZone: "UTC", dateStyle: "medium" });
-  const dateRange = trip && [...new Set([trip.start_date, trip.end_date])].filter(Boolean).map(
-    (day) => formatter.format(new Date(`${day}T00:00:00Z`)),
-  ).join(" – ");
+  const dateRange = trip && [...new Set([trip.start_date, trip.end_date])]
+    .map((day) => new Date(`${day}T00:00:00Z`))
+    .filter((day) => Number.isFinite(day.getTime()))
+    .map((day) => formatter.format(day))
+    .join(" – ");
   const days = new Map<string, PassItem[]>();
   for (const item of pass?.items ?? []) {
     const day = days.get(item.date);
@@ -96,7 +99,7 @@ export function GuestTripView({ token, t, locale, theme, toggleLang, toggleTheme
           </button>
         </div>
       </header>
-      <main className="card guest-trip-card" aria-busy={!trip && !unavailable}>
+      <main className="card guest-trip-card" aria-busy={Boolean(token) && !trip && !unavailable}>
         <div className="guest-trip-hero">
           <div className="guest-trip-kicker"><Route size={16} strokeWidth={1.65} /> {t("tripPass")}</div>
           {trip ? (
@@ -117,7 +120,7 @@ export function GuestTripView({ token, t, locale, theme, toggleLang, toggleTheme
               </div>
             </>
           ) : (
-            <h1 className="guest-trip-message" role="status">{t(unavailable ? "tripPassUnavailable" : "tripPassLoading")}</h1>
+            <h1 className="guest-trip-message" role="status">{t(unavailable || !token ? "tripPassUnavailable" : "tripPassLoading")}</h1>
           )}
         </div>
         {trip && (

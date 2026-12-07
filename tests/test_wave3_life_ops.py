@@ -9,7 +9,7 @@ from datetime import date, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from server import config, db, ops
+from server import config, db, llm, ops, travel
 from test_orbit_api import app, owner, register
 from test_wave1_brain import _mock_live_gateway
 
@@ -36,13 +36,14 @@ def make_trip(session, **fields):
 
 
 def test_public_trip_pass_is_sanitized_revocable_and_expirable(app, owner, member):
-    trip = make_trip(owner, description="Two days of sightseeing · internal@example.test · Budget: USD 19991")
+    trip = make_trip(owner, name="A weekend away · internal@example.test", destination="Kyoto · CAD 19991",
+                     description="Private planning discussion only")
     path = f"/api/trips/{trip}"
     result(owner.post(f"/api/projects/{trip}/members", {"username": "wave3-member"}), 201)
     assert member.post(f"{path}/share").status_code == 403
     result(owner.post(f"{path}/ingest/commit", {
         "kind": "activity", "day_index": 2, "title_zh": "Museum", "start_time": "10:30",
-        "meta_en": "Meet at the north entrance · Account number: 98765432",
+        "meta_en": "Meet at the north entrance",
     }), 201)
     result(owner.post(f"{path}/items", {"kind": "checklist", "title": "Private checklist"}), 201)
     result(owner.post(f"{path}/expenses", {
@@ -59,12 +60,16 @@ def test_public_trip_pass_is_sanitized_revocable_and_expirable(app, owner, membe
         assert response.headers["cache-control"] == "no-store"
         assert set(payload) == {"trip", "items"}
         assert set(payload["trip"]) == {"title", "destination", "start_date", "end_date", "status", "summary"}
+        assert payload["trip"]["title"]["en"] == "A weekend away"
+        assert payload["trip"]["destination"]["en"] == "Kyoto"
+        assert payload["trip"]["summary"] == {"zh": "", "en": ""}
         item, = payload["items"]
         assert set(item) == {"title", "kind", "date", "time", "location", "notes"}
         assert (item["title"]["en"], item["date"], item["time"]) == ("Museum", "2026-09-19", "10:30")
-        assert item["notes"]["en"] == "Meet at the north entrance"
+        assert item["notes"] == {"zh": "", "en": ""}
         for sensitive in (
-            "internal@example.test", "19991", "9977.23", "Private receipt", "Private checklist", "98765432",
+            "internal@example.test", "19991", "9977.23", "Private receipt", "Private checklist",
+            "Private planning discussion only", "Meet at the north entrance",
         ):
             assert sensitive not in response.text
         assert member.delete(f"{path}/share").status_code == 403
@@ -91,8 +96,10 @@ def test_smart_packing_deduplication_and_expense_csv(owner, member):
     assert len(socks) == 1 and socks[0]["checked"]
     assert next(row for row in first["items"] if row["title"]["en"] == "Underwear")["meta"]["en"] == "×4"
     assert result(owner.post(generate)) == {"items": first["items"], "added": 0}
+    assert member.get(f"{trip}/expenses.csv").status_code == 404
 
     result(owner.post(f"/api/projects/{trip_id}/members", {"username": "wave3-member"}), 201)
+    assert owner.post(f"{trip}/expenses", {"title": "Train seat", "payer": "unlisted", "amount": 12}).status_code == 422
     expense = result(owner.post(f"{trip}/expenses", {
         "title": 'Dinner, "north room"', "payer": "wave3-member", "amount": 12.75, "category": "dining", "currency": "EUR",
     }), 201)
@@ -106,9 +113,92 @@ def test_smart_packing_deduplication_and_expense_csv(owner, member):
     assert header == ["Date", "Category", "Title", "Amount", "Currency"]
     assert date.fromisoformat(row[0])
     assert row[1:] == ["dining", 'Dinner, "north room"', "12.75", "EUR"]
+    assert member.get(f"{trip}/expenses.csv").content == response.content
     result(owner.delete(row_path))
     assert owner.delete(row_path).status_code == 404
     assert list(csv.reader(io.StringIO(owner.get(f"{trip}/expenses.csv").text))) == [header]
+
+
+def test_smart_packing_owns_generated_items_and_limits_model_input(owner, member, monkeypatch):
+    trip_id = make_trip(owner)
+    trip = f"/api/trips/{trip_id}"
+    result(owner.post(f"/api/projects/{trip_id}/members", {"username": "wave3-member"}), 201)
+    result(owner.post(f"{trip}/items", {"kind": "checklist", "title": "Shared umbrella"}), 201)
+    result(member.post(f"{trip}/items", {"kind": "checklist", "title": "Shared travel plug"}), 201)
+    prompts = []
+
+    def packing(db, uid, agent, itinerary, existing):
+        prompts.append([row["title_en"] for row in existing])
+        return None
+
+    monkeypatch.setattr(llm, "try_live_packing", packing)
+    owner_items = result(owner.post(f"{trip}/packing/generate"))["items"]
+    member_items = result(member.post(f"{trip}/packing/generate"))["items"]
+    assert prompts == [["Shared umbrella"], ["Shared travel plug"]]
+    generated = {row["id"] for row in owner_items if row["packing_category"]}
+    assert generated and generated.isdisjoint(row["id"] for row in member_items)
+    owner_item = next(iter(generated))
+    assert member.patch(f"/api/trips/items/{owner_item}", {"checked": True}).status_code == 404
+    member_state = result(member.get("/api/state"))["trip_items"]
+    assert generated.isdisjoint(row["id"] for row in member_state)
+    assert {row["title"]["en"] for row in member_state if row["project_id"] == trip_id} >= {
+        "Shared umbrella", "Shared travel plug",
+    }
+
+
+def test_guest_booking_and_calendar_use_public_projections(app, member):
+    assert member.post("/api/schedule/booking-links", {"target_date": "2026-02-30"}).status_code == 422
+    info = result(member.get("/api/me"))["user"]
+    result(member.post("/api/schedule/blocks", {"title": "Personal calendar event", "start": "06:30", "end": "07:00"}), 201)
+    link = result(member.post("/api/schedule/booking-links", {"title_en": "Planning session · internal@example.test"}), 201)
+    path = f'/api/public/meet/{link["token"]}'
+    with TestClient(app) as guest:
+        response = guest.get(path)
+        booking = result(response)
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert response.headers["cache-control"] == "no-store"
+        assert booking["title"]["en"] == "Planning session"
+        assert set(booking) == {"host_city", "guest_tz", "guest_city", "title", "target_date", "duration_min", "slots", "catalog"}
+        assert info["display_name"] not in response.text and link["token"] not in response.text
+        assert guest.post(f"{path}/book", json={"guest_name": "Visitor", "slot_start": "07:15"}).status_code == 409
+        slot = booking["slots"][0]["host_start"]
+        assert result(guest.post(f"{path}/book", json={"guest_name": "Visitor", "slot_start": slot}), 201) == {"ok": True}
+        calendar = guest.get(info["ics_path"])
+        assert calendar.status_code == 200 and calendar.headers["cache-control"] == "no-store"
+        assert info["display_name"] not in calendar.text
+        assert re.search(r"^UID:[a-f0-9]{64}@", calendar.text, re.MULTILINE)
+        assert "SUMMARY:Personal calendar event" in calendar.text
+        with db.get_db() as conn:
+            conn.execute("UPDATE users SET is_active=0 WHERE id=?", (info["id"],))
+        assert guest.get(path).status_code == 404
+        assert guest.post(f"{path}/book", json={"guest_name": "Visitor", "slot_start": slot}).status_code == 404
+        assert guest.get(info["ics_path"]).status_code == 404
+
+
+def test_booking_parser_routes_gemini_credential_only_to_native_host(monkeypatch):
+    requests = []
+
+    class FixtureGateway:
+        def open(self, request, timeout):
+            requests.append(request)
+            draft = {"kind": "stay", "title_zh": "Station hotel"}
+            data = {"candidates": [{"content": {"parts": [{"text": json.dumps(draft)}]}}]}
+            return io.BytesIO(json.dumps(data).encode())
+
+    monkeypatch.setattr(ops, "build_llm_opener", lambda url, proxy: FixtureGateway())
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("ORBIT_LLM_API_KEY", "gateway-fixture")
+    monkeypatch.setenv("ORBIT_LLM_BASE_URL", "https://example.org/v1")
+    local = travel.parse_booking("Hotel near station 2026-02-30", trip_start="2026-02-27")
+    assert local["engine"] == "rules" and local["day_index"] == 1 and not requests
+
+    monkeypatch.setenv("ORBIT_LLM_PROVIDER", "gemini")
+    monkeypatch.delenv("ORBIT_LLM_BASE_URL")
+    assert travel.parse_booking("Station hotel")["engine"] == "gemini-text"
+    request, = requests
+    assert request.host == "generativelanguage.googleapis.com"
+    assert "gateway-fixture" not in request.full_url
+    assert request.get_header("X-goog-api-key") == "gateway-fixture"
 
 
 @pytest.mark.parametrize("budget_available", [True, False])
@@ -141,6 +231,7 @@ def test_habits_crud_window_and_streaks(app, owner, member, monkeypatch):
     assert (habit["cadence"], habit["target_per_week"], habit["logs"]) == ("daily", 7, [])
     assert owner.patch(url, {"active": False}).status_code == 404
     assert owner.post(f"{url}/toggle", {"log_date": today.isoformat()}).status_code == 404
+    assert owner.delete(url).status_code == 404
     for days_ago in range(18, -1, -1):
         updated = result(member.post(f"{url}/toggle", {"log_date": (today - timedelta(days=days_ago)).isoformat()}))
     assert len(updated["logs"]) == 14
@@ -149,6 +240,7 @@ def test_habits_crud_window_and_streaks(app, owner, member, monkeypatch):
     assert (updated["current_streak"], updated["longest_streak"]) == (1, 17)
     updated = result(member.patch(url, {"title": "Walk before work", "cadence": "weekdays", "target_per_week": 4}))
     assert (updated["current_streak"], updated["longest_streak"]) == (13, 13)
+    assert member.post(f"{url}/toggle", {"log_date": "2026-09-20"}).status_code == 422
     assert member.post(f"{url}/toggle", {"log_date": "2026-02-30"}).status_code == 422
     assert member.post(f"{url}/toggle", {"log_date": "2026-09-22"}).status_code == 422
     assert result(member.patch(url, {"active": False}))["active"] == 0
@@ -170,11 +262,19 @@ def test_journal_crud_shutdown_upsert_and_demo_backfill(owner, member):
     backfilled = result(owner.get("/api/state"))
     assert backfilled["habits"] == seeded["habits"]
     assert backfilled["journal_entries"] == seeded["journal_entries"]
+    for habit in seeded["habits"]:
+        result(owner.delete(f'/api/habits/{habit["id"]}'))
+    for entry in seeded["journal_entries"]:
+        result(owner.delete(f'/api/journal/{entry["id"]}'))
+    owner.start(owner.c.post("/api/auth/demo"))
+    assert result(owner.get("/api/habits")) == {"habits": []}
+    assert result(owner.get("/api/journal")) == {"journal_entries": []}
 
     entry = result(member.post("/api/journal", {"title": "Quiet morning", "body": "Cleared my desk", "mood": "focused"}), 201)
     entry_path = f'/api/journal/{entry["id"]}'
     assert entry["source"] == "manual"
     assert owner.delete(entry_path).status_code == 404
+    assert owner.patch(entry_path, {"body": "Private edit"}).status_code == 404
     assert result(member.patch(entry_path, {"body": "Cleared my inbox", "mood": "energized"}))["mood"] == "energized"
     result(member.post("/api/rituals/shutdown", {"note": "   ", "roll_unfinished": False, "enable_dnd": False}))
     assert result(member.get("/api/journal"))["journal_entries"][0]["id"] == entry["id"]
@@ -201,6 +301,7 @@ def test_export_is_complete_and_user_scoped(app, owner, member):
     result(member.post(f'/api/habits/{habit["id"]}/toggle', {"log_date": today}))
     response = member.get("/api/me/export.json")
     payload = result(response)
+    assert response.headers["cache-control"] == "no-store"
     assert response.headers["content-disposition"] == f'attachment; filename="orbit-export-{today}.json"'
     assert set(payload) >= {
         "profile", "projects", "tasks", "task_subtasks", "task_comments", "schedule_blocks", "focus_sessions", "trips",
@@ -226,7 +327,10 @@ def test_ops_audit_and_snapshot_rolling_vault(owner, member, tmp_path, monkeypat
     ops_headers = {"X-Orbit-Ops-Token": token, "X-Orbit-Ops-Principal": "fixture-operator"}
     action_headers = {**ops_headers, "X-Orbit-Ops-Action": "1"}
     client = owner.c
-    assert client.get("/api/ops/audit").status_code == 403
+    vault = "/api/ops/snapshots"
+    for route in ("/api/ops/audit", vault, f"{vault}/orbit-snapshot-20260101-000000.db", "/api/ops/backup.db"):
+        assert client.get(route).status_code == 403
+        assert client.get(route, headers={"X-Orbit-Ops-Token": "invalid"}).status_code == 403
     assert client.post("/api/ops/snapshots", headers=ops_headers).status_code == 403
     result(client.post("/api/ops/registration", headers=action_headers, json={"registration_mode": "invite_only"}))
     result(client.post("/api/ops/test-llm", headers=action_headers))
@@ -239,7 +343,13 @@ def test_ops_audit_and_snapshot_rolling_vault(owner, member, tmp_path, monkeypat
     result(client.patch(f"/api/ops/users/{member_id}", headers=action_headers, json={"is_active": False}))
 
     created = []
-    vault = "/api/ops/snapshots"
+    directory = config.db_path().parent / "snapshots"
+    directory.mkdir()
+    malformed = "orbit-snapshot-20261939-000000.db"
+    (directory / malformed).touch()
+    assert result(client.get(vault, headers=ops_headers)) == {"snapshots": []}
+    assert client.get(f"{vault}/{malformed}", headers=ops_headers).status_code == 404
+    assert client.delete(f"{vault}/{malformed}", headers=action_headers).status_code == 404
     for i in range(9):
         snapshots = result(client.post(vault, headers=action_headers), 201)["snapshots"]
         assert len(snapshots) == min(i + 1, 7)
@@ -248,7 +358,7 @@ def test_ops_audit_and_snapshot_rolling_vault(owner, member, tmp_path, monkeypat
     snapshots = result(client.get(vault, headers=ops_headers))["snapshots"]
     assert [row["name"] for row in snapshots] == created[-7:][::-1]
     assert all(re.fullmatch(r"orbit-snapshot-\d{8}-\d{6}\.db", row["name"]) for row in snapshots)
-    assert len(list((config.db_path().parent / "snapshots").glob("*.db"))) == 7
+    assert {path.name for path in directory.glob("*.db")} == {*created[-7:], malformed}
     assert client.get(f"{vault}/{created[0]}", headers=ops_headers).status_code == 404
     symlink = "orbit-snapshot-20000101-000000.db"
     (config.db_path().parent / "snapshots" / symlink).symlink_to(config.db_path())
@@ -270,6 +380,8 @@ def test_ops_audit_and_snapshot_rolling_vault(owner, member, tmp_path, monkeypat
     entries = result(audit)["entries"]
     actions = [row["action"] for row in entries]
     assert actions[0] == "snapshot_delete" and actions.count("snapshot_create") == 9
+    assert [row["target"] for row in entries if row["action"] == "snapshot_prune"] == created[:2][::-1]
+    assert [row["target"] for row in entries if row["action"] == "snapshot_download"] == created[-1:]
     assert set(actions) >= {
         "llm_config_update", "llm_test", "registration_mode_update", "invite_create", "invite_revoke",
         "user_role_update", "user_disable",
@@ -277,3 +389,47 @@ def test_ops_audit_and_snapshot_rolling_vault(owner, member, tmp_path, monkeypat
     assert all(row["actor"] == "fixture-operator" for row in entries)
     assert key not in audit.text and invite["code"] not in audit.text
     assert result(client.get("/api/ops/audit?limit=2", headers=ops_headers))["entries"] == entries[:2]
+
+    def audit_unavailable(*args, **kwargs):
+        raise sqlite3.OperationalError("test audit write failed")
+
+    before = result(client.get(vault, headers=ops_headers))
+    with monkeypatch.context() as patch:
+        patch.setattr(ops, "log_ops_action", audit_unavailable)
+        with pytest.raises(sqlite3.OperationalError):
+            client.delete(f"{vault}/{created[-2]}", headers=action_headers)
+        with pytest.raises(sqlite3.OperationalError):
+            client.post(vault, headers=action_headers)
+    assert result(client.get(vault, headers=ops_headers)) == before
+    assert result(client.get("/api/ops/audit", headers=ops_headers))["entries"] == entries
+
+    temporary_backup = tmp_path / "temporary-backup.db"
+    temporary_backup.write_bytes(b"temporary backup fixture")
+    monkeypatch.setattr(ops, "_write_backup", lambda: temporary_backup)
+    response = client.get("/api/ops/backup.db", headers={**ops_headers, "Range": "bytes=16384-"})
+    assert response.status_code == 416
+    assert not temporary_backup.exists()
+
+
+def test_sensitive_ops_reads_and_mutations_require_configured_token_in_demo(owner, monkeypatch):
+    monkeypatch.setenv("ORBIT_DEMO", "1")
+    monkeypatch.delenv("ORBIT_OPS_TOKEN", raising=False)
+    client = owner.c
+    routes = ("/api/ops/audit", "/api/ops/snapshots", "/api/ops/snapshots/orbit-snapshot-20260101-000000.db",
+              "/api/ops/backup.db")
+    assert client.get("/api/ops/state").status_code == 200
+    for route in routes:
+        assert client.get(route).status_code == 503
+    assert client.post(routes[1], headers={"X-Orbit-Ops-Action": "1"}).status_code == 503
+    assert client.delete(routes[2], headers={"X-Orbit-Ops-Action": "1"}).status_code == 503
+
+
+@pytest.mark.parametrize("link_type", ["meet", "trip"])
+def test_guest_shell_has_private_response_headers(owner, link_type, tmp_path, monkeypatch):
+    (tmp_path / "index.html").write_text("<title>Orbit</title>", encoding="utf-8")
+    monkeypatch.setattr(config, "WEB_DIST", tmp_path)
+    response = owner.c.get("/", params={link_type: "sample-link"})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["x-robots-tag"] == "noindex, nofollow"

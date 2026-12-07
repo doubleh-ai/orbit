@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import stat
 import tempfile
 import time
 import urllib.error
@@ -17,11 +20,12 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
+from typing import BinaryIO
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.background import BackgroundTask
+from starlette.types import Receive, Scope, Send
 
 from . import config, seed
 from .db import get_db
@@ -38,7 +42,7 @@ SNAPSHOT_FORMAT = "orbit-snapshot-%Y%m%d-%H%M%S.db"
 SNAPSHOT_LIMIT = 7
 _snapshot_mutex = Lock()
 DOMESTIC_DIRECT_HOSTS = (
-    "localhost", "127.0.0.1", "::1",
+    "localhost",
     "api.deepseek.com", "api.minimaxi.com", "api.minimax.chat",
     "open.bigmodel.cn", "dashscope.aliyuncs.com", "ark.cn-beijing.volces.com",
 )
@@ -52,6 +56,39 @@ _LLM_NATIVE_GATEWAYS = {
 _LLM_PROVIDERS_BY_HOST = {
     urllib.parse.urlsplit(gateway["base_url"]).hostname: provider for provider, gateway in _LLM_NATIVE_GATEWAYS.items()
 }
+
+
+class _NoGatewayRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class _SnapshotDownload(StreamingResponse):
+    def __init__(self, handle: BinaryIO, name: str, size: int):
+        self.handle = handle
+        super().__init__(
+            iter(lambda: handle.read(65536), b""),
+            media_type="application/octet-stream",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'attachment; filename="{name}"',
+                "Content-Length": str(size),
+            },
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.handle.close()
+
+
+class _BackupDownload(FileResponse):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.path.unlink(missing_ok=True)
 
 
 class OpsBody(BaseModel):
@@ -157,10 +194,13 @@ def get_llm_config(db=None) -> dict:
 
     provider = (db_provider or os.environ.get("ORBIT_LLM_PROVIDER", "")).strip()
     base_url = (db_base or os.environ.get("ORBIT_LLM_BASE_URL", "")).strip().rstrip("/")
+    base_provider = None
     try:
-        base_provider = _LLM_PROVIDERS_BY_HOST.get(urllib.parse.urlsplit(base_url).hostname)
+        base = urllib.parse.urlsplit(base_url)
+        if base.scheme == "https" and base.port in (None, 443) and base.username is None:
+            base_provider = _LLM_PROVIDERS_BY_HOST.get(base.hostname)
     except ValueError:
-        base_provider = None
+        pass
     declared_provider = _LLM_DEFAULT_PROVIDER if provider.lower() == "openai" else provider.lower()
     resolved_provider = base_provider or declared_provider
     api_key = (db_key or os.environ.get("ORBIT_LLM_API_KEY", "")).strip()
@@ -168,7 +208,7 @@ def get_llm_config(db=None) -> dict:
     if not has_dedicated_key:
         if provider or base_url:
             # Explicit gateway settings can only borrow a provider-specific credential that matches.
-            gateway = _LLM_NATIVE_GATEWAYS.get(resolved_provider)
+            gateway = _LLM_NATIVE_GATEWAYS.get(base_provider if base_url else declared_provider)
             api_key = os.environ.get(gateway["env_key"], "").strip() if gateway else ""
         else:
             for name, gateway in _LLM_NATIVE_GATEWAYS.items():
@@ -211,13 +251,19 @@ def get_llm_config(db=None) -> dict:
 
 def _is_domestic_host(url: str) -> bool:
     host = (urllib.parse.urlparse(url).hostname or "").lower()
-    return any(host == d or host.endswith(f".{d}") for d in DOMESTIC_DIRECT_HOSTS)
+    return _is_loopback(host) or any(host == d or host.endswith(f".{d}") for d in DOMESTIC_DIRECT_HOSTS)
+
+
+def _is_loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def build_llm_opener(target_url: str, effective_proxy: str) -> urllib.request.OpenerDirector:
-    if not effective_proxy or _is_domestic_host(target_url):
-        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    return urllib.request.build_opener(urllib.request.ProxyHandler({"http": effective_proxy, "https": effective_proxy}))
+    proxies = {"http": effective_proxy, "https": effective_proxy} if effective_proxy and not _is_domestic_host(target_url) else {}
+    return urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _NoGatewayRedirect())
 
 
 def month_total_cost_cny(db) -> float:
@@ -227,21 +273,29 @@ def month_total_cost_cny(db) -> float:
     return round(float(val or 0.0), 4)
 
 
-def require_ops(request: Request) -> str:
+def _authorize_ops(request: Request, *, allow_local_demo: bool) -> str:
     expected = os.environ.get("ORBIT_OPS_TOKEN", "").strip()
     given = request.headers.get("X-Orbit-Ops-Token", "")
     if expected:
-        if not hmac.compare_digest(given, expected):
+        if not hmac.compare_digest(given.encode(), expected.encode()):
             raise HTTPException(403, "ops token invalid")
     else:
-        if not config.demo_enabled():
+        if not allow_local_demo or not config.demo_enabled():
             raise HTTPException(503, "ops disabled")
         host = request.client.host if request.client else ""
-        if host not in ("127.0.0.1", "::1", "testclient"):
+        if host != "testclient" and not _is_loopback(host):
             raise HTTPException(403, "ops loopback only")
     if request.method in ("POST", "PATCH", "DELETE") and request.headers.get("X-Orbit-Ops-Action") != "1":
         raise HTTPException(403, "missing ops action header")
     return request.headers.get("X-Orbit-Ops-Principal", "").strip() or "local-dev"
+
+
+def require_ops(request: Request) -> str:
+    return _authorize_ops(request, allow_local_demo=True)
+
+
+def require_ops_token(request: Request) -> str:
+    return _authorize_ops(request, allow_local_demo=False)
 
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
@@ -366,7 +420,7 @@ def ops_state(principal: str = Depends(require_ops)):
         "bridge": {
             "has_key": bool(bridge_key),
             "masked_key": mask_secret(bridge_key),
-            "endpoint": "http://127.0.0.1:8095/api/bridge/prism",
+            "endpoint": "http://localhost:8095/api/bridge/prism",
         },
         "notification_logs": notif_logs,
     }
@@ -566,7 +620,7 @@ def ops_prune_sessions(principal: str = Depends(require_ops)):
 
 
 @router.get("/audit")
-def ops_audit(limit: int = Query(default=50, ge=1, le=200), _principal: str = Depends(require_ops)):
+def ops_audit(limit: int = Query(default=50, ge=1, le=200), _principal: str = Depends(require_ops_token)):
     with get_db() as db:
         rows = db.execute(
             "SELECT id, actor, action, target, detail, created_at FROM ops_audit_logs "
@@ -588,10 +642,20 @@ def _snapshot_vault():
         yield directory
 
 
+def _snapshot_timestamp(name: str) -> datetime | None:
+    if not SNAPSHOT_NAME.fullmatch(name):
+        return None
+    try:
+        stamp = datetime.strptime(name, SNAPSHOT_FORMAT).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return stamp if stamp.strftime(SNAPSHOT_FORMAT) == name else None
+
+
 def _snapshot_paths(directory: Path) -> list[Path]:
     return sorted(
         (path for path in directory.iterdir()
-         if SNAPSHOT_NAME.fullmatch(path.name) and not path.is_symlink() and path.is_file()),
+         if _snapshot_timestamp(path.name) is not None and not path.is_symlink() and path.is_file()),
         reverse=True,
     )
 
@@ -609,7 +673,7 @@ def _snapshot_list(directory: Path) -> dict:
 
 
 def _snapshot_path(directory: Path, name: str) -> Path:
-    if not SNAPSHOT_NAME.fullmatch(name):
+    if _snapshot_timestamp(name) is None:
         raise HTTPException(404, "snapshot not found")
     path = directory / name
     if path.is_symlink() or not path.is_file():
@@ -634,26 +698,29 @@ def _write_backup(directory: Path | None = None) -> Path:
 @contextmanager
 def _retire_snapshots(directory: Path, paths: list[Path]):
     # Stage removals so an audit transaction failure can restore the original files.
-    with tempfile.TemporaryDirectory(prefix=".retired-", dir=directory, ignore_cleanup_errors=True) as temp:
-        retired = Path(temp)
-        try:
-            for path in paths:
-                path.replace(retired / path.name)
-            yield
-        except Exception:
-            for path in retired.iterdir():
-                path.replace(directory / path.name)
-            raise
+    retired = Path(tempfile.mkdtemp(prefix=".retired-", dir=directory))
+    try:
+        for path in paths:
+            path.replace(retired / path.name)
+        yield
+    except BaseException:
+        # Keep any files that could not be moved back so the operator can recover them.
+        for path in retired.iterdir():
+            path.replace(directory / path.name)
+        shutil.rmtree(retired, ignore_errors=True)
+        raise
+    else:
+        shutil.rmtree(retired, ignore_errors=True)
 
 
 @router.get("/snapshots")
-def ops_snapshots(_principal: str = Depends(require_ops)):
+def ops_snapshots(_principal: str = Depends(require_ops_token)):
     with _snapshot_vault() as directory:
         return _snapshot_list(directory)
 
 
 @router.post("/snapshots", status_code=201)
-def ops_create_snapshot(principal: str = Depends(require_ops)):
+def ops_create_snapshot(principal: str = Depends(require_ops_token)):
     with _snapshot_vault() as directory:
         existing = _snapshot_paths(directory)
         stamp = datetime.now(timezone.utc)
@@ -663,12 +730,21 @@ def ops_create_snapshot(principal: str = Depends(require_ops)):
             stamp = max(stamp, latest + timedelta(seconds=1))
         destination = directory / stamp.strftime(SNAPSHOT_FORMAT)
         staged = _write_backup(directory)
+        retired = existing[SNAPSHOT_LIMIT - 1:]
+        published = False
         try:
-            with _retire_snapshots(directory, existing[SNAPSHOT_LIMIT - 1:]), get_db() as db:
+            with _retire_snapshots(directory, retired), get_db() as db:
+                for path in retired:
+                    log_ops_action(db, "snapshot_prune", path.name, actor=principal)
                 log_ops_action(db, "snapshot_create", destination.name, str(staged.stat().st_size), principal)
-                staged.replace(destination)
+                if os.name == "nt":
+                    staged.rename(destination)
+                else:
+                    os.link(staged, destination)
+                published = True
         except Exception:
-            destination.unlink(missing_ok=True)
+            if published:
+                destination.unlink(missing_ok=True)
             raise
         finally:
             staged.unlink(missing_ok=True)
@@ -676,25 +752,28 @@ def ops_create_snapshot(principal: str = Depends(require_ops)):
 
 
 @router.get("/snapshots/{name:path}")
-def ops_download_snapshot(name: str, _principal: str = Depends(require_ops)):
+def ops_download_snapshot(name: str, principal: str = Depends(require_ops_token)):
     with _snapshot_vault() as directory:
         path = _snapshot_path(directory, name)
-        handle = path.open("rb")
-        size = os.fstat(handle.fileno()).st_size
-    return StreamingResponse(
-        iter(lambda: handle.read(65536), b""),
-        media_type="application/octet-stream",
-        headers={
-            "Cache-Control": "no-store",
-            "Content-Disposition": f'attachment; filename="{name}"',
-            "Content-Length": str(size),
-        },
-        background=BackgroundTask(handle.close),
-    )
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        except OSError as exc:
+            raise HTTPException(404, "snapshot not found") from exc
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise HTTPException(404, "snapshot not found")
+            with get_db() as db:
+                log_ops_action(db, "snapshot_download", name, actor=principal)
+            handle = os.fdopen(fd, "rb")
+        except Exception:
+            os.close(fd)
+            raise
+    return _SnapshotDownload(handle, name, info.st_size)
 
 
 @router.delete("/snapshots/{name:path}")
-def ops_delete_snapshot(name: str, principal: str = Depends(require_ops)):
+def ops_delete_snapshot(name: str, principal: str = Depends(require_ops_token)):
     with _snapshot_vault() as directory:
         path = _snapshot_path(directory, name)
         with _retire_snapshots(directory, [path]), get_db() as db:
@@ -703,13 +782,18 @@ def ops_delete_snapshot(name: str, principal: str = Depends(require_ops)):
 
 
 @router.get("/backup.db")
-def ops_backup_db(_principal: str = Depends(require_ops)):
+def ops_backup_db(principal: str = Depends(require_ops_token)):
     tmp_path = _write_backup()
+    try:
+        with get_db() as db:
+            log_ops_action(db, "backup_download", actor=principal)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
     fname = f"orbit-backup-{time.strftime('%Y%m%d-%H%M%S')}.db"
-    return FileResponse(
+    return _BackupDownload(
         tmp_path,
         media_type="application/octet-stream",
         filename=fname,
         headers={"Cache-Control": "no-store"},
-        background=BackgroundTask(os.unlink, tmp_path),
     )

@@ -13,6 +13,8 @@ import unicodedata
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from . import ops
+
 AIRPORTS: dict[str, dict] = {
     "PVG": {"city_zh": "上海浦东", "city_en": "Shanghai Pudong", "tz": "Asia/Shanghai", "lat": 31.1443, "lon": 121.8083},
     "SHA": {"city_zh": "上海虹桥", "city_en": "Shanghai Hongqiao", "tz": "Asia/Shanghai", "lat": 31.1979, "lon": 121.3363},
@@ -242,8 +244,18 @@ def search_flights(origin_q: str, dest_q: str, travel_date: str = "") -> dict:
 
 
 def _try_gemini_booking(text: str, image_data_url: str, trip_tz: str) -> dict | None:
-    api_key = os.environ.get("ORBIT_LLM_API_KEY") or os.environ.get("GEMINI_API_KEY")
-    if not api_key or (not text and not image_data_url):
+    if not text and not image_data_url:
+        return None
+    cfg = ops.get_llm_config()
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    try:
+        base = urllib.parse.urlsplit(cfg["base_url"])
+        if (base.scheme == "https" and base.netloc.lower() in
+                {"generativelanguage.googleapis.com", "generativelanguage.googleapis.com:443"}):
+            api_key = cfg["api_key"] or api_key
+    except ValueError:
+        pass
+    if not api_key:
         return None
     parts: list[dict] = [{
         "text": (
@@ -259,15 +271,17 @@ def _try_gemini_booking(text: str, image_data_url: str, trip_tz: str) -> dict | 
         header, b64 = image_data_url.split(";base64,", 1)
         mime = header[5:] or "image/png"
         parts.append({"inlineData": {"mimeType": mime, "data": b64}})
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={urllib.parse.quote(api_key)}"
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
     body = json.dumps({
         "contents": [{"parts": parts}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+    req = urllib.request.Request(
+        url, data=body, headers={"Content-Type": "application/json", "X-Goog-Api-Key": api_key}, method="POST",
+    )
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        with ops.build_llm_opener(url, cfg["effective_proxy"]).open(req, timeout=8) as resp:
+            data = json.loads(resp.read(256_000))
         raw = data["candidates"][0]["content"]["parts"][0]["text"]
         parsed = json.loads(raw)
         if parsed.get("kind") in ("transit", "stay") and parsed.get("title_zh"):
@@ -298,11 +312,14 @@ def parse_booking(
     if m_day:
         day_index = max(1, min(60, int(m_day.group(1) or m_day.group(2))))
     elif re.search(r"返程|回程|return", low) and trip_days > 1:
-        day_index = trip_days
+        day_index = min(60, trip_days)
     else:
         m_date = re.search(r"(\d{4}-\d{2}-\d{2})", combined)
         if m_date and re.match(r"^\d{4}-\d{2}-\d{2}$", trip_start or ""):
-            delta = (date.fromisoformat(m_date.group(1)) - date.fromisoformat(trip_start)).days + 1
+            try:
+                delta = (date.fromisoformat(m_date.group(1)) - date.fromisoformat(trip_start)).days + 1
+            except ValueError:
+                delta = 0
             if 1 <= delta <= 60:
                 day_index = delta
 

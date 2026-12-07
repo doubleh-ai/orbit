@@ -11,7 +11,7 @@
   <header class="topbar">
     <div class="brand">
       <span class="mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round">
           <circle cx="12" cy="12" r="9" />
           <ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(-24 12 12)" />
           <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
@@ -19,7 +19,7 @@
       </span>
       <div class="brand-text">
         <strong data-i18n="title">doubleh Orbit · 运维台</strong>
-        <span class="sub" id="subMeta">Loading...</span>
+        <span class="sub" id="subMeta" data-i18n="loading">正在载入…</span>
       </div>
     </div>
     <div class="top-actions">
@@ -32,9 +32,9 @@
   </header>
 
   <main class="container">
-    <div id="toast" class="toast" hidden></div>
+    <div id="toast" class="toast" role="status" hidden></div>
 
-    <section class="card metric-strip" aria-label="System summary">
+    <section class="card metric-strip" data-i18n-label="systemSummary" aria-label="系统概览">
       <div class="metric-cell">
         <div class="metric-lbl" data-i18n="kpiUsers">用户 / 活跃会话</div>
         <div class="metric-val tnum" id="kpiUsers">—</div>
@@ -71,8 +71,8 @@
 
         <form class="form-grid" id="inviteForm">
           <input type="text" name="label" maxlength="60" data-i18n-ph="inviteLabelPh" placeholder="备注（如：旅伴 / 家人）" />
-          <input type="number" name="max_uses" min="1" max="50" value="1" aria-label="Max uses" />
-          <input type="number" name="expires_days" min="1" max="365" value="14" aria-label="Expiry days" />
+          <input type="number" name="max_uses" min="1" max="50" value="1" data-i18n-label="maxUses" aria-label="最多使用次数" />
+          <input type="number" name="expires_days" min="1" max="365" value="14" data-i18n-label="expiryDays" aria-label="有效天数" />
           <button type="submit" class="btn primary sm" data-i18n="genInvite">生成邀请码</button>
         </form>
 
@@ -117,12 +117,12 @@
           </label>
           <label class="field">
             <span data-i18n="llmProxy">HTTP 代理（留空走系统默认；填 DIRECT 强制直连）</span>
-            <input type="text" name="llm_proxy_url" placeholder="http://127.0.0.1:7890" />
+              <input type="text" name="llm_proxy_url" placeholder="http://localhost:7890" />
           </label>
           <div class="grid-2-tight">
             <label class="field">
               <span data-i18n="llmKey">API Key（留空不改）</span>
-              <input type="password" name="llm_api_key" autocomplete="new-password" placeholder="sk-..." />
+              <input type="password" name="llm_api_key" autocomplete="new-password" />
             </label>
             <label class="field">
               <span data-i18n="llmBudget">全站月度硬顶 (¥)</span>
@@ -216,6 +216,7 @@
             <tr role="row">
               <th scope="col" role="columnheader" data-i18n="opsEntryTime">时间</th>
               <th scope="col" role="columnheader" data-i18n="opsAuditAction">操作</th>
+              <th scope="col" role="columnheader" data-i18n="opsAuditActor">操作者</th>
               <th scope="col" role="columnheader" data-i18n="opsAuditTarget">对象</th>
               <th scope="col" role="columnheader" data-i18n="opsAuditDetail">详情</th>
             </tr>
