@@ -26,7 +26,7 @@ function Transit({ item, date }: { item: TripItem; date: string }) {
         </div>
         <div className="pass-mid">
           <span className="badge tnum">{item.badge}</span>
-          <div className="route"><i /><TripIcon size={18} /><i /></div>
+          <div className="route"><i /><TripIcon size={16} /><i /></div>
           <small className="tnum">{item.duration_min !== null ? fmtDuration(item.duration_min) : ""}</small>
         </div>
         <div className="pass-end right">
@@ -369,7 +369,7 @@ export function TripsView() {
               </div>
             )}
           </div>
-          <form className="form-row wrap" onSubmit={(e) => { e.preventDefault(); void runFlightSearch(); }}>
+          <form className="flight-form" onSubmit={(e) => { e.preventDefault(); void runFlightSearch(); }}>
             <input value={originQ} onChange={(e) => setOriginQ(e.target.value)} placeholder={t("fromPlace")} aria-label={t("fromPlace")} />
             <input value={destQ} onChange={(e) => setDestQ(e.target.value)} placeholder={t("toPlace")} aria-label={t("toPlace")} />
             <input type="date" value={flightDate} onChange={(e) => setFlightDate(e.target.value)} aria-label={t("start")} />

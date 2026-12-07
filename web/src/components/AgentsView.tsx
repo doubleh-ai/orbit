@@ -4,20 +4,25 @@ import { useApp } from "../ctx";
 import type { Agent } from "../types";
 import { Seg, Select } from "../ui";
 import { MascotAvatar } from "./MascotAvatar";
-import { CopyIcon } from "./Icons";
+import { ChevronDownIcon, CopyIcon } from "./Icons";
 
 type Tab = "seats" | "finops" | "time";
 
-function Seat({ agent }: { agent: Agent }) {
+function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; onToggle: () => void }) {
   const { state, t, b, run } = useApp();
   const patch = (body: Record<string, string>) => run(() => api(`/api/agents/${agent.id}`, "PATCH", body));
+  const curAnimal = state.mascots.animals.find((a) => a.id === agent.animal_id);
+  const curStyle = state.mascots.styles.find((s) => s.id === agent.avatar_style);
   return (
     <article className="card seat">
       <header>
-        <MascotAvatar url={agent.avatar_url} name={agent.name} size={84} status="idle" />
-        <div className="grow">
-          <h3>{agent.name}</h3>
-          <p className="muted">{b(agent.role)}</p>
+        <MascotAvatar url={agent.avatar_url} name={agent.name} size={68} status="idle" />
+        <div className="grow seat-meta">
+          <div className="row-gap wrap">
+            <h3>{agent.name}</h3>
+            {curAnimal && curStyle && <span className="badge">{b(curAnimal.name)} · {b(curStyle.name)}</span>}
+          </div>
+          <p className="muted small">{b(agent.role)}</p>
           <p className="small">{b(agent.charter)}</p>
           <div className="chips">{agent.connectors.map((c) => <span key={c} className="chip">{c}</span>)}</div>
         </div>
@@ -26,20 +31,28 @@ function Seat({ agent }: { agent: Agent }) {
         <Seg value={agent.gear} label={t("gear")} onChange={(g) => patch({ autonomy_gear: g })}
           options={(["shadow", "copilot", "autopilot"] as const).map((g) => ({ id: g, label: t(`gear_${g}`) }))} />
       </div>
-      <div className="field">{t("artStyle")}
-        <Seg value={agent.avatar_style} label={t("artStyle")} onChange={(s) => patch({ avatar_style: s })}
-          options={state.mascots.styles.map((s) => ({ id: s.id, label: b(s.name) }))} />
-      </div>
-      <div className="field">{t("pickAnimal")}
-        <div className="animals" role="listbox" aria-label={t("pickAnimal")}>
-          {state.mascots.animals.map((a) => (
-            <button type="button" key={a.id} role="option" aria-selected={agent.animal_id === a.id} title={b(a.name)} className="animal" data-on={agent.animal_id === a.id}
-              onClick={() => patch({ animal_id: a.id })}>
-              <img src={`/avatars/cats/bust_${agent.avatar_style}_${a.id}.png`} alt={b(a.name)} width={40} height={40} loading="lazy" />
-            </button>
-          ))}
+      <button type="button" className="seat-toggle" aria-expanded={expanded} onClick={onToggle}>
+        <span>{expanded ? t("collapseMascot") : t("customizeMascot")}</span>
+        <span className="select-chev"><ChevronDownIcon size={14} /></span>
+      </button>
+      {expanded && (
+        <div className="seat-drawer stack">
+          <div className="field">{t("artStyle")}
+            <Seg value={agent.avatar_style} label={t("artStyle")} onChange={(s) => patch({ avatar_style: s })}
+              options={state.mascots.styles.map((s) => ({ id: s.id, label: b(s.name) }))} />
+          </div>
+          <div className="field">{t("pickAnimal")}
+            <div className="animals" role="listbox" aria-label={t("pickAnimal")}>
+              {state.mascots.animals.map((a) => (
+                <button type="button" key={a.id} role="option" aria-selected={agent.animal_id === a.id} title={b(a.name)} className="animal" data-on={agent.animal_id === a.id}
+                  onClick={() => patch({ animal_id: a.id })}>
+                  <img src={`/avatars/cats/bust_${agent.avatar_style}_${a.id}.png`} alt={b(a.name)} width={40} height={40} loading="lazy" />
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
-      </div>
+      )}
     </article>
   );
 }
@@ -47,8 +60,11 @@ function Seat({ agent }: { agent: Agent }) {
 export function AgentsView() {
   const { state, t, run, setHome, setSecondary, toast } = useApp();
   const [tab, setTab] = useState<Tab>("seats");
+  const [openSeat, setOpenSeat] = useState<number | null>(null);
   const tz = state.timezones;
   const icsUrl = `${window.location.origin}${state.user.ics_path}`;
+  const totalToday = state.agents.reduce((acc, a) => acc + a.today_cost_cny, 0);
+  const totalBudget = state.agents.reduce((acc, a) => acc + a.monthly_budget_cny, 0);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(icsUrl);
@@ -63,28 +79,52 @@ export function AgentsView() {
         { id: "seats", label: t("tabSeats") }, { id: "finops", label: t("tabFinops") }, { id: "time", label: t("tabTime") },
       ]} />
 
-      {tab === "seats" && <div className="grid-2 seats">{state.agents.map((a) => <Seat key={a.id} agent={a} />)}</div>}
+      {tab === "seats" && (
+        <div className="grid-2 seats">
+          {state.agents.map((a) => (
+            <Seat key={a.id} agent={a} expanded={openSeat === a.id} onToggle={() => setOpenSeat(openSeat === a.id ? null : a.id)} />
+          ))}
+        </div>
+      )}
 
       {tab === "finops" && (
-        <section className="card pad">
-          <h3>{t("finops")}</h3>
-          <p className="muted">{t("finopsHint")}</p>
-          <div className="table-wrap">
-            <table>
-              <thead><tr><th>{t("seat")}</th><th>{t("route")}</th><th>{t("costToday")}</th><th>{t("budgetMonth")}</th></tr></thead>
-              <tbody>
-                {state.agents.map((a) => (
-                  <tr key={a.id}>
-                    <td><span className="who"><MascotAvatar url={a.avatar_url} name={a.name} size={24} ring={false} /> {a.name}</span></td>
-                    <td className="tnum">{a.primary_model} / {a.fallback_model}</td>
-                    <td className="tnum">¥{a.today_cost_cny.toFixed(2)}</td>
-                    <td className="tnum">¥{a.monthly_budget_cny.toFixed(0)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        <div className="stack-lg">
+          <section className="card metric-strip metric-strip-3">
+            <div className="metric-cell">
+              <div className="metric-lbl"><span>{t("finopsActiveSeats")}</span></div>
+              <div className="metric-val tnum">{state.agents.length}</div>
+            </div>
+            <div className="metric-cell">
+              <div className="metric-lbl"><span>{t("finopsTotalToday")}</span></div>
+              <div className="metric-val tnum">¥{totalToday.toFixed(2)}</div>
+            </div>
+            <div className="metric-cell">
+              <div className="metric-lbl"><span>{t("finopsTotalBudget")}</span></div>
+              <div className="metric-val tnum">¥{totalBudget.toFixed(0)}</div>
+            </div>
+          </section>
+          <section className="card pad stack">
+            <div>
+              <h3>{t("finops")}</h3>
+              <p className="muted small">{t("finopsHint")}</p>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>{t("seat")}</th><th>{t("route")}</th><th>{t("costToday")}</th><th>{t("budgetMonth")}</th></tr></thead>
+                <tbody>
+                  {state.agents.map((a) => (
+                    <tr key={a.id}>
+                      <td><span className="who"><MascotAvatar url={a.avatar_url} name={a.name} size={24} ring={false} /> {a.name}</span></td>
+                      <td className="tnum">{a.primary_model} / {a.fallback_model}</td>
+                      <td className="tnum">¥{a.today_cost_cny.toFixed(2)}</td>
+                      <td className="tnum">¥{a.monthly_budget_cny.toFixed(0)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
       )}
 
       {tab === "time" && (

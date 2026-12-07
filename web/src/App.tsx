@@ -5,7 +5,7 @@ import { CopilotDock, LEAD } from "./components/CopilotDock";
 import { AgentsIcon, ChatIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
 import { LifeView } from "./components/LifeView";
 import { LoginView } from "./components/LoginView";
-import { MascotAvatar } from "./components/MascotAvatar";
+import { MascotAvatar, Monogram } from "./components/MascotAvatar";
 import { ScheduleView } from "./components/ScheduleView";
 import { TriageView } from "./components/TriageView";
 import { TripsView } from "./components/TripsView";
@@ -207,19 +207,32 @@ export default function App() {
     <AppContext.Provider value={ctx}>
       <div className="app" data-dock={dockOpen && desktop ? "split" : "closed"}>
         <nav className="rail" aria-label={t("navMain")}>
-          <button type="button" className="rail-brand" onClick={() => go("triage")} aria-label="Orbit"><OrbitMark size={28} /></button>
-          {(["global", "areas", "crew"] as const).map((g) => (
-            <div key={g} className="rail-group">
-              <span className="rail-label">{t(`group_${g}`)}</span>
-              {NAV.filter((n) => n.group === g).map((n) => (
-                <button type="button" key={n.id} className="rail-btn" aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)} title={t(n.key)}>
-                  <n.icon size={21} />
-                  <span className="rail-text">{t(n.key)}</span>
-                  {n.id === "triage" && pending > 0 && <i className="dot tnum">{pending}</i>}
-                </button>
-              ))}
+          <button type="button" className="rail-brand" onClick={() => go("triage")} aria-label="Orbit">
+            <span className="rail-logo"><OrbitMark size={20} /></span>
+            <span className="rail-word"><strong>Orbit</strong><small>DOUBLEH · OS</small></span>
+          </button>
+          <div className="rail-nav">
+            {(["global", "areas", "crew"] as const).map((g) => (
+              <div key={g} className="rail-group">
+                <span className="rail-label">{t(`group_${g}`)}</span>
+                {NAV.filter((n) => n.group === g).map((n) => (
+                  <button type="button" key={n.id} className="rail-btn" aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)} title={t(n.key)}>
+                    <n.icon size={17} />
+                    <span className="rail-text">{t(n.key)}</span>
+                    {n.id === "triage" && pending > 0 && <i className="rail-count tnum">{pending}</i>}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+          <div className="rail-foot">
+            <Monogram name={state.user.display_name} size={28} />
+            <div className="rail-user">
+              <strong>{state.user.display_name}</strong>
+              <small className="tnum">{tz.home.city} · {tz.home.offset}</small>
             </div>
-          ))}
+            <button type="button" className="icon-btn" onClick={logout} aria-label={t("signOut")} title={t("signOut")}><LogoutIcon size={16} /></button>
+          </div>
         </nav>
 
         <div className="col-main">
@@ -228,22 +241,26 @@ export default function App() {
               <span>{t(`group_${group}`)}</span>
               <h1>{t(NAV.find((n) => n.id === cabin)!.key)}</h1>
             </div>
+            <span className="topbar-sep" aria-hidden="true" />
             <div className="clocks" aria-label={t("clocks")}>
-              <span className="clock"><TzDot state={tz.home.state} /><b>{tz.home.city}</b><span className="tnum">{tz.home.local_time}</span></span>
-              <span className="clock sec"><TzDot state={tz.secondary.state} /><b>{tz.secondary.city}</b><span className="tnum">{tz.secondary.local_time}</span></span>
-              {shield && <button type="button" className="clock shield" onClick={() => go("trips")}>{shield.active ? t("shieldActive") : t("shieldIn", { n: shield.days_until })}</button>}
+              <span className="clock-capsule">
+                <span className="clock-seg"><TzDot state={tz.home.state} /><b>{tz.home.city}</b><span className="tnum">{tz.home.local_time}</span></span>
+                <span className="clock-seg sec"><TzDot state={tz.secondary.state} /><b>{tz.secondary.city}</b><span className="tnum">{tz.secondary.local_time}</span></span>
+              </span>
+              {shield && <button type="button" className="clock-shield" onClick={() => go("trips")}>{shield.active ? t("shieldActive") : t("shieldIn", { n: shield.days_until })}</button>}
             </div>
             <div className="grow" />
-            <button type="button" className="btn ghost sm cmd-btn" onClick={() => setPalette(true)} aria-label={t("cmdk")}><SearchIcon size={16} /><span>{t("cmdkShort")}</span></button>
-            <button type="button" className="btn sm lang" onClick={toggleLang} title="Alt+L" aria-label={t("language")}>
+            <button type="button" className="top-pill cmd-btn" onClick={() => setPalette(true)} aria-label={t("cmdk")}><SearchIcon size={14} /><span>{t("cmdkShort")}</span></button>
+            <button type="button" className="top-pill lang" onClick={toggleLang} title="Alt+L" aria-label={t("language")}>
               <span data-on={locale === "zh"}>中</span><i>/</i><span data-on={locale === "en"}>EN</span>
             </button>
-            <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>{theme === "dark" ? <SunIcon size={18} /> : <MoonIcon size={18} />}</button>
+            <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>{theme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}</button>
+            <button type="button" className="icon-btn mobile-signout" onClick={logout} aria-label={t("signOut")} title={`${state.user.display_name} · ${t("signOut")}`}><LogoutIcon size={16} /></button>
+            <span className="topbar-sep" aria-hidden="true" />
             <button type="button" className="agent-pill" aria-pressed={dockOpen} onClick={() => setDockOpen(!dockOpen)}>
-              {lead ? <MascotAvatar url={lead.avatar_url} name={lead.name} size={26} ring={false} /> : <ChatIcon size={18} />}
+              {lead ? <MascotAvatar url={lead.avatar_url} name={lead.name} size={24} ring={false} /> : <ChatIcon size={16} />}
               <span>{t("agentDock")}</span>
             </button>
-            <button type="button" className="icon-btn" onClick={logout} aria-label={t("signOut")} title={`${state.user.display_name} · ${t("signOut")}`}><LogoutIcon size={18} /></button>
           </header>
           <main className="main" id="main"><View /></main>
         </div>

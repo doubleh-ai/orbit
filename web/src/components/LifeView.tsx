@@ -29,20 +29,33 @@ export function LifeView() {
 
   return (
     <div className="stack-lg">
-      <section className="toolbar wrap">
-        <div className="chips">
-          {spaces.map((p) => <button type="button" key={p.id} className="chip pick" data-on={p.id === space.id} onClick={() => setPid(p.id)}>{b(p.name)}</button>)}
+      {spaces.length > 1 && (
+        <section className="toolbar wrap">
+          <div className="chips">
+            {spaces.map((p) => <button type="button" key={p.id} className="chip pick" data-on={p.id === space.id} onClick={() => setPid(p.id)}>{b(p.name)}</button>)}
+          </div>
+        </section>
+      )}
+      <section className="card proj-card">
+        <div className="proj-head">
+          <div className="grow">
+            <h2>{b(space.name)}</h2>
+            <p className="muted">{b(space.description)}</p>
+          </div>
         </div>
+        <form className="proj-quick-add" onSubmit={(e) => { e.preventDefault(); void add(e.currentTarget); }}>
+          <PlusIcon size={15} />
+          <input name="title" className="plain" placeholder={t("lifePh")} maxLength={120} aria-label={t("lifePh")} />
+          <button className="btn primary sm">{t("add")}</button>
+        </form>
       </section>
-      <section className="card pad"><h2>{b(space.name)}</h2><p className="muted">{b(space.description)}</p></section>
-      <form className="form-row" onSubmit={(e) => { e.preventDefault(); void add(e.currentTarget); }}>
-        <input name="title" placeholder={t("lifePh")} maxLength={120} aria-label={t("lifePh")} />
-        <button className="btn primary"><PlusIcon size={16} /> {t("add")}</button>
-      </form>
       <div className="grid-3">
         {groups.map((g) => (
           <section key={g.id} className="card list life-col">
-            <header className="list-hd"><strong>{g.label}</strong><span className="tnum">{g.items.length}</span></header>
+            <header className="list-hd">
+              <span className="col-title"><i className="col-dot" data-col={g.id} /><strong>{g.label}</strong></span>
+              <span className="col-cnt tnum">{g.items.length}</span>
+            </header>
             {g.items.length === 0 && <div className="col-empty">{t("lifeEmpty")}</div>}
             {g.items.map((k) => {
               const agent = agents[k.assignee];

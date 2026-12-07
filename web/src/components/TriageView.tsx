@@ -23,52 +23,42 @@ export function TriageView() {
 
   return (
     <div className="stack-lg">
-      <section>
+      <section className="triage-mast">
         <h2 className="greet">{t("greet", { name: state.user.display_name })}</h2>
         <p className="muted">{longDate(state.today, locale)} · {t("pendingN", { n: actions.length })}</p>
       </section>
 
-      <section className="kpis" aria-label={t("kpiLabel")}>
-        <div className="kpi">
-          <span className="kpi-ic"><TriageIcon size={18} /></span>
-          <div><div className="kpi-v tnum">{actions.length}</div><div className="kpi-l">{t("kpiApprovals")}</div></div>
+      <section className="card metric-strip" aria-label={t("kpiLabel")}>
+        <div className="metric-cell">
+          <div className="metric-lbl"><TriageIcon size={14} /><span>{t("kpiApprovals")}</span></div>
+          <div className="metric-val tnum">{actions.length}</div>
         </div>
-        <div className="kpi">
-          <span className="kpi-ic"><ClockIcon size={18} /></span>
-          <div className="grow">
-            <div className="kpi-v tnum">{planned.toFixed(1)}<small> / {limit}{t("hrs")}</small></div>
-            <div className="bar"><i data-over={planned > limit} style={{ width: `${pct}%` }} /></div>
-            <div className="kpi-l">{t("kpiCapacity")}</div>
-          </div>
+        <div className="metric-cell">
+          <div className="metric-lbl"><ClockIcon size={14} /><span>{t("kpiCapacity")}</span></div>
+          <div className="metric-val tnum">{planned.toFixed(1)}<small> / {limit}{t("hrs")}</small></div>
+          <div className="bar"><i data-over={planned > limit} style={{ width: `${pct}%` }} /></div>
         </div>
-        <div className="kpi">
-          <span className="kpi-ic"><GlobeIcon size={18} /></span>
-          <div>
-            <div className="kpi-v tnum">{overlap ? `${overlap.start}–${overlap.end}` : "—"}</div>
-            <div className="kpi-l">{t("kpiOverlap")} · {state.timezones.home.city}</div>
-          </div>
+        <div className="metric-cell">
+          <div className="metric-lbl"><GlobeIcon size={14} /><span>{t("kpiOverlap")} · {state.timezones.home.city}</span></div>
+          <div className="metric-val tnum">{overlap ? `${overlap.start}–${overlap.end}` : "—"}</div>
         </div>
-        <button type="button" className="kpi kpi-btn" onClick={() => go("trips")}>
-          <span className="kpi-ic"><ShieldIcon size={18} /></span>
-          <div>
-            <div className="kpi-v">{shield ? (shield.active ? t("shieldActive") : t("shieldIn", { n: shield.days_until })) : t("shieldNone")}</div>
-            <div className="kpi-l">{shield ? b(shield.destination) : t("kpiShield")}</div>
-          </div>
+        <button type="button" className="metric-cell metric-btn" onClick={() => go("trips")}>
+          <div className="metric-lbl"><ShieldIcon size={14} /><span>{shield ? b(shield.destination) : t("kpiShield")}</span></div>
+          <div className="metric-val">{shield ? (shield.active ? t("shieldActive") : t("shieldIn", { n: shield.days_until })) : t("shieldNone")}</div>
         </button>
       </section>
 
       <section>
-        <div className="sec-hd"><h3>{t("crew")}</h3><span className="muted">{t("crewHint")}</span></div>
+        <div className="sec-hd"><h3>{t("crew")}</h3><span className="muted small">{t("crewHint")}</span></div>
         <div className="crew-strip">
           {state.agents.map((a) => {
             const working = state.schedule.some((s) => s.agent === a.slug && toMinutes(s.start) <= nowMin && nowMin < toMinutes(s.end));
             return (
               <button type="button" key={a.id} className="crew-chip" onClick={() => openDock("direct")}>
-                <MascotAvatar url={a.avatar_url} name={a.name} size={44} status={working ? "working" : "idle"} />
+                <MascotAvatar url={a.avatar_url} name={a.name} size={38} status={working ? "working" : "idle"} />
                 <span className="crew-meta">
-                  <strong>{a.name}</strong>
+                  <span className="crew-name"><strong>{a.name}</strong><em data-on={working}>{working ? t("statusWorking") : t(`gear_${a.gear}`)}</em></span>
                   <small>{b(a.role)}</small>
-                  <em data-on={working}>{working ? t("statusWorking") : t(`gear_${a.gear}`)}</em>
                 </span>
               </button>
             );
@@ -78,24 +68,25 @@ export function TriageView() {
 
       <section>
         <div className="sec-hd"><h3 className="warn">{t("actionReq")}</h3></div>
-        <div className="grid-2">
+        <div className="grid-2 decision-grid">
           {actions.length === 0 && <Empty><CheckIcon size={18} /> {t("inboxZero")}</Empty>}
           {actions.map((i) => {
             const agent = agents[i.agent];
             return (
               <article key={i.id} className="card prep">
                 <header className="prep-hd">
-                  {agent ? <MascotAvatar url={agent.avatar_url} name={agent.name} size={34} ring={false} /> : <Monogram name={i.agent} size={34} />}
-                  <div><strong>{agent?.name ?? i.agent.charAt(0).toUpperCase() + i.agent.slice(1)}</strong><small>{t(`kind_${i.kind}`)}</small></div>
+                  {agent ? <MascotAvatar url={agent.avatar_url} name={agent.name} size={32} ring={false} /> : <Monogram name={i.agent} size={32} />}
+                  <strong className="grow">{agent?.name ?? i.agent.charAt(0).toUpperCase() + i.agent.slice(1)}</strong>
+                  <span className="badge">{t(`kind_${i.kind}`)}</span>
                 </header>
                 <h4>{b(i.title)}</h4>
                 <ul className="bullets">{i.bullets[locale].map((line) => <li key={line}>{line}</li>)}</ul>
-                <div className="row-gap wrap">
-                  <button type="button" className="btn primary" onClick={() => decide(i.id, "approve")}>
+                <div className="row-gap wrap prep-acts">
+                  <button type="button" className="btn primary sm" onClick={() => decide(i.id, "approve")}>
                     {i.kind === "milestone_approval" ? t("approve") : t("approveSlot")}
                   </button>
-                  <button type="button" className="btn" onClick={() => decide(i.id, "snooze")}>{t("snooze")}</button>
-                  <button type="button" className="btn ghost" onClick={() => decide(i.id, "dismiss")}>{t("dismiss")}</button>
+                  <button type="button" className="btn sm" onClick={() => decide(i.id, "snooze")}>{t("snooze")}</button>
+                  <button type="button" className="btn ghost sm" onClick={() => decide(i.id, "dismiss")}>{t("dismiss")}</button>
                 </div>
               </article>
             );
