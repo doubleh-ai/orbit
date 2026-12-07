@@ -180,10 +180,12 @@ def agent_duty(db, uid: int, day: str) -> None:
 def seed_starter(db, uid: int, home_tz: str = "Asia/Shanghai") -> None:
     """Minimal private workspace for a newly registered user."""
     today = today_in(home_tz)
+    row = db.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()
+    uname = row["username"] if row else "owner"
     _agents_and_channels(db, uid)
     pid = add_project(db, uid, "first-project", "我的第一个项目", "My First Project",
                       "在这里记录目标与任务。", "Track your goals and tasks here.", "C1", tz=home_tz)
-    add_task(db, pid, "写下本周最重要的一件事", "Write down this week's one thing", "in_progress", "P0", "human", "me", 2)
+    add_task(db, pid, "写下本周最重要的一件事", "Write down this week's one thing", "in_progress", "P0", "human", uname, 2)
     add_task(db, pid, "让 Navi 帮我拆解一个想法", "Ask Navi to break down an idea", "backlog", "P2", "agent", "navi", 1)
     life = add_project(db, uid, "life-rhythm", "生活与日常", "Life & Routine", "常青事务与周期目标。",
                        "Evergreen routines and goals.", "", domain="life", tz=home_tz)
@@ -202,6 +204,7 @@ def seed_demo(db) -> int:
     day = today_in("Asia/Shanghai")
     today = date.fromisoformat(day)
     owner = new_user(db, "avery", "Avery", secrets.token_urlsafe(18))
+    db.execute("UPDATE users SET is_owner=1 WHERE id=?", (owner,))
     alex = new_user(db, "alex", "Alex", None, "en", "Europe/London")
     lin = new_user(db, "lin", "Lin", None, "zh", "Asia/Tokyo")
     _agents_and_channels(db, owner)

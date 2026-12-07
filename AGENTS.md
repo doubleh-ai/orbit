@@ -1,6 +1,6 @@
 # doubleh Orbit — Agent & Contributor Rules
 
-These rules apply to all coding agents and human contributors working in `.`.
+These rules apply to all coding agents and human contributors working in this repository.
 
 ## 1. Fixed Two-Branch (`dev` → `main`) Workflow
 - Only two persistent branches exist: **`main`** (protected release trunk) and **`dev`** (active integration branch).

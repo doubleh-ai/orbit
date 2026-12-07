@@ -1,14 +1,18 @@
 # doubleh Orbit
 
-人机协同主控台（工作项目 · 出行规划 · 生活日常 · 全球时区日程 · 分诊通知 · 五席 Personal Agent），部署目标 `orbit.example.com`。
-Human–agent command center across Work, Trips, Life, global multi-timezone scheduling, smart triage, and a 5-seat Personal Agent crew.
+Open-source, self-hosted human–agent Living OS across **Work**, **Trips**, **Life**, global multi-timezone scheduling, smart triage, and **5 personal AI companions** — plus an isolated self-hosted **Ops Console** (`/api/ops/`).
 
-## Architecture / 核心能力
-- **Areas 领域舱**：全局收束层（`Triage 分诊台`、`Schedule 日程与时区`）+ 领域隔离舱（`Work 工作舱`、`Trips 出行舱` 航旅级双时区登机牌、订单智能导入与出行雷达/航班查询、`Life 生活舱`）+ `Companions 五席伙伴`。
-- **Global Timezones / 全球时区**：标准 IANA 时区引擎（DST 自动夏令时）、双轴时区日程尺、跨国协作者本地昼夜胶囊、黄金重叠窗口（Golden Overlap）与标准 ICS 日历订阅流。
-- **5-Seat Companions / 五席动物伙伴**：`Navi / Tempo / Forge / Roam / Scout`，完整接入 `Prism Studio` 17 种动物 × 3 种艺术材质（`matte` 哑光微雕 / `print` 专色版画 / `planar` 几何切面），支持自治档位切换与可撤销草拟落盘。
-- **Personal-First + Sharing**：个人日程、通知、额度与 Agent 绝对私有；单个项目或行程可按 `owner / editor / viewer` 邀请协作者/旅伴，SSE 实时同步。
-- **Bilingual & Theme / 双语与视觉**：Prism 家族暖白植物纸感 / 曜石深色双主题，零彩色 Emoji，支持 `中 / EN`（`Alt+L`）零刷新瞬切。
+开源可自托管的人机协同 Living OS（工作舱 · 出行舱 · 生活舱 · 全球时区日程 · 三级分诊台 · 五席个人伙伴 · 独立运维台）。
+
+## Core Capabilities / 核心能力
+- **Areas Cabins / 领域舱**：
+  - *Global Convergence*：`Triage 分诊台`（待拍板卡片、60 秒晨间开舱 / 晚间收工仪式、生态桥接同步）、`Schedule 日程与时区`（IANA 双轴时区日程尺、跨时区航班跳变线、待排期任务池、世界时滑块、免登录对外选时页 `/?meet=<token>`、双向 ICS 同步）。
+  - *Domain Cabins*：`Work 工作舱`（看板、里程碑、多人协作权限与本地昼夜状态）、`Trips 出行舱`（双时区登机牌、出行雷达与护照效期联动、离线 SVG 动线地图、司机大字卡、多币种 AA 账本、全局 `⌘V` 智能贴单）、`Life 生活舱`（日常节律 + 证照与周期金库）。
+- **5-Seat Companions / 五席伙伴**：`Navi / Tempo / Forge / Roam / Scout`，支持自治档位、多步变更清单（一键执行 / 一键撤回）、实时上下文圆桌会诊与 FinOps 预算熔断。
+- **Isolated Ops Console (`/api/ops/`)**：
+  - Zero admin endpoints exposed on the public user domain; designed to be reverse-proxied behind SSO/2FA (e.g. Authelia at `https://status.example.com/orbit-ops/`) with `X-Orbit-Ops-Token`.
+  - First-account owner claim (`bootstrap` mode automatically locks public sign-ups to `invite_only`), one-time invite codes (`/?invite=<code>`), hot-updated LLM gateway & global monthly spend cap, online consistent SQLite WAL hot backups (`/api/ops/backup.db`), and bridge key rotation.
+- **Bilingual, Dual Theme & Offline PWA**：暖白植物纸感 / 曜石深色双主题，零彩色 Emoji，`中 / EN` 零刷新瞬切，支持 PWA 安装与离线只读快照。
 
 ## Stack
 - Backend: Python 3.12, FastAPI, Uvicorn, Pydantic v2, SQLite (WAL)
@@ -16,12 +20,25 @@ Human–agent command center across Work, Trips, Life, global multi-timezone sch
 
 ## Quickstart / 本地启动
 ```bash
-uv venv --python /opt/homebrew/bin/python3.12 .venv
-uv pip install --python .venv/bin/python fastapi uvicorn pytest httpx
+python3 -m venv .venv
+.venv/bin/pip install fastapi "uvicorn[standard]" pydantic pytest httpx
 npm install --prefix web && npm run build --prefix web
 ORBIT_DEMO=1 .venv/bin/uvicorn server.app:app --host 127.0.0.1 --port 8095
 .venv/bin/python -m pytest -q
 ```
 
-## Branches
-`main` + `dev` only. Active development stays on `dev`.
+## Production Environment Variables / 生产环境变量
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `ORBIT_DATA_DIR` | `./data` | Persistent SQLite directory (store outside app code dir) |
+| `ORBIT_PUBLIC_DOMAIN` | `orbit.local` | Public hostname used in ICS UIDs and invite links |
+| `ORBIT_DEMO` | `0` | Must be `0` in production (disables one-click demo login) |
+| `ORBIT_COOKIE_SECURE` | `0` | Set to `1` behind HTTPS |
+| `ORBIT_OPS_TOKEN` | *(empty)* | Required 32+ byte secret injected by reverse proxy for `/api/ops/*` |
+| `ORBIT_BRIDGE_KEY` | *(empty)* | Optional fallback key for `POST /api/bridge/prism` (can also be rotated in Ops UI) |
+| `ORBIT_LLM_API_KEY` | *(empty)* | Optional live OpenAI-compatible / DeepSeek / MiniMax / Gemini key (also configurable in Ops UI) |
+
+Generic self-hosting templates are provided in [deploy/orbit.service.example](deploy/orbit.service.example) and [deploy/nginx.example.conf](deploy/nginx.example.conf).
+
+## License
+Apache-2.0 — see [LICENSE](LICENSE).

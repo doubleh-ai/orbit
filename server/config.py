@@ -27,3 +27,7 @@ def demo_enabled() -> bool:
 
 def cookie_secure() -> bool:
     return os.environ.get("ORBIT_COOKIE_SECURE", "0") == "1"
+
+
+def public_domain() -> str:
+    return os.environ.get("ORBIT_PUBLIC_DOMAIN", "orbit.local").strip() or "orbit.local"

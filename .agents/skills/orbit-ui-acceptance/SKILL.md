@@ -18,7 +18,7 @@ Modeled after `Prism`'s `prism-release-readiness` standard, this skill ensures *
 
 ## Step 1: Static Hygiene, CSS Invariants & Build Gate
 
-Run all three commands from `.` and require `0` errors:
+Run all three commands from the repository root and require `0` errors:
 
 ```bash
 .venv/bin/python scripts/check_ui_hygiene.py

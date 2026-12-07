@@ -9,7 +9,7 @@ import time
 import urllib.request
 from datetime import date, timedelta
 
-from . import schedule, timezones, travel
+from . import ops, schedule, timezones, travel
 
 MODEL_RATE_CNY_PER_1K = {
     "deepseek-v4-flash": 0.002,
@@ -19,12 +19,13 @@ MODEL_RATE_CNY_PER_1K = {
 }
 
 
-def gateway_status() -> dict:
-    if os.environ.get("ORBIT_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY") or os.environ.get("DEEPSEEK_API_KEY"):
-        provider = os.environ.get("ORBIT_LLM_PROVIDER", "openai-compatible")
+def gateway_status(db=None) -> dict:
+    cfg = ops.get_llm_config(db)
+    if cfg["api_key"]:
+        if db is not None and cfg["global_monthly_budget_cny"] > 0 and ops.month_total_cost_cny(db) >= cfg["global_monthly_budget_cny"]:
+            return {"mode": "circuit_open", "provider": cfg["provider"], "label": {"zh": "全局月度预算已触顶，自动降级为本地引擎", "en": "Global monthly cap reached; using local planner"}}
+        provider = cfg["provider"]
         return {"mode": "live_gateway", "provider": provider, "label": {"zh": f"已连接外部模型网关（{provider}）", "en": f"Live LLM gateway ({provider})"}}
-    if os.environ.get("GEMINI_API_KEY"):
-        return {"mode": "live_gateway", "provider": "gemini", "label": {"zh": "已连接 Gemini 模型网关", "en": "Live Gemini LLM gateway"}}
     return {"mode": "local_planner", "provider": "orbit-local", "label": {"zh": "本地上下文规划引擎（配置 API Key 自动切换真模型）", "en": "Local context planner (set API key for live LLM)"}}
 
 
@@ -54,14 +55,17 @@ def record_usage(db, uid: int, slug: str, model: str, mode: str, prompt_tokens: 
     return cost
 
 
-def _try_live_summary(prompt: str, context_note: str, model: str) -> str | None:
+def _try_live_summary(prompt: str, context_note: str, model: str, db=None) -> str | None:
     """Optional non-blocking live LLM enrichment when API key is configured; falls back cleanly on any error."""
-    api_key = os.environ.get("ORBIT_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY") or os.environ.get("DEEPSEEK_API_KEY")
+    cfg = ops.get_llm_config(db)
+    api_key = cfg["api_key"]
     if not api_key:
         return None
-    base_url = os.environ.get("ORBIT_LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    if db is not None and cfg["global_monthly_budget_cny"] > 0 and ops.month_total_cost_cny(db) >= cfg["global_monthly_budget_cny"]:
+        return None
+    base_url = cfg["base_url"]
     payload = {
-        "model": os.environ.get("ORBIT_LLM_MODEL", model),
+        "model": cfg["model"] or model,
         "messages": [
             {"role": "system", "content": "You are an Orbit personal companion. Reply in 1-2 crisp, factual sentences matching the user's language."},
             {"role": "user", "content": f"Context: {context_note}\nRequest: {prompt}"},

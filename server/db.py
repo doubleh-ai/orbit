@@ -233,6 +233,21 @@ CREATE TABLE IF NOT EXISTS life_vault (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS system_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS invite_codes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL DEFAULT '',
+  max_uses INTEGER NOT NULL DEFAULT 1,
+  used_count INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL,
+  created_by TEXT NOT NULL DEFAULT 'ops',
+  created_at INTEGER NOT NULL
+);
 """
 
 
@@ -264,3 +279,5 @@ def init_db() -> None:
         db.executescript(SCHEMA)
         _ensure_column(db, "notification_channels", "webhook_url", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "agent_messages", "applied_refs_json", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(db, "users", "is_owner", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(db, "users", "is_active", "INTEGER NOT NULL DEFAULT 1")

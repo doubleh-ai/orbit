@@ -1,0 +1,433 @@
+"""Isolated Ops & Admin Console API (`/api/ops/*`) + runtime settings & invite gate."""
+
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import secrets
+import sqlite3
+import tempfile
+import time
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.background import BackgroundTask
+
+from . import config, seed
+from .db import get_db
+from .security import hash_password
+
+START_TIME = time.time()
+STATIC_DIR = Path(__file__).resolve().parent / "static" / "ops"
+TABLES = ("users", "sessions", "projects", "tasks", "schedule_blocks", "trip_items", "life_vault", "llm_ledger")
+
+
+class OpsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class OpsSettingsPatch(OpsBody):
+    registration_mode: str | None = Field(default=None, pattern="^(invite_only|closed|open)$")
+    llm_provider: str | None = Field(default=None, max_length=40)
+    llm_base_url: str | None = Field(default=None, max_length=240)
+    llm_model: str | None = Field(default=None, max_length=80)
+    llm_api_key: str | None = Field(default=None, max_length=240)
+    global_monthly_budget_cny: float | None = Field(default=None, ge=0.0, le=100000.0)
+
+
+class InviteCreate(OpsBody):
+    label: str = Field(default="", max_length=60)
+    max_uses: int = Field(default=1, ge=1, le=50)
+    expires_days: int = Field(default=14, ge=1, le=365)
+
+
+class OpsUserPatch(OpsBody):
+    is_active: bool | None = None
+    is_owner: bool | None = None
+    new_password: str | None = Field(default=None, min_length=8, max_length=128)
+    revoke_sessions: bool = False
+
+
+def app_version() -> str:
+    rev_file = config.ROOT / "REVISION"
+    if rev_file.is_file():
+        val = rev_file.read_text(encoding="utf-8").strip()
+        if val:
+            return val[:16]
+    return "dev"
+
+
+def get_setting(db, key: str, default: str = "") -> str:
+    row = db.execute("SELECT value FROM system_settings WHERE key=?", (key,)).fetchone()
+    return str(row["value"]) if row else default
+
+
+def set_setting(db, key: str, value: str) -> None:
+    db.execute(
+        "INSERT INTO system_settings(key,value,updated_at) VALUES(?,?,?)"
+        " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (key, value, int(time.time())),
+    )
+
+
+def delete_setting(db, key: str) -> None:
+    db.execute("DELETE FROM system_settings WHERE key=?", (key,))
+
+
+def mask_secret(val: str) -> str:
+    val = (val or "").strip()
+    if not val:
+        return ""
+    if len(val) >= 10:
+        return f"{val[:3]}••••{val[-4:]}"
+    return "••••••••"
+
+
+def effective_registration_mode(db) -> tuple[str, bool]:
+    """Return (effective_mode, is_bootstrap_claim)."""
+    user_count = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    stored = get_setting(db, "registration_mode", "auto")
+    if stored in ("open", "invite_only", "closed"):
+        return stored, (user_count == 0 and stored != "closed" and not config.demo_enabled())
+    if config.demo_enabled():
+        return "open", False
+    if user_count == 0:
+        return "bootstrap", True
+    return "invite_only", False
+
+
+def get_bridge_key(db) -> str:
+    return (get_setting(db, "prism_bridge_key") or os.environ.get("ORBIT_BRIDGE_KEY", "")).strip()
+
+
+def get_llm_config(db=None) -> dict:
+    db_provider = get_setting(db, "llm_provider") if db is not None else ""
+    db_base = get_setting(db, "llm_base_url") if db is not None else ""
+    db_model = get_setting(db, "llm_model") if db is not None else ""
+    db_key = get_setting(db, "llm_api_key") if db is not None else ""
+    db_budget = get_setting(db, "global_monthly_budget_cny") if db is not None else ""
+
+    api_key = (
+        db_key
+        or os.environ.get("ORBIT_LLM_API_KEY", "")
+        or os.environ.get("OPENAI_API_KEY", "")
+        or os.environ.get("DEEPSEEK_API_KEY", "")
+        or os.environ.get("GEMINI_API_KEY", "")
+    ).strip()
+    provider = (db_provider or os.environ.get("ORBIT_LLM_PROVIDER", "") or ("gemini" if (not db_key and os.environ.get("GEMINI_API_KEY")) else "openai-compatible")).strip()
+    base_url = (db_base or os.environ.get("ORBIT_LLM_BASE_URL", "https://api.openai.com/v1")).strip().rstrip("/")
+    model = (db_model or os.environ.get("ORBIT_LLM_MODEL", "")).strip()
+    raw_budget = db_budget if db_budget != "" else os.environ.get("ORBIT_GLOBAL_BUDGET_CNY", "50")
+    try:
+        budget = max(0.0, float(raw_budget))
+    except ValueError:
+        budget = 50.0
+    return {
+        "provider": provider,
+        "base_url": base_url,
+        "model": model,
+        "api_key": api_key,
+        "global_monthly_budget_cny": budget,
+    }
+
+
+def month_total_cost_cny(db) -> float:
+    now = datetime.now(timezone.utc)
+    month_start = int(datetime(now.year, now.month, 1, tzinfo=timezone.utc).timestamp())
+    val = db.execute("SELECT COALESCE(SUM(cost_cny), 0) FROM llm_ledger WHERE created_at>=?", (month_start,)).fetchone()[0]
+    return round(float(val or 0.0), 4)
+
+
+def require_ops(request: Request) -> str:
+    expected = os.environ.get("ORBIT_OPS_TOKEN", "").strip()
+    given = request.headers.get("X-Orbit-Ops-Token", "")
+    if expected:
+        if not hmac.compare_digest(given, expected):
+            raise HTTPException(403, "ops token invalid")
+    else:
+        if not config.demo_enabled():
+            raise HTTPException(503, "ops disabled")
+        host = request.client.host if request.client else ""
+        if host not in ("127.0.0.1", "::1", "testclient"):
+            raise HTTPException(403, "ops loopback only")
+    if request.method in ("POST", "PATCH", "DELETE") and request.headers.get("X-Orbit-Ops-Action") != "1":
+        raise HTTPException(403, "missing ops action header")
+    return request.headers.get("X-Orbit-Ops-Principal", "").strip() or "local-dev"
+
+
+router = APIRouter(prefix="/api/ops", tags=["ops"])
+
+
+@router.get("", include_in_schema=False)
+def ops_redirect(_principal: str = Depends(require_ops)):
+    return RedirectResponse(url="/api/ops/", status_code=307)
+
+
+@router.get("/", include_in_schema=False)
+def ops_index(_principal: str = Depends(require_ops)):
+    return FileResponse(STATIC_DIR / "index.html", media_type="text/html; charset=utf-8")
+
+
+@router.get("/ops.css", include_in_schema=False)
+def ops_css(_principal: str = Depends(require_ops)):
+    return FileResponse(STATIC_DIR / "ops.css", media_type="text/css; charset=utf-8")
+
+
+@router.get("/ops.js", include_in_schema=False)
+def ops_js(_principal: str = Depends(require_ops)):
+    return FileResponse(STATIC_DIR / "ops.js", media_type="application/javascript; charset=utf-8")
+
+
+@router.get("/state")
+def ops_state(principal: str = Depends(require_ops)):
+    now = int(time.time())
+    db_file = config.db_path()
+    wal_file = Path(f"{db_file}-wal")
+    db_bytes = (db_file.stat().st_size if db_file.is_file() else 0) + (wal_file.stat().st_size if wal_file.is_file() else 0)
+    with get_db() as db:
+        counts = {t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in TABLES}
+        eff_mode, is_boot = effective_registration_mode(db)
+        stored_mode = get_setting(db, "registration_mode", "auto")
+        invites = [
+            {
+                "id": r["id"],
+                "code": r["code"],
+                "label": r["label"],
+                "max_uses": r["max_uses"],
+                "used_count": r["used_count"],
+                "expires_at": r["expires_at"],
+                "expired": r["expires_at"] <= now,
+                "exhausted": r["used_count"] >= r["max_uses"],
+                "created_by": r["created_by"],
+                "created_at": r["created_at"],
+            }
+            for r in db.execute("SELECT * FROM invite_codes ORDER BY id DESC LIMIT 40").fetchall()
+        ]
+        users = [
+            {
+                "id": r["id"],
+                "username": r["username"],
+                "display_name": r["display_name"],
+                "is_owner": bool(r["is_owner"]),
+                "is_active": bool(r["is_active"]),
+                "home_timezone": r["home_timezone"],
+                "created_at": r["created_at"],
+                "project_count": db.execute("SELECT COUNT(*) FROM project_members WHERE user_id=?", (r["id"],)).fetchone()[0],
+                "active_sessions": db.execute("SELECT COUNT(*) FROM sessions WHERE user_id=? AND expires_at>?", (r["id"], now)).fetchone()[0],
+                "total_cost_cny": round(float(db.execute("SELECT COALESCE(SUM(cost_cny),0) FROM llm_ledger WHERE user_id=?", (r["id"],)).fetchone()[0]), 4),
+            }
+            for r in db.execute("SELECT * FROM users ORDER BY is_owner DESC, id ASC").fetchall()
+        ]
+        llm_cfg = get_llm_config(db)
+        month_cost = month_total_cost_cny(db)
+        budget = llm_cfg["global_monthly_budget_cny"]
+        by_model = [
+            {
+                "model": r["model"],
+                "calls": r["calls"],
+                "tokens": int(r["tokens"] or 0),
+                "cost_cny": round(float(r["cost_cny"] or 0.0), 4),
+            }
+            for r in db.execute(
+                "SELECT model, COUNT(*) AS calls, SUM(prompt_tokens + completion_tokens) AS tokens, SUM(cost_cny) AS cost_cny"
+                " FROM llm_ledger GROUP BY model ORDER BY cost_cny DESC"
+            ).fetchall()
+        ]
+        bridge_key = get_bridge_key(db)
+        notif_logs = [
+            {
+                "id": r["id"],
+                "provider": r["provider"],
+                "title": r["title"],
+                "status": r["status"],
+                "detail": r["detail"],
+                "created_at": r["created_at"],
+            }
+            for r in db.execute("SELECT * FROM notification_logs ORDER BY id DESC LIMIT 20").fetchall()
+        ]
+    return {
+        "principal": principal,
+        "version": app_version(),
+        "public_domain": config.public_domain(),
+        "demo": config.demo_enabled(),
+        "uptime_sec": int(time.time() - START_TIME),
+        "db_bytes": db_bytes,
+        "table_counts": counts,
+        "registration": {
+            "stored_mode": stored_mode,
+            "effective_mode": eff_mode,
+            "bootstrap": is_boot,
+            "user_count": counts["users"],
+        },
+        "invites": invites,
+        "users": users,
+        "llm": {
+            "provider": llm_cfg["provider"],
+            "base_url": llm_cfg["base_url"],
+            "model": llm_cfg["model"],
+            "has_api_key": bool(llm_cfg["api_key"]),
+            "masked_api_key": mask_secret(llm_cfg["api_key"]),
+            "global_monthly_budget_cny": budget,
+            "month_cost_cny": month_cost,
+            "circuit_open": bool(budget > 0 and month_cost >= budget),
+        },
+        "finops_by_model": by_model,
+        "bridge": {
+            "has_key": bool(bridge_key),
+            "masked_key": mask_secret(bridge_key),
+            "endpoint": "http://127.0.0.1:8095/api/bridge/prism",
+        },
+        "notification_logs": notif_logs,
+    }
+
+
+@router.patch("/settings")
+def ops_patch_settings(body: OpsSettingsPatch, _principal: str = Depends(require_ops)):
+    with get_db() as db:
+        if body.registration_mode is not None:
+            set_setting(db, "registration_mode", body.registration_mode)
+        if body.llm_provider is not None:
+            set_setting(db, "llm_provider", body.llm_provider)
+        if body.llm_base_url is not None:
+            set_setting(db, "llm_base_url", body.llm_base_url)
+        if body.llm_model is not None:
+            set_setting(db, "llm_model", body.llm_model)
+        if body.llm_api_key is not None:
+            if body.llm_api_key == "__CLEAR__":
+                delete_setting(db, "llm_api_key")
+            elif body.llm_api_key != "":
+                set_setting(db, "llm_api_key", body.llm_api_key)
+        if body.global_monthly_budget_cny is not None:
+            set_setting(db, "global_monthly_budget_cny", f"{body.global_monthly_budget_cny:.2f}")
+    return {"ok": True}
+
+
+@router.post("/invites", status_code=201)
+def ops_create_invite(body: InviteCreate, principal: str = Depends(require_ops)):
+    now = int(time.time())
+    raw = secrets.token_hex(4).upper()
+    code = f"ORB-{raw[:4]}-{raw[4:]}"
+    expires_at = now + body.expires_days * 86400
+    with get_db() as db:
+        cur = db.execute(
+            "INSERT INTO invite_codes(code,label,max_uses,used_count,expires_at,created_by,created_at) VALUES(?,?,?,0,?,?,?)",
+            (code, body.label, body.max_uses, expires_at, principal[:40], now),
+        )
+        iid = cur.lastrowid
+    return {"id": iid, "code": code, "expires_at": expires_at}
+
+
+@router.delete("/invites/{invite_id}")
+def ops_delete_invite(invite_id: int, _principal: str = Depends(require_ops)):
+    with get_db() as db:
+        cur = db.execute("DELETE FROM invite_codes WHERE id=?", (invite_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(404, "invite not found")
+    return {"ok": True}
+
+
+@router.patch("/users/{user_id}")
+def ops_patch_user(user_id: int, body: OpsUserPatch, _principal: str = Depends(require_ops)):
+    with get_db() as db:
+        user = db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not user:
+            raise HTTPException(404, "user not found")
+        if body.is_active is False and user["is_owner"]:
+            other_owners = db.execute(
+                "SELECT COUNT(*) FROM users WHERE is_owner=1 AND is_active=1 AND id!=?", (user_id,)
+            ).fetchone()[0]
+            if other_owners == 0:
+                raise HTTPException(422, "cannot disable sole active owner")
+        if body.is_owner is False and user["is_owner"]:
+            other_owners = db.execute(
+                "SELECT COUNT(*) FROM users WHERE is_owner=1 AND is_active=1 AND id!=?", (user_id,)
+            ).fetchone()[0]
+            if other_owners == 0:
+                raise HTTPException(422, "cannot demote sole active owner")
+        if body.is_active is not None:
+            db.execute("UPDATE users SET is_active=? WHERE id=?", (int(body.is_active), user_id))
+            if not body.is_active:
+                db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        if body.is_owner is not None:
+            db.execute("UPDATE users SET is_owner=? WHERE id=?", (int(body.is_owner), user_id))
+        if body.new_password is not None:
+            db.execute("UPDATE users SET password_hash=? WHERE id=?", (hash_password(body.new_password), user_id))
+            db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        if body.revoke_sessions:
+            db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+    return {"ok": True}
+
+
+@router.post("/test-llm")
+def ops_test_llm(_principal: str = Depends(require_ops)):
+    with get_db() as db:
+        cfg = get_llm_config(db)
+    if not cfg["api_key"]:
+        return {"ok": True, "latency_ms": 0, "mode": "local_planner", "detail": "No API key configured; local context planner active."}
+    t0 = time.monotonic()
+    url = f"{cfg['base_url']}/models"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {cfg['api_key']}"}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            ms = int((time.monotonic() - t0) * 1000)
+            return {"ok": 200 <= resp.status < 300, "latency_ms": ms, "mode": "live_gateway", "detail": f"HTTP {resp.status} ({cfg['provider']})"}
+    except Exception as exc:
+        ms = int((time.monotonic() - t0) * 1000)
+        return {"ok": False, "latency_ms": ms, "mode": "live_gateway", "detail": str(exc)[:140]}
+
+
+@router.post("/rotate-bridge-key")
+def ops_rotate_bridge_key(_principal: str = Depends(require_ops)):
+    raw = secrets.token_urlsafe(24)
+    with get_db() as db:
+        set_setting(db, "prism_bridge_key", raw)
+    return {"bridge_key": raw, "masked_key": mask_secret(raw)}
+
+
+@router.post("/test-bridge")
+def ops_test_bridge(_principal: str = Depends(require_ops)):
+    with get_db() as db:
+        row = db.execute("SELECT id FROM users WHERE is_active=1 ORDER BY is_owner DESC, id ASC LIMIT 1").fetchone()
+        if not row:
+            return {"ok": True, "has_user": False}
+        seed.add_triage(
+            db, row["id"], "briefing", "forge", "prism_bridge",
+            "运维联调：Prism ↔ Orbit 桥接通道验证通过。",
+            "Ops check: Prism ↔ Orbit bridge channel verified.",
+        )
+    return {"ok": True, "has_user": True}
+
+
+@router.post("/prune-sessions")
+def ops_prune_sessions(_principal: str = Depends(require_ops)):
+    now = int(time.time())
+    with get_db() as db:
+        cur = db.execute("DELETE FROM sessions WHERE expires_at<=?", (now,))
+        deleted = cur.rowcount
+    return {"ok": True, "deleted": deleted}
+
+
+@router.get("/backup.db")
+def ops_backup_db(_principal: str = Depends(require_ops)):
+    fd, tmp_path = tempfile.mkstemp(prefix="orbit-backup-", suffix=".db")
+    os.close(fd)
+    src = sqlite3.connect(config.db_path(), timeout=5)
+    dst = sqlite3.connect(tmp_path)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    fname = f"orbit-backup-{time.strftime('%Y%m%d-%H%M%S')}.db"
+    return FileResponse(
+        tmp_path,
+        media_type="application/octet-stream",
+        filename=fname,
+        headers={"Cache-Control": "no-store"},
+        background=BackgroundTask(os.unlink, tmp_path),
+    )

@@ -47,6 +47,12 @@ const D: Record<string, Entry> = {
   toRegister: { zh: "没有账号？创建一个", en: "No account? Create one" },
   toLogin: { zh: "已有账号？直接登录", en: "Have an account? Sign in" },
   demoEnter: { zh: "一键进入演示空间", en: "Enter the demo workspace" },
+  inviteCode: { zh: "邀请码", en: "Invite code" },
+  inviteCodePh: { zh: "例如 ORB-XXXX-XXXX", en: "e.g. ORB-XXXX-XXXX" },
+  badInvite: { zh: "邀请码无效或已过期", en: "Invalid or expired invite code" },
+  regClosedHint: { zh: "当前已关闭公开注册", en: "Public registration is currently closed" },
+  accountDisabled: { zh: "该账号已被停用，请联系管理员", en: "This account has been disabled" },
+  bootstrapClaimHint: { zh: "首发认领：当前为空白实例，注册的首个账号将自动成为管理员并锁定公开自由注册。", en: "Initial owner claim: register the first account to become workspace owner and lock open sign-ups." },
   // triage
   greet: { zh: "你好，{name}", en: "Hello, {name}" },
   pendingN: { zh: "{n} 项待你拍板", en: "{n} awaiting your decision" },

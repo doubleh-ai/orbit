@@ -1,6 +1,7 @@
 """Orbit API: auth, areas (work / trips / life), triage, schedule, timezones, agents, chat, ICS, SSE."""
 
 import asyncio
+import hmac
 import json
 import os
 import re
@@ -16,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import config, llm, mascots, notify, schedule, seed, timezones, travel
+from . import config, llm, mascots, notify, ops, schedule, seed, timezones, travel
 from .db import get_db, init_db
 from .security import new_token, throttled, token_hash, verify_password
 
@@ -55,6 +56,7 @@ class Credentials(Body):
     display_name: str = Field(default="", max_length=40)
     locale: str = Field(default="zh", pattern="^(zh|en)$")
     timezone: str = Field(default="Asia/Shanghai")
+    invite_code: str = Field(default="", max_length=64)
 
     @field_validator("timezone")
     @classmethod
@@ -287,7 +289,7 @@ def _session(request: Request, db):
     if not raw:
         raise HTTPException(401, "not authenticated")
     row = db.execute(
-        "SELECT s.*, u.username FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?",
+        "SELECT s.*, u.username FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.is_active=1",
         (token_hash(raw), int(time.time())),
     ).fetchone()
     if not row:
@@ -368,7 +370,15 @@ async def security_headers(request: Request, call_next):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "demo": config.demo_enabled()}
+    with get_db() as db:
+        mode, is_boot = ops.effective_registration_mode(db)
+    return {
+        "ok": True,
+        "demo": config.demo_enabled(),
+        "registration_mode": mode,
+        "bootstrap": is_boot,
+        "version": ops.app_version(),
+    }
 
 
 # ---- auth ----
@@ -376,10 +386,34 @@ def health():
 def register(body: Credentials, response: Response):
     if throttled("register"):
         raise HTTPException(429, "too many attempts")
+    now = int(time.time())
     with get_db() as db:
+        mode, is_boot = ops.effective_registration_mode(db)
+        user_count = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        if mode == "closed":
+            raise HTTPException(403, "registration closed")
+        if mode == "invite_only":
+            code = body.invite_code.strip().upper()
+            inv = db.execute(
+                "SELECT id FROM invite_codes WHERE code=? AND expires_at>? AND used_count < max_uses",
+                (code, now),
+            ).fetchone()
+            if not inv:
+                raise HTTPException(403, "valid invite code required")
         if db.execute("SELECT 1 FROM users WHERE username=?", (body.username.lower(),)).fetchone():
             raise HTTPException(409, "username taken")
+        if mode == "invite_only":
+            cur = db.execute(
+                "UPDATE invite_codes SET used_count = used_count + 1 WHERE code=? AND expires_at>? AND used_count < max_uses",
+                (body.invite_code.strip().upper(), now),
+            )
+            if cur.rowcount == 0:
+                raise HTTPException(403, "valid invite code required")
         uid = seed.new_user(db, body.username.lower(), body.display_name or body.username, body.password, body.locale, body.timezone)
+        if user_count == 0:
+            db.execute("UPDATE users SET is_owner=1 WHERE id=?", (uid,))
+            if is_boot:
+                ops.set_setting(db, "registration_mode", "invite_only")
         seed.seed_starter(db, uid, body.timezone)
         csrf = _start_session(db, response, uid)
         user = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
@@ -394,6 +428,8 @@ def login(body: Credentials, response: Response):
         user = db.execute("SELECT * FROM users WHERE username=?", (body.username.lower(),)).fetchone()
         if not user or not verify_password(body.password, user["password_hash"]):
             raise HTTPException(401, "invalid credentials")
+        if not user["is_active"]:
+            raise HTTPException(403, "account disabled")
         csrf = _start_session(db, response, user["id"])
     return {"user": _public_user(user), "csrf": csrf}
 
@@ -563,6 +599,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
              "detail": r["detail"], "created_at": r["created_at"]}
             for r in db.execute("SELECT * FROM notification_logs WHERE user_id=? ORDER BY id DESC LIMIT 10", (uid,)).fetchall()
         ]
+        gw_status = llm.gateway_status(db)
     ref = date.fromisoformat(view_date)
     peers = [m["timezone"]["tz"] for m in team.values()]
     shield = None
@@ -576,7 +613,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
     return {"user": _public_user(user), "today": today, "schedule_date": view_date, "projects": projects, "tasks": tasks,
             "trip_items": trip_items, "trip_expenses": expense_summaries, "schedule": blocks, "tz_jump": tz_jump,
             "free_slots": free_slots, "booking_links": booking_links, "ics_subscriptions": ics_subs,
-            "life_vault": vault_items, "llm_gateway": llm.gateway_status(), "llm_ledger": ledger, "notification_logs": notif_logs,
+            "life_vault": vault_items, "llm_gateway": gw_status, "llm_ledger": ledger, "notification_logs": notif_logs,
             "capacity": {"planned": planned, "limit": user["daily_capacity_hours"]},
             "timezones": {"home": timezones.tz_snapshot(home, now_utc),
                           "secondary": timezones.tz_snapshot(user["secondary_timezone"], now_utc),
@@ -1111,11 +1148,11 @@ def ritual_shutdown(body: ShutdownReq, ctx=Depends(auth)):
 # ---- Prism ecosystem bridge ----
 @app.post("/api/bridge/prism", status_code=201)
 def bridge_prism_event(body: PrismBridgeReq, request: Request):
-    bridge_key = os.environ.get("ORBIT_BRIDGE_KEY", "")
     header_key = request.headers.get("X-Orbit-Bridge-Key", "")
     with get_db() as db:
-        if bridge_key and header_key == bridge_key:
-            row = db.execute("SELECT * FROM users ORDER BY id LIMIT 1").fetchone()
+        bridge_key = ops.get_bridge_key(db)
+        if bridge_key and header_key and hmac.compare_digest(header_key, bridge_key):
+            row = db.execute("SELECT * FROM users WHERE is_active=1 ORDER BY is_owner DESC, id ASC LIMIT 1").fetchone()
             if not row:
                 raise HTTPException(404, "no user")
             user = dict(row)
@@ -1480,6 +1517,9 @@ async def events(request: Request, ctx=Depends(auth)):
                 yield ": ping\n\n"
             await asyncio.sleep(2)
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+
+
+app.include_router(ops.router)
 
 
 # ---- SPA ----

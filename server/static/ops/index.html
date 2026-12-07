@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>doubleh Orbit · Ops Console</title>
+  <link rel="stylesheet" href="./ops.css" />
+  <script src="./ops.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <circle cx="12" cy="12" r="9" />
+          <ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(-24 12 12)" />
+          <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
+        </svg>
+      </span>
+      <div class="brand-text">
+        <strong data-i18n="title">doubleh Orbit · 运维台</strong>
+        <span class="sub" id="subMeta">Loading...</span>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="pill ok" id="healthPill">OK</span>
+      <span class="pill" id="principalPill">—</span>
+      <button type="button" class="btn ghost sm" id="langBtn">中 / EN</button>
+      <button type="button" class="btn ghost sm" id="themeBtn" data-i18n="theme">深色</button>
+      <a class="btn primary sm" href="./backup.db" data-i18n="downloadBackup">下载热备 (.db)</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="toast" class="toast" hidden></div>
+
+    <section class="card metric-strip" aria-label="System summary">
+      <div class="metric-cell">
+        <div class="metric-lbl" data-i18n="kpiUsers">用户 / 活跃会话</div>
+        <div class="metric-val tnum" id="kpiUsers">—</div>
+      </div>
+      <div class="metric-cell">
+        <div class="metric-lbl" data-i18n="kpiGate">注册门禁</div>
+        <div class="metric-val" id="kpiGate">—</div>
+      </div>
+      <div class="metric-cell">
+        <div class="metric-lbl" data-i18n="kpiFinops">本月算力 / 硬顶</div>
+        <div class="metric-val tnum" id="kpiFinops">—</div>
+      </div>
+      <div class="metric-cell">
+        <div class="metric-lbl" data-i18n="kpiVault">SQLite 库体积 / 版本</div>
+        <div class="metric-val tnum" id="kpiVault">—</div>
+      </div>
+    </section>
+
+    <div class="grid-2">
+      <!-- Card 1: Access Gate, Invites & Members -->
+      <section class="card pad stack">
+        <div class="sec-hd">
+          <div>
+            <h2 data-i18n="cardAccessTitle">门禁、邀请码与成员</h2>
+            <p class="muted" data-i18n="cardAccessSub">控制公网注册门禁、发放一次性邀请码及管理成员状态</p>
+          </div>
+        </div>
+
+        <div class="seg" role="radiogroup" id="regModeGroup">
+          <button type="button" data-mode="invite_only" data-i18n="modeInvite">仅邀请码</button>
+          <button type="button" data-mode="closed" data-i18n="modeClosed">关闭注册</button>
+          <button type="button" data-mode="open" data-i18n="modeOpen">开放注册</button>
+        </div>
+
+        <form class="form-grid" id="inviteForm">
+          <input type="text" name="label" maxlength="60" data-i18n-ph="inviteLabelPh" placeholder="备注（如：旅伴 / 家人）" />
+          <input type="number" name="max_uses" min="1" max="50" value="1" aria-label="Max uses" />
+          <input type="number" name="expires_days" min="1" max="365" value="14" aria-label="Expiry days" />
+          <button type="submit" class="btn primary sm" data-i18n="genInvite">生成邀请码</button>
+        </form>
+
+        <div class="list" id="inviteList"></div>
+
+        <div class="divider"></div>
+        <h3 data-i18n="membersTitle">账号列表</h3>
+        <div class="list" id="userList"></div>
+      </section>
+
+      <!-- Card 2: Global LLM Gateway & FinOps Circuit Breaker -->
+      <section class="card pad stack">
+        <div class="sec-hd">
+          <div>
+            <h2 data-i18n="cardLlmTitle">全局模型网关与 FinOps 总闸</h2>
+            <p class="muted" data-i18n="cardLlmSub">在线热更新 API Key（掩码回显）与全站月度算力熔断上限</p>
+          </div>
+          <span class="badge" id="circuitBadge">—</span>
+        </div>
+
+        <form class="stack" id="llmForm">
+          <div class="grid-2-tight">
+            <label class="field">
+              <span data-i18n="llmProvider">网关类型</span>
+              <input type="text" name="llm_provider" placeholder="deepseek / minimax / openai-compatible" />
+            </label>
+            <label class="field">
+              <span data-i18n="llmModel">默认模型</span>
+              <input type="text" name="llm_model" placeholder="deepseek-chat" />
+            </label>
+          </div>
+          <label class="field">
+            <span data-i18n="llmBase">Base URL</span>
+            <input type="url" name="llm_base_url" placeholder="https://api.deepseek.com/v1" />
+          </label>
+          <div class="grid-2-tight">
+            <label class="field">
+              <span data-i18n="llmKey">API Key（留空不改）</span>
+              <input type="password" name="llm_api_key" autocomplete="new-password" placeholder="sk-..." />
+            </label>
+            <label class="field">
+              <span data-i18n="llmBudget">全站月度硬顶 (¥)</span>
+              <input type="number" name="global_monthly_budget_cny" min="0" step="1" placeholder="50" />
+            </label>
+          </div>
+          <div class="row-gap wrap">
+            <button type="submit" class="btn primary sm" data-i18n="saveLlm">保存模型配置</button>
+            <button type="button" class="btn sm" id="testLlmBtn" data-i18n="testLlm">连通性测试</button>
+            <button type="button" class="btn ghost sm" id="clearKeyBtn" data-i18n="clearKey">清除 Key</button>
+            <span class="muted small" id="llmKeyMask"></span>
+          </div>
+        </form>
+        <div class="notice" id="llmTestResult" hidden></div>
+
+        <div class="divider"></div>
+        <h3 data-i18n="finopsModels">按模型消耗统计</h3>
+        <div class="list" id="modelLedger"></div>
+      </section>
+
+      <!-- Card 3: Data Vault & System Health -->
+      <section class="card pad stack">
+        <div class="sec-hd">
+          <div>
+            <h2 data-i18n="cardVaultTitle">数据保险箱与系统体检</h2>
+            <p class="muted" data-i18n="cardVaultSub">WAL 模式 SQLite 在线热备（不断服、零锁表）与核心表体检</p>
+          </div>
+        </div>
+        <div class="counts-grid" id="tableCounts"></div>
+        <div class="row-gap wrap">
+          <a class="btn primary sm" href="./backup.db" data-i18n="downloadBackupBtn">一键下载一致性热备 (.db)</a>
+          <button type="button" class="btn sm" id="pruneBtn" data-i18n="pruneSessions">清理过期会话</button>
+          <button type="button" class="btn ghost sm" id="refreshBtn" data-i18n="refresh">刷新状态</button>
+        </div>
+      </section>
+
+      <!-- Card 4: Prism Ecosystem Bridge & Notification Audit -->
+      <section class="card pad stack">
+        <div class="sec-hd">
+          <div>
+            <h2 data-i18n="cardBridgeTitle">生态桥接与推送审计</h2>
+            <p class="muted" data-i18n="cardBridgeSub">管理 Prism ↔ Orbit 本机回环桥接密钥与全站 Webhook 投递记录</p>
+          </div>
+        </div>
+
+        <div class="code-box">
+          <div class="row-gap wrap">
+            <span class="muted small" data-i18n="bridgeKeyLabel">当前桥接密钥：</span>
+            <code id="bridgeMask">—</code>
+            <span class="grow"></span>
+            <button type="button" class="btn sm" id="rotateBridgeBtn" data-i18n="rotateBridge">轮换密钥</button>
+            <button type="button" class="btn ghost sm" id="testBridgeBtn" data-i18n="testBridge">发送联调事件</button>
+          </div>
+          <div id="newBridgeWrap" class="notice" hidden></div>
+          <pre class="snippet" id="bridgeSnippet"></pre>
+        </div>
+
+        <div class="divider"></div>
+        <h3 data-i18n="notifAuditTitle">全站推送审计（近 20 条）</h3>
+        <div class="list" id="notifList"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

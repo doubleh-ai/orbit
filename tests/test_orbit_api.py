@@ -503,3 +503,73 @@ def test_phase2_life_vault_passport_radar_bridge_and_rituals(owner):
     assert pr.status_code == 201
     nb = owner.post("/api/notifications/test-briefing")
     assert nb.status_code == 200 and "results" in nb.json()
+
+
+def test_production_bootstrap_invite_gate_and_ops_console(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORBIT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ORBIT_DEMO", "0")
+    monkeypatch.setenv("ORBIT_OPS_TOKEN", "ops-secret-token-123456")
+    from server import security
+    from server.app import app as prod_app
+
+    security.reset_throttle()
+    ops_h = {"X-Orbit-Ops-Token": "ops-secret-token-123456"}
+    ops_mut = {"X-Orbit-Ops-Token": "ops-secret-token-123456", "X-Orbit-Ops-Action": "1"}
+
+    with TestClient(prod_app, base_url="http://localhost") as c:
+        # Empty production DB is in bootstrap mode
+        h0 = c.get("/api/health").json()
+        assert h0["demo"] is False and h0["bootstrap"] is True and h0["registration_mode"] == "bootstrap"
+
+        # Ops endpoints reject missing or invalid token
+        assert c.get("/api/ops/state").status_code == 403
+        assert c.get("/api/ops/state", headers={"X-Orbit-Ops-Token": "wrong"}).status_code == 403
+        assert c.get("/api/ops/state", headers=ops_h).status_code == 200
+        # Mutation without X-Orbit-Ops-Action is rejected
+        assert c.post("/api/ops/invites", json={"label": "friend"}, headers=ops_h).status_code == 403
+
+        # First user claims ownership and auto-locks registration to invite_only
+        r1 = c.post("/api/auth/register", json={"username": "founder", "password": "correct-horse-1", "display_name": "Founder"})
+        assert r1.status_code == 200
+        h1 = c.get("/api/health").json()
+        assert h1["bootstrap"] is False and h1["registration_mode"] == "invite_only"
+
+        # Second uninvited signup is blocked
+        assert c.post("/api/auth/register", json={"username": "stranger", "password": "correct-horse-1"}).status_code == 403
+
+        # Ops generates single-use invite code
+        inv = c.post("/api/ops/invites", json={"label": "Travel buddy", "max_uses": 1, "expires_days": 7}, headers=ops_mut)
+        assert inv.status_code == 201
+        code = inv.json()["code"]
+
+        # Invited user registers successfully
+        with TestClient(prod_app, base_url="http://localhost") as guest:
+            r2 = guest.post("/api/auth/register", json={"username": "buddy", "password": "correct-horse-1", "invite_code": code})
+            assert r2.status_code == 200
+            assert guest.get("/api/state").status_code == 200
+
+            # Exhausted invite code is rejected
+            assert c.post("/api/auth/register", json={"username": "third", "password": "correct-horse-1", "invite_code": code}).status_code == 403
+
+            # Disabling buddy from Ops immediately invalidates their active session
+            st = c.get("/api/ops/state", headers=ops_h).json()
+            buddy_id = next(u["id"] for u in st["users"] if u["username"] == "buddy")
+            founder_id = next(u["id"] for u in st["users"] if u["username"] == "founder")
+            assert c.patch(f"/api/ops/users/{founder_id}", json={"is_active": False}, headers=ops_mut).status_code == 422
+            assert c.patch(f"/api/ops/users/{buddy_id}", json={"is_active": False}, headers=ops_mut).status_code == 200
+            assert guest.get("/api/state").status_code == 401
+            assert guest.post("/api/auth/login", json={"username": "buddy", "password": "correct-horse-1"}).status_code == 403
+
+        # Ops LLM settings, Bridge Key rotation, and Online SQLite Hot Backup
+        assert c.patch("/api/ops/settings", json={"llm_provider": "deepseek", "llm_api_key": "sk-test-1234567890", "global_monthly_budget_cny": 88}, headers=ops_mut).status_code == 200
+        st2 = c.get("/api/ops/state", headers=ops_h).json()
+        assert st2["llm"]["has_api_key"] is True and "sk-test" not in st2["llm"]["masked_api_key"]
+
+        rot = c.post("/api/ops/rotate-bridge-key", json={}, headers=ops_mut)
+        assert rot.status_code == 200
+        bkey = rot.json()["bridge_key"]
+        br = c.post("/api/bridge/prism", json={"kind": "macro_event", "title_zh": "测试联调"}, headers={"X-Orbit-Bridge-Key": bkey})
+        assert br.status_code == 201
+
+        bak = c.get("/api/ops/backup.db", headers=ops_h)
+        assert bak.status_code == 200 and bak.content.startswith(b"SQLite format 3\x00")

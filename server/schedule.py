@@ -4,7 +4,7 @@ import re
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from . import timezones
+from . import config, timezones
 
 
 def minutes(value: str) -> int:
@@ -96,7 +96,7 @@ def ics_feed(rows, owner: str, tz: str = "Asia/Shanghai") -> str:
 
         lines += [
             "BEGIN:VEVENT",
-            f"UID:orbit-block-{r['id']}@orbit.example.com",
+            f"UID:orbit-block-{r['id']}@{config.public_domain()}",
             f"DTSTAMP:{stamp}",
             f"DTSTART:{utc(r['start_time'])}",
             f"DTEND:{utc(r['end_time'])}",
