@@ -22,7 +22,7 @@ export interface TripItem {
   home_hint: { time: string; day_delta: number; city: string } | null;
 }
 export interface Block {
-  id: number; start: string; end: string; title: Bi; track: "human" | "agent";
+  id: number; date?: string; start: string; end: string; task_id?: number | null; title: Bi; track: "human" | "agent";
   kind: "focus" | "meeting" | "external_cal" | "agent_duty"; source: string; agent: string; conflict: boolean;
 }
 export interface TriageItem {
@@ -34,8 +34,20 @@ export interface Agent {
   role: Bi; charter: Bi; gear: "shadow" | "copilot" | "autopilot"; primary_model: string; fallback_model: string;
   connectors: string[]; today_cost_cny: number; monthly_budget_cny: number;
 }
-export interface Channel { id: number; provider: string; label: string; enabled: boolean; min_tier: string; respect_focus_dnd: boolean }
-export interface ChatAction { kind: "create_task" | "create_trip_item" | "create_booking" | "create_block"; title: string; [k: string]: unknown }
+export interface Channel { id: number; provider: string; label: string; enabled: boolean; min_tier: string; respect_focus_dnd: boolean; webhook_url?: string }
+export interface ManifestStep { kind: string; title: string; title_en?: string; start?: string; end?: string; date?: string; [k: string]: unknown }
+export interface ChatAction { kind: "create_task" | "create_trip_item" | "create_booking" | "create_block" | "manifest"; title: string; steps?: ManifestStep[]; [k: string]: unknown }
+export interface VaultItem { id: number; kind: "document" | "subscription" | "routine"; title: Bi; expiry_date: string; cadence_days: number; note: Bi; days_left: number; status: "urgent" | "warn" | "ok" }
+export interface TripExpenseItem { id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi }
+export interface ExpenseSummary { total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
+export interface RouteStop { id: number; day: number; kind: string; time: string; badge: string; title: Bi; meta: Bi; lat: number; lon: number; x: number; y: number; local_name: string; local_address: string; local_note: string }
+export interface RouteLeg { day: number; from_id: number; to_id: number; from_title: Bi; to_title: Bi; x1: number; y1: number; x2: number; y2: number; distance_km: number; transit_min: number }
+export interface RouteMapData { city: Bi; stops: RouteStop[]; legs: RouteLeg[]; warnings: { day: number; severity: string; title: Bi; detail: Bi }[]; total_km: number }
+export interface BookingLink { id: number; token: string; title: Bi; duration_min: number; peer_tz: string; target_date: string }
+export interface IcsSub { id: number; label: string; url: string; last_synced_at: number; imported_count: number }
+export interface LedgerEntry { id: number; agent_slug: string; model: string; mode: string; prompt_tokens: number; completion_tokens: number; cost_cny: number; summary: string; created_at: number }
+export interface NotifLog { id: number; provider: string; title: string; status: string; detail: string; created_at: number }
+export interface TzJump { badge: string; title: Bi; start: string; end: string; origin_tz: string; origin_city: string; origin_offset: string; dest_tz: string; dest_city: string; dest_offset: string }
 export interface BookingDraft {
   kind: "transit" | "stay"; day_index: number; badge: string; title_zh: string; title_en: string;
   start_time: string; end_time: string; origin_tz: string; dest_tz: string; day_offset: number;
@@ -72,7 +84,10 @@ export interface Shield {
   active: boolean; days_until: number;
 }
 export interface AppState {
-  user: UserInfo; today: string; projects: Project[]; tasks: Task[]; trip_items: TripItem[]; schedule: Block[];
+  user: UserInfo; today: string; schedule_date: string; projects: Project[]; tasks: Task[]; trip_items: TripItem[];
+  trip_expenses: Record<number, ExpenseSummary>; schedule: Block[]; tz_jump: TzJump | null; free_slots: Overlap[];
+  booking_links: BookingLink[]; ics_subscriptions: IcsSub[]; life_vault: VaultItem[];
+  llm_gateway: { mode: string; provider: string; label: Bi }; llm_ledger: LedgerEntry[]; notification_logs: NotifLog[];
   capacity: { planned: number; limit: number };
   timezones: {
     home: TzSnap; secondary: TzSnap; catalog: { tz: string; city: string; offset: string }[];

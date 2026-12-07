@@ -5,12 +5,19 @@ import { convert, toMinutes } from "../time";
 import type { Block, Overlap } from "../types";
 import { Empty, Select, TzDot } from "../ui";
 import { MascotAvatar } from "./MascotAvatar";
-import { PlusIcon, RefreshIcon } from "./Icons";
+import { ClockIcon, CloseIcon, CopyIcon, ExternalIcon, GlobeIcon, PlusIcon, RefreshIcon, TripIcon } from "./Icons";
 
 const FIRST = 7;
 const LAST = 23;
 const HOUR_PX = 52;
 const px = (minutes: number) => ((minutes - FIRST * 60) / 60) * HOUR_PX;
+const fmtMin = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+
+function shiftDate(iso: string, delta: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + delta);
+  return d.toISOString().slice(0, 10);
+}
 
 function Band({ w, kind, label }: { w: Overlap; kind: "team" | "second"; label: string }) {
   const top = Math.max(px(toMinutes(w.start)), 0);
@@ -24,13 +31,56 @@ function Band({ w, kind, label }: { w: Overlap; kind: "team" | "second"; label: 
 }
 
 export function ScheduleView() {
-  const { state, t, b, run, setSecondary, openDock } = useApp();
+  const { state, t, b, run, setSecondary, openDock, scheduleDate, setScheduleDate, toast } = useApp();
   const [adding, setAdding] = useState(false);
+  const [drawer, setDrawer] = useState<"none" | "pool" | "scrubber" | "ics">("none");
+  const [scrubSlot, setScrubSlot] = useState(34); // 17:00
+  const [icsUrl, setIcsUrl] = useState("");
+  const [dragTaskId, setDragTaskId] = useState<number | null>(null);
   const tz = state.timezones;
+  const viewDate = state.schedule_date || scheduleDate || state.today;
   const hours = useMemo(() => Array.from({ length: LAST - FIRST + 1 }, (_, i) => FIRST + i), []);
   const nowMin = toMinutes(tz.home.local_time);
   const conflicts = state.schedule.filter((s) => s.conflict).length;
   const agentBy = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
+  const scheduledTaskIds = new Set(state.schedule.map((s) => s.task_id).filter(Boolean));
+  const poolTasks = state.tasks.filter((tk) => (tk.status === "backlog" || tk.status === "in_progress") && !scheduledTaskIds.has(tk.id)).slice(0, 10);
+  const toggleDrawer = (next: "pool" | "scrubber" | "ics") => setDrawer((cur) => (cur === next ? "none" : next));
+
+  async function nudgeBlock(s: Block, deltaMin: number) {
+    const startM = Math.max(FIRST * 60, Math.min((LAST - 1) * 60, toMinutes(s.start) + deltaMin));
+    const dur = Math.max(30, toMinutes(s.end) - toMinutes(s.start));
+    const endM = Math.min(LAST * 60, startM + dur);
+    await run(() => api(`/api/schedule/blocks/${s.id}`, "PATCH", { start: fmtMin(startM), end: fmtMin(endM) }));
+  }
+
+  async function timeboxTask(taskId: number, start?: string, end?: string) {
+    const ok = await run(() => api("/api/schedule/timebox", "POST", { task_id: taskId, date: viewDate, start: start ?? "", end: end ?? "" }));
+    if (ok) toast(t("slottedOk"));
+  }
+
+  async function createMeetLink() {
+    const res = await run(() => api<{ token: string; path: string }>("/api/schedule/booking-links", "POST", {
+      peer_tz: tz.secondary.tz, target_date: viewDate, duration_min: 45,
+    }));
+    if (res) {
+      const full = `${window.location.origin}${res.path}`;
+      navigator.clipboard?.writeText(full).catch(() => undefined);
+      toast(t("meetLinkCreated"));
+    }
+  }
+
+  async function syncIcs(sample: boolean) {
+    const ymd = viewDate.replace(/-/g, "");
+    const sampleIcs = `BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nDTSTART;TZID=${tz.home.tz}:${ymd}T153000\nDTEND;TZID=${tz.home.tz}:${ymd}T161500\nSUMMARY:External Partner Sync (ICS)\nEND:VEVENT\nEND:VCALENDAR`;
+    const body = sample ? { label: "External ICS Sample", raw_ics: sampleIcs } : { label: "External ICS", url: icsUrl.trim() };
+    if (!sample && !icsUrl.trim()) return;
+    const res = await run(() => api<{ imported: number }>("/api/schedule/ics-sync", "POST", body));
+    if (res) {
+      toast(t("icsSyncedN", { n: res.imported }));
+      if (!sample) setIcsUrl("");
+    }
+  }
 
   const renderBlock = (s: Block) => {
     const top = px(toMinutes(s.start));
@@ -51,6 +101,12 @@ export function ScheduleView() {
             </small>
           )}
         </div>
+        {s.track === "human" && s.kind === "focus" && !compact && (
+          <div className="blk-acts">
+            <button type="button" className="blk-btn" title="+30m" onClick={() => void nudgeBlock(s, 30)}>+30</button>
+            <button type="button" className="blk-btn" title={t("close")} aria-label={t("close")} onClick={() => void run(() => api(`/api/schedule/blocks/${s.id}`, "DELETE"))}><CloseIcon size={11} /></button>
+          </div>
+        )}
       </div>
     );
   };
@@ -61,15 +117,34 @@ export function ScheduleView() {
     const start = String(data.get("start") ?? "");
     const end = String(data.get("end") ?? "");
     if (!title || !start || !end) return;
-    await run(() => api("/api/schedule/blocks", "POST", { title, start, end }));
+    await run(() => api("/api/schedule/blocks", "POST", { title, start, end, date: viewDate }));
     form.reset();
     setAdding(false);
   }
+
+  const scrubHHMM = fmtMin(scrubSlot * 30);
+  const scrubZones = [
+    { label: tz.home.city, tz: tz.home.tz },
+    { label: tz.secondary.city, tz: tz.secondary.tz },
+    ...tz.team.filter((m) => m.timezone.tz !== tz.secondary.tz && m.timezone.tz !== tz.home.tz).map((m) => ({ label: `${m.display_name} · ${m.timezone.city}`, tz: m.timezone.tz })),
+  ];
 
   return (
     <div className="stack-lg">
       <section className="toolbar">
         <div className="tz-pair">
+          <div className="date-nav">
+            <button type="button" className="btn sm ghost" aria-label="Previous day" onClick={() => setScheduleDate(shiftDate(viewDate, -1))}>‹</button>
+            <button type="button" className="btn sm" onClick={() => setScheduleDate(state.today)}>
+              <span className="tnum">{viewDate === state.today ? `${t("todayLabel")} · ${viewDate.slice(5)}` : viewDate}</span>
+            </button>
+            <button type="button" className="btn sm ghost" aria-label="Next day" onClick={() => setScheduleDate(shiftDate(viewDate, 1))}>›</button>
+          </div>
+          {state.travel_shield && state.travel_shield.start_date && viewDate !== state.travel_shield.start_date && (
+            <button type="button" className="chip pick" onClick={() => setScheduleDate(state.travel_shield!.start_date)}>
+              <TripIcon size={13} /> {t("jumpDeparture")}
+            </button>
+          )}
           <span className="tz-card"><TzDot state={tz.home.state} /><strong>{tz.home.city}</strong><span className="tnum">{tz.home.local_time}</span><small>{tz.home.offset}</small></span>
           <span className="tz-arrow">+</span>
           <div className="tz-card tz-select" title={tz.secondary.tz}>
@@ -85,19 +160,111 @@ export function ScheduleView() {
           </div>
         </div>
         <div className="grow" />
-        <div className="legend">
-          <span><i data-kind="team" /> {t("overlapTeam")}</span>
-          <span><i data-kind="second" /> {t("overlapWith", { city: tz.secondary.city })}</span>
-        </div>
         <div className="row-gap wrap">
-          <button type="button" className="btn" onClick={() => setAdding(!adding)}><PlusIcon size={16} /> {t("addBlock")}</button>
-          <button type="button" className="btn primary" onClick={() => run(() => api("/api/schedule/reflow", "POST"))}>
-            <RefreshIcon size={16} /> {t("reflow")}
+          <button type="button" className="chip pick" data-on={drawer === "pool"} onClick={() => toggleDrawer("pool")}><ClockIcon size={13} /> {t("taskPool")} ({poolTasks.length})</button>
+          <button type="button" className="chip pick" data-on={drawer === "scrubber"} onClick={() => toggleDrawer("scrubber")}><GlobeIcon size={13} /> {t("worldScrubber")}</button>
+          <button type="button" className="chip pick" data-on={drawer === "ics"} onClick={() => toggleDrawer("ics")}>{t("icsImport")}</button>
+          <button type="button" className="btn sm" onClick={() => setAdding(!adding)}><PlusIcon size={14} /> {t("addBlock")}</button>
+          <button type="button" className="btn sm primary" onClick={() => run(() => api("/api/schedule/reflow", "POST"))}>
+            <RefreshIcon size={14} /> {t("reflow")}
           </button>
         </div>
       </section>
 
-      {conflicts > 0 && <div className="notice warn">{t("conflictsN", { n: conflicts })} <button type="button" className="link" onClick={() => openDock("direct")}>{t("askTempo")}</button></div>}
+      {state.tz_jump && (
+        <div className="notice">
+          <TripIcon size={15} /> {t("tzJumpBanner", {
+            badge: state.tz_jump.badge || "FLIGHT",
+            orig: state.tz_jump.origin_city, oo: state.tz_jump.origin_offset,
+            dest: state.tz_jump.dest_city, do: state.tz_jump.dest_offset,
+          })}
+        </div>
+      )}
+
+      {conflicts > 0 && <div className="notice warn">{t("conflictsN", { n: conflicts })} <button type="button" className="link" onClick={() => openDock("direct", "tempo")}>{t("askTempo")}</button></div>}
+
+      {drawer === "pool" && (
+        <section className="card pad stack">
+          <div className="row-gap wrap">
+            <h3>{t("taskPool")}</h3>
+            <span className="muted small">{t("slotFree")}</span>
+          </div>
+          <div className="pool-grid">
+            {poolTasks.map((tk) => (
+              <div
+                key={tk.id}
+                className="pool-item"
+                draggable
+                onDragStart={() => setDragTaskId(tk.id)}
+                onDragEnd={() => setDragTaskId(null)}
+              >
+                <div className="grow">
+                  <strong>{b(tk.title)}</strong>
+                  <div className="small muted tnum">{tk.priority} · {t("appetite")} {tk.appetite_blocks}</div>
+                </div>
+                <button type="button" className="btn sm" onClick={() => void timeboxTask(tk.id)}>{t("slotFree")}</button>
+              </div>
+            ))}
+            {poolTasks.length === 0 && <div className="muted small">{t("inboxZero")}</div>}
+          </div>
+        </section>
+      )}
+
+      {drawer === "scrubber" && (
+        <section className="card pad stack">
+          <div className="row-gap wrap">
+            <div className="grow">
+              <h3>{t("worldScrubber")}</h3>
+              <p className="muted small">{t("scrubberHint")}</p>
+            </div>
+            <button type="button" className="btn primary sm" onClick={() => void createMeetLink()}>{t("createMeetLink")}</button>
+          </div>
+          <div className="scrubber-bar">
+            <input type="range" min={0} max={47} value={scrubSlot} onChange={(e) => setScrubSlot(Number(e.target.value))} aria-label={t("worldScrubber")} />
+            <div className="scrubber-cities">
+              {scrubZones.map((z) => {
+                const c = convert(viewDate, scrubHHMM, tz.home.tz, z.tz);
+                const m = toMinutes(c.time);
+                const st = m >= 510 && m < 1170 ? "work" : (m >= 420 && m < 1380 ? "evening" : "quiet");
+                return (
+                  <div key={z.tz} className="wx-pill">
+                    <small>{z.label}</small>
+                    <strong className="tnum"><TzDot state={st} /> {c.time}{c.delta !== 0 ? ` ${c.delta > 0 ? "+" : ""}${c.delta}d` : ""}</strong>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          {state.booking_links.length > 0 && (
+            <div className="list">
+              {state.booking_links.slice(0, 3).map((bl) => {
+                const href = `${window.location.origin}/?meet=${bl.token}`;
+                return (
+                  <div key={bl.id} className="list-row">
+                    <span className="grow small tnum">{bl.target_date} · {bl.duration_min}m · {bl.peer_tz}</span>
+                    <button type="button" className="btn sm" onClick={() => { navigator.clipboard?.writeText(href).catch(() => undefined); toast(t("copied")); }}><CopyIcon size={13} /> {t("copy")}</button>
+                    <a className="btn sm" href={`/?meet=${bl.token}`} target="_blank" rel="noopener noreferrer"><ExternalIcon size={13} /> {t("openPreview")}</a>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {drawer === "ics" && (
+        <section className="card pad stack">
+          <div>
+            <h3>{t("icsImport")}</h3>
+            <p className="muted small">{t("icsSyncHint")}</p>
+          </div>
+          <form className="form-row" onSubmit={(e) => { e.preventDefault(); void syncIcs(false); }}>
+            <input value={icsUrl} onChange={(e) => setIcsUrl(e.target.value)} placeholder={t("icsUrlPh")} aria-label={t("icsImport")} />
+            <button className="btn primary sm" disabled={!icsUrl.trim()}>{t("icsSyncBtn")}</button>
+            <button type="button" className="btn sm" onClick={() => void syncIcs(true)}>{t("icsSampleBtn")}</button>
+          </form>
+        </section>
+      )}
 
       {adding && (
         <form className="card pad form-row" onSubmit={(e) => { e.preventDefault(); void submit(e.currentTarget); }}>
@@ -119,14 +286,31 @@ export function ScheduleView() {
           </div>
           <div className="tl-gutter sec">
             {hours.slice(0, -1).map((h) => {
-              const c = convert(state.today, `${String(h).padStart(2, "0")}:00`, tz.home.tz, tz.secondary.tz);
+              const c = convert(viewDate, `${String(h).padStart(2, "0")}:00`, tz.home.tz, tz.secondary.tz);
               return <span key={h} className="tnum" style={{ top: (h - FIRST) * HOUR_PX }}>{c.time}{c.delta !== 0 && <sup>{c.delta > 0 ? "+" : ""}{c.delta}d</sup>}</span>;
             })}
           </div>
-          <div className="tl-tracks">
+          <div
+            className="tl-tracks"
+            onDragOver={(e) => { if (dragTaskId !== null) e.preventDefault(); }}
+            onDrop={(e) => {
+              if (dragTaskId === null) return;
+              e.preventDefault();
+              const rect = e.currentTarget.getBoundingClientRect();
+              const offsetMin = Math.max(0, Math.round(((e.clientY - rect.top) / HOUR_PX) * 2) * 30);
+              const startM = Math.min((LAST - 1) * 60, FIRST * 60 + offsetMin);
+              void timeboxTask(dragTaskId, fmtMin(startM), fmtMin(Math.min(LAST * 60, startM + 60)));
+              setDragTaskId(null);
+            }}
+          >
             {tz.overlap_secondary.map((w) => <Band key={`s${w.start}`} w={w} kind="second" label={t("overlapWith", { city: tz.secondary.city })} />)}
             {tz.overlap_team.map((w) => <Band key={`t${w.start}`} w={w} kind="team" label={t("goldenWindow")} />)}
-            {nowMin >= FIRST * 60 && nowMin <= LAST * 60 && <div className="now" style={{ top: px(nowMin) }}><span className="tnum">{tz.home.local_time}</span></div>}
+            {state.tz_jump && (
+              <div className="tz-jump-line" style={{ top: Math.max(0, px(toMinutes(state.tz_jump.start))) }}>
+                <span>{state.tz_jump.badge} · {state.tz_jump.origin_city} → {state.tz_jump.dest_city}</span>
+              </div>
+            )}
+            {viewDate === state.today && nowMin >= FIRST * 60 && nowMin <= LAST * 60 && <div className="now" style={{ top: px(nowMin) }}><span className="tnum">{tz.home.local_time}</span></div>}
             <div className="track">{state.schedule.filter((s) => s.track === "human").map(renderBlock)}</div>
             <div className="track">{state.schedule.filter((s) => s.track === "agent").map(renderBlock)}</div>
           </div>

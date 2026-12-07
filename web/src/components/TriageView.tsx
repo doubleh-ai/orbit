@@ -7,7 +7,7 @@ import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { CheckIcon, ClockIcon, GlobeIcon, ShieldIcon, TriageIcon } from "./Icons";
 
 export function TriageView() {
-  const { state, t, b, locale, run, go, openDock } = useApp();
+  const { state, t, b, locale, run, go, openDock, openRitual, toast } = useApp();
   const [pulseOpen, setPulseOpen] = useState(false);
   const agents = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
   const actions = state.triage.filter((i) => i.tier === "action");
@@ -18,14 +18,25 @@ export function TriageView() {
   const nowMin = toMinutes(state.timezones.home.local_time);
   const overlap = state.timezones.overlap_team[0] ?? state.timezones.overlap_secondary[0];
   const shield = state.travel_shield;
+  const isQuiet = state.timezones.home.state === "quiet";
   const decide = (id: number, action: "approve" | "snooze" | "dismiss") =>
     run(() => api(`/api/triage/${id}/decide`, "POST", { action }));
+  const syncPrism = async () => {
+    const ok = await run(() => api("/api/bridge/prism/demo-sync", "POST"));
+    if (ok) toast(t("prismSynced"));
+  };
 
   return (
     <div className="stack-lg">
-      <section className="triage-mast">
-        <h2 className="greet">{t("greet", { name: state.user.display_name })}</h2>
-        <p className="muted">{longDate(state.today, locale)} · {t("pendingN", { n: actions.length })}</p>
+      <section className="triage-mast row-gap wrap">
+        <div className="grow">
+          <h2 className="greet">{t("greet", { name: state.user.display_name })}</h2>
+          <p className="muted">{longDate(state.today, locale)} · {t("pendingN", { n: actions.length })}</p>
+        </div>
+        <div className="row-gap wrap">
+          <button type="button" className="btn sm" onClick={() => openRitual("kickoff")}>{t("morningKickoff")}</button>
+          <button type="button" className="btn ghost sm" onClick={() => openRitual("shutdown")}>{t("eveningShutdown")}</button>
+        </div>
       </section>
 
       <section className="card metric-strip" aria-label={t("kpiLabel")}>
@@ -54,8 +65,8 @@ export function TriageView() {
           {state.agents.map((a) => {
             const working = state.schedule.some((s) => s.agent === a.slug && toMinutes(s.start) <= nowMin && nowMin < toMinutes(s.end));
             return (
-              <button type="button" key={a.id} className="crew-chip" onClick={() => openDock("direct")}>
-                <MascotAvatar url={a.avatar_url} name={a.name} size={38} status={working ? "working" : "idle"} />
+              <button type="button" key={a.id} className="crew-chip" onClick={() => openDock("direct", a.slug)}>
+                <MascotAvatar url={a.avatar_url} name={a.name} size={38} status={isQuiet ? "resting" : actions.length === 0 && a.slug === "navi" ? "celebrate" : working ? "working" : "idle"} />
                 <span className="crew-meta">
                   <span className="crew-name"><strong>{a.name}</strong><em data-on={working}>{working ? t("statusWorking") : t(`gear_${a.gear}`)}</em></span>
                   <small>{b(a.role)}</small>
@@ -95,7 +106,11 @@ export function TriageView() {
       </section>
 
       <section>
-        <div className="sec-hd"><h3>{t("briefings")}</h3></div>
+        <div className="sec-hd">
+          <h3>{t("briefings")}</h3>
+          <div className="grow" />
+          <button type="button" className="btn ghost sm" onClick={() => void syncPrism()}>{t("syncPrism")}</button>
+        </div>
         <div className="card list">
           {briefs.length === 0 && <Empty>{t("nothingNew")}</Empty>}
           {briefs.map((i) => {

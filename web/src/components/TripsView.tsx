@@ -2,11 +2,11 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { clockIn, fmtDuration, offsetLabel, shortDate, zonedInstant } from "../time";
-import type { BookingDraft, FlightOption, FlightSearchResult, RadarData, TripItem } from "../types";
-import { Empty, Modal, Select, TzDot } from "../ui";
+import type { BookingDraft, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripItem } from "../types";
+import { Empty, Modal, Seg, Select, TzDot } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import {
-  BedIcon, CheckIcon, CloudIcon, ExternalIcon, MapPinIcon, PaperclipIcon, PlusIcon, RadarIcon, SearchIcon, ShieldIcon, TripIcon,
+  BedIcon, CheckIcon, CloudIcon, CopyIcon, ExternalIcon, MapPinIcon, PaperclipIcon, PlusIcon, RadarIcon, SearchIcon, ShieldIcon, TripIcon,
 } from "./Icons";
 
 function Transit({ item, date }: { item: TripItem; date: string }) {
@@ -54,6 +54,14 @@ export function TripsView() {
   const [parsing, setParsing] = useState(false);
 
   const [radar, setRadar] = useState<RadarData | null>(null);
+  const [routeMap, setRouteMap] = useState<RouteMapData | null>(null);
+  const [subTab, setSubTab] = useState<"overview" | "map" | "ledger">("overview");
+  const [mapDay, setMapDay] = useState<number>(0);
+  const [driverStop, setDriverStop] = useState<RouteStop | null>(null);
+  const [expTitle, setExpTitle] = useState("");
+  const [expAmt, setExpAmt] = useState("");
+  const [expCur, setExpCur] = useState("JPY");
+  const [expPayer, setExpPayer] = useState("");
   const [finderOpen, setFinderOpen] = useState(false);
   const [originQ, setOriginQ] = useState("KIX");
   const [destQ, setDestQ] = useState("PVG");
@@ -70,9 +78,13 @@ export function TripsView() {
     if (!trip) return;
     let alive = true;
     setFlightDate(trip.end_date || trip.start_date || state.today);
+    if (!expPayer) setExpPayer(state.user.username);
     api<RadarData>(`/api/trips/${trip.id}/radar`)
       .then((data) => { if (alive) setRadar(data); })
       .catch(() => { if (alive) setRadar(null); });
+    api<RouteMapData>(`/api/trips/${trip.id}/route-map`)
+      .then((data) => { if (alive) setRouteMap(data); })
+      .catch(() => { if (alive) setRouteMap(null); });
     return () => { alive = false; };
   }, [trip?.id, items.length, state.today]);
 
@@ -315,7 +327,133 @@ export function TripsView() {
         </div>
       </section>
 
-      {radar && (
+      <Seg
+        value={subTab}
+        label={t("navTrips")}
+        onChange={setSubTab}
+        options={[
+          { id: "overview", label: t("tripTabOverview") },
+          { id: "map", label: t("tripTabMap") },
+          { id: "ledger", label: t("tripTabLedger") },
+        ]}
+      />
+
+      {subTab === "map" && routeMap && (
+        <section className="card pad stack">
+          <div className="row-gap wrap">
+            <div className="grow">
+              <h3>{b(routeMap.city)} · {t("tripTabMap")}</h3>
+              <small className="muted tnum">{t("totalDist", { km: routeMap.total_km })}</small>
+            </div>
+            <div className="chips">
+              <button type="button" className="chip pick" data-on={mapDay === 0} onClick={() => setMapDay(0)}>{t("allDays")}</button>
+              {days.map((d) => <button type="button" key={d} className="chip pick" data-on={mapDay === d} onClick={() => setMapDay(d)}>{t("dayN", { n: d })}</button>)}
+            </div>
+          </div>
+          {routeMap.warnings.map((w, idx) => (
+            <div key={idx} className="notice warn small"><strong>{b(w.title)}</strong> · {b(w.detail)}</div>
+          ))}
+          <div className="route-canvas">
+            <svg viewBox="0 0 1000 520" role="img" aria-label={t("tripTabMap")}>
+              <defs>
+                <pattern id="orbitGrid" width="60" height="60" patternUnits="userSpaceOnUse">
+                  <path d="M 60 0 L 0 0 0 60" fill="none" stroke="currentColor" strokeOpacity="0.06" strokeWidth="1" />
+                </pattern>
+              </defs>
+              <rect width="1000" height="520" fill="url(#orbitGrid)" />
+              {routeMap.legs.filter((lg) => mapDay === 0 || lg.day === mapDay).map((lg, i) => (
+                <g key={i}>
+                  <line x1={lg.x1} y1={lg.y1} x2={lg.x2} y2={lg.y2} stroke="var(--accent)" strokeWidth="2.5" strokeDasharray="6 5" strokeOpacity="0.65" />
+                  <text x={(lg.x1 + lg.x2) / 2} y={(lg.y1 + lg.y2) / 2 - 8} textAnchor="middle" fill="var(--text3)" fontSize="11" fontFamily="var(--mono)">
+                    {lg.distance_km}km · {lg.transit_min}m
+                  </text>
+                </g>
+              ))}
+              {routeMap.stops.filter((st) => mapDay === 0 || st.day === mapDay).map((st, idx) => {
+                const anchor = st.x < 220 ? "start" : st.x > 780 ? "end" : "middle";
+                const tx = st.x < 220 ? Math.max(16, st.x - 14) : st.x > 780 ? Math.min(984, st.x + 14) : st.x;
+                return (
+                  <g key={st.id} className="map-pin" onClick={() => setDriverStop(st)} style={{ cursor: "pointer" }}>
+                    <circle cx={st.x} cy={st.y} r="15" fill={st.kind === "stay" ? "var(--amber)" : "var(--accent)"} />
+                    <text x={st.x} y={st.y + 4} textAnchor="middle" fill="#fff" fontSize="12" fontWeight="700" fontFamily="var(--mono)">{idx + 1}</text>
+                    <text x={tx} y={st.y + 32} textAnchor={anchor} fill="var(--text)" fontSize="13" fontWeight="600">{b(st.title)}</text>
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+          <div className="list">
+            {routeMap.stops.filter((st) => mapDay === 0 || st.day === mapDay).map((st, idx) => (
+              <div key={st.id} className="list-row vault-row">
+                <span className="badge tnum">D{st.day} · #{idx + 1}</span>
+                <div className="grow">
+                  <strong>{b(st.title)}</strong>
+                  <div className="small muted">{st.local_address}</div>
+                </div>
+                <button type="button" className="btn sm" onClick={() => setDriverStop(st)}>{t("driverCard")}</button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {subTab === "ledger" && (() => {
+        const expSum = state.trip_expenses[trip.id];
+        const memberOpts = trip.members.map((m) => ({ value: m.username, label: m.display_name }));
+        return (
+          <div className="stack-lg">
+            <section className="card metric-strip metric-strip-3">
+              <div className="metric-cell">
+                <div className="metric-lbl"><span>{t("ledgerTotal")}</span></div>
+                <div className="metric-val tnum">¥{(expSum?.total_cny ?? 0).toFixed(0)}</div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-lbl"><span>{t("ledgerPerPerson")}</span></div>
+                <div className="metric-val tnum">¥{(expSum?.fair_share_cny ?? 0).toFixed(0)}</div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-lbl"><span>{t("ledgerSettle")}</span></div>
+                <div className="metric-val tnum">
+                  {expSum && expSum.settlements.length > 0
+                    ? `${expSum.settlements[0].from_user} → ${expSum.settlements[0].to_user} ¥${expSum.settlements[0].amount_cny.toFixed(0)}`
+                    : t("ledgerSettled")}
+                </div>
+              </div>
+            </section>
+            {canWrite && (
+              <section className="card pad">
+                <form className="expense-form" onSubmit={async (e) => {
+                  e.preventDefault();
+                  const amt = Number(expAmt);
+                  if (!expTitle.trim() || !amt || amt <= 0) return;
+                  const ok = await run(() => api(`/api/trips/${trip.id}/expenses`, "POST", {
+                    payer: expPayer || state.user.username, amount: amt, currency: expCur, category: "dining", title: expTitle.trim(),
+                  }));
+                  if (ok) { setExpTitle(""); setExpAmt(""); }
+                }}>
+                  <input value={expTitle} onChange={(e) => setExpTitle(e.target.value)} placeholder={t("expenseTitlePh")} maxLength={100} />
+                  <input type="number" step="any" min="1" value={expAmt} onChange={(e) => setExpAmt(e.target.value)} placeholder="12000" aria-label="Amount" />
+                  <Select ariaLabel="Currency" value={expCur} onChange={setExpCur} options={["JPY", "CNY", "USD", "EUR", "GBP", "HKD", "SGD"].map((c) => ({ value: c, label: c }))} />
+                  <Select ariaLabel="Payer" value={expPayer || state.user.username} onChange={setExpPayer} options={memberOpts.length ? memberOpts : [{ value: state.user.username, label: state.user.display_name }]} />
+                  <button className="btn primary">{t("addExpense")}</button>
+                </form>
+              </section>
+            )}
+            <section className="card list">
+              {(expSum?.items ?? []).map((ex) => (
+                <div key={ex.id} className="list-row">
+                  <span className="badge">{ex.payer}</span>
+                  <div className="grow"><strong>{b(ex.title)}</strong></div>
+                  <span className="tnum small muted">{ex.amount.toLocaleString()} {ex.currency}</span>
+                  <strong className="tnum">¥{ex.amount_cny.toFixed(0)}</strong>
+                </div>
+              ))}
+            </section>
+          </div>
+        );
+      })()}
+
+      {subTab === "overview" && radar && (
         <section className="card pad stack radar-card">
           <div className="row-gap wrap">
             <span className="kpi-ic"><RadarIcon size={18} /></span>
@@ -395,17 +533,22 @@ export function TripsView() {
         </section>
       )}
 
+      {subTab === "overview" && (
       <div className="grid-2 trip-grid">
         <section className="stack">
           <div className="sec-hd"><h3>{t("flightsStays")}</h3></div>
           {transit.map((i) => <Transit key={i.id} item={i} date={dayDate(i.day)} />)}
-          {stays.map((i) => (
-            <article key={i.id} className="card pad stay">
-              <span className="kpi-ic"><BedIcon size={18} /></span>
-              <div className="grow"><strong>{b(i.title)}</strong><p className="muted">{b(i.meta)}</p></div>
-              <span className="badge tnum">{i.badge}</span>
-            </article>
-          ))}
+          {stays.map((i) => {
+            const stop = routeMap?.stops.find((st) => st.id === i.id);
+            return (
+              <article key={i.id} className="card pad stay">
+                <span className="kpi-ic"><BedIcon size={18} /></span>
+                <div className="grow"><strong>{b(i.title)}</strong><p className="muted">{b(i.meta)}</p></div>
+                <span className="badge tnum">{i.badge}</span>
+                {stop && <button type="button" className="btn sm" onClick={() => setDriverStop(stop)}>{t("driverCard")}</button>}
+              </article>
+            );
+          })}
           {transit.length + stays.length === 0 && <Empty>{t("noBookings")}</Empty>}
 
           <div className="sec-hd"><h3>{t("checklist")}</h3><span className="muted tnum">{checklist.filter((c) => c.checked).length}/{checklist.length}</span></div>
@@ -455,6 +598,21 @@ export function TripsView() {
           {canWrite && days.length === 0 && <button type="button" className="btn" onClick={() => toast(t("askRoamHint"))}>{t("askRoam")}</button>}
         </section>
       </div>
+      )}
+      {driverStop && (
+        <Modal title={t("driverCardTitle")} closeLabel={t("close")} onClose={() => setDriverStop(null)}>
+          <div className="driver-card stack">
+            <div className="driver-big">{driverStop.local_name}</div>
+            <div className="driver-addr">{driverStop.local_address}</div>
+            <p className="muted small">{driverStop.local_note}{driverStop.badge ? ` · ${driverStop.badge}` : ""}</p>
+            <div className="row-gap end">
+              <button type="button" className="btn primary" onClick={() => { navigator.clipboard?.writeText(`${driverStop.local_name}\n${driverStop.local_address}`).catch(() => undefined); toast(t("copied")); }}>
+                <CopyIcon size={14} /> {t("copyAddress")}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {modal}
       {importModal}
     </div>

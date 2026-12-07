@@ -463,7 +463,187 @@ def _fetch_weather(lat: float, lon: float, tz: str, start_date: str) -> tuple[st
         return "seasonal", days
 
 
-def trip_radar(project: dict, items: list[dict]) -> dict:
+SPOT_COORDS: list[tuple[str, float, float, str, str, str]] = [
+    ("柊家|hiiragiya", 35.0098, 135.7662, "柊家旅館", "〒604-8094 京都市中京区麩屋町通姉小路上ル中白山町277", "请出示给司机：京都中京区 麸屋町通 柊家旅馆"),
+    ("祇园|gion", 35.0037, 135.7786, "祇園・花見小路", "〒605-0074 京都市東山区祇園町南側", "花见小路附近，傍晚步行游览"),
+    ("哲学之道|philosopher", 35.0268, 135.7955, "哲学の道", "〒606-8406 京都市左京区浄土寺石橋町〜若王子町", "银阁寺南侧起沿疏水步行"),
+    ("岚山|祐斋亭|arashiyama|yusaitei", 35.0136, 135.6736, "嵐山 祐斎亭", "〒616-8386 京都市右京区嵯峨亀ノ尾町6", "渡月桥西侧沿桂川步行 8 分钟"),
+    ("先斗町|pontocho", 35.0063, 135.7711, "先斗町通", "〒604-8015 京都市中京区先斗町通四条上ル", "鸭川西岸细巷，建议步行进入"),
+    ("伏见稻荷|fushimi", 34.9671, 135.7727, "伏見稲荷大社", "〒612-0882 京都市伏見区深草薮之内町68", "JR 奈良线稻荷站出站即达"),
+    ("金阁寺|kinkaku", 35.0394, 135.7292, "鹿苑寺（金閣寺）", "〒603-8361 京都市北区金閣寺町1", "京都市北区，距岚山约 20 分钟车程"),
+    ("清水寺|kiyomizu", 34.9949, 135.7850, "音羽山 清水寺", "〒605-0862 京都市東山区清水1丁目294", "东山区，坡道步行较多"),
+    ("宇治|uji", 34.8893, 135.8077, "宇治・平等院", "〒611-0021 京都府宇治市宇治蓮華116", "距京都市中心约 30 分钟车程"),
+    ("翠岚|suiran", 35.0128, 135.6752, "翠嵐 ラグジュアリーコレクションホテル 京都", "〒616-8385 京都市右京区嵯峨天龍寺芒ノ馬場町12", "岚山保津川畔，入住 15:00"),
+    ("关西|kix", 34.4347, 135.2441, "関西国際空港 (KIX)", "〒549-0001 大阪府泉佐野市泉州空港北1", "Haruka 特急直达京都站约 75 分钟"),
+    ("涩谷|shibuya", 35.6580, 139.7016, "渋谷駅・スクランブル交差点", "〒150-0002 東京都渋谷区渋谷2丁目", "东京涩谷核心区"),
+    ("浅草|asakusa", 35.7148, 139.7967, "浅草寺", "〒111-0032 東京都台東区浅草2丁目3-1", "雷门入口处下车"),
+]
+
+FX_TO_CNY: dict[str, float] = {
+    "CNY": 1.0,
+    "JPY": 0.0485,
+    "USD": 7.22,
+    "EUR": 7.78,
+    "GBP": 9.15,
+    "HKD": 0.93,
+    "SGD": 5.38,
+}
+
+
+def resolve_spot_and_card(item: dict, base_lat: float, base_lon: float, city_zh: str, city_en: str) -> dict:
+    hay = f"{item.get('title_zh', '')} {item.get('title_en', '')} {item.get('meta_zh', '')}".lower()
+    for pat, lat, lon, local_name, local_addr, local_note in SPOT_COORDS:
+        if re.search(pat, hay, re.I):
+            return {
+                "lat": lat, "lon": lon,
+                "local_name": local_name,
+                "local_address": local_addr,
+                "local_note": local_note,
+            }
+    # Deterministic offset near city center so user-added stops plot cleanly without overlapping
+    seed_val = sum(ord(ch) for ch in hay) or 17
+    dlat = ((seed_val % 19) - 9) * 0.0042
+    dlon = (((seed_val // 7) % 19) - 9) * 0.0048
+    return {
+        "lat": round(base_lat + dlat, 4),
+        "lon": round(base_lon + dlon, 4),
+        "local_name": item.get("title_en") or item.get("title_zh") or city_en,
+        "local_address": f"{city_en} / {city_zh}",
+        "local_note": item.get("meta_zh") or item.get("meta_en") or f"{city_zh} · {item.get('start_time') or ''}".strip(" ·"),
+    }
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return round(2 * r * math.asin(min(1.0, math.sqrt(a))), 1)
+
+
+def build_route_map(project: dict, items: list[dict]) -> dict:
+    """Project stays & day activities into an offline-safe 1000x520 SVG geo-canvas with leg distances & detour audit."""
+    base_lat, base_lon, city_zh, city_en = _resolve_coords(project)
+    stops: list[dict] = []
+    for it in items:
+        if it["kind"] not in ("stay", "activity"):
+            continue
+        geo = resolve_spot_and_card(it, base_lat, base_lon, city_zh, city_en)
+        stops.append({
+            "id": it["id"],
+            "day": int(it["day_index"] or 1),
+            "kind": it["kind"],
+            "time": it.get("start_time") or "",
+            "badge": it.get("code_badge") or "",
+            "title": {"zh": it["title_zh"], "en": it["title_en"]},
+            "meta": {"zh": it.get("meta_zh", ""), "en": it.get("meta_en", "")},
+            **geo,
+        })
+    if not stops:
+        return {"city": {"zh": city_zh, "en": city_en}, "stops": [], "legs": [], "warnings": [], "total_km": 0.0}
+
+    lats = [s["lat"] for s in stops]
+    lons = [s["lon"] for s in stops]
+    min_lat, max_lat = min(lats), max(lats)
+    min_lon, max_lon = min(lons), max(lons)
+    span_lat = max(max_lat - min_lat, 0.025)
+    span_lon = max(max_lon - min_lon, 0.035)
+    pad_x, pad_y = 110.0, 82.0
+    w, h = 1000.0 - 2 * pad_x, 520.0 - 2 * pad_y
+    for s in stops:
+        s["x"] = round(pad_x + ((s["lon"] - min_lon) / span_lon) * w, 1)
+        s["y"] = round(pad_y + (1.0 - (s["lat"] - min_lat) / span_lat) * h, 1)
+
+    legs: list[dict] = []
+    warnings: list[dict] = []
+    by_day: dict[int, list[dict]] = {}
+    for s in stops:
+        by_day.setdefault(s["day"], []).append(s)
+
+    total_km = 0.0
+    for day_num in sorted(by_day):
+        day_stops = by_day[day_num]
+        day_km = 0.0
+        for a, b in zip(day_stops, day_stops[1:]):
+            km = _haversine_km(a["lat"], a["lon"], b["lat"], b["lon"])
+            mins = max(6, int(round(km * 3.8 + 6)))
+            total_km += km
+            day_km += km
+            legs.append({
+                "day": day_num,
+                "from_id": a["id"], "to_id": b["id"],
+                "from_title": a["title"], "to_title": b["title"],
+                "x1": a["x"], "y1": a["y"], "x2": b["x"], "y2": b["y"],
+                "distance_km": km, "transit_min": mins,
+            })
+        if day_km >= 16.0:
+            warnings.append({
+                "day": day_num,
+                "severity": "warn",
+                "title": {"zh": f"第 {day_num} 天跨区动线较长（约 {day_km:.1f} km）", "en": f"Day {day_num} spans {day_km:.1f} km across districts"},
+                "detail": {"zh": "建议将同侧景点合并半日游，避开高峰跨城换乘。", "en": "Consider grouping nearby districts to reduce cross-city backtracking."},
+            })
+
+    return {
+        "city": {"zh": city_zh, "en": city_en},
+        "stops": stops,
+        "legs": legs,
+        "warnings": warnings,
+        "total_km": round(total_km, 1),
+    }
+
+
+def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
+    people = list(dict.fromkeys([m for m in members if m] + [e["payer"] for e in expenses if e.get("payer")]))
+    if not people:
+        people = ["me"]
+    paid = {p: 0.0 for p in people}
+    total_cny = 0.0
+    enriched = []
+    for e in expenses:
+        cur = str(e.get("currency") or "CNY").upper()
+        rate = FX_TO_CNY.get(cur, 1.0)
+        cny = round(float(e["amount"]) * rate, 2)
+        total_cny += cny
+        paid[e["payer"]] = round(paid.get(e["payer"], 0.0) + cny, 2)
+        enriched.append({
+            "id": e["id"],
+            "project_id": e["project_id"],
+            "payer": e["payer"],
+            "amount": float(e["amount"]),
+            "currency": cur,
+            "amount_cny": cny,
+            "category": e.get("category") or "other",
+            "title": {"zh": e["title_zh"], "en": e["title_en"]},
+        })
+    share = round(total_cny / len(people), 2) if people else 0.0
+    balances = {p: round(paid[p] - share, 2) for p in people}
+    debtors = [[p, -bal] for p, bal in balances.items() if bal < -0.5]
+    creditors = [[p, bal] for p, bal in balances.items() if bal > 0.5]
+    settlements: list[dict] = []
+    i = j = 0
+    while i < len(debtors) and j < len(creditors):
+        amt = round(min(debtors[i][1], creditors[j][1]), 2)
+        if amt >= 0.5:
+            settlements.append({"from_user": debtors[i][0], "to_user": creditors[j][0], "amount_cny": amt})
+        debtors[i][1] -= amt
+        creditors[j][1] -= amt
+        if debtors[i][1] < 0.5:
+            i += 1
+        if creditors[j][1] < 0.5:
+            j += 1
+    return {
+        "total_cny": round(total_cny, 2),
+        "fair_share_cny": share,
+        "paid_cny": paid,
+        "settlements": settlements,
+        "items": enriched,
+        "rates": FX_TO_CNY,
+    }
+
+
+def trip_radar(project: dict, items: list[dict], vault_items: list[dict] | None = None) -> dict:
     lat, lon, city_zh, city_en = _resolve_coords(project)
     tz = project.get("timezone") or "Asia/Tokyo"
     source, weather = _fetch_weather(lat, lon, tz, project.get("start_date", ""))
@@ -473,11 +653,52 @@ def trip_radar(project: dict, items: list[dict]) -> dict:
     alerts: list[dict] = []
 
     trip_len = 1
+    ref_end = date.today()
     if project.get("start_date") and project.get("end_date"):
         try:
             trip_len = max(1, (date.fromisoformat(project["end_date"]) - date.fromisoformat(project["start_date"])).days + 1)
+            ref_end = date.fromisoformat(project["end_date"])
         except ValueError:
             pass
+
+    # Cross-cabin Life Vault document validity check for international trips
+    if vault_items and tz != "Asia/Shanghai":
+        for v in vault_items:
+            if v.get("kind") != "document" or not v.get("expiry_date"):
+                continue
+            try:
+                days_after_trip = (date.fromisoformat(v["expiry_date"]) - ref_end).days
+            except ValueError:
+                continue
+            title_all = f"{v.get('title_zh', '')} {v.get('title_en', '')}".lower()
+            if ("护照" in title_all or "passport" in title_all) and days_after_trip < 180:
+                alerts.append({
+                    "kind": "passport_expiry",
+                    "severity": "warn",
+                    "agent": "scout",
+                    "title": {
+                        "zh": f"证照跨舱预警：{v['title_zh']} 剩余有效期不足 6 个月（{max(days_after_trip, 0)} 天）",
+                        "en": f"Vault alert: {v['title_en']} has < 6 months validity ({max(days_after_trip, 0)}d)",
+                    },
+                    "detail": {
+                        "zh": f"到期日 {v['expiry_date']}（来自生活舱·证照金库）。建议出发前核验目的国入境要求或提前换发。",
+                        "en": f"Expires {v['expiry_date']} (linked from Life Vault). Verify destination entry rules or renew before departure.",
+                    },
+                })
+            elif ("签证" in title_all or "visa" in title_all) and days_after_trip < 30:
+                alerts.append({
+                    "kind": "visa_expiry",
+                    "severity": "warn",
+                    "agent": "scout",
+                    "title": {
+                        "zh": f"签证临期提醒：{v['title_zh']} 将于 {v['expiry_date']} 到期",
+                        "en": f"Visa alert: {v['title_en']} expires on {v['expiry_date']}",
+                    },
+                    "detail": {
+                        "zh": "来自生活舱·证照金库联动核验，请确认行程结束日期在签证有效期内。",
+                        "en": "Cross-checked from Life Vault; confirm your return date falls inside visa validity.",
+                    },
+                })
 
     if len(transits) == 1 and trip_len >= 2:
         t0 = transits[0]

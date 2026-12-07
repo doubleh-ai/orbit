@@ -41,6 +41,9 @@ class Session:
     def patch(self, url, json=None):
         return self.c.patch(url, json=json, headers=self.h())
 
+    def delete(self, url):
+        return self.c.delete(url, headers=self.h())
+
     def close(self):
         self.c.__exit__(None, None, None)
 
@@ -385,3 +388,118 @@ def test_ui_hygiene_and_css_invariants():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod.run_checks() == []
+
+
+def test_phase2_multistep_manifest_and_finops(owner):
+    st0 = owner.get("/api/state").json()
+    tasks0 = len(st0["tasks"])
+    blocks0 = len(st0["schedule"])
+    ledger0 = len(st0["llm_ledger"])
+
+    msgs = owner.post("/api/chat/send", {"message": "帮我拆解一下京都行前准备清单", "cabin": "work"}).json()["messages"]
+    reply = next(m for m in reversed(msgs) if m["sender"] == "agent")
+    assert reply["action"]["kind"] == "manifest"
+    assert len(reply["action"]["steps"]) >= 3
+
+    applied = owner.post(f"/api/chat/messages/{reply['id']}/action", {"action": "approve"}).json()
+    assert applied["action_state"] == "applied"
+    st1 = owner.get("/api/state").json()
+    assert len(st1["tasks"]) > tasks0
+    assert len(st1["schedule"]) > blocks0
+    assert len(st1["llm_ledger"]) > ledger0
+
+    undone = owner.post(f"/api/chat/messages/{reply['id']}/action", {"action": "dismiss"}).json()
+    assert undone["action_state"] == "undone"
+    st2 = owner.get("/api/state").json()
+    assert len(st2["tasks"]) == tasks0 and len(st2["schedule"]) == blocks0
+
+
+def test_phase2_timeboxing_block_edit_and_departure_tz_jump(owner):
+    st = owner.get("/api/state").json()
+    todo = next(t for t in st["tasks"] if t["status"] != "done")
+    tb = owner.post("/api/schedule/timebox", {"task_id": todo["id"], "duration_min": 60})
+    assert tb.status_code == 201
+    bid = tb.json()["id"]
+    patched = owner.patch(f"/api/schedule/blocks/{bid}", {"start": "11:00", "end": "12:30"})
+    assert patched.status_code == 200 and patched.json()["end"] == "12:30"
+    assert owner.delete(f"/api/schedule/blocks/{bid}").status_code == 200
+
+    # Departure date of kyoto-winter exposes tz_jump
+    kyoto = next(p for p in st["projects"] if p["slug"] == "kyoto-winter")
+    dep = owner.get(f"/api/state?schedule_date={kyoto['start_date']}").json()
+    assert dep["schedule_date"] == kyoto["start_date"]
+    assert dep["tz_jump"] is not None and dep["tz_jump"]["dest_tz"] == "Asia/Tokyo"
+
+
+def test_phase2_ics_sync_and_public_guest_booking(owner, app):
+    ics_body = (
+        "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\n"
+        "DTSTART:20261207T100000\nDTEND:20261207T110000\nSUMMARY:External Sync\n"
+        "END:VEVENT\nEND:VCALENDAR"
+    )
+    res = owner.post("/api/schedule/ics-sync", {"label": "Work ICS", "raw_ics": ics_body})
+    assert res.status_code == 200 and res.json()["imported"] >= 1
+
+    link = owner.post("/api/schedule/booking-links", {"title_en": "1:1 Coffee", "duration_min": 30})
+    assert link.status_code == 201
+    token = link.json()["token"]
+
+    # Unauthenticated guest can inspect slots and book one
+    with TestClient(app, base_url="http://localhost") as guest:
+        pub = guest.get(f"/api/public/meet/{token}")
+        assert pub.status_code == 200
+        slots = pub.json()["slots"]
+        assert len(slots) > 0
+        picked = slots[0]
+        booked = guest.post(
+            f"/api/public/meet/{token}/book",
+            json={"guest_name": "Ken", "slot_start": picked["host_start"], "guest_tz": "Europe/London"},
+        )
+        assert booked.status_code == 201
+    assert any("Ken" in b["title"]["en"] for b in owner.get("/api/state").json()["triage"])
+
+
+def test_phase2_trip_route_map_and_fx_ledger(owner):
+    st = owner.get("/api/state").json()
+    trip = project_ids(st)["kyoto-winter"]
+
+    rm = owner.get(f"/api/trips/{trip}/route-map")
+    assert rm.status_code == 200
+    rm_data = rm.json()
+    assert len(rm_data["stops"]) >= 2
+    assert all("local_address" in s for s in rm_data["stops"])
+
+    added = owner.post(f"/api/trips/{trip}/expenses", {"title": "Kaiseki Dinner", "amount": 20000, "currency": "JPY", "payer": "avery"})
+    assert added.status_code == 201
+    st2 = owner.get("/api/state").json()
+    summary = st2["trip_expenses"][str(trip)]
+    assert summary["total_cny"] > 0 and any(i["title"]["en"] == "Kaiseki Dinner" for i in summary["items"])
+    assert owner.delete(f"/api/trips/{trip}/expenses/{added.json()['id']}").status_code == 200
+
+
+def test_phase2_life_vault_passport_radar_bridge_and_rituals(owner):
+    st = owner.get("/api/state").json()
+    trip = project_ids(st)["kyoto-winter"]
+
+    # Seeded passport (< 180d) triggers cross-cabin radar alert
+    radar1 = owner.get(f"/api/trips/{trip}/radar").json()
+    assert any(a["kind"] == "passport_expiry" for a in radar1["alerts"])
+
+    passport = next(v for v in st["life_vault"] if v["kind"] == "document" and "Passport" in v["title"]["en"])
+    assert owner.patch(f"/api/life/vault/{passport['id']}", {"renew_days": 3650}).status_code == 200
+    radar2 = owner.get(f"/api/trips/{trip}/radar").json()
+    assert not any(a["kind"] == "passport_expiry" for a in radar2["alerts"])
+
+    # Create & delete custom vault item
+    nv = owner.post("/api/life/vault", {"title": "Dentist Checkup", "kind": "routine", "expiry_date": "2027-06-01"})
+    assert nv.status_code == 201
+    assert owner.delete(f"/api/life/vault/{nv.json()['id']}").status_code == 200
+
+    # Rituals + Prism Bridge + Notification test briefing
+    todo = next(t for t in st["tasks"] if t["status"] != "done")
+    assert owner.post("/api/rituals/kickoff", {"task_ids": [todo["id"]], "capacity_hours": 5.0}).status_code == 200
+    assert owner.post("/api/rituals/shutdown", {"note": "Clean close"}).status_code == 200
+    pr = owner.post("/api/bridge/prism/demo-sync")
+    assert pr.status_code == 201
+    nb = owner.post("/api/notifications/test-briefing")
+    assert nb.status_code == 200 and "results" in nb.json()

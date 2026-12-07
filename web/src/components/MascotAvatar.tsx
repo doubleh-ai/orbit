@@ -2,7 +2,7 @@ interface Props {
   url: string;
   name: string;
   size?: number;
-  status?: "working" | "idle" | "resting";
+  status?: "working" | "idle" | "resting" | "focus" | "celebrate";
   ring?: boolean;
 }
 
@@ -11,6 +11,7 @@ export function MascotAvatar({ url, name, size = 40, status = "idle", ring = tru
   return (
     <span className="mascot" data-status={status} data-ring={ring} style={{ width: size, height: size }}>
       <img src={url} alt={name} width={size} height={size} loading="lazy" draggable={false} />
+      {status === "resting" && <i className="mascot-badge" aria-hidden="true">zZ</i>}
     </span>
   );
 }

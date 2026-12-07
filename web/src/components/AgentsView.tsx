@@ -58,13 +58,18 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
 }
 
 export function AgentsView() {
-  const { state, t, run, setHome, setSecondary, toast } = useApp();
+  const { state, t, b, run, setHome, setSecondary, toast } = useApp();
   const [tab, setTab] = useState<Tab>("seats");
   const [openSeat, setOpenSeat] = useState<number | null>(null);
+  const [webhooks, setWebhooks] = useState<Record<number, string>>({});
   const tz = state.timezones;
   const icsUrl = `${window.location.origin}${state.user.ics_path}`;
   const totalToday = state.agents.reduce((acc, a) => acc + a.today_cost_cny, 0);
   const totalBudget = state.agents.reduce((acc, a) => acc + a.monthly_budget_cny, 0);
+  const testBriefing = async () => {
+    const ok = await run(() => api("/api/notifications/test-briefing", "POST"));
+    if (ok) toast(t("briefingSent"));
+  };
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(icsUrl);
@@ -104,9 +109,12 @@ export function AgentsView() {
             </div>
           </section>
           <section className="card pad stack">
-            <div>
-              <h3>{t("finops")}</h3>
-              <p className="muted small">{t("finopsHint")}</p>
+            <div className="row-gap wrap">
+              <div className="grow">
+                <h3>{t("finops")}</h3>
+                <p className="muted small">{b(state.llm_gateway.label)}</p>
+              </div>
+              <span className={`badge ${state.llm_gateway.mode === "live_gateway" ? "shield" : ""}`}>{state.llm_gateway.provider}</span>
             </div>
             <div className="table-wrap">
               <table>
@@ -116,13 +124,28 @@ export function AgentsView() {
                     <tr key={a.id}>
                       <td><span className="who"><MascotAvatar url={a.avatar_url} name={a.name} size={24} ring={false} /> {a.name}</span></td>
                       <td className="tnum">{a.primary_model} / {a.fallback_model}</td>
-                      <td className="tnum">¥{a.today_cost_cny.toFixed(2)}</td>
+                      <td className="tnum">¥{a.today_cost_cny.toFixed(3)}</td>
                       <td className="tnum">¥{a.monthly_budget_cny.toFixed(0)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+            {state.llm_ledger.length > 0 && (
+              <div className="stack">
+                <h4 className="small muted">{t("recentLedger")}</h4>
+                <div className="list">
+                  {state.llm_ledger.slice(0, 6).map((r) => (
+                    <div key={r.id} className="list-row">
+                      <span className="badge">{r.agent_slug}</span>
+                      <span className="small tnum muted">{r.model}</span>
+                      <span className="grow small">{r.summary}</span>
+                      <span className="small tnum">¥{r.cost_cny.toFixed(4)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
         </div>
       )}
@@ -144,15 +167,42 @@ export function AgentsView() {
             </div>
           </section>
           <section className="card pad stack">
-            <h3>{t("channelsTitle")}</h3>
-            <p className="muted small">{t("channelsHint")}</p>
+            <div className="row-gap wrap">
+              <div className="grow">
+                <h3>{t("channelsTitle")}</h3>
+                <p className="muted small">{t("channelsHint")}</p>
+              </div>
+              <button type="button" className="btn sm" onClick={() => void testBriefing()}>{t("testBriefing")}</button>
+            </div>
             {state.channels.map((c) => (
               <div key={c.id} className="list-row">
                 <strong className="grow">{c.label}</strong>
                 <label className="switch"><input type="checkbox" checked={c.enabled} onChange={(e) => run(() => api(`/api/channels/${c.id}`, "PATCH", { enabled: e.target.checked }))} /> {t("enabled")}</label>
                 <label className="switch"><input type="checkbox" checked={c.respect_focus_dnd} onChange={(e) => run(() => api(`/api/channels/${c.id}`, "PATCH", { respect_focus_dnd: e.target.checked }))} /> {t("respectDnd")}</label>
+                {c.enabled && (
+                  <input
+                    className="webhook-in"
+                    value={webhooks[c.id] ?? c.webhook_url ?? ""}
+                    onChange={(e) => setWebhooks({ ...webhooks, [c.id]: e.target.value })}
+                    onBlur={() => {
+                      const val = (webhooks[c.id] ?? c.webhook_url ?? "").trim();
+                      if (val !== (c.webhook_url ?? "")) void run(() => api(`/api/channels/${c.id}`, "PATCH", { webhook_url: val }));
+                    }}
+                    placeholder={t("webhookPh")}
+                    aria-label={`${c.label} webhook`}
+                  />
+                )}
               </div>
             ))}
+            {state.notification_logs.length > 0 && (
+              <div className="stack">
+                {state.notification_logs.slice(0, 3).map((lg) => (
+                  <div key={lg.id} className="notice small">
+                    <strong>{lg.provider}</strong> · {lg.title} <span className="muted">({lg.status} · {lg.detail})</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
         </div>
       )}

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, setCsrf } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { CopilotDock, LEAD } from "./components/CopilotDock";
+import { DailyRitualModal } from "./components/DailyRitualModal";
+import { GuestMeetView } from "./components/GuestMeetView";
 import { AgentsIcon, ChatIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
 import { LifeView } from "./components/LifeView";
 import { LoginView } from "./components/LoginView";
@@ -13,8 +15,8 @@ import { WorkView } from "./components/WorkView";
 import { AgentsView } from "./components/AgentsView";
 import { AppContext, type Ctx } from "./ctx";
 import { makeT } from "./i18n/dictionary";
-import type { AppState, Bi, Cabin, Locale, Theme, UserInfo } from "./types";
-import { TzDot } from "./ui";
+import type { AppState, Bi, BookingDraft, Cabin, Locale, Theme, UserInfo } from "./types";
+import { Modal, TzDot } from "./ui";
 
 const NAV: { id: Cabin; icon: (p: { size?: number }) => JSX.Element; key: string; group: "global" | "areas" | "crew" }[] = [
   { id: "triage", icon: TriageIcon, key: "navTriage", group: "global" },
@@ -32,19 +34,26 @@ const readCabin = (): Cabin => {
 const DESKTOP = "(min-width: 1081px)";
 
 export default function App() {
+  const meetToken = useMemo(() => new URLSearchParams(window.location.search).get("meet") || "", []);
   const [boot, setBoot] = useState<"loading" | "login" | "ready">("loading");
   const [state, setState] = useState<AppState | null>(null);
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
   const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("orbit.theme") as Theme) || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
   const [cabin, setCabin] = useState<Cabin>(readCabin);
+  const [scheduleDate, setScheduleDateState] = useState<string>("");
   const [dockOpen, setDockOpen] = useState(false);
   const [dockMode, setDockMode] = useState<"router" | "direct" | "roundtable">("router");
+  const [dockTarget, setDockTarget] = useState("scout");
+  const [ritual, setRitual] = useState<"kickoff" | "shutdown" | null>(null);
+  const [pasteDraft, setPasteDraft] = useState<{ tripId: number; draft: BookingDraft } | null>(null);
+  const [offline, setOffline] = useState(false);
   const [palette, setPalette] = useState(false);
   const [toastMsg, setToastMsg] = useState("");
   const [desktop, setDesktop] = useState(() => window.matchMedia(DESKTOP).matches);
   const suspended = useRef(false);
   const rev = useRef(-1);
   const authed = useRef(false);
+  const schedDateRef = useRef("");
 
   const t = useMemo(() => makeT(locale), [locale]);
   const b = useCallback((v: Bi) => v[locale], [locale]);
@@ -63,18 +72,34 @@ export default function App() {
     window.setTimeout(() => setToastMsg((cur) => (cur === m ? "" : cur)), 2400);
   }, []);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (overrideDate?: string) => {
+    const targetDate = overrideDate !== undefined ? overrideDate : schedDateRef.current;
+    const qs = targetDate ? `?schedule_date=${encodeURIComponent(targetDate)}` : "";
     try {
-      const next = await api<AppState>("/api/state");
+      const next = await api<AppState>(`/api/state${qs}`);
       rev.current = next.revision;
+      setOffline(false);
       setState(next);
+      try { localStorage.setItem("orbit.offline_snapshot", JSON.stringify(next)); } catch { /* ignore quota */ }
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         authed.current = false;
         setBoot("login");
+      } else {
+        const cached = localStorage.getItem("orbit.offline_snapshot");
+        if (cached) {
+          setOffline(true);
+          try { setState(JSON.parse(cached) as AppState); } catch { /* ignore */ }
+        }
       }
     }
   }, []);
+
+  const setScheduleDate = useCallback((d: string) => {
+    schedDateRef.current = d;
+    setScheduleDateState(d);
+    void reload(d);
+  }, [reload]);
 
   const run = useCallback(async <T,>(task: () => Promise<T>): Promise<T | undefined> => {
     try {
@@ -166,12 +191,13 @@ export default function App() {
     window.location.hash = c;
     setCabin(c);
   }, []);
-  const openDock = useCallback((mode?: "router" | "direct" | "roundtable") => {
+  const openDock = useCallback((mode?: "router" | "direct" | "roundtable", target?: string) => {
     if (mode) setDockMode(mode);
+    if (target) setDockTarget(target);
     setDockOpen(true);
   }, []);
-  const setSecondary = useCallback((tz: string) => { void api("/api/me/preferences", "PATCH", { secondary_timezone: tz }).then(reload); }, [reload]);
-  const setHome = useCallback((tz: string) => { void api("/api/me/preferences", "PATCH", { home_timezone: tz }).then(reload); }, [reload]);
+  const setSecondary = useCallback((tz: string) => { void api("/api/me/preferences", "PATCH", { secondary_timezone: tz }).then(() => reload()); }, [reload]);
+  const setHome = useCallback((tz: string) => { void api("/api/me/preferences", "PATCH", { home_timezone: tz }).then(() => reload()); }, [reload]);
   const logout = async () => {
     await api("/api/auth/logout", "POST").catch(() => undefined);
     authed.current = false;
@@ -190,12 +216,34 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [toggleLang]);
 
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (boot !== "ready" || !state) return;
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+      const text = e.clipboardData?.getData("text")?.trim() || "";
+      if (!text || text.length < 10) return;
+      const looksBooking = /\b([A-Z]{2}\d{2,4}|[GD]\d{2,4})\b/.test(text.toUpperCase()) && /(→|->|\d{1,2}:\d{2}|确认|booking)/i.test(text);
+      if (!looksBooking) return;
+      const trip = state.projects.find((p) => p.domain === "trip" && p.role !== "viewer");
+      if (!trip) return;
+      void api<{ draft: BookingDraft }>(`/api/trips/${trip.id}/ingest/parse`, "POST", { text })
+        .then((res) => setPasteDraft({ tripId: trip.id, draft: res.draft }))
+        .catch(() => undefined);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [boot, state]);
+
+  if (meetToken) {
+    return <GuestMeetView token={meetToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
+  }
   if (boot === "loading") return <div className="boot"><OrbitMark size={34} /></div>;
   if (boot === "login" || !state) {
     return <LoginView t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} onAuthed={enter} />;
   }
 
-  const ctx: Ctx = { locale, t, b, state, reload, run, go, cabin, openDock, setSecondary, setHome, toast, toggleLang, toggleTheme, dockMode };
+  const ctx: Ctx = { locale, t, b, state, reload, run, go, cabin, scheduleDate: scheduleDate || state.schedule_date || state.today, setScheduleDate, openDock, openRitual: setRitual, setSecondary, setHome, toast, toggleLang, toggleTheme, dockMode, offline };
   const lead = state.agents.find((a) => a.slug === LEAD[cabin]) ?? state.agents[0];
   const pending = state.triage.filter((i) => i.tier === "action").length;
   const group = NAV.find((n) => n.id === cabin)!.group;
@@ -248,6 +296,7 @@ export default function App() {
                 <span className="clock-seg sec"><TzDot state={tz.secondary.state} /><b>{tz.secondary.city}</b><span className="tnum">{tz.secondary.local_time}</span></span>
               </span>
               {shield && <button type="button" className="clock-shield" onClick={() => go("trips")}>{shield.active ? t("shieldActive") : t("shieldIn", { n: shield.days_until })}</button>}
+              {offline && <span className="badge pin">{t("offlineBadge")}</span>}
             </div>
             <div className="grow" />
             <button type="button" className="top-pill cmd-btn" onClick={() => setPalette(true)} aria-label={t("cmdk")}><SearchIcon size={14} /><span>{t("cmdkShort")}</span></button>
@@ -265,7 +314,7 @@ export default function App() {
           <main className="main" id="main"><View /></main>
         </div>
 
-        <CopilotDock open={dockOpen} onClose={() => setDockOpen(false)} mode={dockMode} setMode={setDockMode} />
+        <CopilotDock open={dockOpen} onClose={() => setDockOpen(false)} mode={dockMode} setMode={setDockMode} target={dockTarget} setTarget={setDockTarget} />
       </div>
 
       <nav className="bottom-dock" aria-label={t("navMain")}>
@@ -277,6 +326,27 @@ export default function App() {
         ))}
       </nav>
       {palette && <CommandPalette onClose={() => setPalette(false)} onReflow={() => void run(() => api("/api/schedule/reflow", "POST"))} />}
+      {ritual && <DailyRitualModal initialMode={ritual} onClose={() => setRitual(null)} />}
+      {pasteDraft && (
+        <Modal title={t("pasteDetectedTitle")} closeLabel={t("close")} onClose={() => setPasteDraft(null)}>
+          <div className="stack">
+            <strong>{pasteDraft.draft.badge} · {locale === "en" ? pasteDraft.draft.title_en : pasteDraft.draft.title_zh}</strong>
+            <p className="muted small tnum">{pasteDraft.draft.start_time}–{pasteDraft.draft.end_time} · {locale === "en" ? pasteDraft.draft.meta_en : pasteDraft.draft.meta_zh}</p>
+            <div className="row-gap end">
+              <button type="button" className="btn" onClick={() => setPasteDraft(null)}>{t("cancel")}</button>
+              <button type="button" className="btn primary" onClick={async () => {
+                const d = pasteDraft.draft;
+                const ok = await run(() => api(`/api/trips/${pasteDraft.tripId}/ingest/commit`, "POST", {
+                  kind: d.kind, day_index: d.day_index, badge: d.badge, title_zh: d.title_zh, title_en: d.title_en || d.title_zh,
+                  start_time: d.start_time, end_time: d.end_time, origin_tz: d.origin_tz, dest_tz: d.dest_tz, day_offset: d.day_offset,
+                  meta_zh: d.meta_zh, meta_en: d.meta_en || d.meta_zh,
+                }));
+                if (ok) { toast(t("bookingAdded")); setPasteDraft(null); go("trips"); }
+              }}>{t("commitBooking")}</button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
     </AppContext.Provider>
   );

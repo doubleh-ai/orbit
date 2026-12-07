@@ -6,17 +6,21 @@ export interface Ctx {
   t: (key: string, vars?: Record<string, string | number>) => string;
   b: (value: Bi) => string;
   state: AppState;
-  reload: () => Promise<void>;
+  reload: (scheduleDate?: string) => Promise<void>;
   run: <T>(task: () => Promise<T>) => Promise<T | undefined>;
   go: (cabin: Cabin) => void;
   cabin: Cabin;
-  openDock: (mode?: "router" | "direct" | "roundtable") => void;
+  scheduleDate: string;
+  setScheduleDate: (d: string) => void;
+  openDock: (mode?: "router" | "direct" | "roundtable", target?: string) => void;
+  openRitual: (mode: "kickoff" | "shutdown") => void;
   setSecondary: (tz: string) => void;
   setHome: (tz: string) => void;
   toast: (message: string) => void;
   toggleLang: () => void;
   toggleTheme: () => void;
   dockMode: "router" | "direct" | "roundtable";
+  offline: boolean;
 }
 
 export const AppContext = createContext<Ctx | null>(null);

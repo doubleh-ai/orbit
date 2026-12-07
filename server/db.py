@@ -164,7 +164,74 @@ CREATE TABLE IF NOT EXISTS notification_channels (
   label TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 0,
   min_tier TEXT NOT NULL DEFAULT 'action' CHECK(min_tier IN ('action','briefing','pulse')),
-  respect_focus_dnd INTEGER NOT NULL DEFAULT 1
+  respect_focus_dnd INTEGER NOT NULL DEFAULT 1,
+  webhook_url TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS llm_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  agent_slug TEXT NOT NULL,
+  model TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'router',
+  prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_cny REAL NOT NULL DEFAULT 0,
+  summary TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notification_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS booking_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token TEXT NOT NULL UNIQUE,
+  title_zh TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  duration_min INTEGER NOT NULL DEFAULT 45,
+  peer_tz TEXT NOT NULL DEFAULT 'Europe/London',
+  target_date TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ics_subscriptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label TEXT NOT NULL,
+  url TEXT NOT NULL DEFAULT '',
+  last_synced_at INTEGER NOT NULL DEFAULT 0,
+  imported_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trip_expenses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  payer TEXT NOT NULL,
+  amount REAL NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'JPY',
+  category TEXT NOT NULL DEFAULT 'stay',
+  title_zh TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS life_vault (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('document','subscription','routine')),
+  title_zh TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  expiry_date TEXT NOT NULL,
+  cadence_days INTEGER NOT NULL DEFAULT 0,
+  note_zh TEXT NOT NULL DEFAULT '',
+  note_en TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );
 """
 
@@ -186,6 +253,14 @@ def get_db():
         conn.close()
 
 
+def _ensure_column(db, table: str, column: str, ddl: str) -> None:
+    cols = {r["name"] for r in db.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
 def init_db() -> None:
     with get_db() as db:
         db.executescript(SCHEMA)
+        _ensure_column(db, "notification_channels", "webhook_url", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "agent_messages", "applied_refs_json", "TEXT NOT NULL DEFAULT '[]'")

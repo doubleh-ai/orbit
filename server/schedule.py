@@ -1,7 +1,10 @@
-"""Schedule helpers: conflicts, reflow, ICS."""
+"""Schedule helpers: conflicts, reflow, free slots, inbound/outbound ICS, and trip timezone jumps."""
 
-from datetime import UTC, date, datetime, time
+import re
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
+
+from . import timezones
 
 
 def minutes(value: str) -> int:
@@ -102,3 +105,99 @@ def ics_feed(rows, owner: str, tz: str = "Asia/Shanghai") -> str:
         ]
     lines.append("END:VCALENDAR")
     return "\r\n".join(lines) + "\r\n"
+
+
+def find_free_slots(db, user_id: int, day: str, duration_min: int = 60, day_start: str = "09:00", day_end: str = "20:30") -> list[dict]:
+    """Return non-overlapping free windows on `day` that can fit `duration_min`."""
+    rows = db.execute(
+        "SELECT start_time, end_time FROM schedule_blocks WHERE user_id=? AND date=? AND track='human' ORDER BY start_time",
+        (user_id, day),
+    ).fetchall()
+    busy = [(minutes(r["start_time"]), minutes(r["end_time"])) for r in rows]
+    cursor = minutes(day_start)
+    limit = minutes(day_end)
+    slots: list[dict] = []
+    while cursor + duration_min <= limit:
+        hit = next((b for b in busy if overlaps(cursor, cursor + duration_min, b[0], b[1])), None)
+        if hit is None:
+            slots.append({"start": clock(cursor), "end": clock(cursor + duration_min)})
+            cursor += duration_min
+        else:
+            cursor = max(cursor + 15, hit[1])
+    return slots
+
+
+def _parse_ics_dt(raw: str, tzid: str | None, target_zone: ZoneInfo) -> datetime | None:
+    raw = raw.strip()
+    m = re.match(r"^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?(Z)?$", raw)
+    if not m:
+        return None
+    y, mo, d, h, mi, sec = int(m[1]), int(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6] or 0)
+    if m[7] == "Z":
+        src = datetime(y, mo, d, h, mi, sec, tzinfo=UTC)
+    elif tzid and timezones.valid_tz(tzid):
+        src = datetime(y, mo, d, h, mi, sec, tzinfo=ZoneInfo(tzid))
+    else:
+        src = datetime(y, mo, d, h, mi, sec, tzinfo=target_zone)
+    return src.astimezone(target_zone)
+
+
+def parse_ics_events(raw_ics: str, target_tz: str = "Asia/Shanghai") -> list[dict]:
+    """Parse RFC 5545 VEVENT entries into target-timezone {date, start, end, title} dicts."""
+    unfolded = re.sub(r"\r?\n[ \t]", "", raw_ics)
+    zone = ZoneInfo(target_tz)
+    events: list[dict] = []
+    for block in re.findall(r"BEGIN:VEVENT(.*?)END:VEVENT", unfolded, flags=re.S):
+        dt_start = dt_end = None
+        summary = "External event"
+        for line in block.splitlines():
+            if ":" not in line:
+                continue
+            head, val = line.split(":", 1)
+            parts = head.split(";")
+            key = parts[0].upper()
+            tzid = next((p.split("=", 1)[1] for p in parts[1:] if p.upper().startswith("TZID=")), None)
+            if key == "DTSTART":
+                dt_start = _parse_ics_dt(val, tzid, zone)
+            elif key == "DTEND":
+                dt_end = _parse_ics_dt(val, tzid, zone)
+            elif key == "SUMMARY":
+                summary = val.replace("\\,", ",").replace("\\;", ";").strip()[:120] or summary
+        if not dt_start:
+            continue
+        if not dt_end or dt_end <= dt_start:
+            dt_end = dt_start + timedelta(minutes=60)
+        start_s = dt_start.strftime("%H:%M")
+        end_s = dt_end.strftime("%H:%M") if dt_end.date() == dt_start.date() else "23:30"
+        if minutes(end_s) <= minutes(start_s):
+            end_s = clock(min(minutes(start_s) + 60, 23 * 60 + 30))
+        events.append({"date": dt_start.date().isoformat(), "start": start_s, "end": end_s, "title": summary})
+    return events
+
+
+def day_timezone_jump(db, user_id: int, day: str) -> dict | None:
+    """Detect if the user has a cross-timezone transit flight departing on `day`."""
+    rows = db.execute(
+        "SELECT t.*, p.start_date FROM trip_items t JOIN projects p ON p.id=t.project_id "
+        "JOIN project_members m ON m.project_id=p.id "
+        "WHERE m.user_id=? AND p.domain='trip' AND t.kind='transit' AND t.origin_tz!='' AND t.dest_tz!='' AND t.origin_tz!=t.dest_tz",
+        (user_id,),
+    ).fetchall()
+    for r in rows:
+        if not r["start_date"]:
+            continue
+        flight_day = (date.fromisoformat(r["start_date"]) + timedelta(days=max(r["day_index"] - 1, 0))).isoformat()
+        if flight_day == day:
+            return {
+                "badge": r["code_badge"],
+                "title": {"zh": r["title_zh"], "en": r["title_en"]},
+                "start": r["start_time"] or "09:00",
+                "end": r["end_time"] or "12:00",
+                "origin_tz": r["origin_tz"],
+                "origin_city": timezones.city_code(r["origin_tz"]),
+                "origin_offset": timezones.offset_label(r["origin_tz"]),
+                "dest_tz": r["dest_tz"],
+                "dest_city": timezones.city_code(r["dest_tz"]),
+                "dest_offset": timezones.offset_label(r["dest_tz"]),
+            }
+    return None

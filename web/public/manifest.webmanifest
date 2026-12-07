@@ -1,0 +1,17 @@
+{
+  "name": "doubleh Orbit",
+  "short_name": "Orbit",
+  "description": "Personal Living OS for work, global schedule, travel, life routines, and five AI companions.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f7f2",
+  "theme_color": "#265c43",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -2,8 +2,11 @@
 
 import asyncio
 import json
+import os
 import re
+import secrets
 import time
+import urllib.request
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
@@ -13,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import config, mascots, schedule, seed, timezones, travel
+from . import config, llm, mascots, notify, schedule, seed, timezones, travel
 from .db import get_db, init_db
 from .security import new_token, throttled, token_hash, verify_password
 
@@ -159,7 +162,96 @@ class BlockCreate(Body):
     title: str = Field(min_length=1, max_length=120)
     start: str = Field(pattern=TIME_RE)
     end: str = Field(pattern=TIME_RE)
+    date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     task_id: int | None = None
+
+
+class BlockPatch(Body):
+    start: str | None = Field(default=None, pattern=TIME_RE)
+    end: str | None = Field(default=None, pattern=TIME_RE)
+    date: str | None = Field(default=None, pattern=DATE_RE)
+
+
+class TimeboxReq(Body):
+    task_id: int
+    date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    start: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
+    end: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
+    duration_min: int = Field(default=60, ge=15, le=240)
+
+
+class IcsSyncReq(Body):
+    label: str = Field(default="External Calendar", min_length=1, max_length=60)
+    url: str = Field(default="", max_length=500)
+    raw_ics: str = Field(default="", max_length=200_000)
+
+
+class BookingLinkCreate(Body):
+    title_zh: str = Field(default="跨时区对齐会", min_length=1, max_length=80)
+    title_en: str = Field(default="Cross-timezone sync", min_length=1, max_length=80)
+    duration_min: int = Field(default=45, ge=15, le=120)
+    peer_tz: str = Field(default="Europe/London")
+    target_date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+
+    @field_validator("peer_tz")
+    @classmethod
+    def check_peer_tz(cls, value):
+        return _tz(value)
+
+
+class GuestBookReq(Body):
+    guest_name: str = Field(min_length=1, max_length=40)
+    slot_start: str = Field(pattern=TIME_RE)
+    guest_tz: str = Field(default="Europe/London")
+    note: str = Field(default="", max_length=160)
+
+    @field_validator("guest_tz")
+    @classmethod
+    def check_guest_tz(cls, value):
+        return _tz(value)
+
+
+class TripExpenseCreate(Body):
+    payer: str = Field(min_length=1, max_length=32)
+    amount: float = Field(gt=0, le=10_000_000)
+    currency: str = Field(default="JPY", pattern="^(CNY|JPY|USD|EUR|GBP|HKD|SGD)$")
+    category: str = Field(default="dining", pattern="^(stay|transit|dining|tickets|other)$")
+    title: str = Field(min_length=1, max_length=100)
+
+
+class VaultCreate(Body):
+    kind: str = Field(default="document", pattern="^(document|subscription|routine)$")
+    title: str = Field(min_length=1, max_length=100)
+    expiry_date: str = Field(pattern=DATE_RE)
+    cadence_days: int = Field(default=0, ge=0, le=3650)
+    note: str = Field(default="", max_length=160)
+
+
+class VaultPatch(Body):
+    expiry_date: str | None = Field(default=None, pattern=DATE_RE)
+    note: str | None = Field(default=None, max_length=160)
+    renew_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class KickoffReq(Body):
+    task_ids: list[int] = Field(default_factory=list, max_length=5)
+    capacity_hours: float = Field(default=5.0, ge=1.0, le=12.0)
+
+
+class ShutdownReq(Body):
+    roll_unfinished: bool = True
+    enable_dnd: bool = True
+    note: str = Field(default="", max_length=240)
+
+
+class PrismBridgeReq(Body):
+    kind: str = Field(default="macro_event", max_length=40)
+    symbol: str = Field(default="", max_length=24)
+    title_zh: str = Field(min_length=1, max_length=120)
+    title_en: str = Field(default="", max_length=120)
+    summary_zh: str = Field(default="", max_length=240)
+    summary_en: str = Field(default="", max_length=240)
+    event_time: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
 
 
 class AgentPatch(Body):
@@ -178,6 +270,7 @@ class AgentPatch(Body):
 class ChannelPatch(Body):
     enabled: bool | None = None
     respect_focus_dnd: bool | None = None
+    webhook_url: str | None = Field(default=None, max_length=400)
 
 
 class ChatSend(Body):
@@ -264,7 +357,7 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; "
-        "font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "font-src 'self' data:; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     )
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
@@ -370,9 +463,10 @@ def _trip_row(r, project, home_tz: str) -> dict:
 
 
 @app.get("/api/state")
-def state(project_id: int | None = None, ctx=Depends(auth)):
+def state(project_id: int | None = None, schedule_date: str | None = None, ctx=Depends(auth)):
     uid, user = ctx["user"]["id"], ctx["user"]
     today = _today(user)
+    view_date = schedule_date if (schedule_date and re.match(DATE_RE, schedule_date)) else today
     home = user["home_timezone"]
     now_utc = timezones.datetime.now(timezones.UTC)
     with get_db() as db:
@@ -399,7 +493,9 @@ def state(project_id: int | None = None, ctx=Depends(auth)):
         if project_id is not None and not ids:
             raise HTTPException(404, "project not found")
         tasks, trip_items = [], []
+        expense_summaries: dict[int, dict] = {}
         by_id = {p["id"]: p for p in rows}
+        proj_by_id = {p["id"]: p for p in projects}
         if ids:
             marks = ",".join("?" * len(ids))
             tasks = [_task_row(r) for r in db.execute(f"SELECT * FROM tasks WHERE project_id IN ({marks}) ORDER BY id", ids).fetchall()]
@@ -408,10 +504,14 @@ def state(project_id: int | None = None, ctx=Depends(auth)):
                 marks = ",".join("?" * len(trip_ids))
                 trip_items = [_trip_row(r, by_id[r["project_id"]], home) for r in db.execute(
                     f"SELECT * FROM trip_items WHERE project_id IN ({marks}) ORDER BY day_index,start_time,id", trip_ids).fetchall()]
-        blocks = [{"id": b["id"], "start": b["start_time"], "end": b["end_time"],
+                for tid in trip_ids:
+                    exps = [dict(r) for r in db.execute("SELECT * FROM trip_expenses WHERE project_id=? ORDER BY id DESC", (tid,)).fetchall()]
+                    mnames = [m["username"] for m in proj_by_id[tid]["members"]]
+                    expense_summaries[tid] = travel.summarize_expenses(exps, mnames)
+        blocks = [{"id": b["id"], "date": b["date"], "start": b["start_time"], "end": b["end_time"], "task_id": b["task_id"],
                    "title": {"zh": b["title_zh"], "en": b["title_en"]}, "track": b["track"], "kind": b["kind"],
                    "source": b["source"], "agent": b["agent_slug"], "conflict": bool(b["conflict"])}
-                  for b in db.execute("SELECT * FROM schedule_blocks WHERE user_id=? AND date=? ORDER BY start_time", (uid, today))]
+                  for b in db.execute("SELECT * FROM schedule_blocks WHERE user_id=? AND date=? ORDER BY start_time", (uid, view_date))]
         triage = []
         for t in db.execute("SELECT * FROM triage_items WHERE user_id=? AND status='pending' ORDER BY id", (uid,)):
             triage.append({"id": t["id"], "tier": t["tier"], "agent": t["source_agent"], "kind": t["kind"],
@@ -425,12 +525,45 @@ def state(project_id: int | None = None, ctx=Depends(auth)):
                    "monthly_budget_cny": a["monthly_budget_cny"]}
                   for a in db.execute("SELECT * FROM personal_agents WHERE user_id=? ORDER BY id", (uid,))]
         channels = [{"id": c["id"], "provider": c["provider"], "label": c["label"], "enabled": bool(c["enabled"]),
-                     "min_tier": c["min_tier"], "respect_focus_dnd": bool(c["respect_focus_dnd"])}
+                     "min_tier": c["min_tier"], "respect_focus_dnd": bool(c["respect_focus_dnd"]), "webhook_url": c["webhook_url"]}
                     for c in db.execute("SELECT * FROM notification_channels WHERE user_id=? ORDER BY id", (uid,))]
         messages = [_message_row(m) for m in reversed(db.execute(
             "SELECT * FROM agent_messages WHERE user_id=? ORDER BY id DESC LIMIT 60", (uid,)).fetchall())]
-        planned = schedule.planned_hours(db, uid, today)
-    ref = date.fromisoformat(today)
+        planned = schedule.planned_hours(db, uid, view_date)
+        tz_jump = schedule.day_timezone_jump(db, uid, view_date)
+        free_slots = schedule.find_free_slots(db, uid, view_date, duration_min=60)
+        booking_links = [
+            {"id": bl["id"], "token": bl["token"], "title": {"zh": bl["title_zh"], "en": bl["title_en"]},
+             "duration_min": bl["duration_min"], "peer_tz": bl["peer_tz"], "target_date": bl["target_date"]}
+            for bl in db.execute("SELECT * FROM booking_links WHERE user_id=? AND active=1 ORDER BY id DESC LIMIT 5", (uid,)).fetchall()
+        ]
+        ics_subs = [
+            {"id": s["id"], "label": s["label"], "url": s["url"], "last_synced_at": s["last_synced_at"], "imported_count": s["imported_count"]}
+            for s in db.execute("SELECT * FROM ics_subscriptions WHERE user_id=? ORDER BY id DESC LIMIT 8", (uid,)).fetchall()
+        ]
+        ref_today = date.fromisoformat(today)
+        vault_items = []
+        for v in db.execute("SELECT * FROM life_vault WHERE user_id=? ORDER BY expiry_date, id", (uid,)).fetchall():
+            days_left = (date.fromisoformat(v["expiry_date"]) - ref_today).days
+            is_passport = "护照" in v["title_zh"] or "passport" in v["title_en"].lower()
+            vstatus = "urgent" if days_left <= 30 else ("warn" if (is_passport and days_left < 180) or days_left <= 60 else "ok")
+            vault_items.append({
+                "id": v["id"], "kind": v["kind"], "title": {"zh": v["title_zh"], "en": v["title_en"]},
+                "expiry_date": v["expiry_date"], "cadence_days": v["cadence_days"],
+                "note": {"zh": v["note_zh"], "en": v["note_en"]}, "days_left": days_left, "status": vstatus,
+            })
+        ledger = [
+            {"id": r["id"], "agent_slug": r["agent_slug"], "model": r["model"], "mode": r["mode"],
+             "prompt_tokens": r["prompt_tokens"], "completion_tokens": r["completion_tokens"],
+             "cost_cny": r["cost_cny"], "summary": r["summary"], "created_at": r["created_at"]}
+            for r in db.execute("SELECT * FROM llm_ledger WHERE user_id=? ORDER BY id DESC LIMIT 15", (uid,)).fetchall()
+        ]
+        notif_logs = [
+            {"id": r["id"], "provider": r["provider"], "title": r["title"], "status": r["status"],
+             "detail": r["detail"], "created_at": r["created_at"]}
+            for r in db.execute("SELECT * FROM notification_logs WHERE user_id=? ORDER BY id DESC LIMIT 10", (uid,)).fetchall()
+        ]
+    ref = date.fromisoformat(view_date)
     peers = [m["timezone"]["tz"] for m in team.values()]
     shield = None
     for p in projects:
@@ -438,10 +571,13 @@ def state(project_id: int | None = None, ctx=Depends(auth)):
             start = date.fromisoformat(p["start_date"])
             shield = {"project_id": p["id"], "name": p["name"], "destination": p["destination"], "timezone": p["timezone"],
                       "start_date": p["start_date"], "end_date": p["end_date"], "active": p["start_date"] <= today,
-                      "days_until": max((start - ref).days, 0)}
+                      "days_until": max((start - ref_today).days, 0)}
             break
-    return {"user": _public_user(user), "today": today, "projects": projects, "tasks": tasks, "trip_items": trip_items,
-            "schedule": blocks, "capacity": {"planned": planned, "limit": user["daily_capacity_hours"]},
+    return {"user": _public_user(user), "today": today, "schedule_date": view_date, "projects": projects, "tasks": tasks,
+            "trip_items": trip_items, "trip_expenses": expense_summaries, "schedule": blocks, "tz_jump": tz_jump,
+            "free_slots": free_slots, "booking_links": booking_links, "ics_subscriptions": ics_subs,
+            "life_vault": vault_items, "llm_gateway": llm.gateway_status(), "llm_ledger": ledger, "notification_logs": notif_logs,
+            "capacity": {"planned": planned, "limit": user["daily_capacity_hours"]},
             "timezones": {"home": timezones.tz_snapshot(home, now_utc),
                           "secondary": timezones.tz_snapshot(user["secondary_timezone"], now_utc),
                           "catalog": [{"tz": z, "city": timezones.city_code(z), "offset": timezones.offset_label(z, now_utc)}
@@ -586,7 +722,45 @@ def get_trip_radar(project_id: int, ctx=Depends(auth)):
         if project["domain"] != "trip":
             raise HTTPException(422, "not a trip")
         items = db.execute("SELECT * FROM trip_items WHERE project_id=? ORDER BY day_index, start_time, id", (project_id,)).fetchall()
-    return travel.trip_radar(dict(project), [dict(r) for r in items])
+        vault = db.execute("SELECT * FROM life_vault WHERE user_id=?", (uid,)).fetchall()
+    return travel.trip_radar(dict(project), [dict(r) for r in items], [dict(v) for v in vault])
+
+
+@app.get("/api/trips/{project_id}/route-map")
+def get_trip_route_map(project_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        _need_role(db, project_id, uid, write=False)
+        project = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+        if project["domain"] != "trip":
+            raise HTTPException(422, "not a trip")
+        items = db.execute("SELECT * FROM trip_items WHERE project_id=? ORDER BY day_index, start_time, id", (project_id,)).fetchall()
+    return travel.build_route_map(dict(project), [dict(r) for r in items])
+
+
+@app.post("/api/trips/{project_id}/expenses", status_code=201)
+def add_trip_expense_api(project_id: int, body: TripExpenseCreate, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        _need_role(db, project_id, uid, write=True)
+        project = db.execute("SELECT domain FROM projects WHERE id=?", (project_id,)).fetchone()
+        if project["domain"] != "trip":
+            raise HTTPException(422, "not a trip")
+        eid = seed.add_trip_expense(db, project_id, body.payer, body.amount, body.currency, body.category, body.title, body.title)
+    bump()
+    return {"id": eid}
+
+
+@app.delete("/api/trips/{project_id}/expenses/{expense_id}")
+def delete_trip_expense_api(project_id: int, expense_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        _need_role(db, project_id, uid, write=True)
+        cur = db.execute("DELETE FROM trip_expenses WHERE id=? AND project_id=?", (expense_id, project_id))
+        if cur.rowcount == 0:
+            raise HTTPException(404, "expense not found")
+    bump()
+    return {"ok": True}
 
 
 @app.post("/api/trips/{project_id}/flights/search")
@@ -635,17 +809,363 @@ def add_block(body: BlockCreate, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     if schedule.minutes(body.end) <= schedule.minutes(body.start):
         raise HTTPException(422, "end must be after start")
-    today = _today(ctx["user"])
+    day = body.date or _today(ctx["user"])
     with get_db() as db:
         if body.task_id is not None:
             task = db.execute("SELECT project_id FROM tasks WHERE id=?", (body.task_id,)).fetchone()
             if not task:
                 raise HTTPException(404, "task not found")
             _need_role(db, task["project_id"], uid, write=False)
-        bid = seed.add_block(db, uid, today, body.start, body.end, body.title, body.title, "human", "focus", task_id=body.task_id)
-        schedule.recompute_conflicts(db, uid, today)
+        bid = seed.add_block(db, uid, day, body.start, body.end, body.title, body.title, "human", "focus", task_id=body.task_id)
+        schedule.recompute_conflicts(db, uid, day)
     bump()
     return {"id": bid}
+
+
+@app.patch("/api/schedule/blocks/{block_id}")
+def patch_block(block_id: int, body: BlockPatch, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        row = db.execute("SELECT * FROM schedule_blocks WHERE id=? AND user_id=?", (block_id, uid)).fetchone()
+        if not row:
+            raise HTTPException(404, "block not found")
+        new_start = body.start or row["start_time"]
+        new_end = body.end or row["end_time"]
+        new_date = body.date or row["date"]
+        if schedule.minutes(new_end) <= schedule.minutes(new_start):
+            raise HTTPException(422, "end must be after start")
+        db.execute("UPDATE schedule_blocks SET start_time=?, end_time=?, date=? WHERE id=?", (new_start, new_end, new_date, block_id))
+        schedule.recompute_conflicts(db, uid, row["date"])
+        if new_date != row["date"]:
+            schedule.recompute_conflicts(db, uid, new_date)
+    bump()
+    return {"ok": True, "start": new_start, "end": new_end, "date": new_date}
+
+
+@app.delete("/api/schedule/blocks/{block_id}")
+def delete_block(block_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        row = db.execute("SELECT date FROM schedule_blocks WHERE id=? AND user_id=?", (block_id, uid)).fetchone()
+        if not row:
+            raise HTTPException(404, "block not found")
+        db.execute("DELETE FROM schedule_blocks WHERE id=?", (block_id,))
+        schedule.recompute_conflicts(db, uid, row["date"])
+    bump()
+    return {"ok": True}
+
+
+@app.post("/api/schedule/timebox", status_code=201)
+def timebox_task(body: TimeboxReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    day = body.date or _today(ctx["user"])
+    with get_db() as db:
+        task = db.execute("SELECT * FROM tasks WHERE id=?", (body.task_id,)).fetchone()
+        if not task:
+            raise HTTPException(404, "task not found")
+        _need_role(db, task["project_id"], uid, write=False)
+        if body.start and body.end and schedule.minutes(body.end) > schedule.minutes(body.start):
+            start_s, end_s = body.start, body.end
+        else:
+            dur = max(30, min(180, body.duration_min or int(task["appetite_blocks"] or 1) * 45))
+            slots = schedule.find_free_slots(db, uid, day, duration_min=dur)
+            if slots:
+                start_s, end_s = slots[0]["start"], slots[0]["end"]
+            else:
+                start_s = "19:00"
+                end_s = schedule.clock(min(schedule.minutes(start_s) + dur, 22 * 60 + 30))
+        bid = seed.add_block(db, uid, day, start_s, end_s, task["title_zh"], task["title_en"], "human", "focus",
+                             source="timebox", task_id=task["id"])
+        if task["status"] == "backlog":
+            db.execute("UPDATE tasks SET status='in_progress', updated_at=? WHERE id=?", (int(time.time()), task["id"]))
+        schedule.recompute_conflicts(db, uid, day)
+    bump()
+    return {"id": bid, "date": day, "start": start_s, "end": end_s}
+
+
+@app.post("/api/schedule/ics-sync")
+def sync_inbound_ics(body: IcsSyncReq, ctx=Depends(auth)):
+    uid, user = ctx["user"]["id"], ctx["user"]
+    raw = body.raw_ics.strip()
+    if not raw and body.url:
+        if not body.url.startswith(("http://", "https://")):
+            raise HTTPException(422, "invalid url")
+        try:
+            with urllib.request.urlopen(body.url, timeout=3.0) as resp:
+                raw = resp.read(200_000).decode("utf-8", errors="replace")
+        except Exception as exc:
+            raise HTTPException(502, f"could not fetch ICS: {exc}") from exc
+    if not raw:
+        raise HTTPException(422, "provide url or raw_ics")
+    events = schedule.parse_ics_events(raw, user["home_timezone"])
+    imported = 0
+    touched_days: set[str] = set()
+    with get_db() as db:
+        for ev in events[:30]:
+            exists = db.execute(
+                "SELECT 1 FROM schedule_blocks WHERE user_id=? AND date=? AND start_time=? AND end_time=? AND title_en=?",
+                (uid, ev["date"], ev["start"], ev["end"], ev["title"]),
+            ).fetchone()
+            if not exists:
+                seed.add_block(db, uid, ev["date"], ev["start"], ev["end"], ev["title"], ev["title"],
+                               "human", "external_cal", source=body.label)
+                imported += 1
+                touched_days.add(ev["date"])
+        for d in touched_days:
+            schedule.recompute_conflicts(db, uid, d)
+        now_ts = int(time.time())
+        db.execute(
+            "INSERT INTO ics_subscriptions(user_id,label,url,last_synced_at,imported_count,created_at) VALUES(?,?,?,?,?,?)",
+            (uid, body.label, body.url, now_ts, imported, now_ts),
+        )
+    bump()
+    return {"imported": imported, "parsed": len(events), "days": sorted(touched_days)}
+
+
+@app.post("/api/schedule/booking-links", status_code=201)
+def create_booking_link(body: BookingLinkCreate, ctx=Depends(auth)):
+    uid, user = ctx["user"]["id"], ctx["user"]
+    day = body.target_date or _today(user)
+    token = secrets.token_urlsafe(12)
+    with get_db() as db:
+        db.execute(
+            "INSERT INTO booking_links(user_id,token,title_zh,title_en,duration_min,peer_tz,target_date,active,created_at)"
+            " VALUES(?,?,?,?,?,?,?,1,?)",
+            (uid, token, body.title_zh, body.title_en, body.duration_min, body.peer_tz, day, int(time.time())),
+        )
+    bump()
+    return {"token": token, "path": f"/?meet={token}", "target_date": day}
+
+
+@app.get("/api/public/meet/{token}")
+def public_meet_info(token: str, guest_tz: str | None = None):
+    with get_db() as db:
+        link = db.execute("SELECT * FROM booking_links WHERE token=? AND active=1", (token,)).fetchone()
+        if not link:
+            raise HTTPException(404, "booking link not found")
+        host = db.execute("SELECT id, display_name, home_timezone FROM users WHERE id=?", (link["user_id"],)).fetchone()
+        gtz = guest_tz if (guest_tz and timezones.valid_tz(guest_tz)) else link["peer_tz"]
+        ref_date = date.fromisoformat(link["target_date"])
+        free = schedule.find_free_slots(db, host["id"], link["target_date"], duration_min=link["duration_min"])
+        golden = timezones.golden_overlap(host["home_timezone"], [gtz], ref_date)
+    slots = []
+    for sl in free[:8]:
+        g_start, delta = timezones.convert_hhmm(sl["start"], host["home_timezone"], gtz, ref_date)
+        g_end, _ = timezones.convert_hhmm(sl["end"], host["home_timezone"], gtz, ref_date)
+        in_gold = any(schedule.minutes(g["start"]) <= schedule.minutes(sl["start"]) and schedule.minutes(sl["end"]) <= schedule.minutes(g["end"]) for g in golden)
+        slots.append({
+            "host_start": sl["start"], "host_end": sl["end"],
+            "guest_start": g_start, "guest_end": g_end, "day_delta": delta, "golden": in_gold,
+        })
+    slots.sort(key=lambda s: (not s["golden"], s["host_start"]))
+    return {
+        "token": token,
+        "host_name": host["display_name"],
+        "host_tz": host["home_timezone"],
+        "host_city": timezones.city_code(host["home_timezone"]),
+        "guest_tz": gtz,
+        "guest_city": timezones.city_code(gtz),
+        "title": {"zh": link["title_zh"], "en": link["title_en"]},
+        "target_date": link["target_date"],
+        "duration_min": link["duration_min"],
+        "slots": slots,
+        "catalog": [{"tz": z, "city": timezones.city_code(z), "offset": timezones.offset_label(z)} for z in timezones.COMMON_TIMEZONES],
+    }
+
+
+@app.post("/api/public/meet/{token}/book", status_code=201)
+def public_meet_book(token: str, body: GuestBookReq):
+    if throttled("meet:" + token):
+        raise HTTPException(429, "too many attempts")
+    with get_db() as db:
+        link = db.execute("SELECT * FROM booking_links WHERE token=? AND active=1", (token,)).fetchone()
+        if not link:
+            raise HTTPException(404, "booking link not found")
+        host = db.execute("SELECT id, display_name, home_timezone FROM users WHERE id=?", (link["user_id"],)).fetchone()
+        start_m = schedule.minutes(body.slot_start)
+        end_s = schedule.clock(min(start_m + link["duration_min"], 23 * 60 + 55))
+        ref_date = date.fromisoformat(link["target_date"])
+        g_start, _ = timezones.convert_hhmm(body.slot_start, host["home_timezone"], body.guest_tz, ref_date)
+        hc = timezones.city_code(host["home_timezone"])
+        gc = timezones.city_code(body.guest_tz)
+        note_zh = f"备注：{body.note}" if body.note else "来自免登录跨时区选时链接"
+        note_en = f"Note: {body.note}" if body.note else "Booked via shareable cross-timezone link"
+        tid = seed.add_triage(
+            db, host["id"], "action", "tempo", "meeting_proposal",
+            f"{body.guest_name} 预约了「{link['title_zh']}」（{body.slot_start} {hc}）",
+            f"{body.guest_name} requested “{link['title_en']}” ({body.slot_start} {hc})",
+            [f"时段：{link['target_date']} {body.slot_start}–{end_s} {hc} · {g_start} {gc}", note_zh],
+            [f"Slot: {link['target_date']} {body.slot_start}–{end_s} {hc} · {g_start} {gc}", note_en],
+            payload={"start": body.slot_start, "end": end_s, "date": link["target_date"], "block_kind": "meeting",
+                     "title_zh": f"{link['title_zh']}（{body.guest_name}）", "title_en": f"{link['title_en']} ({body.guest_name})"},
+        )
+    bump()
+    return {"ok": True, "triage_id": tid}
+
+
+# ---- life vault & daily rituals ----
+@app.post("/api/life/vault", status_code=201)
+def create_vault_item(body: VaultCreate, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        vid = seed.add_vault_item(db, uid, body.kind, body.title, body.title, body.expiry_date, body.cadence_days, body.note, body.note)
+    bump()
+    return {"id": vid}
+
+
+@app.patch("/api/life/vault/{item_id}")
+def patch_vault_item(item_id: int, body: VaultPatch, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        row = db.execute("SELECT * FROM life_vault WHERE id=? AND user_id=?", (item_id, uid)).fetchone()
+        if not row:
+            raise HTTPException(404, "vault item not found")
+        new_expiry = body.expiry_date or row["expiry_date"]
+        if body.renew_days:
+            base = max(date.fromisoformat(row["expiry_date"]), date.fromisoformat(_today(ctx["user"])))
+            new_expiry = (base + timedelta(days=body.renew_days)).isoformat()
+        new_note_zh = body.note if body.note is not None else row["note_zh"]
+        new_note_en = body.note if body.note is not None else row["note_en"]
+        db.execute(
+            "UPDATE life_vault SET expiry_date=?, note_zh=?, note_en=?, updated_at=? WHERE id=?",
+            (new_expiry, new_note_zh, new_note_en, int(time.time()), item_id),
+        )
+    bump()
+    return {"ok": True, "expiry_date": new_expiry}
+
+
+@app.delete("/api/life/vault/{item_id}")
+def delete_vault_item(item_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        cur = db.execute("DELETE FROM life_vault WHERE id=? AND user_id=?", (item_id, uid))
+        if cur.rowcount == 0:
+            raise HTTPException(404, "vault item not found")
+    bump()
+    return {"ok": True}
+
+
+@app.post("/api/rituals/kickoff")
+def ritual_kickoff(body: KickoffReq, ctx=Depends(auth)):
+    uid, user = ctx["user"]["id"], ctx["user"]
+    today = _today(user)
+    slotted = 0
+    with get_db() as db:
+        db.execute("UPDATE users SET daily_capacity_hours=? WHERE id=?", (body.capacity_hours, uid))
+        for tid in body.task_ids:
+            task = db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+            if not task or _role(db, task["project_id"], uid) is None:
+                continue
+            if task["status"] == "backlog":
+                db.execute("UPDATE tasks SET status='in_progress', updated_at=? WHERE id=?", (int(time.time()), tid))
+            existing = db.execute(
+                "SELECT 1 FROM schedule_blocks WHERE user_id=? AND date=? AND task_id=?", (uid, today, tid)
+            ).fetchone()
+            if not existing:
+                dur = max(45, min(120, int(task["appetite_blocks"] or 1) * 45))
+                slots = schedule.find_free_slots(db, uid, today, duration_min=dur)
+                if slots:
+                    seed.add_block(db, uid, today, slots[0]["start"], slots[0]["end"], task["title_zh"], task["title_en"],
+                                   "human", "focus", source="kickoff", task_id=tid)
+                    slotted += 1
+        schedule.recompute_conflicts(db, uid, today)
+        seed.add_triage(
+            db, uid, "briefing", "navi", "kickoff",
+            f"晨间开舱完成：今日容量锁为 {body.capacity_hours:.1f} 小时，已自动排入 {slotted} 个专注块。",
+            f"Morning kickoff complete: capacity set to {body.capacity_hours:.1f}h, auto-slotted {slotted} focus block(s).",
+        )
+    bump()
+    return {"ok": True, "slotted": slotted, "capacity_hours": body.capacity_hours}
+
+
+@app.post("/api/rituals/shutdown")
+def ritual_shutdown(body: ShutdownReq, ctx=Depends(auth)):
+    uid, user = ctx["user"]["id"], ctx["user"]
+    today = _today(user)
+    tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
+    rolled = 0
+    with get_db() as db:
+        if body.enable_dnd:
+            db.execute("UPDATE users SET focus_dnd=1 WHERE id=?", (uid,))
+        if body.roll_unfinished:
+            rows = db.execute(
+                "SELECT id FROM schedule_blocks WHERE user_id=? AND date=? AND track='human' AND kind='focus' AND conflict=1",
+                (uid, today),
+            ).fetchall()
+            for r in rows:
+                db.execute("UPDATE schedule_blocks SET date=?, conflict=0 WHERE id=?", (tomorrow, r["id"]))
+                rolled += 1
+            schedule.recompute_conflicts(db, uid, today)
+            schedule.recompute_conflicts(db, uid, tomorrow)
+        note_zh = f" 复盘：{body.note}" if body.note else ""
+        note_en = f" Reflection: {body.note}" if body.note else ""
+        seed.add_triage(
+            db, uid, "briefing", "navi", "shutdown",
+            f"晚间关舱完成：已顺延 {rolled} 个未排冲突专注块至明日，专注静默已开启。{note_zh}".strip(),
+            f"Evening shutdown complete: rolled {rolled} conflicting focus block(s) to tomorrow; Focus DND enabled.{note_en}".strip(),
+        )
+    bump()
+    return {"ok": True, "rolled": rolled, "focus_dnd": body.enable_dnd}
+
+
+# ---- Prism ecosystem bridge ----
+@app.post("/api/bridge/prism", status_code=201)
+def bridge_prism_event(body: PrismBridgeReq, request: Request):
+    bridge_key = os.environ.get("ORBIT_BRIDGE_KEY", "")
+    header_key = request.headers.get("X-Orbit-Bridge-Key", "")
+    with get_db() as db:
+        if bridge_key and header_key == bridge_key:
+            row = db.execute("SELECT * FROM users ORDER BY id LIMIT 1").fetchone()
+            if not row:
+                raise HTTPException(404, "no user")
+            user = dict(row)
+        else:
+            srow = _session(request, db)
+            user = dict(db.execute("SELECT * FROM users WHERE id=?", (srow["user_id"],)).fetchone())
+        uid = user["id"]
+        today = _today(user)
+        title_en = body.title_en or body.title_zh
+        sum_zh = body.summary_zh or f"来自 Prism 投研平台事件桥接（{body.kind}）"
+        sum_en = body.summary_en or f"Bridged from Prism research platform ({body.kind})"
+        if body.event_time:
+            end_s = schedule.clock(min(schedule.minutes(body.event_time) + 45, 23 * 60 + 55))
+            tid = seed.add_triage(
+                db, uid, "action", "forge", "schedule_proposal",
+                f"Prism 事件：{body.title_zh}（{body.event_time}）",
+                f"Prism event: {title_en} ({body.event_time})",
+                [f"摘要：{sum_zh}", f"建议锁入今日 {body.event_time}–{end_s} 复盘时间块"],
+                [f"Summary: {sum_en}", f"Suggested review block: {body.event_time}–{end_s} today"],
+                payload={"start": body.event_time, "end": end_s, "title_zh": body.title_zh, "title_en": title_en, "block_kind": "focus"},
+            )
+        else:
+            tid = seed.add_triage(
+                db, uid, "briefing", "forge", "prism_bridge",
+                f"Prism 脉搏：{body.title_zh}", f"Prism pulse: {title_en}",
+                [sum_zh], [sum_en],
+            )
+    bump()
+    return {"ok": True, "triage_id": tid}
+
+
+@app.post("/api/bridge/prism/demo-sync", status_code=201)
+def bridge_prism_demo_sync(ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        tid1 = seed.add_triage(
+            db, uid, "action", "forge", "schedule_proposal",
+            "Prism 投研事件：美股 CPI 公布与持仓复盘（20:30 上海）",
+            "Prism research event: US CPI release & portfolio review (20:30 SHA)",
+            ["结论：建议 20:30–21:15 锁定复盘块，避开晚间休息时段", "来源：Prism 风向雷达 + 期货主力换月监控"],
+            ["Proposal: lock 20:30–21:15 review block before quiet hours", "Source: Prism Event Radar + Futures roll monitor"],
+            payload={"start": "20:30", "end": "21:15", "title_zh": "CPI 与持仓复盘（Prism）", "title_en": "CPI & Portfolio Review (Prism)"},
+        )
+        tid2 = seed.add_triage(
+            db, uid, "briefing", "scout", "prism_bridge",
+            "Prism 期货巡检：棉花 CF / 黄金 AU 期限结构异动，已附报告链接至工作舱。",
+            "Prism Futures radar: CF & AU term-structure shift; brief linked in Work.",
+        )
+    bump()
+    return {"ok": True, "created": [tid1, tid2]}
 
 
 @app.post("/api/schedule/reflow")
@@ -687,14 +1207,23 @@ def patch_agent(agent_id: int, body: AgentPatch, ctx=Depends(auth)):
 
 @app.patch("/api/channels/{channel_id}")
 def patch_channel(channel_id: int, body: ChannelPatch, ctx=Depends(auth)):
-    changes = {k: int(v) for k, v in body.model_dump().items() if v is not None}
+    changes = {k: (int(v) if isinstance(v, bool) else v) for k, v in body.model_dump().items() if v is not None}
     with get_db() as db:
         row = db.execute("SELECT id FROM notification_channels WHERE id=? AND user_id=?", (channel_id, ctx["user"]["id"])).fetchone()
         if not row:
             raise HTTPException(404, "channel not found")
         for key, value in changes.items():
             db.execute(f"UPDATE notification_channels SET {key}=? WHERE id=?", (value, channel_id))
+    bump()
     return {"ok": True}
+
+
+@app.post("/api/notifications/test-briefing")
+def test_morning_briefing(ctx=Depends(auth)):
+    with get_db() as db:
+        res = notify.build_morning_briefing(db, ctx["user"], force=False)
+    bump()
+    return res
 
 
 # ---- chat (Phase 1: deterministic drafts; LLM routing arrives in Phase 2) ----
@@ -818,27 +1347,78 @@ def chat_send(body: ChatSend, ctx=Depends(auth)):
                  f"{radar['city']['zh']}未来 5 日预报（{w0['min_c']}–{w0['max_c']}°C，{w0['label']['zh']}）。巡检发现：{tips_zh}。详情已同步到出行舱的「出行雷达」卡片。",
                  f"{radar['city']['en']} 5-day forecast ({w0['min_c']}–{w0['max_c']}°C, {w0['label']['en']}). Audit: {tips_en}. Full details are in Trips → Travel Radar.")
         elif body.mode == "roundtable":
+            snap = llm.workspace_context_snapshot(db, uid, user, today.isoformat())
             third = "roam" if body.cabin in ("trips", "life") else "forge"
-            _say(db, uid, pid, "roundtable", "navi", "先拆成可交付的最小版本，再排期。", "Ship the smallest deliverable first, then schedule.")
-            _say(db, uid, pid, "roundtable", "tempo", "本周容量有限，建议拆成两个专注块，并避开对方深夜。",
-                 "Capacity is tight this week; split into two focus blocks and avoid your collaborators' night hours.")
+            rt_action = llm.build_multistep_manifest(db, uid, pid, domain, text, today.isoformat()) if (pid is not None and llm._is_multistep_prompt(text)) else action
+            _say(db, uid, pid, "roundtable", "navi",
+                 f"综合当前 {snap['open_hi_tasks']} 项高优任务与今日剩余 {snap['remaining']}h 容量，建议先锁定最小可交付版本。",
+                 f"With {snap['open_hi_tasks']} high-priority tasks open and {snap['remaining']}h remaining today, ship the smallest deliverable first.")
+            _say(db, uid, pid, "roundtable", "tempo",
+                 f"今日已排 {snap['planned']:.1f}/{snap['limit']:.1f}h，最近可用专注窗为 {snap['next_slot']}，已自动避开跨时区深夜。",
+                 f"Capacity is {snap['planned']:.1f}/{snap['limit']:.1f}h today; earliest free slot is {snap['next_slot']}, avoiding collaborators' night hours.")
             if third == "roam":
-                _say(db, uid, pid, "roundtable", "roam", "按目的地当地时间排行程，起降日留出倒时差缓冲。",
-                     "Plan in destination local time and leave a jet-lag buffer on travel days.", action)
+                _say(db, uid, pid, "roundtable", "roam",
+                     "已同步核对出行时区与生活证照效期，建议起降日留出倒时差缓冲。",
+                     "Cross-checked trip timezone and Life Vault documents; keep a jet-lag buffer on transit days.", rt_action)
             else:
-                _say(db, uid, pid, "roundtable", "forge", "技术上可行；先别动移动端手势。",
-                     "Technically feasible; leave mobile gestures for later.", action)
+                _say(db, uid, pid, "roundtable", "forge",
+                     "研发路径可行：已按依赖顺序起草行动卡，确认后一次性落库。",
+                     "Engineering scope looks solid: drafted the action plan below for one-click confirmation.", rt_action)
+            llm.meter_agent_reply(db, uid, "navi", "roundtable", text, "roundtable-synthesis")
+            llm.meter_agent_reply(db, uid, "tempo", "roundtable", text, "capacity-audit")
+            llm.meter_agent_reply(db, uid, third, "roundtable", text, "domain-plan")
+        elif pid is not None and llm._is_multistep_prompt(text):
+            manifest = llm.build_multistep_manifest(db, uid, pid, domain, text, today.isoformat())
+            live_note = llm._try_live_summary(text, f"cabin={body.cabin}, steps={len(manifest['steps'])}", "deepseek-v4-flash")
+            zh_msg = live_note or f"已为你拆解为 {len(manifest['steps'])} 步变更清单（含任务与今日空闲专注块），确认后整包落库、支持一键撤销。"
+            en_msg = live_note or f"Decomposed into a {len(manifest['steps'])}-step Change Manifest (tasks + free focus slot). Apply all in one click or undo cleanly."
+            _say(db, uid, pid, body.mode, lead, zh_msg, en_msg, manifest)
+            llm.meter_agent_reply(db, uid, lead, body.mode, text, zh_msg)
         else:
             _say(db, uid, pid, body.mode, lead, "已整理成一张待确认的草稿，确认后才会生效。",
                  "I turned that into a draft awaiting your confirmation.", action)
+            llm.meter_agent_reply(db, uid, lead, body.mode, text, "draft")
+        if peer and peer_time and not is_booking_paste:
+            llm.meter_agent_reply(db, uid, "tempo", body.mode, text, "peer-time-convert")
+        elif is_booking_paste or is_flight_query:
+            llm.meter_agent_reply(db, uid, "roam", body.mode, text, "travel-parse")
+        elif is_radar_query:
+            llm.meter_agent_reply(db, uid, "scout", body.mode, text, "travel-radar")
         rows = db.execute("SELECT * FROM agent_messages WHERE user_id=? ORDER BY id DESC LIMIT 60", (uid,)).fetchall()
     bump()
     return {"messages": [_message_row(m) for m in reversed(rows)]}
 
 
+def _apply_single_step(db, uid: int, speaker: str, step: dict) -> tuple[str, int]:
+    kind = step["kind"]
+    if kind == "create_block":
+        ref = seed.add_block(db, uid, step["date"], step["start"], step["end"],
+                             step.get("title", "Focus"), step.get("title_en", step.get("title", "Focus")),
+                             "human", step.get("block_kind", "focus"), source=speaker)
+        schedule.recompute_conflicts(db, uid, step["date"])
+        return "schedule_blocks", ref
+    _need_role(db, step["project_id"], uid, write=True)
+    if kind == "create_trip_item":
+        ref = seed.add_trip_item(db, step["project_id"], "activity", step["title"], step.get("title_en", step["title"]), 1, who=speaker)
+        return "trip_items", ref
+    if kind == "create_booking":
+        item_kind = step.get("kind_item") or ("stay" if step.get("origin_tz", "") == "" and str(step.get("badge", "")).startswith("#") else "transit")
+        ref = seed.add_trip_item(
+            db, step["project_id"], item_kind, step.get("title_zh", step["title"]),
+            step.get("title_en", step["title"]), int(step.get("day_index", 1)),
+            step.get("start_time", ""), step.get("end_time", ""),
+            step.get("origin_tz", ""), step.get("dest_tz", ""), int(step.get("day_offset", 0)),
+            step.get("badge", ""), step.get("meta_zh", ""), step.get("meta_en", ""), who=speaker,
+        )
+        return "trip_items", ref
+    ref = seed.add_task(db, step["project_id"], step["title"], step.get("title_en", step["title"]),
+                        "backlog", step.get("priority", "P2"), "agent", speaker)
+    return "tasks", ref
+
+
 @app.post("/api/chat/messages/{message_id}/action")
 def chat_action(message_id: int, body: Decision, ctx=Depends(auth)):
-    uid, user = ctx["user"]["id"], ctx["user"]
+    uid = ctx["user"]["id"]
     if body.action not in ("approve", "dismiss"):
         raise HTTPException(422, "use approve (apply) or dismiss (undo)")
     with get_db() as db:
@@ -850,35 +1430,34 @@ def chat_action(message_id: int, body: Decision, ctx=Depends(auth)):
         if body.action == "approve":
             if m["action_state"] == "applied":
                 raise HTTPException(409, "already applied")
-            if kind == "create_block":
-                ref = seed.add_block(db, uid, action["date"], action["start"], action["end"], action["title"], action["title"],
-                                     "human", "meeting", source=m["speaker_slug"])
-                schedule.recompute_conflicts(db, uid, action["date"])
+            if kind == "manifest":
+                refs = []
+                for step in action.get("steps", []):
+                    tbl, rid = _apply_single_step(db, uid, m["speaker_slug"], step)
+                    refs.append({"table": tbl, "id": rid})
+                first_id = refs[0]["id"] if refs else None
+                db.execute("UPDATE agent_messages SET action_state='applied', applied_task_id=?, applied_refs_json=? WHERE id=?",
+                           (first_id, json.dumps(refs), message_id))
             else:
-                _need_role(db, action["project_id"], uid, write=True)
-                if kind == "create_trip_item":
-                    ref = seed.add_trip_item(db, action["project_id"], "activity", action["title"], action["title"], 1,
-                                             who=m["speaker_slug"])
-                elif kind == "create_booking":
-                    item_kind = action.get("kind_item") or ("stay" if action.get("origin_tz", "") == "" and str(action.get("badge", "")).startswith("#") else "transit")
-                    ref = seed.add_trip_item(
-                        db, action["project_id"], item_kind, action.get("title_zh", action["title"]),
-                        action.get("title_en", action["title"]), int(action.get("day_index", 1)),
-                        action.get("start_time", ""), action.get("end_time", ""),
-                        action.get("origin_tz", ""), action.get("dest_tz", ""), int(action.get("day_offset", 0)),
-                        action.get("badge", ""), action.get("meta_zh", ""), action.get("meta_en", ""), who=m["speaker_slug"],
-                    )
-                else:
-                    ref = seed.add_task(db, action["project_id"], action["title"], action["title"], "backlog", "P2", "agent",
-                                        m["speaker_slug"])
-            db.execute("UPDATE agent_messages SET action_state='applied', applied_task_id=? WHERE id=?", (ref, message_id))
+                if kind == "create_block":
+                    action.setdefault("block_kind", "meeting")
+                tbl, ref = _apply_single_step(db, uid, m["speaker_slug"], action)
+                db.execute("UPDATE agent_messages SET action_state='applied', applied_task_id=?, applied_refs_json=? WHERE id=?",
+                           (ref, json.dumps([{"table": tbl, "id": ref}]), message_id))
             state_name = "applied"
         else:
             if m["action_state"] != "applied":
                 raise HTTPException(409, "nothing to undo")
-            table = {"create_block": "schedule_blocks", "create_trip_item": "trip_items", "create_booking": "trip_items", "create_task": "tasks"}[kind]
-            db.execute(f"DELETE FROM {table} WHERE id=?", (m["applied_task_id"],))  # table name from a closed map
-            db.execute("UPDATE agent_messages SET action_state='undone', applied_task_id=NULL WHERE id=?", (message_id,))
+            allowed_tables = {"schedule_blocks", "trip_items", "tasks"}
+            refs = json.loads(m["applied_refs_json"] or "[]")
+            if refs:
+                for item in refs:
+                    if item.get("table") in allowed_tables:
+                        db.execute(f"DELETE FROM {item['table']} WHERE id=?", (item["id"],))
+            else:
+                table = {"create_block": "schedule_blocks", "create_trip_item": "trip_items", "create_booking": "trip_items", "create_task": "tasks"}[kind]
+                db.execute(f"DELETE FROM {table} WHERE id=?", (m["applied_task_id"],))
+            db.execute("UPDATE agent_messages SET action_state='undone', applied_task_id=NULL, applied_refs_json='[]' WHERE id=?", (message_id,))
             state_name = "undone"
     bump()
     return {"action_state": state_name}

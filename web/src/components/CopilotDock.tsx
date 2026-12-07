@@ -35,12 +35,15 @@ const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
   ],
 };
 
-interface Props { open: boolean; onClose: () => void; mode: "router" | "direct" | "roundtable"; setMode: (m: "router" | "direct" | "roundtable") => void }
+interface Props {
+  open: boolean; onClose: () => void;
+  mode: "router" | "direct" | "roundtable"; setMode: (m: "router" | "direct" | "roundtable") => void;
+  target: string; setTarget: (slug: string) => void;
+}
 
-export function CopilotDock({ open, onClose, mode, setMode }: Props) {
+export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }: Props) {
   const { state, t, b, locale, cabin, run, reload } = useApp();
   const [text, setText] = useState("");
-  const [target, setTarget] = useState("scout");
   const [busy, setBusy] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
   const lead = state.agents.find((a) => a.slug === (mode === "direct" ? target : LEAD[cabin])) ?? state.agents[0];
@@ -111,13 +114,28 @@ export function CopilotDock({ open, onClose, mode, setMode }: Props) {
                 <p>{b(m.content)}</p>
                 {m.action && (
                   <div className="action-card">
-                    <span className="grow">{describe(m)}</span>
+                    {m.action.kind === "manifest" && Array.isArray(m.action.steps) ? (
+                      <div className="manifest-box">
+                        <ol className="manifest-steps">
+                          {m.action.steps.map((st, idx) => (
+                            <li key={idx}>
+                              <span className="badge tnum">{idx + 1}</span>
+                              <span>{locale === "en" && st.title_en ? st.title_en : st.title}{st.start ? ` (${st.start}–${st.end})` : ""}</span>
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
+                    ) : (
+                      <span className="grow">{describe(m)}</span>
+                    )}
                     {m.action_state === "applied" ? (
-                      <><span className="ok"><CheckIcon size={14} /> {t("applied")}</span><button type="button" className="btn sm" onClick={() => decide(m, "dismiss")}><UndoIcon size={14} /> {t("undo")}</button></>
+                      <><span className="ok"><CheckIcon size={14} /> {t("applied")}</span><button type="button" className="btn sm" onClick={() => decide(m, "dismiss")}><UndoIcon size={14} /> {m.action.kind === "manifest" ? t("undoManifest") : t("undo")}</button></>
                     ) : m.action_state === "undone" ? (
                       <span className="muted">{t("undone")}</span>
                     ) : (
-                      <button type="button" className="btn primary sm" onClick={() => decide(m, "approve")}>{t("apply")}</button>
+                      <button type="button" className="btn primary sm" onClick={() => decide(m, "approve")}>
+                        {m.action.kind === "manifest" && m.action.steps ? t("applyManifest", { n: m.action.steps.length }) : t("apply")}
+                      </button>
                     )}
                   </div>
                 )}

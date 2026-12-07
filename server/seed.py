@@ -115,6 +115,56 @@ def add_triage(db, uid, tier, agent, kind, zh, en, bz=(), be=(), payload=None, p
     return cur.lastrowid
 
 
+def add_vault_item(db, uid, kind, zh, en, expiry_date, cadence_days=0, note_zh="", note_en="") -> int:
+    now = _now()
+    cur = db.execute(
+        "INSERT INTO life_vault(user_id,kind,title_zh,title_en,expiry_date,cadence_days,note_zh,note_en,created_at,updated_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (uid, kind, zh, en, expiry_date, cadence_days, note_zh, note_en, now, now),
+    )
+    return cur.lastrowid
+
+
+def add_trip_expense(db, pid, payer, amount, currency, category, zh, en) -> int:
+    cur = db.execute(
+        "INSERT INTO trip_expenses(project_id,payer,amount,currency,category,title_zh,title_en,created_at)"
+        " VALUES(?,?,?,?,?,?,?,?)",
+        (pid, payer, float(amount), currency.upper(), category, zh, en, _now()),
+    )
+    return cur.lastrowid
+
+
+def ensure_phase2_demo(db, owner: int) -> None:
+    """Idempotently backfill Phase 2 demo vault & trip expenses for an existing demo DB."""
+    today = date.fromisoformat(today_in("Asia/Shanghai"))
+    if db.execute("SELECT COUNT(*) FROM life_vault WHERE user_id=?", (owner,)).fetchone()[0] == 0:
+        add_vault_item(
+            db, owner, "document", "中国普通护照", "Passport (PRC)",
+            (today + timedelta(days=142)).isoformat(), 0,
+            "国际出行通常要求剩余有效期 ≥ 6 个月", "Most international trips require 6+ months validity",
+        )
+        add_vault_item(
+            db, owner, "document", "日本三年多次签证", "Japan 3-Year Multi-Entry Visa",
+            (today + timedelta(days=410)).isoformat(), 0,
+            "贴纸签在旧页，出境随护照同带", "Carry sticker visa page alongside passport",
+        )
+        add_vault_item(
+            db, owner, "subscription", "example.org 域名与通配证书", "example.org Domain & Wildcard TLS",
+            (today + timedelta(days=24)).isoformat(), 365,
+            "Cloudflare 续期与 DNS 健康巡检", "Cloudflare auto-renewal & DNS check",
+        )
+        add_vault_item(
+            db, owner, "routine", "年度全身体检与牙科洁牙", "Annual Health & Dental Check",
+            (today + timedelta(days=18)).isoformat(), 365,
+            "协和国际部 / 瑞尔齿科预约", "Preventive health & dental screening",
+        )
+    trip = db.execute("SELECT id FROM projects WHERE owner_id=? AND slug='kyoto-winter'", (owner,)).fetchone()
+    if trip and db.execute("SELECT COUNT(*) FROM trip_expenses WHERE project_id=?", (trip["id"],)).fetchone()[0] == 0:
+        add_trip_expense(db, trip["id"], "avery", 56000, "JPY", "stay", "柊家旅馆首晚定金", "Hiiragiya Ryokan deposit")
+        add_trip_expense(db, trip["id"], "lin", 16800, "JPY", "dining", "岚山祐斋亭怀石午宴", "Arashiyama Yusaitei lunch")
+        add_trip_expense(db, trip["id"], "avery", 3580, "CNY", "transit", "去程双人机票 NH960", "Outbound flights NH960 (x2)")
+
+
 def agent_duty(db, uid: int, day: str) -> None:
     for start, end, zh, en, slug in [
         ("08:30", "09:00", "晨间排程仪式", "Morning ritual", "navi"),
@@ -147,6 +197,7 @@ def seed_demo(db) -> int:
     """Demo owner `avery` (Shanghai) with collaborators alex (London) and lin (Tokyo)."""
     row = db.execute("SELECT id FROM users WHERE username='avery'").fetchone()
     if row:
+        ensure_phase2_demo(db, row["id"])
         return row["id"]
     day = today_in("Asia/Shanghai")
     today = date.fromisoformat(day)
@@ -234,4 +285,5 @@ def seed_demo(db) -> int:
     add_triage(db, owner, "briefing", "scout", "deliverable", "调研交付：日历同步方案对比（5 页），已附到任务卡。",
                "Research delivered: calendar sync options (5 pp), attached to the task card.", pid=launch)
     add_triage(db, owner, "pulse", "tempo", "routine_check", "例行巡检", "Routine check", repeat=14)
+    ensure_phase2_demo(db, owner)
     return owner
