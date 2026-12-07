@@ -32,6 +32,7 @@ export interface TripItem {
   id: number; project_id: number; day: number; kind: "transit" | "stay" | "activity" | "checklist";
   start: string; end: string; origin_tz: string; dest_tz: string; day_offset: number; badge: string;
   title: Bi; meta: Bi; checked: boolean; assignee: string; date: string; duration_min: number | null;
+  packing_category: string;
   home_hint: { time: string; day_delta: number; city: string } | null;
 }
 export interface Block {
@@ -76,7 +77,18 @@ export interface ChatActionResult {
   type: ChatActionKind; status: "applied" | "queued" | "observed" | "skipped" | "undone"; id?: string | number; title?: string;
 }
 export interface VaultItem { id: number; kind: "document" | "subscription" | "routine"; title: Bi; expiry_date: string; cadence_days: number; note: Bi; days_left: number; status: "urgent" | "warn" | "ok" }
-export interface TripExpenseItem { id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi }
+export interface HabitLog {
+  id: string; habit_id: string; log_date: string; done: number; created_at: string;
+}
+export interface Habit {
+  id: string; title: string; cadence: "daily" | "weekdays"; target_per_week: number; active: number;
+  created_at: string; logs: HabitLog[]; current_streak: number; longest_streak: number;
+}
+export interface JournalEntry {
+  id: string; entry_date: string; mood: "energized" | "calm" | "focused" | "tired" | "stressed";
+  title: string; body: string; source: "manual" | "shutdown"; created_at: string; updated_at: string;
+}
+export interface TripExpenseItem { id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi; can_delete: boolean }
 export interface ExpenseSummary { total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
 export interface RouteStop { id: number; day: number; kind: string; time: string; badge: string; title: Bi; meta: Bi; lat: number; lon: number; x: number; y: number; local_name: string; local_address: string; local_note: string }
 export interface RouteLeg { day: number; from_id: number; to_id: number; from_title: Bi; to_title: Bi; x1: number; y1: number; x2: number; y2: number; distance_km: number; transit_min: number }
@@ -127,6 +139,7 @@ export interface OrbitState {
   trip_expenses: Record<number, ExpenseSummary>; schedule: Block[]; tz_jump: TzJump | null; free_slots: Overlap[];
   focus_summary?: FocusSummary;
   booking_links: BookingLink[]; ics_subscriptions: IcsSub[]; life_vault: VaultItem[];
+  habits: Habit[]; journal_entries: JournalEntry[];
   llm_gateway: { mode: string; provider: string; label: Bi }; llm_ledger: LedgerEntry[]; notification_logs: NotifLog[];
   capacity: { planned: number; limit: number };
   timezones: {

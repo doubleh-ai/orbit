@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Download } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import type { Agent } from "../types";
@@ -160,20 +161,30 @@ export function AgentsView() {
 
       {tab === "time" && (
         <div className="grid-2">
-          <section className="card pad stack">
-            <h3>{t("zonesTitle")}</h3>
-            <div className="field"><span>{t("homeZone")}</span>
-              <Select ariaLabel={t("homeZone")} value={tz.home.tz} onChange={setHome} options={tz.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz} · ${c.offset}` }))} />
-            </div>
-            <div className="field"><span>{t("secondaryZone")}</span>
-              <Select ariaLabel={t("secondaryZone")} value={tz.secondary.tz} onChange={setSecondary} options={tz.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz} · ${c.offset}` }))} />
-            </div>
-            <p className="muted small">{t("quietHint", { range: state.user.quiet_hours })}</p>
-            <div className="field">{t("icsTitle")}
-              <div className="copy-row"><code>{icsUrl}</code><button type="button" className="btn sm" onClick={copy}><CopyIcon size={14} /> {t("copy")}</button></div>
-              <small className="muted">{t("icsHint")}</small>
-            </div>
-          </section>
+          <div className="stack-lg">
+            <section className="card pad stack">
+              <h3>{t("zonesTitle")}</h3>
+              <div className="field"><span>{t("homeZone")}</span>
+                <Select ariaLabel={t("homeZone")} value={tz.home.tz} onChange={setHome} options={tz.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz} · ${c.offset}` }))} />
+              </div>
+              <div className="field"><span>{t("secondaryZone")}</span>
+                <Select ariaLabel={t("secondaryZone")} value={tz.secondary.tz} onChange={setSecondary} options={tz.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz} · ${c.offset}` }))} />
+              </div>
+              <p className="muted small">{t("quietHint", { range: state.user.quiet_hours })}</p>
+              <div className="field">{t("icsTitle")}
+                <div className="copy-row"><code>{icsUrl}</code><button type="button" className="btn sm" onClick={copy}><CopyIcon size={14} /> {t("copy")}</button></div>
+                <small className="muted">{t("icsHint")}</small>
+              </div>
+            </section>
+            <section className="card pad stack">
+              <h3>{t("dataSovereignty")}</h3>
+              <div>
+                <a className="btn" href="/api/me/export.json" download>
+                  <Download size={16} strokeWidth={1.65} aria-hidden="true" /> {t("exportMyData")}
+                </a>
+              </div>
+            </section>
+          </div>
           <section className="card pad stack channels-card">
             <div className="row-gap wrap">
               <div className="grow">

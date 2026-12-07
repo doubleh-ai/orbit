@@ -1,0 +1,195 @@
+.life-vault-journal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+
+.life-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.life-fieldset, .life-habit-form {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+
+.life-vault-notice {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.life-vault-notice svg {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 2px;
+  color: var(--accent);
+}
+
+.life-list.stack {
+  gap: 0;
+}
+
+.life-entry {
+  border-top: 1px solid var(--border);
+  padding-block: 12px;
+  min-width: 0;
+}
+
+.life-entry.stack {
+  gap: 8px;
+}
+
+.life-entry:last-child {
+  padding-bottom: 0;
+}
+
+.life-entry h3, .life-entry p, .life-delete-hint {
+  overflow-wrap: anywhere;
+}
+
+.life-entry-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.life-entry-head > h3 {
+  flex: 1 1 160px;
+  min-width: min(140px, 100%);
+}
+
+.life-entry-head > .toolbar {
+  gap: 4px 6px;
+}
+
+.life-entry-footer {
+  justify-content: space-between;
+}
+
+.life-delete:hover:not(:disabled) {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.life-journal-body {
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+
+.life-habit-form {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)) auto;
+  gap: 8px;
+  align-items: end;
+}
+
+.life-habit-add.btn {
+  justify-self: start;
+  height: 36px;
+}
+
+.life-habit-weeks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.life-habit-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.life-habit-day {
+  display: grid;
+  grid-template-rows: auto auto 12px;
+  justify-items: center;
+  align-items: center;
+  min-width: 0;
+  min-height: 48px;
+  padding: 2px 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg2);
+  color: var(--text2);
+  font-size: 12px;
+  line-height: 1.1;
+}
+
+.life-habit-weekday {
+  font-size: 10px;
+}
+
+.life-habit-day[aria-pressed="true"] {
+  background: var(--accent-bg);
+  border-color: var(--border2);
+  color: var(--accent);
+}
+
+.life-habit-day[aria-current="date"], .life-habit-day:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.life-habit-day:disabled {
+  cursor: default;
+}
+
+.life-habit-day[data-off="true"] {
+  border-style: dashed;
+  background: var(--surface);
+  color: var(--text3);
+}
+
+.life-habit-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--border2);
+}
+
+.life-habit-archived {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  color: var(--text2);
+}
+
+.life-habit-archived summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.life-habit-archived[open] summary {
+  margin-bottom: 10px;
+}
+
+@container main-area (min-width: 880px) {
+  .life-vault-journal {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  }
+}
+
+@container main-area (max-width: 575px) {
+  .life-habit-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .life-habit-name, .life-habit-add {
+    grid-column: 1 / -1;
+  }
+}
+
+@container main-area (max-width: 480px) {
+  .life-habit-weeks {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

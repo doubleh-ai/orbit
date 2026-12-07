@@ -19,9 +19,9 @@ def run_checks() -> list[str]:
     errors: list[str] = []
 
     # 1. Zero colorful Unicode emojis & zero legacy banned terms
-    paths = [*WEB_SRC.rglob("*"), *(ROOT / "server").rglob("*.py")]
+    paths = [*WEB_SRC.rglob("*"), *(ROOT / "server").rglob("*")]
     for path in sorted(paths):
-        if path.suffix not in {".ts", ".tsx", ".css", ".py"}:
+        if not path.is_file() or path.suffix not in {".ts", ".tsx", ".css", ".py", ".js", ".html", ".json", ".svg"}:
             continue
         text = path.read_text(encoding="utf-8")
         if EMOJI_RE.search(text):
@@ -32,9 +32,12 @@ def run_checks() -> list[str]:
     # 2. CSS Grid safety: disallow bare `1fr` tracks (must use `minmax(0, 1fr)`)
     css_path = WEB_SRC / "styles" / "prism-design.css"
     css = css_path.read_text(encoding="utf-8")
-    for idx, line in enumerate(css.splitlines(), 1):
-        if any(BARE_FR_RE.search(MINMAX_RE.sub("", tracks)) for tracks in GRID_TRACKS_RE.findall(line)):
-            errors.append(f"unsafe bare 1fr grid track in prism-design.css:{idx}: {line.strip()[:100]}")
+    for style_path in sorted((WEB_SRC / "styles").rglob("*.css")):
+        style = style_path.read_text(encoding="utf-8")
+        for match in GRID_TRACKS_RE.finditer(style):
+            if BARE_FR_RE.search(MINMAX_RE.sub("", match[1])):
+                idx = style.count("\n", 0, match.start()) + 1
+                errors.append(f"unsafe bare 1fr grid track in {style_path.name}:{idx}: {match[0][:100]}")
 
     # 3. Timeline HOUR_PX lockstep between ScheduleView.tsx and prism-design.css
     sched = (WEB_SRC / "components" / "ScheduleView.tsx").read_text(encoding="utf-8")

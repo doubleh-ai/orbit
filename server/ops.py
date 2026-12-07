@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import tempfile
@@ -12,11 +13,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Lock
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
@@ -24,9 +27,16 @@ from . import config, seed
 from .db import get_db
 from .security import hash_password
 
+if os.name == "posix":
+    from fcntl import LOCK_EX, flock
+
 START_TIME = time.time()
 STATIC_DIR = Path(__file__).resolve().parent / "static" / "ops"
 TABLES = ("users", "sessions", "projects", "tasks", "schedule_blocks", "trip_items", "life_vault", "llm_ledger")
+SNAPSHOT_NAME = re.compile(r"orbit-snapshot-[0-9]{8}-[0-9]{6}\.db")
+SNAPSHOT_FORMAT = "orbit-snapshot-%Y%m%d-%H%M%S.db"
+SNAPSHOT_LIMIT = 7
+_snapshot_mutex = Lock()
 DOMESTIC_DIRECT_HOSTS = (
     "localhost", "127.0.0.1", "::1",
     "api.deepseek.com", "api.minimaxi.com", "api.minimax.chat",
@@ -48,14 +58,21 @@ class OpsBody(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class OpsSettingsPatch(OpsBody):
-    registration_mode: str | None = Field(default=None, pattern="^(invite_only|closed|open)$")
+class OpsLlmPatch(OpsBody):
     llm_provider: str | None = Field(default=None, max_length=40)
     llm_base_url: str | None = Field(default=None, max_length=240)
     llm_model: str | None = Field(default=None, max_length=80)
     llm_api_key: str | None = Field(default=None, max_length=240)
     llm_proxy_url: str | None = Field(default=None, max_length=240)
     global_monthly_budget_cny: float | None = Field(default=None, ge=0.0, le=100000.0)
+
+
+class OpsSettingsPatch(OpsLlmPatch):
+    registration_mode: str | None = Field(default=None, pattern="^(invite_only|closed|open)$")
+
+
+class OpsRegistrationPatch(OpsBody):
+    registration_mode: str = Field(pattern="^(invite_only|closed|open)$")
 
 
 class InviteCreate(OpsBody):
@@ -82,7 +99,7 @@ def app_version() -> str:
 
 def get_setting(db, key: str, default: str = "") -> str:
     row = db.execute("SELECT value FROM system_settings WHERE key=?", (key,)).fetchone()
-    return str(row["value"]) if row else default
+    return str(row[0]) if row else default
 
 
 def set_setting(db, key: str, value: str) -> None:
@@ -95,6 +112,13 @@ def set_setting(db, key: str, value: str) -> None:
 
 def delete_setting(db, key: str) -> None:
     db.execute("DELETE FROM system_settings WHERE key=?", (key,))
+
+
+def log_ops_action(db, action: str, target: str = "", detail: str = "", actor: str = "ops-admin") -> None:
+    db.execute(
+        "INSERT INTO ops_audit_logs(id, actor, action, target, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (secrets.token_hex(16), actor[:80], action, target, detail, datetime.now(timezone.utc).isoformat()),
+    )
 
 
 def mask_secret(val: str) -> str:
@@ -348,30 +372,37 @@ def ops_state(principal: str = Depends(require_ops)):
     }
 
 
-@router.patch("/settings")
-def ops_patch_settings(body: OpsSettingsPatch, _principal: str = Depends(require_ops)):
+def _update_ops_settings(body: OpsSettingsPatch | OpsLlmPatch | OpsRegistrationPatch, principal: str):
+    updates = body.model_dump(exclude_none=True)
     with get_db() as db:
-        if body.registration_mode is not None:
-            set_setting(db, "registration_mode", body.registration_mode)
-        if body.llm_provider is not None:
-            set_setting(db, "llm_provider", body.llm_provider)
-        if body.llm_base_url is not None:
-            set_setting(db, "llm_base_url", body.llm_base_url)
-        if body.llm_model is not None:
-            set_setting(db, "llm_model", body.llm_model)
-        if body.llm_api_key is not None:
-            if body.llm_api_key == "__CLEAR__":
-                delete_setting(db, "llm_api_key")
-            elif body.llm_api_key != "":
-                set_setting(db, "llm_api_key", body.llm_api_key)
-        if body.llm_proxy_url is not None:
-            if body.llm_proxy_url in ("", "__CLEAR__"):
-                delete_setting(db, "llm_proxy_url")
+        if mode := updates.pop("registration_mode", None):
+            set_setting(db, "registration_mode", mode)
+            log_ops_action(db, "registration_mode_update", "registration", mode, principal)
+        if updates.get("llm_api_key") == "":
+            del updates["llm_api_key"]
+        for key, value in updates.items():
+            if key in ("llm_api_key", "llm_proxy_url") and value in ("", "__CLEAR__"):
+                delete_setting(db, key)
             else:
-                set_setting(db, "llm_proxy_url", body.llm_proxy_url)
-        if body.global_monthly_budget_cny is not None:
-            set_setting(db, "global_monthly_budget_cny", f"{body.global_monthly_budget_cny:.2f}")
+                set_setting(db, key, f"{value:.2f}" if key == "global_monthly_budget_cny" else str(value))
+        if updates:
+            log_ops_action(db, "llm_config_update", "llm", ", ".join(updates), principal)
     return {"ok": True}
+
+
+@router.patch("/settings")
+def ops_patch_settings(body: OpsSettingsPatch, principal: str = Depends(require_ops)):
+    return _update_ops_settings(body, principal)
+
+
+@router.post("/llm")
+def ops_update_llm(body: OpsLlmPatch, principal: str = Depends(require_ops)):
+    return _update_ops_settings(body, principal)
+
+
+@router.post("/registration")
+def ops_update_registration(body: OpsRegistrationPatch, principal: str = Depends(require_ops)):
+    return _update_ops_settings(body, principal)
 
 
 @router.post("/invites", status_code=201)
@@ -386,20 +417,23 @@ def ops_create_invite(body: InviteCreate, principal: str = Depends(require_ops))
             (code, body.label, body.max_uses, expires_at, principal[:40], now),
         )
         iid = cur.lastrowid
+        log_ops_action(db, "invite_create", str(iid), actor=principal)
     return {"id": iid, "code": code, "expires_at": expires_at}
 
 
-@router.delete("/invites/{invite_id}")
-def ops_delete_invite(invite_id: int, _principal: str = Depends(require_ops)):
+@router.delete("/invites/{code}")
+def ops_delete_invite(code: str, principal: str = Depends(require_ops)):
     with get_db() as db:
-        cur = db.execute("DELETE FROM invite_codes WHERE id=?", (invite_id,))
-        if cur.rowcount == 0:
+        column = "id" if re.fullmatch(r"[0-9]+", code) else "code"
+        invite = db.execute(f"DELETE FROM invite_codes WHERE {column}=? RETURNING id", (code,)).fetchone()
+        if invite is None:
             raise HTTPException(404, "invite not found")
+        log_ops_action(db, "invite_revoke", str(invite["id"]), actor=principal)
     return {"ok": True}
 
 
 @router.patch("/users/{user_id}")
-def ops_patch_user(user_id: int, body: OpsUserPatch, _principal: str = Depends(require_ops)):
+def ops_patch_user(user_id: int, body: OpsUserPatch, principal: str = Depends(require_ops)):
     with get_db() as db:
         user = db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         if not user:
@@ -420,35 +454,36 @@ def ops_patch_user(user_id: int, body: OpsUserPatch, _principal: str = Depends(r
             db.execute("UPDATE users SET is_active=? WHERE id=?", (int(body.is_active), user_id))
             if not body.is_active:
                 db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            log_ops_action(db, "user_enable" if body.is_active else "user_disable", str(user_id), actor=principal)
         if body.is_owner is not None:
             db.execute("UPDATE users SET is_owner=? WHERE id=?", (int(body.is_owner), user_id))
+            log_ops_action(db, "user_role_update", str(user_id), "owner" if body.is_owner else "member", principal)
         if body.new_password is not None:
             db.execute("UPDATE users SET password_hash=? WHERE id=?", (hash_password(body.new_password), user_id))
             db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            log_ops_action(db, "user_password_reset", str(user_id), actor=principal)
         if body.revoke_sessions:
             db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            log_ops_action(db, "user_sessions_revoke", str(user_id), actor=principal)
     return {"ok": True}
 
 
-@router.post("/test-llm")
-def ops_test_llm(_principal: str = Depends(require_ops)):
-    with get_db() as db:
-        cfg = get_llm_config(db)
+def _test_llm_gateway(cfg: dict) -> dict:
     if not cfg["api_key"]:
         return {"ok": True, "latency_ms": 0, "mode": "local_planner", "detail": "No API key configured; local context planner active."}
     t0 = time.monotonic()
     url = f"{cfg['base_url']}/models"
-    opener = build_llm_opener(url, cfg["effective_proxy"])
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": f"Bearer {cfg['api_key']}",
-            "User-Agent": "Orbit-LivingOS/1.0",
-            "Accept": "application/json",
-        },
-        method="GET",
-    )
     try:
+        opener = build_llm_opener(url, cfg["effective_proxy"])
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Authorization": f"Bearer {cfg['api_key']}",
+                "User-Agent": "Orbit-LivingOS/1.0",
+                "Accept": "application/json",
+            },
+            method="GET",
+        )
         with opener.open(req, timeout=6.0) as resp:
             ms = int((time.monotonic() - t0) * 1000)
             body = resp.read().decode("utf-8", errors="ignore")
@@ -484,48 +519,192 @@ def ops_test_llm(_principal: str = Depends(require_ops)):
         return {"ok": False, "latency_ms": ms, "mode": "live_gateway", "detail": str(exc)[:180]}
 
 
+@router.post("/test-llm")
+def ops_test_llm(principal: str = Depends(require_ops)):
+    with get_db() as db:
+        cfg = get_llm_config(db)
+    result = _test_llm_gateway(cfg)
+    detail = result["mode"] if result["ok"] else "gateway_failed"
+    with get_db() as db:
+        log_ops_action(db, "llm_test", "llm", detail, principal)
+    return result
+
+
 @router.post("/rotate-bridge-key")
-def ops_rotate_bridge_key(_principal: str = Depends(require_ops)):
+def ops_rotate_bridge_key(principal: str = Depends(require_ops)):
     raw = secrets.token_urlsafe(24)
     with get_db() as db:
         set_setting(db, "prism_bridge_key", raw)
+        log_ops_action(db, "bridge_key_rotate", "prism_bridge", actor=principal)
     return {"bridge_key": raw, "masked_key": mask_secret(raw)}
 
 
 @router.post("/test-bridge")
-def ops_test_bridge(_principal: str = Depends(require_ops)):
+def ops_test_bridge(principal: str = Depends(require_ops)):
     with get_db() as db:
         row = db.execute("SELECT id FROM users WHERE is_active=1 ORDER BY is_owner DESC, id ASC LIMIT 1").fetchone()
         if not row:
+            log_ops_action(db, "bridge_test", "prism_bridge", "no_active_user", principal)
             return {"ok": True, "has_user": False}
         seed.add_triage(
             db, row["id"], "briefing", "forge", "prism_bridge",
             "运维联调：Prism ↔ Orbit 桥接通道验证通过。",
             "Ops check: Prism ↔ Orbit bridge channel verified.",
         )
+        log_ops_action(db, "bridge_test", str(row["id"]), actor=principal)
     return {"ok": True, "has_user": True}
 
 
 @router.post("/prune-sessions")
-def ops_prune_sessions(_principal: str = Depends(require_ops)):
+def ops_prune_sessions(principal: str = Depends(require_ops)):
     now = int(time.time())
     with get_db() as db:
         cur = db.execute("DELETE FROM sessions WHERE expires_at<=?", (now,))
         deleted = cur.rowcount
+        log_ops_action(db, "session_prune", "sessions", str(deleted), principal)
     return {"ok": True, "deleted": deleted}
+
+
+@router.get("/audit")
+def ops_audit(limit: int = Query(default=50, ge=1, le=200), _principal: str = Depends(require_ops)):
+    with get_db() as db:
+        rows = db.execute(
+            "SELECT id, actor, action, target, detail, created_at FROM ops_audit_logs "
+            "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return {"entries": [dict(row) for row in rows]}
+
+
+@contextmanager
+def _snapshot_vault():
+    directory = config.db_path().parent / "snapshots"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    if directory.is_symlink():
+        raise HTTPException(500, "invalid snapshot directory")
+    with _snapshot_mutex, (directory / ".lock").open("ab") as lock:
+        if os.name == "posix":
+            flock(lock.fileno(), LOCK_EX)
+        yield directory
+
+
+def _snapshot_paths(directory: Path) -> list[Path]:
+    return sorted(
+        (path for path in directory.iterdir()
+         if SNAPSHOT_NAME.fullmatch(path.name) and not path.is_symlink() and path.is_file()),
+        reverse=True,
+    )
+
+
+def _snapshot_list(directory: Path) -> dict:
+    snapshots = []
+    for path in _snapshot_paths(directory):
+        stat = path.stat()
+        snapshots.append({
+            "name": path.name,
+            "size_bytes": stat.st_size,
+            "created_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
+        })
+    return {"snapshots": snapshots}
+
+
+def _snapshot_path(directory: Path, name: str) -> Path:
+    if not SNAPSHOT_NAME.fullmatch(name):
+        raise HTTPException(404, "snapshot not found")
+    path = directory / name
+    if path.is_symlink() or not path.is_file():
+        raise HTTPException(404, "snapshot not found")
+    return path
+
+
+def _write_backup(directory: Path | None = None) -> Path:
+    fd, tmp_path = tempfile.mkstemp(prefix=".orbit-backup-", suffix=".db", dir=directory)
+    os.close(fd)
+    path = Path(tmp_path)
+    try:
+        with closing(sqlite3.connect(config.db_path(), timeout=5)) as src, closing(sqlite3.connect(path)) as dst:
+            src.backup(dst)
+            dst.execute("PRAGMA journal_mode=DELETE")
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
+@contextmanager
+def _retire_snapshots(directory: Path, paths: list[Path]):
+    # Stage removals so an audit transaction failure can restore the original files.
+    with tempfile.TemporaryDirectory(prefix=".retired-", dir=directory, ignore_cleanup_errors=True) as temp:
+        retired = Path(temp)
+        try:
+            for path in paths:
+                path.replace(retired / path.name)
+            yield
+        except Exception:
+            for path in retired.iterdir():
+                path.replace(directory / path.name)
+            raise
+
+
+@router.get("/snapshots")
+def ops_snapshots(_principal: str = Depends(require_ops)):
+    with _snapshot_vault() as directory:
+        return _snapshot_list(directory)
+
+
+@router.post("/snapshots", status_code=201)
+def ops_create_snapshot(principal: str = Depends(require_ops)):
+    with _snapshot_vault() as directory:
+        existing = _snapshot_paths(directory)
+        stamp = datetime.now(timezone.utc)
+        if existing:
+            latest = datetime.strptime(existing[0].name, SNAPSHOT_FORMAT).replace(tzinfo=timezone.utc)
+            # Filenames have second precision. Advance the slot without overwriting rapid backups.
+            stamp = max(stamp, latest + timedelta(seconds=1))
+        destination = directory / stamp.strftime(SNAPSHOT_FORMAT)
+        staged = _write_backup(directory)
+        try:
+            with _retire_snapshots(directory, existing[SNAPSHOT_LIMIT - 1:]), get_db() as db:
+                log_ops_action(db, "snapshot_create", destination.name, str(staged.stat().st_size), principal)
+                staged.replace(destination)
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
+        finally:
+            staged.unlink(missing_ok=True)
+        return _snapshot_list(directory)
+
+
+@router.get("/snapshots/{name:path}")
+def ops_download_snapshot(name: str, _principal: str = Depends(require_ops)):
+    with _snapshot_vault() as directory:
+        path = _snapshot_path(directory, name)
+        handle = path.open("rb")
+        size = os.fstat(handle.fileno()).st_size
+    return StreamingResponse(
+        iter(lambda: handle.read(65536), b""),
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "Content-Length": str(size),
+        },
+        background=BackgroundTask(handle.close),
+    )
+
+
+@router.delete("/snapshots/{name:path}")
+def ops_delete_snapshot(name: str, principal: str = Depends(require_ops)):
+    with _snapshot_vault() as directory:
+        path = _snapshot_path(directory, name)
+        with _retire_snapshots(directory, [path]), get_db() as db:
+            log_ops_action(db, "snapshot_delete", name, actor=principal)
+        return _snapshot_list(directory)
 
 
 @router.get("/backup.db")
 def ops_backup_db(_principal: str = Depends(require_ops)):
-    fd, tmp_path = tempfile.mkstemp(prefix="orbit-backup-", suffix=".db")
-    os.close(fd)
-    src = sqlite3.connect(config.db_path(), timeout=5)
-    dst = sqlite3.connect(tmp_path)
-    try:
-        src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
+    tmp_path = _write_backup()
     fname = f"orbit-backup-{time.strftime('%Y%m%d-%H%M%S')}.db"
     return FileResponse(
         tmp_path,

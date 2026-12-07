@@ -4,6 +4,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { CopilotDock, LEAD } from "./components/CopilotDock";
 import { DailyRitualModal } from "./components/DailyRitualModal";
 import { GuestMeetView } from "./components/GuestMeetView";
+import { GuestTripView } from "./components/GuestTripView";
 import { AgentsIcon, ChatIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
 import { LifeView } from "./components/LifeView";
 import { LoginView } from "./components/LoginView";
@@ -34,7 +35,9 @@ const readCabin = (): Cabin => {
 const DESKTOP = "(min-width: 1081px)";
 
 export default function App() {
-  const meetToken = useMemo(() => new URLSearchParams(window.location.search).get("meet") || "", []);
+  const query = useMemo(() => new URLSearchParams(window.location.search), []);
+  const meetToken = query.get("meet");
+  const tripToken = query.get("trip");
   const [boot, setBoot] = useState<"loading" | "login" | "ready">("loading");
   const [state, setState] = useState<AppState | null>(null);
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
@@ -121,10 +124,11 @@ export default function App() {
   }, [reload]);
 
   useEffect(() => {
+    if (tripToken !== null || meetToken) return;
     api<{ user: UserInfo; csrf: string }>("/api/me")
       .then((me) => enter(me.user, me.csrf))
       .catch(() => setBoot("login"));
-  }, [enter]);
+  }, [enter, meetToken, tripToken]);
 
   useEffect(() => {
     if (boot !== "ready") return;
@@ -235,6 +239,9 @@ export default function App() {
     return () => window.removeEventListener("paste", onPaste);
   }, [boot, state]);
 
+  if (tripToken !== null) {
+    return <GuestTripView token={tripToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
+  }
   if (meetToken) {
     return <GuestMeetView token={meetToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
   }

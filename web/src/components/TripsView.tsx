@@ -1,13 +1,23 @@
 import { useEffect, useState } from "react";
+import { Copy, Download, ExternalLink, Link2, PackageCheck, Trash2, Unlink } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { clockIn, fmtDuration, offsetLabel, shortDate, zonedInstant } from "../time";
-import type { BookingDraft, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripItem } from "../types";
+import type { BookingDraft, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripExpenseItem, TripItem } from "../types";
 import { Empty, Modal, Seg, Select, TzDot } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
+import { copyTripPassLink } from "./GuestTripView";
 import {
   BedIcon, CheckIcon, CloudIcon, CopyIcon, ExternalIcon, MapPinIcon, PaperclipIcon, PlusIcon, RadarIcon, SearchIcon, ShieldIcon, TripIcon,
 } from "./Icons";
+
+const PACKING_CATEGORIES = [
+  { id: "", label: "" },
+  { id: "essentials", label: "packingEssentials" },
+  { id: "clothing", label: "packingClothing" },
+  { id: "tech", label: "packingTech" },
+  { id: "weather", label: "packingWeather" },
+];
 
 function Transit({ item, date }: { item: TripItem; date: string }) {
   const { b, t, locale } = useApp();
@@ -68,10 +78,16 @@ export function TripsView() {
   const [flightDate, setFlightDate] = useState("");
   const [searching, setSearching] = useState(false);
   const [flightRes, setFlightRes] = useState<FlightSearchResult | null>(null);
+  const [share, setShare] = useState<{ tripId: number; path: string } | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const [packing, setPacking] = useState(false);
+  const [expenseToDelete, setExpenseToDelete] = useState<TripExpenseItem | null>(null);
+  const [deletingExpense, setDeletingExpense] = useState(false);
 
   const trip = trips.find((p) => p.id === pid) ?? trips[0];
   const items = trip ? state.trip_items.filter((i) => i.project_id === trip.id) : [];
   const canWrite = trip ? trip.role !== "viewer" : false;
+  const canShare = trip?.role === "owner";
   const agentBy = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
 
   useEffect(() => {
@@ -193,6 +209,55 @@ export function TripsView() {
     if (ok) toast(t("bookingAdded"));
   }
 
+  async function openShare() {
+    if (!trip) return;
+    setSharing(true);
+    try {
+      const { share_path } = await api<{ share_path: string }>(`/api/trips/${trip.id}/share`, "POST");
+      setShare({ tripId: trip.id, path: share_path });
+    } catch {
+      toast(t("actionFailed"));
+    } finally {
+      setSharing(false);
+    }
+  }
+
+  async function revokeShare() {
+    if (!share) return;
+    setSharing(true);
+    try {
+      await api(`/api/trips/${share.tripId}/share`, "DELETE");
+      setShare(null);
+      toast(t("tripPassRevoked"));
+    } catch {
+      toast(t("actionFailed"));
+    } finally {
+      setSharing(false);
+    }
+  }
+
+  async function generatePacking() {
+    if (!trip) return;
+    setPacking(true);
+    try {
+      const result = await run(() => api(`/api/trips/${trip.id}/packing/generate`, "POST"));
+      if (result) toast(t("packingReady"));
+    } finally {
+      setPacking(false);
+    }
+  }
+
+  async function deleteExpense() {
+    if (!expenseToDelete) return;
+    setDeletingExpense(true);
+    try {
+      const result = await run(() => api(`/api/trips/${expenseToDelete.project_id}/expenses/${expenseToDelete.id}`, "DELETE"));
+      if (result) setExpenseToDelete(null);
+    } finally {
+      setDeletingExpense(false);
+    }
+  }
+
   const modal = creating && (
     <Modal title={t("newTrip")} closeLabel={t("close")} onClose={() => setCreating(false)}>
       <form className="stack" onSubmit={(e) => { e.preventDefault(); void create(e.currentTarget); }}>
@@ -304,6 +369,7 @@ export function TripsView() {
         <div className="grow" />
         <div className="row-gap wrap">
           <button type="button" className="btn" onClick={() => setFinderOpen(!finderOpen)}><SearchIcon size={15} /> {t("flightFinder")}</button>
+          {canShare && <button type="button" className="btn" onClick={() => void openShare()} disabled={sharing}><Link2 size={15} strokeWidth={1.65} /> {t("shareTripPass")}</button>}
           {canWrite && <button type="button" className="btn primary" onClick={() => setImporting(true)}><PaperclipIcon size={15} /> {t("importBooking")}</button>}
           <button type="button" className="btn" onClick={() => setCreating(true)}><PlusIcon size={15} /> {t("newTrip")}</button>
         </div>
@@ -432,20 +498,30 @@ export function TripsView() {
                   if (ok) { setExpTitle(""); setExpAmt(""); }
                 }}>
                   <input value={expTitle} onChange={(e) => setExpTitle(e.target.value)} placeholder={t("expenseTitlePh")} maxLength={100} />
-                  <input type="number" step="any" min="1" value={expAmt} onChange={(e) => setExpAmt(e.target.value)} placeholder="12000" aria-label="Amount" />
-                  <Select ariaLabel="Currency" value={expCur} onChange={setExpCur} options={["JPY", "CNY", "USD", "EUR", "GBP", "HKD", "SGD"].map((c) => ({ value: c, label: c }))} />
-                  <Select ariaLabel="Payer" value={expPayer || state.user.username} onChange={setExpPayer} options={memberOpts.length ? memberOpts : [{ value: state.user.username, label: state.user.display_name }]} />
+                  <input type="number" step="any" min="1" value={expAmt} onChange={(e) => setExpAmt(e.target.value)} placeholder="12000" aria-label={t("expenseAmount")} />
+                  <Select ariaLabel={t("expenseCurrency")} value={expCur} onChange={setExpCur} options={["JPY", "CNY", "USD", "EUR", "GBP", "HKD", "SGD"].map((c) => ({ value: c, label: c }))} />
+                  <Select ariaLabel={t("expensePayer")} value={expPayer || state.user.username} onChange={setExpPayer} options={memberOpts.length ? memberOpts : [{ value: state.user.username, label: state.user.display_name }]} />
                   <button className="btn primary">{t("addExpense")}</button>
                 </form>
               </section>
             )}
             <section className="card list">
+              <div className="list-row trip-ledger-heading">
+                <h3>{t("tripTabLedger")}</h3>
+                <a className="btn sm" href={`/api/trips/${trip.id}/expenses.csv`}><Download size={14} strokeWidth={1.65} /> {t("exportExpenseCsv")}</a>
+              </div>
+              {!expSum?.items.length && <Empty>{t("noExpenses")}</Empty>}
               {(expSum?.items ?? []).map((ex) => (
-                <div key={ex.id} className="list-row">
+                <div key={ex.id} className="list-row trip-expense-row">
                   <span className="badge">{ex.payer}</span>
                   <div className="grow"><strong>{b(ex.title)}</strong></div>
                   <span className="tnum small muted">{ex.amount.toLocaleString()} {ex.currency}</span>
                   <strong className="tnum">¥{ex.amount_cny.toFixed(0)}</strong>
+                  {canWrite && ex.can_delete && (
+                    <button type="button" className="icon-btn" onClick={() => setExpenseToDelete(ex)} aria-label={t("deleteExpense")} title={t("deleteExpense")}>
+                      <Trash2 size={15} strokeWidth={1.65} />
+                    </button>
+                  )}
                 </div>
               ))}
             </section>
@@ -550,16 +626,32 @@ export function TripsView() {
           })}
           {transit.length + stays.length === 0 && <Empty>{t("noBookings")}</Empty>}
 
-          <div className="sec-hd"><h3>{t("checklist")}</h3><span className="muted tnum">{checklist.filter((c) => c.checked).length}/{checklist.length}</span></div>
+          <div className="sec-hd trip-packing-heading">
+            <h3>{t("checklist")}</h3>
+            <span className="muted tnum">{checklist.filter((c) => c.checked).length}/{checklist.length}</span>
+            {canWrite && <button type="button" className="btn sm" onClick={() => void generatePacking()} disabled={packing}>
+              <PackageCheck size={15} strokeWidth={1.65} /> {t("smartPacking")}
+            </button>}
+          </div>
           <div className="card list">
-            {checklist.map((c) => (
-              <label key={c.id} className="list-row check">
-                <input type="checkbox" checked={c.checked} disabled={!canWrite} onChange={(e) => run(() => api(`/api/trips/items/${c.id}`, "PATCH", { checked: e.target.checked }))} />
-                <span className="box"><CheckIcon size={14} /></span>
-                <span className="grow" data-done={c.checked}>{b(c.title)}</span>
-                {c.assignee && <small className="muted">{c.assignee}</small>}
-              </label>
-            ))}
+            {PACKING_CATEGORIES.map((category) => {
+              const group = checklist.filter((c) => (c.packing_category || "") === category.id);
+              if (!group.length) return null;
+              return (
+                <div key={category.id} className="trip-packing-group">
+                  {category.label && <h4 className="trip-packing-category">{t(category.label)}</h4>}
+                  {group.map((c) => (
+                    <label key={c.id} className="list-row check trip-packing-row">
+                      <input type="checkbox" checked={c.checked} disabled={!canWrite} onChange={(e) => run(() => api(`/api/trips/items/${c.id}`, "PATCH", { checked: e.target.checked }))} />
+                      <span className="box"><CheckIcon size={14} /></span>
+                      <span className="grow" data-done={c.checked}>{b(c.title)}</span>
+                      {!!c.packing_category && b(c.meta) && <small className="muted tnum">{b(c.meta)}</small>}
+                      {c.assignee && <small className="muted">{c.assignee}</small>}
+                    </label>
+                  ))}
+                </div>
+              );
+            })}
             {canWrite && (
               <form className="list-row" onSubmit={(e) => { e.preventDefault(); void addItem(e.currentTarget, "checklist", 0); }}>
                 <input name="title" className="plain" placeholder={t("addItem")} maxLength={120} aria-label={t("addItem")} />
@@ -609,6 +701,38 @@ export function TripsView() {
                 <CopyIcon size={14} /> {t("copyAddress")}
               </button>
             </div>
+          </div>
+        </Modal>
+      )}
+      {share?.tripId === trip.id && (
+        <Modal title={t("shareTripPass")} closeLabel={t("close")} onClose={() => setShare(null)}>
+          <p className="muted">{t("tripPassReadOnly")}</p>
+          <input
+            type="url" readOnly aria-label={t("tripShareUrl")}
+            value={window.location.origin + share.path} onFocus={(e) => e.currentTarget.select()}
+          />
+          <div className="row-gap wrap">
+            <button type="button" className="btn primary" onClick={async () => {
+              const copied = await copyTripPassLink(window.location.origin + share.path);
+              toast(t(copied ? "tripPassCopied" : "actionFailed"));
+            }}><Copy size={14} strokeWidth={1.65} /> {t("tripPassCopy")}</button>
+            <a className="btn" href={share.path} target="_blank" rel="noopener noreferrer">
+              <ExternalLink size={14} strokeWidth={1.65} /> {t("previewTripPass")}
+            </a>
+            <button type="button" className="btn trip-danger" disabled={sharing} onClick={() => void revokeShare()}>
+              <Unlink size={14} strokeWidth={1.65} /> {t("revokeTripPass")}
+            </button>
+          </div>
+        </Modal>
+      )}
+      {expenseToDelete?.project_id === trip.id && (
+        <Modal title={t("deleteExpense")} closeLabel={t("close")} onClose={() => setExpenseToDelete(null)}>
+          <p className="trip-expense-confirm">{t("confirmDeleteExpense", { title: b(expenseToDelete.title) })}</p>
+          <div className="row-gap wrap end">
+            <button type="button" className="btn" onClick={() => setExpenseToDelete(null)}>{t("cancel")}</button>
+            <button type="button" className="btn trip-danger" disabled={deletingExpense} onClick={() => void deleteExpense()}>
+              <Trash2 size={14} strokeWidth={1.65} /> {t("deleteExpense")}
+            </button>
           </div>
         </Modal>
       )}

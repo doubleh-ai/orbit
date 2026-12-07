@@ -185,6 +185,45 @@
         <div class="list" id="notifList"></div>
       </section>
     </div>
+
+    <section class="card pad stack" aria-labelledby="snapshotTitle">
+      <div class="sec-hd">
+        <h2 id="snapshotTitle" data-i18n="opsSnapshotsTitle">服务端滚动快照库（保留最近 7 份）</h2>
+        <button type="button" class="btn primary sm" id="createSnapshotBtn" data-i18n="opsSnapshotCreate">立即创建快照</button>
+      </div>
+      <div class="ledger-frame">
+        <p class="list-empty" id="snapshotEmpty" data-i18n="opsSnapshotEmpty">暂无服务端快照</p>
+        <table class="ops-ledger snapshot-ledger" id="snapshotTable" aria-labelledby="snapshotTitle" role="table" hidden>
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader" data-i18n="opsSnapshotName">快照文件</th>
+              <th scope="col" role="columnheader" data-i18n="opsSnapshotSize">大小</th>
+              <th scope="col" role="columnheader" data-i18n="opsEntryTime">时间</th>
+              <th scope="col" role="columnheader" data-i18n="opsSnapshotActions">操作</th>
+            </tr>
+          </thead>
+          <tbody id="snapshotRows" role="rowgroup"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card pad stack" aria-labelledby="auditTitle">
+      <h2 id="auditTitle" data-i18n="opsAuditTitle">运维操作审计日志</h2>
+      <div class="ledger-frame audit-scroll">
+        <p class="list-empty" id="auditEmpty" data-i18n="opsAuditEmpty">暂无运维操作记录</p>
+        <table class="ops-ledger audit-ledger" id="auditTable" aria-labelledby="auditTitle" role="table" hidden>
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader" data-i18n="opsEntryTime">时间</th>
+              <th scope="col" role="columnheader" data-i18n="opsAuditAction">操作</th>
+              <th scope="col" role="columnheader" data-i18n="opsAuditTarget">对象</th>
+              <th scope="col" role="columnheader" data-i18n="opsAuditDetail">详情</th>
+            </tr>
+          </thead>
+          <tbody id="auditRows" role="rowgroup"></tbody>
+        </table>
+      </div>
+    </section>
   </main>
 </body>
 </html>

@@ -9,6 +9,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+import unicodedata
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -395,7 +396,7 @@ def _wmo_label(code: int) -> tuple[str, str, str]:
     return "rain", "有雨", "Rain"
 
 
-def _resolve_coords(project: dict) -> tuple[float, float, str, str]:
+def _find_coords(project: dict) -> tuple[float, float, str, str] | None:
     probe = f"{project.get('destination_zh', '')} {project.get('destination_en', '')} {project.get('name_zh', '')} {project.get('name_en', '')}".lower()
     for key, val in WEATHER_COORDS.items():
         if key in probe:
@@ -404,7 +405,11 @@ def _resolve_coords(project: dict) -> tuple[float, float, str, str]:
     for info in AIRPORTS.values():
         if info["tz"] == tz:
             return info["lat"], info["lon"], info["city_zh"], info["city_en"]
-    return 35.0116, 135.7681, "京都", "Kyoto"
+    return None
+
+
+def _resolve_coords(project: dict) -> tuple[float, float, str, str]:
+    return _find_coords(project) or (35.0116, 135.7681, "京都", "Kyoto")
 
 
 def _fetch_weather(lat: float, lon: float, tz: str, start_date: str) -> tuple[str, list[dict]]:
@@ -461,6 +466,92 @@ def _fetch_weather(lat: float, lon: float, tz: str, start_date: str) -> tuple[st
             })
         _WEATHER_CACHE[cache_key] = (now, {"source": "seasonal", "days": days})
         return "seasonal", days
+
+
+PACKING_CATEGORIES = ("essentials", "clothing", "tech", "weather")
+
+
+def packing_title_key(title: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", title).casefold().split())
+
+
+def packing_context(project: dict, today: str, home_timezone: str) -> dict:
+    current = date.fromisoformat(today)
+    try:
+        departure = date.fromisoformat(project["start_date"] or today)
+    except ValueError:
+        departure = current
+    default_end = date.fromordinal(min(date.max.toordinal(), departure.toordinal() + 2))
+    try:
+        last_day = date.fromisoformat(project["end_date"]) if project["end_date"] else default_end
+    except ValueError:
+        last_day = default_end
+    arrival = max(departure, last_day)
+    days = max(1, (arrival - departure).days + 1)
+    tz = project["timezone"]
+    coords = _find_coords(project)
+    temperature, rain = "mild", False
+    if coords:
+        lat, lon, _, _ = coords
+        month = ((departure.month - 1 + (6 if lat < 0 else 0)) % 12) + 1
+        if abs(lat) < 24 or month in (6, 7, 8) and abs(lat) < 45:
+            temperature = "hot"
+        elif abs(lat) >= 30 and month in (11, 12, 1, 2, 3):
+            temperature = "cold"
+        rain = abs(lat) < 24 or month in (4, 5, 6)
+        if departure <= current + timedelta(days=4) and arrival >= current:
+            source, forecast = _fetch_weather(lat, lon, tz, departure.isoformat())
+            forecast = [day for day in forecast if departure.isoformat() <= day["date"] <= arrival.isoformat()]
+            if source == "open-meteo" and forecast:
+                lows = min(day["min_c"] for day in forecast)
+                highs = max(day["max_c"] for day in forecast)
+                temperature = "cold" if lows <= 8 else "hot" if highs >= 28 else "mild"
+                rain = any(day["precip_pct"] >= 45 or day["condition"] in ("rain", "snow") for day in forecast)
+    return {
+        "days": days,
+        "destination": {lang: project[f"destination_{lang}"] for lang in ("zh", "en")},
+        "weather": {"temperature": temperature, "rain": rain},
+        "different_timezone": tz != home_timezone,
+    }
+
+
+def local_packing(context: dict) -> list[dict]:
+    days = context["days"]
+    weather = context["weather"]
+    items = [
+        ("essentials", "身份证件", "Photo ID", 1),
+        ("essentials", "预订确认与离线行程", "Booking confirmations and offline itinerary", 1),
+        ("essentials", "常用药与洗漱用品", "Personal medication and toiletries", 1),
+        ("clothing", "换洗内衣", "Underwear", min(days, 7)),
+        ("clothing", "袜子", "Socks", min(days, 7)),
+        ("clothing", "换洗上衣", "Tops", min((days + 1) // 2, 4)),
+        ("clothing", "裤装或裙装", "Trousers or skirts", min((days + 2) // 3, 3)),
+        ("clothing", "舒适步行鞋", "Comfortable walking shoes", 1),
+        ("tech", "手机充电器和数据线", "Phone charger and cable", 1),
+        ("weather", "随身水瓶", "Reusable water bottle", 1),
+    ]
+    if days > 7:
+        items.append(("clothing", "便携洗衣用品", "Travel laundry supplies", 1))
+    if context["different_timezone"]:
+        items.extend([
+            ("essentials", "按需准备护照与签证", "Passport and visa if required", 1),
+            ("tech", "按需准备电源转换插头", "Plug adapter if required", 1),
+        ])
+    if weather["temperature"] == "cold":
+        items.extend([
+            ("weather", "保暖外套", "Warm outer layer", 1),
+            ("weather", "保暖内搭", "Thermal base layer", min(days, 3)),
+        ])
+    elif weather["temperature"] == "hot":
+        items.append(("weather", "防晒霜与遮阳帽", "Sunscreen and sun hat", 1))
+    else:
+        items.append(("weather", "轻薄叠穿外套", "Light layering jacket", 1))
+    if weather["rain"]:
+        items.append(("weather", "折叠伞或防雨外套", "Compact umbrella or rain jacket", 1))
+    return [
+        {"category": category, "title_zh": zh, "title_en": en, "quantity": quantity}
+        for category, zh, en, quantity in items
+    ]
 
 
 SPOT_COORDS: list[tuple[str, float, float, str, str, str]] = [

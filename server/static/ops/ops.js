@@ -1,6 +1,42 @@
 (() => {
   const I18N = {
     zh: {
+      opsSnapshotsTitle: "服务端滚动快照库（保留最近 7 份）",
+      opsSnapshotCreate: "立即创建快照",
+      opsSnapshotName: "快照文件",
+      opsSnapshotSize: "大小",
+      opsEntryTime: "时间",
+      opsSnapshotActions: "操作",
+      opsSnapshotEmpty: "暂无服务端快照",
+      opsSnapshotDownload: "下载",
+      opsSnapshotDelete: "删除",
+      opsSnapshotDeleteConfirm: "要删除这份快照吗？",
+      opsSnapshotCreated: "已创建快照",
+      opsSnapshotDeleted: "已删除快照",
+      opsAuditTitle: "运维操作审计日志",
+      opsAuditAction: "操作",
+      opsAuditTarget: "对象",
+      opsAuditDetail: "详情",
+      opsAuditEmpty: "暂无运维操作记录",
+      opsAuditLlmConfig: "更新模型配置",
+      opsAuditLlmTest: "测试模型网关",
+      opsAuditRegistration: "更新注册门禁",
+      opsAuditInviteCreate: "创建邀请码",
+      opsAuditInviteRevoke: "撤销邀请码",
+      opsAuditUserRole: "更新成员角色",
+      opsAuditUserDisable: "停用账号",
+      opsAuditUserEnable: "启用账号",
+      opsAuditUserPassword: "重设密码",
+      opsAuditUserSessions: "撤销会话",
+      opsAuditBridgeRotate: "轮换桥接密钥",
+      opsAuditBridgeTest: "测试桥接",
+      opsAuditSessionPrune: "清理过期会话",
+      opsAuditLocalPlanner: "本地规划器已启用",
+      opsAuditLiveGateway: "网关连接成功",
+      opsAuditGatewayFailed: "网关连接失败",
+      opsAuditNoActiveUser: "没有活跃账号",
+      opsAuditMember: "普通成员",
+      opsTesting: "正在测试…",
       title: "doubleh Orbit · 运维台",
       theme: "深色",
       themeLight: "浅色",
@@ -61,6 +97,42 @@
       bridgeOnce: "新桥接密钥（仅展示一次，请立即保存）：",
     },
     en: {
+      opsSnapshotsTitle: "Server Snapshot Vault (Latest 7)",
+      opsSnapshotCreate: "Create Snapshot",
+      opsSnapshotName: "Snapshot",
+      opsSnapshotSize: "Size",
+      opsEntryTime: "Time",
+      opsSnapshotActions: "Actions",
+      opsSnapshotEmpty: "No server snapshots yet",
+      opsSnapshotDownload: "Download",
+      opsSnapshotDelete: "Delete",
+      opsSnapshotDeleteConfirm: "Delete this snapshot?",
+      opsSnapshotCreated: "Snapshot created",
+      opsSnapshotDeleted: "Snapshot deleted",
+      opsAuditTitle: "Operations Audit Log",
+      opsAuditAction: "Action",
+      opsAuditTarget: "Target",
+      opsAuditDetail: "Detail",
+      opsAuditEmpty: "No operations recorded yet",
+      opsAuditLlmConfig: "Gateway updated",
+      opsAuditLlmTest: "Gateway tested",
+      opsAuditRegistration: "Registration updated",
+      opsAuditInviteCreate: "Invite created",
+      opsAuditInviteRevoke: "Invite revoked",
+      opsAuditUserRole: "User role updated",
+      opsAuditUserDisable: "User disabled",
+      opsAuditUserEnable: "User enabled",
+      opsAuditUserPassword: "Password reset",
+      opsAuditUserSessions: "Sessions revoked",
+      opsAuditBridgeRotate: "Bridge key rotated",
+      opsAuditBridgeTest: "Bridge tested",
+      opsAuditSessionPrune: "Expired sessions pruned",
+      opsAuditLocalPlanner: "Local planner active",
+      opsAuditLiveGateway: "Gateway connected",
+      opsAuditGatewayFailed: "Gateway connection failed",
+      opsAuditNoActiveUser: "No active user",
+      opsAuditMember: "Member",
+      opsTesting: "Testing…",
       title: "doubleh Orbit · Ops Console",
       theme: "Dark",
       themeLight: "Light",
@@ -122,9 +194,39 @@
     },
   };
 
+  const auditActions = {
+    llm_config_update: "opsAuditLlmConfig",
+    llm_test: "opsAuditLlmTest",
+    registration_mode_update: "opsAuditRegistration",
+    invite_create: "opsAuditInviteCreate",
+    invite_revoke: "opsAuditInviteRevoke",
+    user_role_update: "opsAuditUserRole",
+    user_disable: "opsAuditUserDisable",
+    user_enable: "opsAuditUserEnable",
+    user_password_reset: "opsAuditUserPassword",
+    user_sessions_revoke: "opsAuditUserSessions",
+    bridge_key_rotate: "opsAuditBridgeRotate",
+    bridge_test: "opsAuditBridgeTest",
+    session_prune: "opsAuditSessionPrune",
+    snapshot_create: "opsSnapshotCreated",
+    snapshot_delete: "opsSnapshotDeleted",
+  };
+
+  const auditDetails = {
+    local_planner: "opsAuditLocalPlanner",
+    live_gateway: "opsAuditLiveGateway",
+    gateway_failed: "opsAuditGatewayFailed",
+    no_active_user: "opsAuditNoActiveUser",
+    owner: "owner",
+    member: "opsAuditMember",
+  };
+
   let locale = localStorage.getItem("orbit.ops.locale") || (navigator.language.startsWith("zh") ? "zh" : "en");
   let dark = localStorage.getItem("orbit.ops.theme") === "dark";
   let state = null;
+  let snapshots = [];
+  let auditEntries = [];
+  let snapshotBusy = false;
   let toastTimer = 0;
 
   const $ = (id) => document.getElementById(id);
@@ -201,9 +303,107 @@
     return t("modeInvite");
   }
 
+  function ledgerCell(label, value, cls) {
+    const cell = el("td", cls, value);
+    cell.setAttribute("role", "cell");
+    if (label) cell.dataset.label = t(label);
+    return cell;
+  }
+
+  function fmtDateTime(value) {
+    return new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en", {
+      dateStyle: "medium", timeStyle: "medium", hourCycle: "h23",
+    }).format(new Date(value));
+  }
+
+  function renderSnapshots() {
+    $("createSnapshotBtn").disabled = snapshotBusy;
+    $("snapshotEmpty").hidden = snapshots.length > 0;
+    $("snapshotTable").hidden = snapshots.length === 0;
+    $("snapshotRows").replaceChildren(...snapshots.map((snapshot) => {
+      const row = el("tr");
+      row.setAttribute("role", "row");
+      const links = el("div", "snapshot-links");
+      const path = `./snapshots/${encodeURIComponent(snapshot.name)}`;
+      const download = el("a", "btn sm", t("opsSnapshotDownload"));
+      download.href = path;
+      const remove = el("button", "btn ghost sm danger", t("opsSnapshotDelete"));
+      remove.type = "button";
+      remove.disabled = snapshotBusy;
+      remove.addEventListener("click", () => {
+        if (window.confirm(`${t("opsSnapshotDeleteConfirm")}\n${snapshot.name}`)) {
+          void mutateSnapshot(path, "DELETE", "opsSnapshotDeleted");
+        }
+      });
+      links.append(download, remove);
+      const actions = ledgerCell();
+      actions.append(links);
+      row.append(
+        ledgerCell(null, snapshot.name, "tnum"),
+        ledgerCell("opsSnapshotSize", fmtBytes(snapshot.size_bytes), "tnum"),
+        ledgerCell("opsEntryTime", fmtDateTime(snapshot.created_at), "tnum"),
+        actions,
+      );
+      return row;
+    }));
+  }
+
+  function auditDetail(entry) {
+    if (entry.action === "registration_mode_update") return modeLabel(entry.detail);
+    if (entry.action === "snapshot_create" && entry.detail) return fmtBytes(Number(entry.detail));
+    const key = auditDetails[entry.detail];
+    return key ? t(key) : entry.detail || "—";
+  }
+
+  function renderAudit() {
+    $("auditEmpty").hidden = auditEntries.length > 0;
+    $("auditTable").hidden = auditEntries.length === 0;
+    $("auditRows").replaceChildren(...auditEntries.map((entry) => {
+      const row = el("tr");
+      row.setAttribute("role", "row");
+      const action = ledgerCell();
+      const key = auditActions[entry.action];
+      const badge = el("span", "badge", key ? t(key) : entry.action);
+      badge.title = entry.action;
+      action.append(badge);
+      row.append(
+        ledgerCell("opsEntryTime", fmtDateTime(entry.created_at), "tnum"),
+        action,
+        ledgerCell("opsAuditTarget", entry.target || "—", "tnum"),
+        ledgerCell("opsAuditDetail", auditDetail(entry), "muted"),
+      );
+      return row;
+    }));
+  }
+
+  async function refreshAudit() {
+    const data = await opsFetch("./audit?limit=50");
+    auditEntries = data.entries;
+    renderAudit();
+  }
+
+  async function mutateSnapshot(path, method, message) {
+    if (snapshotBusy) return;
+    snapshotBusy = true;
+    renderSnapshots();
+    try {
+      const data = await opsFetch(path, method);
+      snapshots = data.snapshots;
+      showToast(t(message));
+      await refreshAudit();
+    } catch (e) {
+      showToast(e.message);
+    } finally {
+      snapshotBusy = false;
+      renderSnapshots();
+    }
+  }
+
   function render() {
-    if (!state) return;
     applyI18n();
+    if (!state) return;
+    renderSnapshots();
+    renderAudit();
     $("subMeta").textContent = `${state.public_domain} · rev ${state.version} · up ${fmtUptime(state.uptime_sec)}`;
     $("principalPill").textContent = state.principal;
     const totalSess = state.users.reduce((a, u) => a + u.active_sessions, 0);
@@ -375,7 +575,12 @@
 
   async function load() {
     try {
-      state = await opsFetch("./state");
+      const [nextState, vault, audit] = await Promise.all([
+        opsFetch("./state"), opsFetch("./snapshots"), opsFetch("./audit?limit=50"),
+      ]);
+      state = nextState;
+      snapshots = vault.snapshots;
+      auditEntries = audit.entries;
       render();
     } catch (e) {
       $("healthPill").textContent = "ERR";
@@ -397,11 +602,14 @@
       applyTheme();
     });
     $("refreshBtn").addEventListener("click", () => void load());
+    $("createSnapshotBtn").addEventListener("click", () => {
+      void mutateSnapshot("./snapshots", "POST", "opsSnapshotCreated");
+    });
 
     document.querySelectorAll("#regModeGroup button").forEach((btn) => {
       btn.addEventListener("click", async () => {
         try {
-          await opsFetch("./settings", "PATCH", { registration_mode: btn.dataset.mode });
+          await opsFetch("./registration", "POST", { registration_mode: btn.dataset.mode });
           showToast(t("saved"));
           await load();
         } catch (e) { showToast(e.message); }
@@ -454,7 +662,7 @@
       const key = String(fd.get("llm_api_key") || "").trim();
       if (key) payload.llm_api_key = key;
       try {
-        await opsFetch("./settings", "PATCH", payload);
+        await opsFetch("./llm", "POST", payload);
         showToast(t("saved"));
         await load();
       } catch (e) { showToast(e.message); }
@@ -462,7 +670,7 @@
 
     $("clearKeyBtn").addEventListener("click", async () => {
       try {
-        await opsFetch("./settings", "PATCH", { llm_api_key: "__CLEAR__" });
+        await opsFetch("./llm", "POST", { llm_api_key: "__CLEAR__" });
         showToast(t("saved"));
         await load();
       } catch (e) { showToast(e.message); }
@@ -472,11 +680,12 @@
       const box = $("llmTestResult");
       box.hidden = false;
       box.className = "notice";
-      box.textContent = "Testing...";
+      box.textContent = t("opsTesting");
       try {
         const r = await opsFetch("./test-llm", "POST", {});
         box.className = r.ok ? "notice" : "notice warn";
         box.textContent = `${r.mode} · ${r.latency_ms}ms · ${r.detail}`;
+        await refreshAudit().catch((e) => showToast(e.message));
       } catch (e) {
         box.className = "notice warn";
         box.textContent = e.message;
@@ -497,6 +706,7 @@
       try {
         const r = await opsFetch("./test-bridge", "POST", {});
         showToast(r.has_user ? t("saved") : t("noUsers"));
+        await refreshAudit();
       } catch (e) { showToast(e.message); }
     });
 

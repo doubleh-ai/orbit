@@ -128,13 +128,56 @@ def add_vault_item(db, uid, kind, zh, en, expiry_date, cadence_days=0, note_zh="
     return cur.lastrowid
 
 
-def add_trip_expense(db, pid, payer, amount, currency, category, zh, en) -> int:
+def add_trip_expense(db, pid, payer, amount, currency, category, zh, en, *, user_id=None) -> int:
+    if user_id is None:
+        user_id = db.execute(
+            "SELECT COALESCE((SELECT m.user_id FROM project_members m JOIN users u ON u.id=m.user_id "
+            "WHERE m.project_id=p.id AND u.username=?), p.owner_id) FROM projects p WHERE p.id=?", (payer, pid),
+        ).fetchone()[0]
     cur = db.execute(
-        "INSERT INTO trip_expenses(project_id,payer,amount,currency,category,title_zh,title_en,created_at)"
-        " VALUES(?,?,?,?,?,?,?,?)",
-        (pid, payer, float(amount), currency.upper(), category, zh, en, _now()),
+        "INSERT INTO trip_expenses(project_id,payer,amount,currency,category,title_zh,title_en,created_at,user_id)"
+        " VALUES(?,?,?,?,?,?,?,?,?)",
+        (pid, payer, float(amount), currency.upper(), category, zh, en, _now(), user_id),
     )
     return cur.lastrowid
+
+
+def _seed_demo_reflection(db, owner: int, lang: str, today: date) -> None:
+    stamp = utc_stamp(datetime.now(UTC))
+    if not db.execute("SELECT 1 FROM habits WHERE user_id=? LIMIT 1", (owner,)).fetchone():
+        habits = [
+            ("晨间 20 分钟阅读", "Read for 20 minutes in the morning", "daily", 7, {3, 8}),
+            ("30 分钟有氧运动", "Do 30 minutes of cardio", "weekdays", 4, {1, 5, 10}),
+            ("晚间 23:00 前放下屏幕", "Put screens away by 11 pm", "daily", 6, {0, 4, 9}),
+        ]
+        for zh, en, cadence, target, missed in habits:
+            hid = uuid4().hex
+            db.execute(
+                "INSERT INTO habits(id,user_id,title,cadence,target_per_week,created_at) VALUES(?,?,?,?,?,?)",
+                (hid, owner, zh if lang == "zh" else en, cadence, target, stamp),
+            )
+            days = [(offset, today - timedelta(days=offset)) for offset in range(13, -1, -1)]
+            db.executemany(
+                "INSERT INTO habit_logs(id,habit_id,user_id,log_date,done,created_at) VALUES(?,?,?,?,?,?)",
+                [(uuid4().hex, hid, owner, day.isoformat(), int(offset not in missed), stamp)
+                 for offset, day in days if cadence == "daily" or day.weekday() < 5],
+            )
+    if not db.execute("SELECT 1 FROM journal_entries WHERE user_id=? LIMIT 1", (owner,)).fetchone():
+        entries = [
+            (2, "focused", "manual", "把上午留给最难的一件事", "Save the morning for the hardest task",
+             "关掉消息提醒后，终于把草稿写完。明天继续留一个完整的专注时段。",
+             "I finished the draft after muting notifications. Tomorrow I’ll set aside another uninterrupted block."),
+            (1, "calm", "shutdown", "收工前的一件小事", "One small win before signing off",
+             "散步回来把明早第一步写在纸上。今晚可以安心把电脑合上。",
+             "After the evening walk I wrote down tomorrow’s first step. It felt good to close the laptop."),
+        ]
+        db.executemany(
+            "INSERT INTO journal_entries(id,user_id,entry_date,mood,title,body,source,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            [(uuid4().hex, owner, (today - timedelta(days=offset)).isoformat(), mood,
+              zh_title if lang == "zh" else en_title, zh if lang == "zh" else en, source, stamp, stamp)
+             for offset, mood, source, zh_title, en_title, zh, en in entries],
+        )
 
 
 def ensure_phase2_demo(db, owner: int) -> None:
@@ -183,6 +226,7 @@ def ensure_phase2_demo(db, owner: int) -> None:
 
     user = db.execute("SELECT locale, home_timezone FROM users WHERE id=?", (owner,)).fetchone()
     lang = user["locale"]
+    _seed_demo_reflection(db, owner, lang, date.fromisoformat(today_in(user["home_timezone"])))
     if not db.execute("SELECT 1 FROM task_subtasks WHERE user_id=? LIMIT 1", (owner,)).fetchone():
         examples = {
             "zh": [

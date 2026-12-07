@@ -1,0 +1,245 @@
+.trip-copy-buffer {
+  position: fixed;
+  inset: 0 auto auto 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.trip-packing-heading {
+  align-items: center;
+}
+
+.trip-packing-heading > .btn {
+  margin-inline-start: auto;
+}
+
+.trip-packing-group + .trip-packing-group {
+  border-top: 1px solid var(--border);
+}
+
+.trip-packing-category {
+  margin: 0;
+  padding: 10px 16px;
+  background: var(--bg2);
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.trip-packing-row.list-row > .grow,
+.trip-expense-row.list-row > .grow {
+  flex-basis: 140px;
+  overflow-wrap: anywhere;
+}
+
+.trip-packing-row.check > input {
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+}
+
+.trip-ledger-heading {
+  justify-content: space-between;
+}
+
+.trip-expense-confirm {
+  overflow-wrap: anywhere;
+}
+
+.btn.trip-danger {
+  color: var(--danger);
+}
+
+.guest-trip-screen {
+  --pass-paper: #faf9f6;
+  --pass-hero: #f3f1ec;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  min-height: 100dvh;
+  gap: 24px;
+  padding: clamp(16px, 4vw, 48px);
+  background: var(--pass-paper);
+}
+
+.dark .guest-trip-screen {
+  --pass-paper: var(--bg);
+  --pass-hero: var(--bg2);
+}
+
+.guest-trip-header,
+.guest-trip-card {
+  width: min(760px, 100%);
+}
+
+.guest-trip-header,
+.guest-trip-brand {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.guest-trip-brand {
+  color: var(--accent);
+  font-family: var(--serif);
+  font-size: 19px;
+  font-weight: 650;
+}
+
+.guest-trip-card {
+  overflow: hidden;
+}
+
+.guest-trip-hero,
+.guest-trip-timeline {
+  padding: clamp(18px, 4.5vw, 42px);
+}
+
+.guest-trip-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  background: var(--pass-hero);
+}
+
+.guest-trip-kicker,
+.guest-trip-facts,
+.guest-trip-facts > span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  min-width: 0;
+}
+
+.guest-trip-facts > span {
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.guest-trip-kicker,
+.guest-trip-item-icon {
+  color: var(--accent);
+}
+
+.guest-trip-kicker {
+  gap: 8px;
+  font-weight: 650;
+}
+
+.guest-trip-hero > h1 {
+  font-family: var(--serif);
+  font-size: clamp(28px, 5vw, 46px);
+  line-height: 1.12;
+  overflow-wrap: anywhere;
+}
+
+.guest-trip-hero > h1.guest-trip-message {
+  font-size: clamp(21px, 4vw, 32px);
+}
+
+.guest-trip-hero p,
+.guest-trip-stop {
+  min-width: 0;
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+
+.guest-trip-screen svg {
+  flex: none;
+}
+
+.guest-trip-timeline h2 {
+  margin-bottom: 18px;
+  font-family: var(--serif);
+}
+
+.guest-trip-day + .guest-trip-day {
+  margin-top: 18px;
+}
+
+.guest-trip-day > h3 {
+  padding-block: 7px;
+  border-bottom: 1px solid var(--border2);
+  font-size: 14px;
+}
+
+.guest-trip-day > ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.guest-trip-day li {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.guest-trip-day li:last-child {
+  border-bottom: 0;
+}
+
+.guest-trip-item-icon {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border-radius: var(--r-sm);
+  background: var(--accent-bg);
+}
+
+.guest-trip-stop-title {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2px 12px;
+  color: var(--text);
+}
+
+.guest-trip-stop-title > time {
+  color: var(--accent);
+}
+
+@media print {
+  .guest-trip-screen, .dark .guest-trip-screen {
+    --pass-hero: #fff;
+    --pass-paper: #fff;
+    --text: #222;
+    --text2: #333;
+    --text3: #444;
+    --accent: #264d40;
+    --surface: #fff;
+    --border: #ddd;
+    --border2: #ccc;
+    min-height: auto;
+    padding: 0;
+  }
+
+  .guest-trip-screen .guest-trip-card {
+    border: 0;
+    box-shadow: none;
+    overflow: visible;
+    width: 100%;
+  }
+
+  .guest-trip-screen .guest-trip-header,
+  .guest-trip-screen .guest-trip-controls {
+    display: none;
+  }
+
+  .guest-trip-day > h3 {
+    break-after: avoid;
+  }
+
+  .guest-trip-day li {
+    break-inside: avoid;
+  }
+}

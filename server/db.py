@@ -311,6 +311,59 @@ CREATE TABLE IF NOT EXISTS invite_codes (
   created_by TEXT NOT NULL DEFAULT 'ops',
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS trip_shares (
+  id TEXT PRIMARY KEY,
+  trip_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token TEXT NOT NULL UNIQUE,
+  expires_at TEXT,
+  revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS trip_shares_trip_active ON trip_shares(trip_id, revoked, created_at);
+CREATE TABLE IF NOT EXISTS habits (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  cadence TEXT NOT NULL DEFAULT 'daily' CHECK(cadence IN ('daily','weekdays')),
+  target_per_week INTEGER NOT NULL DEFAULT 7 CHECK(target_per_week BETWEEN 1 AND 7),
+  active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS habits_user_active ON habits(user_id, active, created_at);
+CREATE TABLE IF NOT EXISTS habit_logs (
+  id TEXT PRIMARY KEY,
+  habit_id TEXT NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  log_date TEXT NOT NULL,
+  done INTEGER NOT NULL DEFAULT 1 CHECK(done IN (0,1)),
+  created_at TEXT NOT NULL,
+  UNIQUE(habit_id, log_date)
+);
+CREATE INDEX IF NOT EXISTS habit_logs_user_date ON habit_logs(user_id, log_date);
+CREATE TABLE IF NOT EXISTS journal_entries (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  entry_date TEXT NOT NULL,
+  mood TEXT NOT NULL DEFAULT 'calm' CHECK(mood IN ('energized','calm','focused','tired','stressed')),
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'manual' CHECK(source IN ('manual','shutdown')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS journal_entries_user_date ON journal_entries(user_id, entry_date DESC, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS journal_entries_shutdown_day ON journal_entries(user_id, entry_date)
+  WHERE source = 'shutdown';
+CREATE TABLE IF NOT EXISTS ops_audit_logs (
+  id TEXT PRIMARY KEY,
+  actor TEXT NOT NULL DEFAULT 'ops-admin',
+  action TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ops_audit_logs_created ON ops_audit_logs(created_at DESC);
 """
 
 
@@ -331,10 +384,12 @@ def get_db():
         conn.close()
 
 
-def _ensure_column(db, table: str, column: str, ddl: str) -> None:
+def _ensure_column(db, table: str, column: str, ddl: str) -> bool:
     cols = {r["name"] for r in db.execute(f"PRAGMA table_info({table})").fetchall()}
-    if column not in cols:
-        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    if column in cols:
+        return False
+    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    return True
 
 
 def _allow_unassigned_tasks(db) -> None:
@@ -383,5 +438,17 @@ def init_db() -> None:
         _ensure_column(db, "projects", "status", "TEXT NOT NULL DEFAULT 'active'")
         _ensure_column(db, "projects", "target_date", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "projects", "color", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "trip_items", "packing_category", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "trip_items", "packing_user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL")
+        added_expense_owner = _ensure_column(db, "trip_expenses", "user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL")
+        db.execute("CREATE INDEX IF NOT EXISTS trip_expenses_user_project ON trip_expenses(user_id, project_id)")
+        if added_expense_owner and db.execute("SELECT 1 FROM trip_expenses LIMIT 1").fetchone():
+            # Earlier databases recorded the payer instead of the account that entered the expense.
+            db.execute(
+                "UPDATE trip_expenses SET user_id=COALESCE("
+                "(SELECT m.user_id FROM project_members m JOIN users u ON u.id=m.user_id "
+                "WHERE m.project_id=trip_expenses.project_id AND u.username=trip_expenses.payer), "
+                "(SELECT owner_id FROM projects WHERE id=trip_expenses.project_id)) WHERE user_id IS NULL",
+            )
         db.execute("UPDATE tasks SET owner_id=(SELECT owner_id FROM projects WHERE id=tasks.project_id) "
                    "WHERE owner_id IS NULL AND project_id IS NOT NULL")

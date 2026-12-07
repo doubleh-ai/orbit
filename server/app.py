@@ -1,7 +1,9 @@
 """Orbit API: auth, areas (work / trips / life), triage, schedule, timezones, agents, chat, ICS, SSE."""
 
 import asyncio
+import csv
 import hmac
+import io
 import json
 import logging
 import os
@@ -11,7 +13,7 @@ import time
 import urllib.request
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -318,6 +320,36 @@ class ShutdownReq(Body):
     note: str = Field(default="", max_length=240)
 
 
+class HabitPatch(Body):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    cadence: Literal["daily", "weekdays"] | None = None
+    target_per_week: int | None = Field(default=None, ge=1, le=7)
+    active: bool | None = None
+
+
+class HabitCreate(HabitPatch):
+    title: str = Field(min_length=1, max_length=120)
+
+
+class HabitToggle(Body):
+    log_date: str = Field(pattern=DATE_RE)
+
+    _valid_day = field_validator("log_date")(_optional_day)
+
+
+class JournalPatch(Body):
+    entry_date: str | None = Field(default=None, pattern=DATE_RE)
+    mood: Literal["energized", "calm", "focused", "tired", "stressed"] | None = None
+    title: str | None = Field(default=None, max_length=120)
+    body: str | None = Field(default=None, min_length=1, max_length=4000)
+
+    _valid_day = field_validator("entry_date")(_optional_day)
+
+
+class JournalCreate(JournalPatch):
+    body: str = Field(min_length=1, max_length=4000)
+
+
 class PrismBridgeReq(Body):
     kind: str = Field(default="macro_event", max_length=40)
     symbol: str = Field(default="", max_length=24)
@@ -589,6 +621,39 @@ def me(ctx=Depends(auth)):
     return {"user": _public_user(ctx["user"]), "csrf": ctx["csrf"], "demo": config.demo_enabled()}
 
 
+@app.get("/api/me/export.json")
+def export_my_data(ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    owned_trips = "SELECT id FROM projects WHERE owner_id=:uid AND domain='trip'"
+    queries = {
+        "projects": "SELECT * FROM projects WHERE owner_id=:uid",
+        "tasks": "SELECT * FROM tasks WHERE owner_id=:uid",
+        "task_subtasks": "SELECT * FROM task_subtasks WHERE user_id=:uid",
+        "task_comments": "SELECT * FROM task_comments WHERE user_id=:uid",
+        "schedule_blocks": "SELECT * FROM schedule_blocks WHERE user_id=:uid",
+        "focus_sessions": "SELECT * FROM focus_sessions WHERE user_id=:uid",
+        "trips": f"SELECT * FROM projects WHERE id IN ({owned_trips})",
+        "trip_items": f"SELECT * FROM trip_items WHERE kind!='checklist' AND project_id IN ({owned_trips})",
+        "trip_expenses": "SELECT * FROM trip_expenses WHERE user_id=:uid",
+        "trip_packing": f"SELECT * FROM trip_items WHERE kind='checklist' AND (packing_user_id=:uid "
+                        f"OR (packing_user_id IS NULL AND project_id IN ({owned_trips})))",
+        "vault_items": "SELECT * FROM life_vault WHERE user_id=:uid",
+        "habits": "SELECT * FROM habits WHERE user_id=:uid",
+        "habit_logs": "SELECT * FROM habit_logs WHERE user_id=:uid",
+        "journal_entries": "SELECT * FROM journal_entries WHERE user_id=:uid",
+        "memories": "SELECT * FROM companion_memories WHERE user_id=:uid",
+        "autopilot_runs": "SELECT * FROM autopilot_runs WHERE user_id=:uid",
+    }
+    with get_db() as db:
+        db.execute("BEGIN")
+        user = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        snapshot = {"profile": {key: user[key] for key in user.keys() if key not in {"password_hash", "ics_token"}}}
+        for key, query in queries.items():
+            snapshot[key] = [dict(row) for row in db.execute(query + " ORDER BY id", {"uid": uid})]
+        snapshot["exported_at"] = schedule.utc_stamp(datetime.now(UTC))
+    return JSONResponse(snapshot, headers={"Content-Disposition": f'attachment; filename="orbit-export-{_today(user)}.json"'})
+
+
 @app.patch("/api/me/preferences")
 def preferences(body: Preferences, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
@@ -637,13 +702,23 @@ def _need_task(db, task_id: int, user_id: int, write: bool = False):
     return task
 
 
+def _trip_item_date(start: str, day_index: int) -> date | None:
+    if not start:
+        return None
+    try:
+        return date.fromisoformat(start) + timedelta(days=max(day_index - 1, 0))
+    except (ValueError, OverflowError):
+        return None
+
+
 def _trip_row(r, project, home_tz: str) -> dict:
-    day = date.fromisoformat(project["start_date"]) + timedelta(days=max(r["day_index"] - 1, 0)) if project["start_date"] else None
+    day = _trip_item_date(project["start_date"], r["day_index"])
     item = {"id": r["id"], "project_id": r["project_id"], "day": r["day_index"], "kind": r["kind"], "start": r["start_time"],
             "end": r["end_time"], "origin_tz": r["origin_tz"], "dest_tz": r["dest_tz"], "day_offset": r["day_offset"],
             "badge": r["code_badge"], "title": {"zh": r["title_zh"], "en": r["title_en"]},
             "meta": {"zh": r["meta_zh"], "en": r["meta_en"]}, "checked": bool(r["checked"]), "assignee": r["assignee"],
-            "date": day.isoformat() if day else "", "duration_min": None, "home_hint": None}
+            "date": day.isoformat() if day else "", "duration_min": None, "home_hint": None,
+            "packing_category": r["packing_category"]}
     if r["kind"] == "transit" and day and r["origin_tz"] and r["dest_tz"] and r["start_time"] and r["end_time"]:
         h1, m1 = (int(x) for x in r["start_time"].split(":"))
         h2, m2 = (int(x) for x in r["end_time"].split(":"))
@@ -708,6 +783,8 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                     exps = [dict(r) for r in db.execute("SELECT * FROM trip_expenses WHERE project_id=? ORDER BY id DESC", (tid,)).fetchall()]
                     mnames = [m["username"] for m in proj_by_id[tid]["members"]]
                     expense_summaries[tid] = travel.summarize_expenses(exps, mnames)
+                    for item, expense in zip(expense_summaries[tid]["items"], exps):
+                        item["can_delete"] = expense["user_id"] == uid
         blocks = [schedule.block_row(b) for b in db.execute(
             "SELECT * FROM schedule_blocks WHERE user_id=? AND date=? ORDER BY start_time,id", (uid, view_date),
         )]
@@ -766,6 +843,8 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
         gw_status = llm.gateway_status(db)
         memories = _user_memories(db, uid)
         autopilot_runs = heartbeat.list_autopilot_runs(db, uid)
+        habits = _habits(db, uid, ref_today)
+        journal_entries = _journal_entries(db, uid, limit=30)
     ref = date.fromisoformat(view_date)
     peers = [m["timezone"]["tz"] for m in team.values()]
     shield = None
@@ -790,7 +869,8 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                           "team": list(team.values())},
             "travel_shield": shield, "mascots": mascots.catalog(),
             "triage": triage, "agents": agents, "channels": channels, "messages": messages, "revision": _revision["n"],
-            "memories": memories, "autopilot_runs": autopilot_runs, "focus_summary": focus_summary}
+            "memories": memories, "autopilot_runs": autopilot_runs, "focus_summary": focus_summary,
+            "habits": habits, "journal_entries": journal_entries}
 
 
 # ---- projects ----
@@ -1048,6 +1128,185 @@ def delete_task_comment(task_id: int, comment_id: str, ctx=Depends(auth)):
 
 
 # ---- trips ----
+def _need_trip(db, project_id: int, uid: int, *, write: bool = False, owner: bool = False):
+    role = _need_role(db, project_id, uid, write=write)
+    if owner and role != "owner":
+        raise HTTPException(403, "only the trip owner can manage share links")
+    project = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+    if project["domain"] != "trip":
+        raise HTTPException(422, "not a trip")
+    return project
+
+
+def _active_trip_share(row, now: datetime) -> bool:
+    if row is None or row["revoked"]:
+        return False
+    if row["expires_at"] is None:
+        return True
+    try:
+        expires = datetime.fromisoformat(row["expires_at"])
+    except (TypeError, ValueError):
+        return False
+    return (expires if expires.tzinfo else expires.replace(tzinfo=UTC)) > now
+
+
+@app.post("/api/trips/{project_id}/share")
+def create_trip_share(project_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    now = datetime.now(UTC)
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_trip(db, project_id, uid, owner=True)
+        links = db.execute(
+            "SELECT token, created_at, expires_at, revoked FROM trip_shares "
+            "WHERE trip_id=? AND user_id=? AND revoked=0 ORDER BY created_at DESC",
+            (project_id, uid),
+        )
+        active = next((row for row in links if _active_trip_share(row, now)), None)
+        if active is not None:
+            token, created_at = active["token"], active["created_at"]
+        else:
+            token, created_at = secrets.token_urlsafe(24), now.isoformat()
+            db.execute(
+                "INSERT INTO trip_shares(id, trip_id, user_id, token, created_at) VALUES(?, ?, ?, ?, ?)",
+                (uuid4().hex, project_id, uid, token, created_at),
+            )
+    return JSONResponse(
+        {"token": token, "share_path": f"/?trip={token}", "created_at": created_at},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.delete("/api/trips/{project_id}/share")
+def revoke_trip_share(project_id: int, ctx=Depends(auth)):
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_trip(db, project_id, ctx["user"]["id"], owner=True)
+        db.execute("UPDATE trip_shares SET revoked=1 WHERE trip_id=? AND revoked=0", (project_id,))
+    return {"ok": True}
+
+
+_PASS_PRIVATE_TEXT = re.compile(
+    r"\b(?:password|passcode|access code|api key|pin|account|passport|credit card|card number|"
+    r"pnr|price|cost|budget|paid|vault)\b|"
+    r"\b(?:booking|reservation|confirmation|ticket|order|document|seat|room)\s*"
+    r"(?:(?:reference|no\.?|number|code|id)\b|#|:\s*[A-Z\d-]*\d)|"
+    r"口令|密码|密钥|账号|账户|护照号|证件号|银行卡|确认号|预订号|订单号|座位号|房间号|价格|预算|已付款|"
+    r"(?:[¥￥$€£]\s*\d|\d[\d,.]*\s*(?:元|日元|美元|欧元|CNY\b|JPY\b|USD\b|EUR\b|GBP\b))|"
+    r"https?://|mailto:|\bwww\.",
+    re.IGNORECASE,
+)
+_PASS_EMAIL = re.compile(r"[^\s@＠,;<>]+[@＠][^\s@＠,;<>]+\.[^\s@＠,;<>]+")
+
+
+def _pass_text(value: str, private_reference: str = "") -> str:
+    if private_reference:
+        reference = r"(?<![A-Z0-9])" + re.escape(private_reference) + r"(?![A-Z0-9])"
+        value = re.sub(reference, "", value, flags=re.IGNORECASE)
+    parts = re.split(r"[\r\n·|;；]+", value)
+    return " · ".join(
+        text for part in parts
+        if not _PASS_PRIVATE_TEXT.search(part)
+        and (text := _PASS_EMAIL.sub("", part).strip())
+    )
+
+
+def _pass_bilingual(row, prefix: str, private_reference: str = "") -> dict:
+    return {lang: _pass_text(row[f"{prefix}_{lang}"], private_reference) for lang in ("zh", "en")}
+
+
+@app.get("/api/public/trip/{token}")
+def public_trip_pass(token: str):
+    headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+    with get_db() as db:
+        db.execute("BEGIN")
+        link = db.execute(
+            "SELECT s.* FROM trip_shares s JOIN users u ON u.id=s.user_id WHERE s.token=? AND u.is_active=1",
+            (token,),
+        ).fetchone()
+        if not _active_trip_share(link, datetime.now(UTC)):
+            raise HTTPException(404, "trip pass not found", headers=headers)
+        project = db.execute(
+            "SELECT * FROM projects WHERE id=? AND owner_id=? AND domain='trip'", (link["trip_id"], link["user_id"]),
+        ).fetchone()
+        if project is None:
+            raise HTTPException(404, "trip pass not found", headers=headers)
+        items = db.execute(
+            "SELECT kind,day_index,start_time,title_zh,title_en,meta_zh,meta_en,code_badge FROM trip_items "
+            "WHERE project_id=? AND kind IN ('transit','stay','activity') ORDER BY day_index,start_time,id",
+            (project["id"],),
+        ).fetchall()
+
+    destination = _pass_bilingual(project, "destination")
+    public_items = []
+    for item in items:
+        title = _pass_bilingual(item, "title", item["code_badge"])
+        if item["kind"] == "transit":
+            routes = re.findall(r"(?<![A-Z0-9])[A-Z]{3}(?![A-Z0-9])", title["en"] or title["zh"])
+            airports = " → ".join(dict.fromkeys(code for code in routes if code in travel.AIRPORTS))
+            location = {"zh": airports, "en": airports}
+        else:
+            location = destination
+        # Imported bookings can contain confirmation codes, seat numbers and other private details.
+        notes = _pass_bilingual(item, "meta") if item["kind"] == "activity" else {"zh": "", "en": ""}
+        item_date = _trip_item_date(project["start_date"], item["day_index"])
+        local_time = item["start_time"] if re.fullmatch(TIME_RE, item["start_time"]) else ""
+        public_items.append({"title": title, "kind": item["kind"], "date": item_date.isoformat() if item_date else "",
+                             "time": local_time, "location": location, "notes": notes})
+    return JSONResponse({
+        "trip": {"title": _pass_bilingual(project, "name"), "destination": destination,
+                 "start_date": project["start_date"] if _trip_item_date(project["start_date"], 1) else "",
+                 "end_date": project["end_date"] if _trip_item_date(project["end_date"], 1) else "",
+                 "status": _pass_text(project["status"]), "summary": _pass_bilingual(project, "description")},
+        "items": public_items,
+    }, headers=headers)
+
+
+@app.post("/api/trips/{project_id}/packing/generate")
+def generate_trip_packing(project_id: int, ctx=Depends(auth)):
+    user = ctx["user"]
+    uid = user["id"]
+    with get_db() as db:
+        project = dict(_need_trip(db, project_id, uid, write=True))
+        existing = db.execute(
+            "SELECT title_zh, title_en FROM trip_items WHERE project_id=? AND kind='checklist' ORDER BY id", (project_id,),
+        ).fetchall()
+        agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='roam'", (uid,)).fetchone()
+        itinerary = travel.packing_context(project, _today(user), user["home_timezone"])
+        live = llm.try_live_packing(db, uid, agent, itinerary, [dict(row) for row in existing[:60]])
+
+    suggestions = live["items"] if live and live["items"] else travel.local_packing(itinerary)
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        project = _need_trip(db, project_id, uid, write=True)
+        current = db.execute(
+            "SELECT * FROM trip_items WHERE project_id=? AND kind='checklist' ORDER BY id", (project_id,),
+        ).fetchall()
+        seen = {travel.packing_title_key(row[key]) for row in current for key in ("title_zh", "title_en") if row[key]}
+        added = 0
+        for item in suggestions:
+            titles = {travel.packing_title_key(item[key]) for key in ("title_zh", "title_en")}
+            if seen & titles:
+                continue
+            quantity = f"×{item['quantity']}" if item["quantity"] > 1 else ""
+            db.execute(
+                "INSERT INTO trip_items(project_id, kind, day_index, title_zh, title_en, meta_zh, meta_en, "
+                "packing_category, packing_user_id, created_at) VALUES(?, 'checklist', 0, ?, ?, ?, ?, ?, ?, ?)",
+                (project_id, item["title_zh"], item["title_en"], quantity, quantity, item["category"], uid, int(time.time())),
+            )
+            seen.update(titles)
+            added += 1
+        if live:
+            llm.record_usage(db, uid, "roam", live["model"], "trip_packing",
+                             live["prompt_tokens"], live["completion_tokens"], "Smart packing")
+        packed = [_trip_row(row, project, user["home_timezone"]) for row in db.execute(
+            "SELECT * FROM trip_items WHERE project_id=? AND kind='checklist' ORDER BY id", (project_id,),
+        )]
+    if added or live:
+        bump()
+    return {"items": packed, "added": added}
+
+
 @app.post("/api/trips/{project_id}/items", status_code=201)
 def add_trip_item(project_id: int, body: TripItemCreate, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
@@ -1059,6 +1318,8 @@ def add_trip_item(project_id: int, body: TripItemCreate, ctx=Depends(auth)):
         day = 0 if body.kind == "checklist" else max(body.day_index, 1)
         iid = seed.add_trip_item(db, project_id, body.kind, body.title, body.title, day, body.start_time, body.end_time,
                                  dest_tz=project["timezone"] if body.kind == "activity" else "", who=ctx["user"]["username"])
+        if body.kind == "checklist":
+            db.execute("UPDATE trip_items SET packing_user_id=? WHERE id=?", (uid, iid))
     bump()
     return {"id": iid}
 
@@ -1148,7 +1409,9 @@ def add_trip_expense_api(project_id: int, body: TripExpenseCreate, ctx=Depends(a
         project = db.execute("SELECT domain FROM projects WHERE id=?", (project_id,)).fetchone()
         if project["domain"] != "trip":
             raise HTTPException(422, "not a trip")
-        eid = seed.add_trip_expense(db, project_id, body.payer, body.amount, body.currency, body.category, body.title, body.title)
+        eid = seed.add_trip_expense(
+            db, project_id, body.payer, body.amount, body.currency, body.category, body.title, body.title, user_id=uid,
+        )
     bump()
     return {"id": eid}
 
@@ -1157,12 +1420,36 @@ def add_trip_expense_api(project_id: int, body: TripExpenseCreate, ctx=Depends(a
 def delete_trip_expense_api(project_id: int, expense_id: int, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     with get_db() as db:
-        _need_role(db, project_id, uid, write=True)
-        cur = db.execute("DELETE FROM trip_expenses WHERE id=? AND project_id=?", (expense_id, project_id))
+        _need_trip(db, project_id, uid, write=True)
+        cur = db.execute("DELETE FROM trip_expenses WHERE id=? AND project_id=? AND user_id=?", (expense_id, project_id, uid))
         if cur.rowcount == 0:
             raise HTTPException(404, "expense not found")
     bump()
     return {"ok": True}
+
+
+@app.get("/api/trips/{project_id}/expenses.csv")
+def export_trip_expenses(project_id: int, ctx=Depends(auth)):
+    user = ctx["user"]
+    with get_db() as db:
+        project = _need_trip(db, project_id, user["id"])
+        rows = db.execute("SELECT * FROM trip_expenses WHERE project_id=? ORDER BY created_at,id", (project_id,)).fetchall()
+    tz = ZoneInfo(project["timezone"])
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(("Date", "Category", "Title", "Amount", "Currency"))
+    for row in rows:
+        title = row["title_zh"] if user["locale"] == "zh" else row["title_en"]
+        if title.lstrip().startswith(("=", "+", "-", "@")):
+            title = "'" + title
+        writer.writerow((
+            datetime.fromtimestamp(row["created_at"], tz=tz).date().isoformat(),
+            row["category"], title, row["amount"], row["currency"],
+        ))
+    return Response(stream.getvalue(), media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="orbit-trip-{project_id}-expenses.csv"',
+        "Cache-Control": "no-store",
+    })
 
 
 @app.post("/api/trips/{project_id}/flights/search")
@@ -1491,6 +1778,200 @@ def public_meet_book(token: str, body: GuestBookReq):
 
 
 # ---- life vault & daily rituals ----
+def _habit_streak(completed: list[date], today: date, weekdays: bool) -> tuple[int, int]:
+    def previous_day(day: date) -> date:
+        day -= timedelta(days=1)
+        if weekdays:
+            day -= timedelta(days=max(0, day.weekday() - 4))
+        return day
+
+    previous = None
+    current = longest = 0
+    for day in completed:
+        if weekdays and day.weekday() >= 5:
+            continue
+        current = current + 1 if previous is not None and previous == previous_day(day) else 1
+        longest = max(longest, current)
+        previous = day
+    if previous is None or previous < previous_day(today):
+        current = 0
+    return current, longest
+
+
+def _habits(db, uid: int, today: date, habit_id: str | None = None) -> list[dict]:
+    scope = "user_id=:uid"
+    params = {"uid": uid, "today": today.isoformat(), "first": (today - timedelta(days=13)).isoformat()}
+    habit_scope = log_scope = scope
+    if habit_id is not None:
+        params["habit_id"] = habit_id
+        habit_scope += " AND id=:habit_id"
+        log_scope += " AND habit_id=:habit_id"
+    habits = {row["id"]: {**dict(row), "logs": []} for row in db.execute(
+        f"SELECT * FROM habits WHERE {habit_scope} ORDER BY active DESC, created_at, id", params,
+    )}
+    completed: dict[str, list[date]] = {hid: [] for hid in habits}
+    for row in db.execute(
+        f"SELECT * FROM habit_logs WHERE {log_scope} AND log_date<=:today "
+        "AND (done=1 OR log_date>=:first) ORDER BY habit_id, log_date", params,
+    ):
+        hid, log_day = row["habit_id"], row["log_date"]
+        if hid not in habits:
+            continue
+        if row["done"]:
+            completed[hid].append(date.fromisoformat(log_day))
+        if log_day >= params["first"]:
+            habits[hid]["logs"].append(dict(row))
+    for hid, habit in habits.items():
+        habit["current_streak"], habit["longest_streak"] = _habit_streak(
+            completed[hid], today, habit["cadence"] == "weekdays",
+        )
+    return list(habits.values())
+
+
+def _habit_target(cadence: str, target: int | None) -> int:
+    maximum = 5 if cadence == "weekdays" else 7
+    if target is not None and target > maximum:
+        raise HTTPException(422, "weekly target exceeds scheduled days")
+    return maximum if target is None else target
+
+
+@app.get("/api/habits")
+def list_habits(ctx=Depends(auth)):
+    user = ctx["user"]
+    with get_db() as db:
+        db.execute("BEGIN")
+        return {"habits": _habits(db, user["id"], date.fromisoformat(_today(user)))}
+
+
+@app.post("/api/habits", status_code=201)
+def create_habit(body: HabitCreate, ctx=Depends(auth)):
+    user = ctx["user"]
+    cadence = body.cadence or "daily"
+    target = _habit_target(cadence, body.target_per_week)
+    hid, stamp = uuid4().hex, schedule.utc_stamp(datetime.now(UTC))
+    with get_db() as db:
+        db.execute(
+            "INSERT INTO habits(id,user_id,title,cadence,target_per_week,active,created_at) VALUES(?,?,?,?,?,?,?)",
+            (hid, user["id"], body.title, cadence, target, int(body.active is not False), stamp),
+        )
+        habit = _habits(db, user["id"], date.fromisoformat(_today(user)), hid)[0]
+    bump()
+    return habit
+
+
+@app.patch("/api/habits/{habit_id}")
+def patch_habit(habit_id: str, body: HabitPatch, ctx=Depends(auth)):
+    user = ctx["user"]
+    changes = body.model_dump(exclude_none=True)
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        habit = db.execute("SELECT * FROM habits WHERE id=? AND user_id=?", (habit_id, user["id"])).fetchone()
+        if habit is None:
+            raise HTTPException(404, "habit not found")
+        if "target_per_week" in changes or "cadence" in changes:
+            cadence = changes.get("cadence", habit["cadence"])
+            default_target = min(habit["target_per_week"], _habit_target(cadence, None))
+            changes["target_per_week"] = _habit_target(cadence, changes.get("target_per_week", default_target))
+        if changes:
+            fields = ", ".join(f"{key}=?" for key in changes)
+            db.execute(f"UPDATE habits SET {fields} WHERE id=? AND user_id=?", (*changes.values(), habit_id, user["id"]))
+        habit = _habits(db, user["id"], date.fromisoformat(_today(user)), habit_id)[0]
+    if changes:
+        bump()
+    return habit
+
+
+@app.delete("/api/habits/{habit_id}")
+def delete_habit(habit_id: str, ctx=Depends(auth)):
+    with get_db() as db:
+        if not db.execute("DELETE FROM habits WHERE id=? AND user_id=?", (habit_id, ctx["user"]["id"])).rowcount:
+            raise HTTPException(404, "habit not found")
+    bump()
+    return {"ok": True}
+
+
+@app.post("/api/habits/{habit_id}/toggle")
+def toggle_habit(habit_id: str, body: HabitToggle, ctx=Depends(auth)):
+    user = ctx["user"]
+    today = _today(user)
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        habit = db.execute("SELECT active FROM habits WHERE id=? AND user_id=?", (habit_id, user["id"])).fetchone()
+        if habit is None:
+            raise HTTPException(404, "habit not found")
+        if not habit["active"] or body.log_date > today:
+            raise HTTPException(422, "check-ins require an active habit and a date no later than today")
+        db.execute(
+            "INSERT INTO habit_logs(id,habit_id,user_id,log_date,created_at) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(habit_id,log_date) DO UPDATE SET done=1-habit_logs.done",
+            (uuid4().hex, habit_id, user["id"], body.log_date, schedule.utc_stamp(datetime.now(UTC))),
+        )
+        result = _habits(db, user["id"], date.fromisoformat(today), habit_id)[0]
+    bump()
+    return result
+
+
+def _journal_entries(db, uid: int, limit: int = -1) -> list[dict]:
+    return [dict(row) for row in db.execute(
+        "SELECT * FROM journal_entries WHERE user_id=? ORDER BY entry_date DESC, created_at DESC, rowid DESC LIMIT ?",
+        (uid, limit),
+    )]
+
+
+@app.get("/api/journal")
+def list_journal(ctx=Depends(auth)):
+    with get_db() as db:
+        return {"journal_entries": _journal_entries(db, ctx["user"]["id"])}
+
+
+@app.post("/api/journal", status_code=201)
+def create_journal_entry(body: JournalCreate, ctx=Depends(auth)):
+    user = ctx["user"]
+    stamp = schedule.utc_stamp(datetime.now(UTC))
+    entry_id = uuid4().hex
+    with get_db() as db:
+        db.execute(
+            "INSERT INTO journal_entries(id,user_id,entry_date,mood,title,body,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            (entry_id, user["id"], body.entry_date or _today(user), body.mood or "calm", body.title or "", body.body, stamp, stamp),
+        )
+        return_value = dict(db.execute("SELECT * FROM journal_entries WHERE id=?", (entry_id,)).fetchone())
+    bump()
+    return return_value
+
+
+@app.patch("/api/journal/{entry_id}")
+def patch_journal_entry(entry_id: str, body: JournalPatch, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    changes = body.model_dump(exclude_none=True)
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        entry = db.execute("SELECT * FROM journal_entries WHERE id=? AND user_id=?", (entry_id, uid)).fetchone()
+        if entry is None:
+            raise HTTPException(404, "journal entry not found")
+        if "entry_date" in changes and entry["source"] == "shutdown" and db.execute(
+            "SELECT 1 FROM journal_entries WHERE user_id=? AND entry_date=? AND source='shutdown' AND id<>?",
+            (uid, changes["entry_date"], entry_id),
+        ).fetchone():
+            raise HTTPException(409, "shutdown reflection already exists on that date")
+        if changes:
+            changes["updated_at"] = schedule.utc_stamp(datetime.now(UTC))
+            fields = ", ".join(f"{key}=?" for key in changes)
+            db.execute(f"UPDATE journal_entries SET {fields} WHERE id=? AND user_id=?", (*changes.values(), entry_id, uid))
+            entry = db.execute("SELECT * FROM journal_entries WHERE id=?", (entry_id,)).fetchone()
+    if changes:
+        bump()
+    return dict(entry)
+
+
+@app.delete("/api/journal/{entry_id}")
+def delete_journal_entry(entry_id: str, ctx=Depends(auth)):
+    with get_db() as db:
+        if not db.execute("DELETE FROM journal_entries WHERE id=? AND user_id=?", (entry_id, ctx["user"]["id"])).rowcount:
+            raise HTTPException(404, "journal entry not found")
+    bump()
+    return {"ok": True}
+
+
 @app.post("/api/life/vault", status_code=201)
 def create_vault_item(body: VaultCreate, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
@@ -1584,6 +2065,15 @@ def ritual_shutdown(body: ShutdownReq, ctx=Depends(auth)):
                 rolled += 1
             schedule.recompute_conflicts(db, uid, today)
             schedule.recompute_conflicts(db, uid, tomorrow)
+        if body.note:
+            stamp = schedule.utc_stamp(datetime.now(UTC))
+            db.execute(
+                "INSERT INTO journal_entries(id,user_id,entry_date,body,source,created_at,updated_at) "
+                "VALUES(?,?,?,?,'shutdown',?,?) "
+                "ON CONFLICT(user_id,entry_date) WHERE source='shutdown' "
+                "DO UPDATE SET body=excluded.body, updated_at=excluded.updated_at",
+                (uuid4().hex, uid, today, body.note, stamp, stamp),
+            )
         note_zh = f" 复盘：{body.note}" if body.note else ""
         note_en = f" Reflection: {body.note}" if body.note else ""
         seed.add_triage(
