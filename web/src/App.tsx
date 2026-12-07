@@ -1,0 +1,257 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, ApiError, setCsrf } from "./api";
+import { CommandPalette } from "./components/CommandPalette";
+import { CopilotDock, LEAD } from "./components/CopilotDock";
+import { AgentsIcon, ChatIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
+import { LifeView } from "./components/LifeView";
+import { LoginView } from "./components/LoginView";
+import { MascotAvatar } from "./components/MascotAvatar";
+import { ScheduleView } from "./components/ScheduleView";
+import { TriageView } from "./components/TriageView";
+import { TripsView } from "./components/TripsView";
+import { WorkView } from "./components/WorkView";
+import { AgentsView } from "./components/AgentsView";
+import { AppContext, type Ctx } from "./ctx";
+import { makeT } from "./i18n/dictionary";
+import type { AppState, Bi, Cabin, Locale, Theme, UserInfo } from "./types";
+import { TzDot } from "./ui";
+
+const NAV: { id: Cabin; icon: (p: { size?: number }) => JSX.Element; key: string; group: "global" | "areas" | "crew" }[] = [
+  { id: "triage", icon: TriageIcon, key: "navTriage", group: "global" },
+  { id: "schedule", icon: ScheduleIcon, key: "navSchedule", group: "global" },
+  { id: "work", icon: WorkIcon, key: "navWork", group: "areas" },
+  { id: "trips", icon: TripIcon, key: "navTrips", group: "areas" },
+  { id: "life", icon: LifeIcon, key: "navLife", group: "areas" },
+  { id: "agents", icon: AgentsIcon, key: "navAgents", group: "crew" },
+];
+const isCabin = (v: string): v is Cabin => NAV.some((n) => n.id === v);
+const readCabin = (): Cabin => {
+  const h = window.location.hash.replace("#", "");
+  return isCabin(h) ? h : "triage";
+};
+const DESKTOP = "(min-width: 901px)";
+
+export default function App() {
+  const [boot, setBoot] = useState<"loading" | "login" | "ready">("loading");
+  const [state, setState] = useState<AppState | null>(null);
+  const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("orbit.theme") as Theme) || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+  const [cabin, setCabin] = useState<Cabin>(readCabin);
+  const [dockOpen, setDockOpen] = useState(false);
+  const [dockMode, setDockMode] = useState<"router" | "direct" | "roundtable">("router");
+  const [palette, setPalette] = useState(false);
+  const [toastMsg, setToastMsg] = useState("");
+  const [desktop, setDesktop] = useState(() => window.matchMedia(DESKTOP).matches);
+  const suspended = useRef(false);
+  const rev = useRef(-1);
+  const authed = useRef(false);
+
+  const t = useMemo(() => makeT(locale), [locale]);
+  const b = useCallback((v: Bi) => v[locale], [locale]);
+
+  useEffect(() => {
+    document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
+    localStorage.setItem("orbit.locale", locale);
+  }, [locale]);
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    localStorage.setItem("orbit.theme", theme);
+  }, [theme]);
+
+  const toast = useCallback((m: string) => {
+    setToastMsg(m);
+    window.setTimeout(() => setToastMsg((cur) => (cur === m ? "" : cur)), 2400);
+  }, []);
+
+  const reload = useCallback(async () => {
+    try {
+      const next = await api<AppState>("/api/state");
+      rev.current = next.revision;
+      setState(next);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        authed.current = false;
+        setBoot("login");
+      }
+    }
+  }, []);
+
+  const run = useCallback(async <T,>(task: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      const out = await task();
+      await reload();
+      return out;
+    } catch (e) {
+      toast(e instanceof ApiError && e.status === 403 ? t("readOnly") : t("actionFailed"));
+      return undefined;
+    }
+  }, [reload, toast, t]);
+
+  const enter = useCallback((user: UserInfo, csrf: string) => {
+    setCsrf(csrf);
+    authed.current = true;
+    setLocale(user.locale);
+    setTheme(user.theme);
+    void reload().then(() => setBoot("ready"));
+  }, [reload]);
+
+  useEffect(() => {
+    api<{ user: UserInfo; csrf: string }>("/api/me")
+      .then((me) => enter(me.user, me.csrf))
+      .catch(() => setBoot("login"));
+  }, [enter]);
+
+  useEffect(() => {
+    if (boot !== "ready") return;
+    const es = new EventSource("/api/events/stream");
+    es.onmessage = (ev) => {
+      try {
+        if (JSON.parse(ev.data).revision !== rev.current) void reload();
+      } catch {
+        /* ignore malformed frame */
+      }
+    };
+    return () => es.close();
+  }, [boot, reload]);
+
+  useEffect(() => {
+    const onHash = () => setCabin(readCabin());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  // Desktop split suspends on narrow viewports and restores when widening again.
+  useEffect(() => {
+    const mq = window.matchMedia(DESKTOP);
+    const onChange = () => {
+      setDesktop(mq.matches);
+      if (!mq.matches) {
+        setDockOpen((open) => {
+          if (open) suspended.current = true;
+          return false;
+        });
+      } else if (suspended.current) {
+        suspended.current = false;
+        setDockOpen(true);
+      }
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  const savePrefs = useCallback((body: Record<string, unknown>) => {
+    if (!authed.current) return Promise.resolve();
+    return api("/api/me/preferences", "PATCH", body).catch(() => undefined);
+  }, []);
+  const toggleLang = useCallback(() => {
+    const next: Locale = locale === "zh" ? "en" : "zh";
+    setLocale(next);
+    void savePrefs({ locale: next });
+  }, [locale, savePrefs]);
+  const toggleTheme = useCallback(() => {
+    const next: Theme = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    void savePrefs({ theme: next });
+  }, [theme, savePrefs]);
+  const go = useCallback((c: Cabin) => {
+    window.location.hash = c;
+    setCabin(c);
+  }, []);
+  const openDock = useCallback((mode?: "router" | "direct" | "roundtable") => {
+    if (mode) setDockMode(mode);
+    setDockOpen(true);
+  }, []);
+  const setSecondary = useCallback((tz: string) => { void api("/api/me/preferences", "PATCH", { secondary_timezone: tz }).then(reload); }, [reload]);
+  const setHome = useCallback((tz: string) => { void api("/api/me/preferences", "PATCH", { home_timezone: tz }).then(reload); }, [reload]);
+  const logout = async () => {
+    await api("/api/auth/logout", "POST").catch(() => undefined);
+    authed.current = false;
+    setDockOpen(false);
+    setState(null);
+    setBoot("login");
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && e.key.toLowerCase() === "l") { e.preventDefault(); toggleLang(); }
+      else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette(true); }
+      else if (e.key === "Escape") setPalette(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggleLang]);
+
+  if (boot === "loading") return <div className="boot"><OrbitMark size={34} /></div>;
+  if (boot === "login" || !state) {
+    return <LoginView t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} onAuthed={enter} />;
+  }
+
+  const ctx: Ctx = { locale, t, b, state, reload, run, go, cabin, openDock, setSecondary, setHome, toast, toggleLang, toggleTheme, dockMode };
+  const lead = state.agents.find((a) => a.slug === LEAD[cabin]) ?? state.agents[0];
+  const pending = state.triage.filter((i) => i.tier === "action").length;
+  const group = NAV.find((n) => n.id === cabin)!.group;
+  const tz = state.timezones;
+  const shield = state.travel_shield;
+  const View = { triage: TriageView, schedule: ScheduleView, work: WorkView, trips: TripsView, life: LifeView, agents: AgentsView }[cabin];
+
+  return (
+    <AppContext.Provider value={ctx}>
+      <div className="app" data-dock={dockOpen && desktop ? "split" : "closed"}>
+        <nav className="rail" aria-label={t("navMain")}>
+          <button type="button" className="rail-brand" onClick={() => go("triage")} aria-label="Orbit"><OrbitMark size={28} /></button>
+          {(["global", "areas", "crew"] as const).map((g) => (
+            <div key={g} className="rail-group">
+              <span className="rail-label">{t(`group_${g}`)}</span>
+              {NAV.filter((n) => n.group === g).map((n) => (
+                <button type="button" key={n.id} className="rail-btn" aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)} title={t(n.key)}>
+                  <n.icon size={21} />
+                  <span className="rail-text">{t(n.key)}</span>
+                  {n.id === "triage" && pending > 0 && <i className="dot tnum">{pending}</i>}
+                </button>
+              ))}
+            </div>
+          ))}
+        </nav>
+
+        <div className="col-main">
+          <header className="topbar">
+            <div className="page-title">
+              <span>{t(`group_${group}`)}</span>
+              <h1>{t(NAV.find((n) => n.id === cabin)!.key)}</h1>
+            </div>
+            <div className="clocks" aria-label={t("clocks")}>
+              <span className="clock"><TzDot state={tz.home.state} /><b>{tz.home.city}</b><span className="tnum">{tz.home.local_time}</span></span>
+              <span className="clock sec"><TzDot state={tz.secondary.state} /><b>{tz.secondary.city}</b><span className="tnum">{tz.secondary.local_time}</span></span>
+              {shield && <button type="button" className="clock shield" onClick={() => go("trips")}>{shield.active ? t("shieldActive") : t("shieldIn", { n: shield.days_until })}</button>}
+            </div>
+            <div className="grow" />
+            <button type="button" className="btn ghost sm cmd-btn" onClick={() => setPalette(true)} aria-label={t("cmdk")}><SearchIcon size={16} /><span>{t("cmdkShort")}</span></button>
+            <button type="button" className="btn sm lang" onClick={toggleLang} title="Alt+L" aria-label={t("language")}>
+              <span data-on={locale === "zh"}>中</span><i>/</i><span data-on={locale === "en"}>EN</span>
+            </button>
+            <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>{theme === "dark" ? <SunIcon size={18} /> : <MoonIcon size={18} />}</button>
+            <button type="button" className="agent-pill" aria-pressed={dockOpen} onClick={() => setDockOpen(!dockOpen)}>
+              {lead ? <MascotAvatar url={lead.avatar_url} name={lead.name} size={26} ring={false} /> : <ChatIcon size={18} />}
+              <span>{t("agentDock")}</span>
+            </button>
+            <button type="button" className="icon-btn" onClick={logout} aria-label={t("signOut")} title={`${state.user.display_name} · ${t("signOut")}`}><LogoutIcon size={18} /></button>
+          </header>
+          <main className="main" id="main"><View /></main>
+        </div>
+
+        <CopilotDock open={dockOpen} onClose={() => setDockOpen(false)} mode={dockMode} setMode={setDockMode} />
+      </div>
+
+      <nav className="bottom-dock" aria-label={t("navMain")}>
+        {NAV.map((n) => (
+          <button type="button" key={n.id} aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)}>
+            <n.icon size={22} /><span>{t(n.key)}</span>
+            {n.id === "triage" && pending > 0 && <i className="dot tnum">{pending}</i>}
+          </button>
+        ))}
+      </nav>
+      {palette && <CommandPalette onClose={() => setPalette(false)} onReflow={() => void run(() => api("/api/schedule/reflow", "POST"))} />}
+      {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+    </AppContext.Provider>
+  );
+}

@@ -1,0 +1,191 @@
+"""SQLite storage: WAL, foreign keys, schema."""
+
+import sqlite3
+from contextlib import contextmanager
+
+from . import config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  locale TEXT NOT NULL DEFAULT 'zh' CHECK(locale IN ('zh','en')),
+  theme TEXT NOT NULL DEFAULT 'light' CHECK(theme IN ('light','dark')),
+  focus_dnd INTEGER NOT NULL DEFAULT 1,
+  daily_capacity_hours REAL NOT NULL DEFAULT 5,
+  home_timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+  secondary_timezone TEXT NOT NULL DEFAULT 'Europe/London',
+  quiet_hours TEXT NOT NULL DEFAULT '23:00-08:00',
+  ics_token TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  csrf_token TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  slug TEXT NOT NULL,
+  name_zh TEXT NOT NULL,
+  name_en TEXT NOT NULL,
+  description_zh TEXT NOT NULL DEFAULT '',
+  description_en TEXT NOT NULL DEFAULT '',
+  visibility TEXT NOT NULL DEFAULT 'private' CHECK(visibility IN ('private','shared')),
+  cycle_label TEXT NOT NULL DEFAULT '',
+  domain TEXT NOT NULL DEFAULT 'work' CHECK(domain IN ('work','trip','life')),
+  timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+  start_date TEXT NOT NULL DEFAULT '',
+  end_date TEXT NOT NULL DEFAULT '',
+  destination_zh TEXT NOT NULL DEFAULT '',
+  destination_en TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trip_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  day_index INTEGER NOT NULL DEFAULT 1,
+  kind TEXT NOT NULL CHECK(kind IN ('transit','stay','activity','checklist')),
+  start_time TEXT NOT NULL DEFAULT '',
+  end_time TEXT NOT NULL DEFAULT '',
+  origin_tz TEXT NOT NULL DEFAULT '',
+  dest_tz TEXT NOT NULL DEFAULT '',
+  day_offset INTEGER NOT NULL DEFAULT 0,
+  code_badge TEXT NOT NULL DEFAULT '',
+  title_zh TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  meta_zh TEXT NOT NULL DEFAULT '',
+  meta_en TEXT NOT NULL DEFAULT '',
+  checked INTEGER NOT NULL DEFAULT 0,
+  assignee TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_members (
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK(role IN ('owner','editor','viewer')),
+  joined_at INTEGER NOT NULL,
+  PRIMARY KEY (project_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  title_zh TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'backlog' CHECK(status IN ('backlog','in_progress','review','done')),
+  priority TEXT NOT NULL DEFAULT 'P2' CHECK(priority IN ('P0','P1','P2')),
+  assignee_kind TEXT NOT NULL DEFAULT 'human' CHECK(assignee_kind IN ('human','agent','cowork')),
+  assignee TEXT NOT NULL DEFAULT '',
+  appetite_blocks INTEGER NOT NULL DEFAULT 1,
+  due_date TEXT NOT NULL DEFAULT '',
+  artifact_label_zh TEXT NOT NULL DEFAULT '',
+  artifact_label_en TEXT NOT NULL DEFAULT '',
+  is_milestone INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS schedule_blocks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+  date TEXT NOT NULL,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  title_zh TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  track TEXT NOT NULL CHECK(track IN ('human','agent')),
+  kind TEXT NOT NULL CHECK(kind IN ('focus','meeting','external_cal','agent_duty')),
+  source TEXT NOT NULL DEFAULT '',
+  agent_slug TEXT NOT NULL DEFAULT '',
+  conflict INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS schedule_user_date ON schedule_blocks(user_id, date);
+CREATE TABLE IF NOT EXISTS triage_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  tier TEXT NOT NULL CHECK(tier IN ('action','briefing','pulse')),
+  source_agent TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT '',
+  title_zh TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  bullets_json TEXT NOT NULL DEFAULT '{"zh":[],"en":[]}',
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  repeat_count INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','snoozed','dismissed')),
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS personal_agents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  slug TEXT NOT NULL,
+  name TEXT NOT NULL,
+  animal_id TEXT NOT NULL DEFAULT 'aby',
+  avatar_style TEXT NOT NULL DEFAULT 'matte' CHECK(avatar_style IN ('matte','print','planar')),
+  role_zh TEXT NOT NULL,
+  role_en TEXT NOT NULL,
+  charter_zh TEXT NOT NULL DEFAULT '',
+  charter_en TEXT NOT NULL DEFAULT '',
+  autonomy_gear TEXT NOT NULL DEFAULT 'copilot' CHECK(autonomy_gear IN ('shadow','copilot','autopilot')),
+  primary_model TEXT NOT NULL DEFAULT '',
+  fallback_model TEXT NOT NULL DEFAULT '',
+  connectors_json TEXT NOT NULL DEFAULT '[]',
+  today_cost_cny REAL NOT NULL DEFAULT 0,
+  monthly_budget_cny REAL NOT NULL DEFAULT 10,
+  UNIQUE(user_id, slug)
+);
+CREATE TABLE IF NOT EXISTS agent_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  mode TEXT NOT NULL CHECK(mode IN ('router','direct','roundtable')),
+  sender_kind TEXT NOT NULL CHECK(sender_kind IN ('user','agent')),
+  speaker_slug TEXT NOT NULL DEFAULT '',
+  speaker_zh TEXT NOT NULL DEFAULT '',
+  speaker_en TEXT NOT NULL DEFAULT '',
+  content_zh TEXT NOT NULL,
+  content_en TEXT NOT NULL,
+  action_json TEXT NOT NULL DEFAULT '',
+  action_state TEXT NOT NULL DEFAULT '' CHECK(action_state IN ('','applied','undone')),
+  applied_task_id INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notification_channels (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL,
+  label TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  min_tier TEXT NOT NULL DEFAULT 'action' CHECK(min_tier IN ('action','briefing','pulse')),
+  respect_focus_dnd INTEGER NOT NULL DEFAULT 1
+);
+"""
+
+
+@contextmanager
+def get_db():
+    conn = sqlite3.connect(config.db_path(), timeout=5)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=5000")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    with get_db() as db:
+        db.executescript(SCHEMA)

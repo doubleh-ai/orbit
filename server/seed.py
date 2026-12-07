@@ -1,0 +1,237 @@
+"""Bilingual starter workspaces: five mascot seats plus Work / Trips / Life areas."""
+
+import json
+import secrets
+import time
+from datetime import date, timedelta
+
+from .schedule import recompute_conflicts
+from .security import hash_password
+from .timezones import convert_hhmm, today_in
+
+# slug, name, animal, role_zh, role_en, gear, primary, fallback, connectors, cost, budget, charter_zh, charter_en
+AGENTS = [
+    ("navi", "Navi", "aby", "总管秘书", "Chief of Staff", "copilot", "deepseek-v4-flash", "minimax-m4",
+     ["Calendar", "Router", "Briefings"], 0.04, 15,
+     "全局入口：把想法拆成待确认的行动卡，主持圆桌。", "Single entry point: turns ideas into confirmable action cards and hosts the roundtable."),
+    ("tempo", "Tempo", "bluegold", "日程与时区官", "Time & Timezone Steward", "copilot", "deepseek-v4-flash", "minimax-m4",
+     ["Calendar ICS", "Timezones", "Reflow"], 0.02, 10,
+     "守护每日容量，计算跨国黄金重叠窗，冲突时重排日程。", "Guards daily capacity, finds cross-border overlap windows and reflows conflicts."),
+    ("forge", "Forge", "cheetahcub", "项目与研发官", "Work & Dev Architect", "copilot", "deepseek-v4-flash", "gemini-flash",
+     ["GitHub", "Prism MCP", "Codex"], 0.07, 10,
+     "专管工作舱：推进看板、追踪里程碑、同步 GitHub 与 Prism。", "Owns the Work area: board, milestones, GitHub and Prism sync."),
+    ("roam", "Roam", "bengal", "出行与生活管家", "Voyage & Life Concierge", "copilot", "gemini-flash", "deepseek-v4-flash",
+     ["Itinerary", "Packing", "Travel Shield"], 0.05, 10,
+     "专管出行舱与生活舱：行程排线、双时区票务、打包清单与日常事务。", "Owns Trips and Life: itineraries, dual-timezone tickets, packing and routines."),
+    ("scout", "Scout", "devon", "深度调研与攻略官", "Deep Research & Intel", "shadow", "gemini-flash", "gpt-mini",
+     ["Web", "Docs"], 0.11, 15,
+     "只提供调研建议：技术方案、签证交通、餐厅避雷，结论附到卡片。", "Suggests research only: tech options, visas, transit, dining; attaches findings to cards."),
+]
+CHANNELS = [("wecom", "WeCom", 1, "action"), ("bark", "Bark", 1, "action"), ("feishu", "Feishu", 0, "briefing"),
+            ("telegram", "Telegram", 0, "action"), ("ntfy", "ntfy", 0, "action"), ("webpush", "Web Push", 1, "briefing")]
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def new_user(db, username: str, display_name: str, password: str | None, locale: str = "zh",
+             home_tz: str = "Asia/Shanghai") -> int:
+    pw_hash = hash_password(password) if password else "!"
+    cur = db.execute(
+        "INSERT INTO users(username,display_name,password_hash,locale,home_timezone,ics_token,created_at) VALUES(?,?,?,?,?,?,?)",
+        (username, display_name, pw_hash, locale, home_tz, secrets.token_urlsafe(24), _now()),
+    )
+    return cur.lastrowid
+
+
+def _agents_and_channels(db, uid: int) -> None:
+    for slug, name, animal, rz, re_, gear, pm, fm, conn, cost, budget, cz, ce in AGENTS:
+        db.execute(
+            "INSERT INTO personal_agents(user_id,slug,name,animal_id,role_zh,role_en,charter_zh,charter_en,autonomy_gear,"
+            "primary_model,fallback_model,connectors_json,today_cost_cny,monthly_budget_cny) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (uid, slug, name, animal, rz, re_, cz, ce, gear, pm, fm, json.dumps(conn), cost, budget),
+        )
+    for provider, label, enabled, tier in CHANNELS:
+        db.execute(
+            "INSERT INTO notification_channels(user_id,provider,label,enabled,min_tier) VALUES(?,?,?,?,?)",
+            (uid, provider, label, enabled, tier),
+        )
+
+
+def add_project(db, owner: int, slug: str, zh: str, en: str, dzh: str, den: str, cycle: str, members=(),
+                domain: str = "work", tz: str = "Asia/Shanghai", start: str = "", end: str = "",
+                dest_zh: str = "", dest_en: str = "") -> int:
+    now = _now()
+    cur = db.execute(
+        "INSERT INTO projects(owner_id,slug,name_zh,name_en,description_zh,description_en,visibility,cycle_label,domain,timezone,"
+        "start_date,end_date,destination_zh,destination_en,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (owner, slug, zh, en, dzh, den, "shared" if members else "private", cycle, domain, tz, start, end, dest_zh, dest_en, now, now),
+    )
+    pid = cur.lastrowid
+    db.execute("INSERT INTO project_members VALUES(?,?,?,?)", (pid, owner, "owner", now))
+    for uid, role in members:
+        db.execute("INSERT INTO project_members VALUES(?,?,?,?)", (pid, uid, role, now))
+    return pid
+
+
+def add_task(db, pid, zh, en, status="backlog", prio="P2", kind="human", who="", appetite=1, due="",
+             art=("", ""), milestone=0) -> int:
+    now = _now()
+    cur = db.execute(
+        "INSERT INTO tasks(project_id,title_zh,title_en,status,priority,assignee_kind,assignee,appetite_blocks,due_date,"
+        "artifact_label_zh,artifact_label_en,is_milestone,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (pid, zh, en, status, prio, kind, who, appetite, due, art[0], art[1], milestone, now, now),
+    )
+    return cur.lastrowid
+
+
+def add_trip_item(db, pid, kind, zh, en, day=1, start="", end="", origin_tz="", dest_tz="", offset=0, badge="",
+                  mz="", me="", checked=0, who="") -> int:
+    cur = db.execute(
+        "INSERT INTO trip_items(project_id,day_index,kind,start_time,end_time,origin_tz,dest_tz,day_offset,code_badge,title_zh,title_en,"
+        "meta_zh,meta_en,checked,assignee,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (pid, day, kind, start, end, origin_tz, dest_tz, offset, badge, zh, en, mz, me, checked, who, _now()),
+    )
+    return cur.lastrowid
+
+
+def add_block(db, uid, day, start, end, zh, en, track, kind, source="", agent="", task_id=None) -> int:
+    cur = db.execute(
+        "INSERT INTO schedule_blocks(user_id,task_id,date,start_time,end_time,title_zh,title_en,track,kind,source,agent_slug,created_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (uid, task_id, day, start, end, zh, en, track, kind, source, agent, _now()),
+    )
+    return cur.lastrowid
+
+
+def add_triage(db, uid, tier, agent, kind, zh, en, bz=(), be=(), payload=None, pid=None, repeat=1) -> int:
+    cur = db.execute(
+        "INSERT INTO triage_items(user_id,project_id,tier,source_agent,kind,title_zh,title_en,bullets_json,payload_json,repeat_count,created_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (uid, pid, tier, agent, kind, zh, en, json.dumps({"zh": list(bz), "en": list(be)}, ensure_ascii=False),
+         json.dumps(payload or {}, ensure_ascii=False), repeat, _now()),
+    )
+    return cur.lastrowid
+
+
+def agent_duty(db, uid: int, day: str) -> None:
+    for start, end, zh, en, slug in [
+        ("08:30", "09:00", "晨间排程仪式", "Morning ritual", "navi"),
+        ("12:00", "12:15", "项目进度巡检", "Project progress check", "forge"),
+        ("14:00", "14:20", "GitHub 与 Prism 同步", "GitHub & Prism sync", "forge"),
+        ("16:00", "16:30", "跨时区重叠窗核对", "Timezone overlap check", "tempo"),
+        ("20:00", "20:20", "出行与生活清单巡检", "Trip & life checklist review", "roam"),
+        ("21:30", "22:00", "晚间复盘归档", "Daily review & archive", "navi"),
+    ]:
+        add_block(db, uid, day, start, end, zh, en, "agent", "agent_duty", agent=slug)
+
+
+def seed_starter(db, uid: int, home_tz: str = "Asia/Shanghai") -> None:
+    """Minimal private workspace for a newly registered user."""
+    today = today_in(home_tz)
+    _agents_and_channels(db, uid)
+    pid = add_project(db, uid, "first-project", "我的第一个项目", "My First Project",
+                      "在这里记录目标与任务。", "Track your goals and tasks here.", "C1", tz=home_tz)
+    add_task(db, pid, "写下本周最重要的一件事", "Write down this week's one thing", "in_progress", "P0", "human", "me", 2)
+    add_task(db, pid, "让 Navi 帮我拆解一个想法", "Ask Navi to break down an idea", "backlog", "P2", "agent", "navi", 1)
+    life = add_project(db, uid, "life-rhythm", "生活与日常", "Life & Routine", "常青事务与周期目标。",
+                       "Evergreen routines and goals.", "", domain="life", tz=home_tz)
+    add_task(db, life, "安排一次年度体检", "Book an annual health check", "backlog", "P2", "agent", "roam", 1)
+    agent_duty(db, uid, today)
+    add_triage(db, uid, "briefing", "navi", "welcome", "欢迎使用 Orbit：这是你的私有空间。",
+               "Welcome to Orbit: this is your private space.", pid=pid)
+
+
+def seed_demo(db) -> int:
+    """Demo owner `avery` (Shanghai) with collaborators alex (London) and lin (Tokyo)."""
+    row = db.execute("SELECT id FROM users WHERE username='avery'").fetchone()
+    if row:
+        return row["id"]
+    day = today_in("Asia/Shanghai")
+    today = date.fromisoformat(day)
+    owner = new_user(db, "avery", "Avery", secrets.token_urlsafe(18))
+    alex = new_user(db, "alex", "Alex", None, "en", "Europe/London")
+    lin = new_user(db, "lin", "Lin", None, "zh", "Asia/Tokyo")
+    _agents_and_channels(db, owner)
+
+    prism = add_project(db, owner, "prism-v2", "Prism V2 核心", "Prism V2 Core",
+                        "投研平台的持续迭代（仅自己可见）。", "Ongoing iteration of the research platform (private).", "C12")
+    add_task(db, prism, "盘中异动播报去重", "De-duplicate intraday mover bursts", "in_progress", "P1", "human", "avery", 2)
+    add_task(db, prism, "模型选型评测加难度", "Harder model-selection benchmark", "backlog", "P1", "agent", "forge", 3)
+    add_task(db, prism, "圆桌会诊接入大模型", "Wire roundtable to an LLM", "review", "P2", "cowork", "avery + navi", 2)
+    add_task(db, prism, "手机端分栏修复 v2.4", "Mobile split fix v2.4", "done", "P2", "human", "avery", 1)
+
+    launch = add_project(db, owner, "orbit-launch", "Orbit 跨国协同发布", "Orbit Global Launch",
+                         "上海、伦敦、东京三地协同的首版发布（可协作）。",
+                         "First release coordinated across Shanghai, London and Tokyo (collaborative).", "C12",
+                         members=[(alex, "editor"), (lin, "editor")])
+    add_task(db, launch, "设计 Triage 三级分诊", "Design 3-tier Triage", "in_progress", "P0", "human", "avery", 2)
+    add_task(db, launch, "日历 ICS 同步调研", "Calendar ICS sync research", "review", "P1", "agent", "scout", 1,
+             art=("调研报告 5 页", "Report, 5 pp"))
+    add_task(db, launch, "接入 GitHub 连接器", "GitHub connector", "backlog", "P2", "agent", "forge", 3)
+    add_task(db, launch, "中英双语字典骨架", "i18n dictionary skeleton", "done", "P1", "human", "alex", 1)
+    beta = add_task(db, launch, "Beta 上线", "Beta launch", "backlog", "P0", "human", "alex", 2,
+                    due=(today + timedelta(days=5)).isoformat(), milestone=1)
+
+    trip = add_project(db, owner, "kyoto-winter", "京都冬日五日行", "Kyoto Winter 5-Day Escape",
+                       "与 Lin 同行的京都深度游。", "A deep Kyoto escape with Lin.", "", members=[(lin, "editor")],
+                       domain="trip", tz="Asia/Tokyo", start=(today + timedelta(days=5)).isoformat(),
+                       end=(today + timedelta(days=9)).isoformat(), dest_zh="京都 · 关西", dest_en="Kyoto · Kansai")
+    add_trip_item(db, trip, "transit", "上海浦东 PVG → 大阪关西 KIX", "Shanghai PVG → Osaka KIX", 1, "09:15", "12:50",
+                  "Asia/Shanghai", "Asia/Tokyo", 0, "NH960", "经济舱 · 23A / 23B · 行李 23kg", "Economy · 23A / 23B · 23kg bag")
+    add_trip_item(db, trip, "stay", "柊家旅馆", "Hiiragiya Ryokan", 1, "15:00", "11:00", "", "Asia/Tokyo", 0, "#KY-409",
+                  "入住 15:00 · 退房 11:00（日本当地时间）", "Check-in 15:00 · check-out 11:00 (Japan local time)")
+    add_trip_item(db, trip, "activity", "祇园傍晚散步", "Evening stroll in Gion", 1, "17:30", "18:30", dest_tz="Asia/Tokyo")
+    add_trip_item(db, trip, "activity", "哲学之道晨间散步", "Philosopher's Path morning walk", 2, "07:30", "09:00", dest_tz="Asia/Tokyo")
+    add_trip_item(db, trip, "activity", "岚山 祐斋亭 午餐预约", "Arashiyama Yusaitei lunch reservation", 2, "11:30", "13:00",
+                  dest_tz="Asia/Tokyo", mz="已预约 · 2 位", me="Booked · party of 2")
+    add_trip_item(db, trip, "activity", "先斗町 怀石晚餐", "Kaiseki dinner in Pontocho", 2, "19:00", "21:00", dest_tz="Asia/Tokyo")
+    add_trip_item(db, trip, "checklist", "护照与日本签证页核对", "Check passport and Japan visa page", 0, who="avery")
+    add_trip_item(db, trip, "checklist", "eSIM 与西瓜卡充值", "eSIM and Suica top-up", 0, who="lin")
+    add_trip_item(db, trip, "checklist", "相机电池与多口充电器", "Camera battery and multi-port charger", 0, checked=1, who="avery")
+    add_trip_item(db, trip, "checklist", "预约关西机场 Haruka 特急票", "Reserve Haruka express from Kansai airport", 0, who="roam")
+
+    life = add_project(db, owner, "life-rhythm", "身心与常青日常", "Wellness & Life Rhythm", "常青事务与周期目标（仅自己可见）。",
+                       "Evergreen routines and goals (private).", "", domain="life")
+    add_task(db, life, "每周三次力量训练", "Strength training three times a week", "in_progress", "P1", "human", "avery", 1)
+    add_task(db, life, "年度全身体检预约", "Book the annual health check", "backlog", "P2", "agent", "roam", 1)
+    add_task(db, life, "家庭药箱与证照效期巡检", "Review medicine cabinet and document expiry", "backlog", "P2", "human", "avery", 1)
+    add_task(db, life, "阅读：本月一本书", "Reading: one book this month", "done", "P2", "human", "avery", 1)
+
+    add_block(db, owner, day, "09:30", "10:30", "Orbit 数据模型设计", "Orbit schema design", "human", "focus")
+    add_block(db, owner, day, "14:00", "15:00", "牙医预约", "Dentist", "human", "external_cal", source="apple")
+    add_block(db, owner, day, "14:30", "16:00", "整理项目周期", "Plan project cycle", "human", "focus")
+    agent_duty(db, owner, day)
+    recompute_conflicts(db, owner, day)
+
+    add_triage(db, owner, "action", "navi", "schedule_proposal",
+               "为「撰写 Orbit PRD」排入 1.5 小时专注块", "Slot a 1.5h focus block for “Write Orbit PRD”",
+               ["结论：建议今天 16:30–18:00", "影响：今日容量增加 1.5 小时，仍在上限内", "风险：已避开 14:00 牙医（Apple 日历）"],
+               ["Proposal: today 16:30–18:00", "Impact: +1.5h today, still within capacity", "Risk: avoids 14:00 dentist (Apple Calendar)"],
+               payload={"start": "16:30", "end": "18:00", "title_zh": "撰写 Orbit PRD", "title_en": "Write Orbit PRD"}, pid=launch)
+    lon, _ = convert_hhmm("18:00", "Asia/Shanghai", "Europe/London", today)
+    tyo, _ = convert_hhmm("18:00", "Asia/Shanghai", "Asia/Tokyo", today)
+    add_triage(db, owner, "action", "tempo", "meeting_proposal",
+               "与 Alex、Lin 的接口对齐会（18:00 上海）", "Interface sync with Alex and Lin (18:00 Shanghai)",
+               [f"结论：18:00–18:45 上海 · {lon} 伦敦 · {tyo} 东京", "影响：三地均在清醒协作时段内（黄金重叠窗）", "风险：无冲突，位于你今日专注块之后"],
+               [f"Proposal: 18:00–18:45 Shanghai · {lon} London · {tyo} Tokyo", "Impact: all three are inside awake hours (golden overlap)",
+                "Risk: no conflicts, right after your focus blocks"],
+               payload={"start": "18:00", "end": "18:45", "title_zh": "接口对齐会（Alex · Lin）", "title_en": "Interface sync (Alex · Lin)",
+                        "block_kind": "meeting"}, pid=launch)
+    new_due = (today + timedelta(days=7)).isoformat()
+    add_triage(db, owner, "action", "alex", "milestone_approval",
+               "Alex 申请把「Beta 上线」推迟 2 天", "Alex asks to move “Beta launch” by 2 days",
+               [f"结论：Beta 上线推迟到 {new_due}", "影响：协作项目 Orbit 跨国协同发布", "风险：与 Lin 的文案交付无冲突"],
+               [f"Proposal: Beta launch moves to {new_due}", "Impact: shared project Orbit Global Launch", "Risk: no clash with Lin's copy delivery"],
+               payload={"task_id": beta, "new_due": new_due}, pid=launch)
+    add_triage(db, owner, "briefing", "navi", "morning_digest", "晨报：今日 2 个专注块、1 个外部日程、3 项待拍板。",
+               "Morning digest: 2 focus blocks, 1 external event, 3 approvals pending.")
+    add_triage(db, owner, "briefing", "roam", "trip_reminder", "京都行 5 天后出发：NH960 09:15 起飞，建议 06:30 到浦东机场。",
+               "Kyoto departs in 5 days: NH960 at 09:15, arrive at PVG by 06:30.", pid=trip)
+    add_triage(db, owner, "briefing", "forge", "prism_sync", "Prism 同步：研发工单 PR-142 已完结，看板卡已更新。",
+               "Prism sync: ticket PR-142 closed; board card updated.", pid=prism)
+    add_triage(db, owner, "briefing", "scout", "deliverable", "调研交付：日历同步方案对比（5 页），已附到任务卡。",
+               "Research delivered: calendar sync options (5 pp), attached to the task card.", pid=launch)
+    add_triage(db, owner, "pulse", "tempo", "routine_check", "例行巡检", "Routine check", repeat=14)
+    return owner

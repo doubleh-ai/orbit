@@ -1,0 +1,319 @@
+import re
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture()
+def app(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORBIT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ORBIT_DEMO", "1")
+    from server import security
+    from server.app import app as application
+
+    security.reset_throttle()
+    return application
+
+
+class Session:
+    def __init__(self, app):
+        self.c = TestClient(app, base_url="http://localhost")
+        self.c.__enter__()
+        self.csrf = ""
+
+    def start(self, response):
+        assert response.status_code in (200, 201), response.text
+        self.csrf = response.json()["csrf"]
+        return response.json()
+
+    def h(self):
+        return {"X-Orbit-CSRF": self.csrf}
+
+    def get(self, url, **kw):
+        return self.c.get(url, **kw)
+
+    def post(self, url, json=None):
+        return self.c.post(url, json=json, headers=self.h())
+
+    def patch(self, url, json=None):
+        return self.c.patch(url, json=json, headers=self.h())
+
+    def close(self):
+        self.c.__exit__(None, None, None)
+
+
+@pytest.fixture()
+def owner(app):
+    s = Session(app)
+    s.start(s.c.post("/api/auth/demo"))
+    yield s
+    s.close()
+
+
+def register(app, name):
+    s = Session(app)
+    s.start(s.c.post("/api/auth/register", json={"username": name, "password": "correct-horse-1", "display_name": name}))
+    return s
+
+
+def project_ids(state):
+    return {p["slug"]: p["id"] for p in state["projects"]}
+
+
+def test_auth_csrf_and_preferences(owner):
+    assert owner.c.post("/api/schedule/reflow").status_code == 403
+    assert owner.post("/api/schedule/reflow").status_code == 200
+    r = owner.patch("/api/me/preferences", {"locale": "en", "theme": "dark", "focus_dnd": False})
+    user = r.json()["user"]
+    assert (user["locale"], user["theme"], user["focus_dnd"]) == ("en", "dark", False)
+    assert owner.patch("/api/me/preferences", {"locale": "fr"}).status_code == 422
+    assert owner.patch("/api/me/preferences", {"admin": True}).status_code == 422
+
+
+def test_unauthenticated_and_login(app):
+    s = Session(app)
+    assert s.get("/api/state").status_code == 401
+    assert s.c.post("/api/auth/login", json={"username": "nobody", "password": "whatever-123"}).status_code == 401
+    register(app, "dana").close()
+    ok = s.c.post("/api/auth/login", json={"username": "dana", "password": "correct-horse-1"})
+    assert ok.status_code == 200
+    bad = s.c.post("/api/auth/login", json={"username": "dana", "password": "wrong-password"})
+    assert bad.status_code == 401
+    s.close()
+
+
+def test_privacy_and_project_roles(app, owner):
+    st = owner.get("/api/state").json()
+    ids = project_ids(st)
+    private, shared = ids["prism-v2"], ids["orbit-launch"]
+    bob, carol = register(app, "bob"), register(app, "carol")
+    # Strangers cannot see or touch any of the owner's projects.
+    assert bob.get(f"/api/state?project_id={private}").status_code == 404
+    assert {p["slug"] for p in bob.get("/api/state").json()["projects"]} == {"first-project", "life-rhythm"}
+    assert bob.post("/api/tasks", {"project_id": private, "title": "x"}).status_code == 404
+    # Only the owner may invite; unknown users are rejected.
+    assert owner.post(f"/api/projects/{shared}/members", {"username": "ghost", "role": "editor"}).status_code == 404
+    assert owner.post(f"/api/projects/{shared}/members", {"username": "bob", "role": "editor"}).status_code == 201
+    assert owner.post(f"/api/projects/{shared}/members", {"username": "carol", "role": "viewer"}).status_code == 201
+    assert bob.post(f"/api/projects/{shared}/members", {"username": "carol", "role": "editor"}).status_code == 403
+    # Editor can write; viewer can read but not write; the private project stays hidden.
+    assert bob.post("/api/tasks", {"project_id": shared, "title": "from bob"}).status_code == 201
+    assert carol.post("/api/tasks", {"project_id": shared, "title": "nope"}).status_code == 403
+    titles = [t["title"]["en"] for t in carol.get("/api/state").json()["tasks"] if t["project_id"] == shared]
+    assert "from bob" in titles
+    assert bob.get(f"/api/state?project_id={private}").status_code == 404
+    # Personal data never leaks through a shared project.
+    assert bob.get("/api/state").json()["schedule"] != owner.get("/api/state").json()["schedule"]
+    assert all(a["slug"] != "x" for a in carol.get("/api/state").json()["agents"])
+    for s in (bob, carol):
+        s.close()
+
+
+def test_task_patch_requires_write_role(app, owner):
+    shared = project_ids(owner.get("/api/state").json())["orbit-launch"]
+    task = next(t for t in owner.get("/api/state").json()["tasks"] if t["project_id"] == shared and t["status"] == "backlog")
+    assert owner.patch(f"/api/tasks/{task['id']}", {"status": "in_progress"}).json()["status"] == "in_progress"
+    assert owner.patch(f"/api/tasks/{task['id']}", {"status": "bogus"}).status_code == 422
+    eve = register(app, "eve")
+    assert eve.patch(f"/api/tasks/{task['id']}", {"status": "done"}).status_code == 404
+    eve.close()
+
+
+def test_triage_approval_side_effects(owner):
+    st = owner.get("/api/state").json()
+    actions = {t["kind"]: t for t in st["triage"] if t["tier"] == "action"}
+    before = st["capacity"]["planned"]
+    owner.post(f"/api/triage/{actions['schedule_proposal']['id']}/decide", {"action": "approve"})
+    after = owner.get("/api/state").json()
+    assert after["capacity"]["planned"] == before + 1.5
+    assert any(b["title"]["en"] == "Write Orbit PRD" for b in after["schedule"])
+    owner.post(f"/api/triage/{actions['milestone_approval']['id']}/decide", {"action": "approve"})
+    beta = next(t for t in owner.get("/api/state").json()["tasks"] if t["is_milestone"])
+    assert beta["due_date"] != "" and len(owner.get("/api/state").json()["triage"]) == len(st["triage"]) - 2
+    assert owner.post(f"/api/triage/{actions['milestone_approval']['id']}/decide", {"action": "approve"}).status_code == 404
+
+
+def test_reflow_resolves_conflict(owner):
+    st = owner.get("/api/state").json()
+    assert any(b["conflict"] for b in st["schedule"])
+    result = owner.post("/api/schedule/reflow").json()
+    assert result["moved"] and not result["unresolved"]
+    after = owner.get("/api/state").json()["schedule"]
+    assert not any(b["conflict"] for b in after)
+    focus = next(b for b in after if b["title"]["en"] == "Plan project cycle")
+    assert focus["start"] == "15:00" and focus["end"] == "16:30"
+
+
+def test_chat_apply_and_undo(owner):
+    shared = project_ids(owner.get("/api/state").json())["orbit-launch"]
+    msgs = owner.post("/api/chat/send", {"message": "Plan the launch", "mode": "roundtable", "project_id": shared}).json()["messages"]
+    assert {m["speaker"] for m in msgs if m["sender"] == "agent"} >= {"navi", "tempo", "forge"}
+    action_msg = next(m for m in msgs if m["action"])
+    n = len(owner.get("/api/state").json()["tasks"])
+    assert owner.post(f"/api/chat/messages/{action_msg['id']}/action", {"action": "approve"}).json()["action_state"] == "applied"
+    assert len(owner.get("/api/state").json()["tasks"]) == n + 1
+    assert owner.post(f"/api/chat/messages/{action_msg['id']}/action", {"action": "approve"}).status_code == 409
+    assert owner.post(f"/api/chat/messages/{action_msg['id']}/action", {"action": "dismiss"}).json()["action_state"] == "undone"
+    assert len(owner.get("/api/state").json()["tasks"]) == n
+
+
+def test_agents_channels_and_ics(app, owner):
+    st = owner.get("/api/state").json()
+    agent = st["agents"][0]
+    assert owner.patch(f"/api/agents/{agent['id']}", {"autonomy_gear": "autopilot"}).status_code == 200
+    assert owner.patch(f"/api/agents/{agent['id']}", {"autonomy_gear": "yolo"}).status_code == 422
+    other = register(app, "frank")
+    assert other.patch(f"/api/agents/{agent['id']}", {"autonomy_gear": "shadow"}).status_code == 404
+    other.close()
+    ics = owner.get(st["user"]["ics_path"])
+    assert ics.status_code == 200 and ics.headers["content-type"].startswith("text/calendar")
+    assert ics.text.startswith("BEGIN:VCALENDAR") and "SUMMARY:Dentist" in ics.text
+    assert "SUMMARY:Morning ritual" not in ics.text  # agent duty stays out of the personal calendar
+    assert owner.get("/api/calendar/not-a-token.ics").status_code == 404
+
+
+def test_demo_login_disabled_by_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORBIT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ORBIT_DEMO", raising=False)
+    from server.app import app as application
+
+    with TestClient(application) as c:
+        assert c.post("/api/auth/demo").status_code == 404
+
+
+def test_no_emoji_in_frontend_sources():
+    pattern = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50\u2B55]")
+    offenders = []
+    for path in (ROOT / "web" / "src").rglob("*"):
+        if path.suffix in {".ts", ".tsx", ".css"} and pattern.search(path.read_text(encoding="utf-8")):
+            offenders.append(str(path))
+    assert not offenders, offenders
+
+
+# ---------- areas, timezones and mascots ----------
+def test_timezone_helpers_are_dst_aware():
+    from datetime import date
+
+    from server import timezones
+
+    assert timezones.valid_tz("Asia/Tokyo") and not timezones.valid_tz("Mars/Base") and not timezones.valid_tz("../etc")
+    assert timezones.convert_hhmm("17:00", "Asia/Shanghai", "Europe/London", date(2026, 1, 15)) == ("09:00", 0)
+    assert timezones.convert_hhmm("17:00", "Asia/Shanghai", "Europe/London", date(2026, 7, 15)) == ("10:00", 0)
+    assert timezones.convert_hhmm("02:00", "Asia/Shanghai", "America/New_York", date(2026, 1, 15)) == ("13:00", -1)
+    assert timezones.golden_overlap("Asia/Shanghai", ["Europe/London"], date(2026, 1, 15)) == [{"start": "16:00", "end": "20:30"}]
+    assert timezones.golden_overlap("Asia/Shanghai", ["Europe/London"], date(2026, 7, 15)) == [{"start": "15:00", "end": "20:30"}]
+    # Shanghai morning is Los Angeles evening: the only shared window is 08:00-12:30 Shanghai time.
+    assert timezones.golden_overlap("Asia/Shanghai", ["America/Los_Angeles"], date(2026, 1, 15)) == [{"start": "08:00", "end": "12:30"}]
+    assert timezones.golden_overlap("Asia/Shanghai", ["America/New_York", "Europe/London"], date(2026, 1, 15)) == []
+
+
+def test_timezone_preferences_and_state(owner):
+    assert owner.patch("/api/me/preferences", {"home_timezone": "Mars/Base"}).status_code == 422
+    assert owner.patch("/api/me/preferences", {"secondary_timezone": "America/New_York"}).json()["user"]["secondary_timezone"] == "America/New_York"
+    tz = owner.get("/api/state").json()["timezones"]
+    assert tz["home"]["tz"] == "Asia/Shanghai" and tz["secondary"]["tz"] == "America/New_York"
+    assert {m["username"] for m in tz["team"]} == {"alex", "lin"}
+    assert {m["timezone"]["tz"] for m in tz["team"]} == {"Europe/London", "Asia/Tokyo"}
+    assert tz["overlap_team"] and all(w["start"] < w["end"] for w in tz["overlap_team"])
+    assert {z["tz"] for z in tz["catalog"]} >= {"Asia/Shanghai", "Europe/London", "America/Los_Angeles"}
+
+
+def test_five_mascot_seats_and_switching(app, owner):
+    st = owner.get("/api/state").json()
+    seats = {a["slug"]: a for a in st["agents"]}
+    assert {s: a["animal_id"] for s, a in seats.items()} == {
+        "navi": "aby", "tempo": "bluegold", "forge": "cheetahcub", "roam": "bengal", "scout": "devon"}
+    assert len(st["mascots"]["animals"]) == 17 and len(st["mascots"]["styles"]) == 3
+    roam = seats["roam"]
+    r = owner.patch(f"/api/agents/{roam['id']}", {"animal_id": "snowleopard", "avatar_style": "planar"})
+    assert r.status_code == 200 and r.json()["avatar_url"] == "/avatars/cats/bust_planar_snowleopard.png"
+    assert owner.patch(f"/api/agents/{roam['id']}", {"animal_id": "dragon"}).status_code == 422
+    assert owner.patch(f"/api/agents/{roam['id']}", {"avatar_style": "neon"}).status_code == 422
+    assert owner.patch(f"/api/agents/{roam['id']}", {}).status_code == 422
+
+
+def test_trip_dual_timezone_items_and_roles(app, owner):
+    st = owner.get("/api/state").json()
+    trip = project_ids(st)["kyoto-winter"]
+    items = [i for i in st["trip_items"] if i["project_id"] == trip]
+    flight = next(i for i in items if i["kind"] == "transit")
+    assert (flight["origin_tz"], flight["dest_tz"]) == ("Asia/Shanghai", "Asia/Tokyo") and flight["duration_min"] == 155
+    dinner = next(i for i in items if i["start"] == "19:00")
+    assert dinner["home_hint"]["time"] == "18:00" and dinner["home_hint"]["city"] == "SHA"
+    assert st["travel_shield"]["project_id"] == trip and st["travel_shield"]["days_until"] == 5
+    assert st["travel_shield"]["timezone"] == "Asia/Tokyo"
+    bob, carol, eve = register(app, "bob2"), register(app, "carol2"), register(app, "eve2")
+    assert owner.post(f"/api/projects/{trip}/members", {"username": "bob2", "role": "editor"}).status_code == 201
+    assert owner.post(f"/api/projects/{trip}/members", {"username": "carol2", "role": "viewer"}).status_code == 201
+    made = bob.post(f"/api/trips/{trip}/items", {"kind": "checklist", "title": "Bring umbrella"})
+    assert made.status_code == 201
+    assert bob.patch(f"/api/trips/items/{made.json()['id']}", {"checked": True}).status_code == 200
+    got = [i for i in carol.get("/api/state").json()["trip_items"] if i["title"]["en"] == "Bring umbrella"]
+    assert got and got[0]["checked"] is True and got[0]["day"] == 0
+    assert carol.post(f"/api/trips/{trip}/items", {"kind": "checklist", "title": "nope"}).status_code == 403
+    assert carol.patch(f"/api/trips/items/{made.json()['id']}", {"checked": False}).status_code == 403
+    assert eve.post(f"/api/trips/{trip}/items", {"kind": "checklist", "title": "nope"}).status_code == 404
+    assert eve.patch(f"/api/trips/items/{made.json()['id']}", {"checked": False}).status_code == 404
+    work = project_ids(st)["orbit-launch"]
+    assert owner.post(f"/api/trips/{work}/items", {"kind": "checklist", "title": "x"}).status_code == 422
+    for s in (bob, carol, eve):
+        s.close()
+
+
+def test_project_domains_are_validated(owner):
+    ok = owner.post("/api/projects", {"name": "Lisbon", "domain": "trip", "timezone": "Europe/Lisbon",
+                                      "start_date": "2027-03-01", "end_date": "2027-03-05", "destination": "Lisbon"})
+    assert ok.status_code == 201
+    created = next(p for p in owner.get("/api/state").json()["projects"] if p["id"] == ok.json()["id"])
+    assert created["domain"] == "trip" and created["timezone"] == "Europe/Lisbon"
+    assert owner.post("/api/projects", {"name": "x", "domain": "hobby"}).status_code == 422
+    assert owner.post("/api/projects", {"name": "x", "timezone": "Nope/Zone"}).status_code == 422
+    assert owner.post("/api/projects", {"name": "x", "start_date": "tomorrow"}).status_code == 422
+
+
+def test_chat_converts_peer_time_and_undoes(owner):
+    from datetime import date
+
+    from server import timezones
+
+    st = owner.get("/api/state").json()
+    expected, delta = timezones.convert_hhmm("10:00", "Europe/London", "Asia/Shanghai", date.fromisoformat(st["today"]))
+    msgs = owner.post("/api/chat/send", {"message": "Sync with Alex at 10:00 to review the API", "cabin": "schedule"}).json()["messages"]
+    reply = next(m for m in reversed(msgs) if m["sender"] == "agent")
+    assert reply["speaker"] == "tempo" and reply["action"]["kind"] == "create_block"
+    assert reply["action"]["start"] == expected and reply["action"]["peer_tz"] == "Europe/London"
+    before = len(owner.get("/api/state").json()["schedule"])
+    assert owner.post(f"/api/chat/messages/{reply['id']}/action", {"action": "approve"}).json()["action_state"] == "applied"
+    after = owner.get("/api/state").json()["schedule"]
+    assert len(after) == before + (1 if delta == 0 else 0)
+    assert owner.post(f"/api/chat/messages/{reply['id']}/action", {"action": "dismiss"}).json()["action_state"] == "undone"
+    assert len(owner.get("/api/state").json()["schedule"]) == before
+
+
+def test_chat_routes_by_cabin_and_applies_trip_items(owner):
+    st = owner.get("/api/state").json()
+    trip = project_ids(st)["kyoto-winter"]
+    msgs = owner.post("/api/chat/send", {"message": "Fushimi Inari at sunrise", "cabin": "trips"}).json()["messages"]
+    reply = next(m for m in reversed(msgs) if m["sender"] == "agent")
+    assert reply["speaker"] == "roam" and reply["action"] == {"kind": "create_trip_item", "title": "Fushimi Inari at sunrise", "project_id": trip}
+    n = len(st["trip_items"])
+    owner.post(f"/api/chat/messages/{reply['id']}/action", {"action": "approve"})
+    assert len(owner.get("/api/state").json()["trip_items"]) == n + 1
+    owner.post(f"/api/chat/messages/{reply['id']}/action", {"action": "dismiss"})
+    assert len(owner.get("/api/state").json()["trip_items"]) == n
+    forge = owner.post("/api/chat/send", {"message": "Fix the build", "cabin": "work"}).json()["messages"][-1]
+    assert forge["speaker"] == "forge"
+    round_table = owner.post("/api/chat/send", {"message": "Plan the trip", "cabin": "trips", "mode": "roundtable"}).json()["messages"]
+    assert {m["speaker"] for m in round_table[-3:]} == {"navi", "tempo", "roam"}
+
+
+def test_meeting_proposal_approval_adds_meeting_block(owner):
+    st = owner.get("/api/state").json()
+    item = next(t for t in st["triage"] if t["kind"] == "meeting_proposal")
+    assert "UTC" not in item["title"]["en"] and "18:00" in item["title"]["en"]
+    owner.post(f"/api/triage/{item['id']}/decide", {"action": "approve"})
+    block = next(b for b in owner.get("/api/state").json()["schedule"] if b["title"]["en"].startswith("Interface sync"))
+    assert block["kind"] == "meeting" and (block["start"], block["end"]) == ("18:00", "18:45")
