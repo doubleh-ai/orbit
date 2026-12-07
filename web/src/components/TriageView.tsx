@@ -94,7 +94,7 @@ export function TriageView() {
                 <ul className="bullets">{i.bullets[locale].map((line) => <li key={line}>{line}</li>)}</ul>
                 <div className="row-gap wrap prep-acts">
                   <button type="button" className="btn primary sm" onClick={() => decide(i.id, "approve")}>
-                    {i.kind === "milestone_approval" ? t("approve") : t("approveSlot")}
+                    {i.kind === "schedule_proposal" || i.kind === "meeting_proposal" ? t("approveSlot") : t("approve")}
                   </button>
                   <button type="button" className="btn sm" onClick={() => decide(i.id, "snooze")}>{t("snooze")}</button>
                   <button type="button" className="btn ghost sm" onClick={() => decide(i.id, "dismiss")}>{t("dismiss")}</button>

@@ -145,18 +145,23 @@ export function ScheduleView() {
               <TripIcon size={13} /> {t("jumpDeparture")}
             </button>
           )}
-          <span className="tz-card"><TzDot state={tz.home.state} /><strong>{tz.home.city}</strong><span className="tnum">{tz.home.local_time}</span><small>{tz.home.offset}</small></span>
-          <span className="tz-arrow">+</span>
-          <div className="tz-card tz-select" title={tz.secondary.tz}>
-            <TzDot state={tz.secondary.state} />
-            <Select
-              variant="inline"
-              ariaLabel={t("secondaryZone")}
-              value={tz.secondary.tz}
-              onChange={setSecondary}
-              options={tz.catalog.filter((c) => c.tz !== tz.home.tz).map((c) => ({ value: c.tz, label: `${c.city} · ${c.offset}` }))}
-            />
-            <span className="tnum">{tz.secondary.local_time}</span>
+          <div className="tz-cards">
+            <div className="tz-card" title={tz.home.tz}>
+              <TzDot state={tz.home.state} />
+              <span className="tz-card-label"><strong>{tz.home.city}</strong> <small>{tz.home.offset}</small></span>
+              <span className="tnum">{tz.home.local_time}</span>
+            </div>
+            <div className="tz-card tz-select" title={tz.secondary.tz}>
+              <TzDot state={tz.secondary.state} />
+              <Select
+                variant="inline"
+                ariaLabel={t("secondaryZone")}
+                value={tz.secondary.tz}
+                onChange={setSecondary}
+                options={tz.catalog.filter((c) => c.tz !== tz.home.tz).map((c) => ({ value: c.tz, label: `${c.city} · ${c.offset}` }))}
+              />
+              <span className="tnum">{tz.secondary.local_time}</span>
+            </div>
           </div>
         </div>
         <div className="grow" />

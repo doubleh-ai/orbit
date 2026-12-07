@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -17,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import config, llm, mascots, notify, ops, schedule, seed, timezones, travel
+from . import agent_brain, config, heartbeat, llm, mascots, notify, ops, schedule, seed, timezones, travel
 from .db import get_db, init_db
 from .security import new_token, throttled, token_hash, verify_password
 
@@ -34,6 +35,8 @@ PEER_ZONES = {
 }
 DATE_RE = r"^\d{4}-\d{2}-\d{2}$"
 TIME_RE = r"^([01]\d|2[0-3]):[0-5]\d$"
+MEMORY_CATEGORY_RE = r"^(preference|schedule_rule|fact|style)$"
+logger = logging.getLogger(__name__)
 
 
 def bump() -> None:
@@ -269,6 +272,25 @@ class AgentPatch(Body):
         return value
 
 
+class MemoryCreate(Body):
+    agent_key: str = Field(default="orbit", min_length=1, max_length=40)
+    category: str = Field(default="preference", pattern=MEMORY_CATEGORY_RE)
+    content: str = Field(min_length=1, max_length=2000)
+    importance: int = Field(default=3, ge=1, le=5)
+
+
+class MemoryPatch(Body):
+    agent_key: str | None = Field(default=None, min_length=1, max_length=40)
+    category: str | None = Field(default=None, pattern=MEMORY_CATEGORY_RE)
+    content: str | None = Field(default=None, min_length=1, max_length=2000)
+    importance: int | None = Field(default=None, ge=1, le=5)
+    active: bool | None = None
+
+
+class DutyRequest(Body):
+    agent_key: str | None = Field(default=None, min_length=1, max_length=40)
+
+
 class ChannelPatch(Body):
     enabled: bool | None = None
     respect_focus_dnd: bool | None = None
@@ -280,7 +302,7 @@ class ChatSend(Body):
     mode: str = Field(default="router", pattern="^(router|direct|roundtable)$")
     cabin: str = Field(default="triage", pattern="^(triage|schedule|work|trips|life|agents)$")
     project_id: int | None = None
-    target: str = Field(default="scout", pattern="^(navi|tempo|forge|roam|scout)$")
+    target: str = Field(default="scout", pattern=f"^({'|'.join(sorted(agent_brain.AGENT_KEYS))})$")
 
 
 # ---------- auth plumbing ----------
@@ -341,13 +363,52 @@ def _need_role(db, project_id: int, user_id: int, write: bool) -> str:
 
 
 # ---------- app ----------
+def _heartbeat_pass() -> bool:
+    with get_db() as db:
+        users = db.execute("SELECT id,locale FROM users WHERE is_active=1").fetchall()
+    changed = False
+    for user in users:
+        try:
+            with get_db() as db:
+                runs = heartbeat.run_user_duties(db, user["id"], user["locale"])
+            changed = bool(runs) or changed
+        except Exception:
+            logger.exception("Could not complete a user's scheduled duty check")
+    return changed
+
+
+async def _heartbeat_loop(interval: int, stopped: asyncio.Event) -> None:
+    while not stopped.is_set():
+        try:
+            await asyncio.wait_for(stopped.wait(), timeout=interval)
+            break
+        except TimeoutError:
+            pass
+        try:
+            if await asyncio.to_thread(_heartbeat_pass):
+                bump()
+        except Exception:
+            logger.exception("Could not start the scheduled duty check")
+
+
 @asynccontextmanager
 async def lifespan(_app):
     init_db()
     if config.demo_enabled():
         with get_db() as db:
             seed.seed_demo(db)
-    yield
+    try:
+        interval = int(os.getenv("ORBIT_HEARTBEAT_SEC", "0"))
+    except ValueError:
+        interval = 0
+    stopped = asyncio.Event()
+    task = asyncio.create_task(_heartbeat_loop(interval, stopped)) if interval > 0 else None
+    try:
+        yield
+    finally:
+        if task:
+            stopped.set()
+            await task
 
 
 app = FastAPI(title="doubleh Orbit", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -600,6 +661,8 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
             for r in db.execute("SELECT * FROM notification_logs WHERE user_id=? ORDER BY id DESC LIMIT 10", (uid,)).fetchall()
         ]
         gw_status = llm.gateway_status(db)
+        memories = _user_memories(db, uid)
+        autopilot_runs = heartbeat.list_autopilot_runs(db, uid)
     ref = date.fromisoformat(view_date)
     peers = [m["timezone"]["tz"] for m in team.values()]
     shield = None
@@ -623,7 +686,8 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                           "overlap_team": timezones.golden_overlap(home, peers, ref) if peers else [],
                           "team": list(team.values())},
             "travel_shield": shield, "mascots": mascots.catalog(),
-            "triage": triage, "agents": agents, "channels": channels, "messages": messages, "revision": _revision["n"]}
+            "triage": triage, "agents": agents, "channels": channels, "messages": messages, "revision": _revision["n"],
+            "memories": memories, "autopilot_runs": autopilot_runs}
 
 
 # ---- projects ----
@@ -818,6 +882,7 @@ def decide(item_id: int, body: Decision, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     today = _today(ctx["user"])
     with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
         item = db.execute("SELECT * FROM triage_items WHERE id=? AND user_id=?", (item_id, uid)).fetchone()
         if not item or item["status"] != "pending":
             raise HTTPException(404, "item not found")
@@ -825,9 +890,27 @@ def decide(item_id: int, body: Decision, ctx=Depends(auth)):
         if body.action == "approve":
             payload = json.loads(item["payload_json"])
             if item["kind"] in ("schedule_proposal", "meeting_proposal"):
-                seed.add_block(db, uid, today, payload["start"], payload["end"], payload["title_zh"], payload["title_en"],
-                               "human", payload.get("block_kind", "focus"), source=item["source_agent"])
-                schedule.recompute_conflicts(db, uid, today)
+                day, task_id = payload.get("date", today), payload.get("task_id")
+                if payload.get("duty_key"):
+                    available = heartbeat.duty_slot_available(db, ctx["user"], day, payload["start"], payload["end"])
+                else:
+                    available = "date" not in payload or schedule.is_slot_free(db, uid, day, payload["start"], payload["end"])
+                if not available:
+                    raise HTTPException(409, "slot no longer available")
+                if payload.get("duty_key") and task_id is not None:
+                    task = db.execute(
+                        "SELECT t.status FROM tasks t JOIN project_members m ON m.project_id=t.project_id "
+                        "WHERE t.id=? AND m.user_id=? AND m.role IN ('owner','editor')", (task_id, uid),
+                    ).fetchone()
+                    scheduled = db.execute(
+                        "SELECT 1 FROM schedule_blocks WHERE user_id=? AND task_id=? AND date=? AND track='human'",
+                        (uid, task_id, day),
+                    ).fetchone()
+                    if not task or task["status"] == "done" or scheduled:
+                        raise HTTPException(409, "duty proposal is no longer current")
+                seed.add_block(db, uid, day, payload["start"], payload["end"], payload["title_zh"], payload["title_en"],
+                               "human", payload.get("block_kind", "focus"), source=item["source_agent"], task_id=task_id)
+                schedule.recompute_conflicts(db, uid, day)
             elif item["kind"] == "milestone_approval":
                 task = db.execute("SELECT project_id FROM tasks WHERE id=?", (payload["task_id"],)).fetchone()
                 if not task:
@@ -1015,12 +1098,16 @@ def public_meet_book(token: str, body: GuestBookReq):
     if throttled("meet:" + token):
         raise HTTPException(429, "too many attempts")
     with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
         link = db.execute("SELECT * FROM booking_links WHERE token=? AND active=1", (token,)).fetchone()
         if not link:
             raise HTTPException(404, "booking link not found")
         host = db.execute("SELECT id, display_name, home_timezone FROM users WHERE id=?", (link["user_id"],)).fetchone()
         start_m = schedule.minutes(body.slot_start)
-        end_s = schedule.clock(min(start_m + link["duration_min"], 23 * 60 + 55))
+        end_m = start_m + link["duration_min"]
+        end_s = schedule.clock(end_m)
+        if end_m >= 24 * 60 or not schedule.is_slot_free(db, host["id"], link["target_date"], body.slot_start, end_s):
+            raise HTTPException(409, "slot no longer available")
         ref_date = date.fromisoformat(link["target_date"])
         g_start, _ = timezones.convert_hhmm(body.slot_start, host["home_timezone"], body.guest_tz, ref_date)
         hc = timezones.city_code(host["home_timezone"])
@@ -1226,6 +1313,97 @@ def calendar_feed(token: str):
 
 
 # ---- agents & channels ----
+def _user_memories(db, uid: int) -> list[dict]:
+    return [agent_brain.memory_row(row) for row in db.execute(
+        "SELECT * FROM companion_memories WHERE user_id=? ORDER BY created_at DESC, id DESC", (uid,)
+    )]
+
+
+def _validate_agent_key(db, uid: int, key: str) -> None:
+    slug = agent_brain.AGENT_ALIASES.get(key, key)
+    if not db.execute("SELECT 1 FROM personal_agents WHERE user_id=? AND slug IN (?,?)", (uid, key, slug)).fetchone():
+        raise HTTPException(422, "unknown companion")
+
+
+@app.get("/api/memories")
+def memories_list(ctx=Depends(auth)):
+    with get_db() as db:
+        return _user_memories(db, ctx["user"]["id"])
+
+
+@app.post("/api/memories", status_code=201)
+def memory_create(body: MemoryCreate, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        _validate_agent_key(db, uid, body.agent_key)
+        memory = agent_brain.create_memory(db, uid, **body.model_dump())
+    bump()
+    return memory
+
+
+@app.patch("/api/memories/{memory_id}")
+def memory_patch(memory_id: str, body: MemoryPatch, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    changes = body.model_dump(exclude_none=True)
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM companion_memories WHERE id=? AND user_id=?", (memory_id, uid)).fetchone()
+        if not row:
+            raise HTTPException(404, "memory not found")
+        if not changes:
+            return agent_brain.memory_row(row)
+        if "agent_key" in changes:
+            _validate_agent_key(db, uid, changes["agent_key"])
+        if "content" in changes:
+            changes["rule_json"] = json.dumps(agent_brain.parse_memory_rule(changes["content"]))
+        changes["updated_at"] = timezones.datetime.now(timezones.UTC).isoformat()
+        fields = ",".join(f"{column}=?" for column in changes)
+        db.execute(f"UPDATE companion_memories SET {fields} WHERE id=? AND user_id=?", (*changes.values(), memory_id, uid))
+        memory = agent_brain.memory_row(
+            db.execute("SELECT * FROM companion_memories WHERE id=? AND user_id=?", (memory_id, uid)).fetchone()
+        )
+    bump()
+    return memory
+
+
+@app.delete("/api/memories/{memory_id}")
+def memory_delete(memory_id: str, ctx=Depends(auth)):
+    with get_db() as db:
+        deleted = db.execute(
+            "DELETE FROM companion_memories WHERE id=? AND user_id=?", (memory_id, ctx["user"]["id"])
+        ).rowcount
+        if not deleted:
+            raise HTTPException(404, "memory not found")
+    bump()
+    return {"ok": True}
+
+
+@app.post("/api/agents/run-duty")
+def run_duty(body: DutyRequest | None = None, ctx=Depends(auth)):
+    user = ctx["user"]
+    key = body.agent_key if body else None
+    with get_db() as db:
+        if key:
+            _validate_agent_key(db, user["id"], key)
+        runs = heartbeat.run_user_duties(db, user["id"], user["locale"], key)
+    if runs:
+        bump()
+    return {"runs": runs}
+
+
+@app.post("/api/agents/runs/{run_id}/undo")
+def undo_duty(run_id: str, ctx=Depends(auth)):
+    with get_db() as db:
+        try:
+            run = heartbeat.undo_autopilot_run(db, ctx["user"]["id"], run_id)
+        except LookupError as exc:
+            raise HTTPException(404, "duty run not found") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+    bump()
+    return run
+
+
 @app.patch("/api/agents/{agent_id}")
 def patch_agent(agent_id: int, body: AgentPatch, ctx=Depends(auth)):
     changes = {k: v for k, v in {"autonomy_gear": body.autonomy_gear, "animal_id": body.animal_id,
@@ -1263,15 +1441,34 @@ def test_morning_briefing(ctx=Depends(auth)):
     return res
 
 
-# ---- chat (Phase 1: deterministic drafts; LLM routing arrives in Phase 2) ----
+# ---- companion chat ----
 def _message_row(m) -> dict:
+    action = json.loads(m["action_json"]) if m["action_json"] else None
+    results = []
+    if action and action["kind"] == "structured_plan":
+        results = action["results"]
+        steps = []
+        for item in action["queued"]:
+            planned = item["action"]
+            step = {"kind": planned["type"], "title": planned["title"], "title_en": planned.get("title_en", planned["title"])}
+            if "start_time" in planned:
+                step.update(date=planned["date"], start=planned["start_time"], end=planned["end_time"])
+            steps.append(step)
+        action = {"kind": "manifest", "steps": steps} if steps else None
     return {"id": m["id"], "mode": m["mode"], "sender": m["sender_kind"], "speaker": m["speaker_slug"],
             "speaker_name": {"zh": m["speaker_zh"], "en": m["speaker_en"]},
             "content": {"zh": m["content_zh"], "en": m["content_en"]},
-            "action": json.loads(m["action_json"]) if m["action_json"] else None, "action_state": m["action_state"]}
+            "action": action, "action_state": m["action_state"], "action_results": results}
 
 
-def _say(db, uid, pid, mode, slug, zh, en, action=None) -> None:
+def _say(db, uid, pid, mode, slug, zh, en, action=None, *, observe_as=None, lang="zh") -> None:
+    if action and observe_as:
+        steps = action["steps"] if action["kind"] == "manifest" else [action]
+        agent_brain.record_chat_observations(db, uid, observe_as, lang, steps)
+        action = {"kind": "structured_plan", "queued": [], "results": [
+            {"type": step["kind"], "status": "observed", "title": step["title"]} for step in steps
+        ]}
+        zh, en = "已在观察模式下记录建议。", "Logged the proposals in Shadow mode."
     name = AGENT_NAMES[slug]
     db.execute(
         "INSERT INTO agent_messages(user_id,project_id,mode,sender_kind,speaker_slug,speaker_zh,speaker_en,content_zh,content_en,action_json,created_at)"
@@ -1301,11 +1498,33 @@ def _pick_project(db, uid: int, domain: str):
     return row["id"] if row else None
 
 
+def _structured_chat_reply(plan: dict | None, explicit: dict | None, results: list[dict]) -> tuple[str, str]:
+    if explicit:
+        status = results[0]["status"]
+        if status == "observed":
+            return "已在观察模式下记录建议。", "Logged the proposal in Shadow mode."
+        if status == "applied":
+            title = results[0]["title"]
+            if explicit["type"] == "save_memory":
+                return f"已记住「{title}」。", f"I saved “{title}” as a memory."
+            return f"已创建任务「{title}」。", f"I created the task “{title}”."
+        return "未能执行这条指令，请检查工作区后重试。", "I couldn’t apply that instruction. Check your workspace and try again."
+    if any(result["status"] == "observed" for result in results):
+        return "已在观察模式下记录建议。", "Logged the proposals in Shadow mode."
+    if any(result["status"] == "skipped" for result in results):
+        return "部分建议未通过验证。下方列出了各项结果。", "Some proposed actions could not be verified. The results are shown below."
+    return plan["reply"], plan["reply"]
+
+
 @app.post("/api/chat/send")
 def chat_send(body: ChatSend, ctx=Depends(auth)):
     uid, user = ctx["user"]["id"], ctx["user"]
     home = user["home_timezone"]
     today = date.fromisoformat(_today(user))
+    lead = agent_brain.AGENT_ALIASES.get(body.target, body.target) if body.mode == "direct" else LEAD[body.cabin]
+    lang = user["locale"]
+    text = body.message.strip()
+    explicit = agent_brain.explicit_chat_action(text, lead)
     with get_db() as db:
         pid = body.project_id
         if pid is None:
@@ -1314,10 +1533,19 @@ def chat_send(body: ChatSend, ctx=Depends(auth)):
         if pid is not None:
             _need_role(db, pid, uid, write=True)
             domain = db.execute("SELECT domain FROM projects WHERE id=?", (pid,)).fetchone()["domain"]
+        agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
+        # The gateway call happens before the first SQLite write so its network latency never holds the write lock.
+        live = llm.try_live_plan(db, uid, agent, text, lang, pid)
         db.execute(
             "INSERT INTO agent_messages(user_id,project_id,mode,sender_kind,speaker_zh,speaker_en,content_zh,content_en,created_at)"
             " VALUES(?,?,?,?,?,?,?,?,?)", (uid, pid, body.mode, "user", "你", "You", body.message, body.message, int(time.time())))
-        text = body.message.strip()
+        agent = db.execute("SELECT autonomy_gear FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
+        gear = agent["autonomy_gear"] if agent else "copilot"
+        observe_as = lead if gear == "shadow" else None
+        plan = live["plan"] if live else None
+        structured = plan is not None or explicit is not None
+        if live:
+            llm.record_usage(db, uid, lead, live["model"], body.mode, live["prompt_tokens"], live["completion_tokens"], text)
         lowered = text.lower()
         action = None
         if pid is not None:
@@ -1325,14 +1553,20 @@ def chat_send(body: ChatSend, ctx=Depends(auth)):
                       else {"kind": "create_task", "title": text[:120], "project_id": pid})
         peer = next((z for key, z in PEER_ZONES.items() if key in lowered), None)
         peer_time = _parse_time(lowered)
-        lead = body.target if body.mode == "direct" else LEAD[body.cabin]
         trip_pid = pid if domain == "trip" else _pick_project(db, uid, "trip")
         has_flight_code = bool(re.search(r"\b([A-Z]{2}\d{2,4}|[GD]\d{2,4})\b", text.upper()))
         is_booking_paste = bool(trip_pid and ((has_flight_code and (_parse_time(lowered) or "→" in text or "->" in text)) or re.search(r"确认单|确认号|预订确认|booking confirmed", lowered)))
         is_flight_query = bool(trip_pid and re.search(r"查.*(航班|机票)|搜.*(航班|机票)|返程航班|flights?\s+from|search.*flights?", lowered) and not is_booking_paste)
         is_radar_query = bool(trip_pid and re.search(r"天气|动线|排雷|店休|weather|radar|audit.*itinerary", lowered))
 
-        if peer and peer_time and not is_booking_paste:
+        if structured:
+            candidates = agent_brain.plan_actions(plan["actions"]) if plan else []
+            result = agent_brain.run_chat_plan(db, uid, lead, gear, lang, pid, candidates, explicit)
+            zh, en = _structured_chat_reply(plan, explicit, result["results"])
+            _say(db, uid, pid, body.mode, lead, zh, en, result)
+            if not live:
+                llm.meter_agent_reply(db, uid, lead, body.mode, text, en if lang == "en" else zh)
+        elif peer and peer_time and not is_booking_paste:
             home_time, delta = timezones.convert_hhmm(peer_time, peer, home, today)
             minutes = min(schedule.minutes(home_time) + 45, 23 * 60 + 59)
             end = schedule.clock(minutes)
@@ -1343,15 +1577,16 @@ def chat_send(body: ChatSend, ctx=Depends(auth)):
                  f"按对方当地 {peer_time}（{peer}）换算，对应你这边 {home_time}（{'同一天' if delta == 0 else f'{delta:+d} 天'}），"
                  f"已起草一个 45 分钟会议块，确认后写入日程。",
                  f"{peer_time} in {peer} is {home_time} for you ({'same day' if delta == 0 else f'{delta:+d} day'}). "
-                 f"I drafted a 45-minute meeting block; it lands on your schedule once you confirm.", action)
+                 f"I drafted a 45-minute meeting block; it lands on your schedule once you confirm.", action, observe_as=observe_as, lang=lang)
         elif is_booking_paste and trip_pid is not None:
             proj = db.execute("SELECT timezone, start_date, end_date FROM projects WHERE id=?", (trip_pid,)).fetchone()
             tdays = max(1, (date.fromisoformat(proj["end_date"]) - date.fromisoformat(proj["start_date"])).days + 1) if proj["start_date"] and proj["end_date"] else 5
             draft = travel.parse_booking(text, "", "", proj["timezone"], proj["start_date"], tdays)
-            action = {"kind": "create_booking", "project_id": trip_pid, "title": draft["title_zh"], **draft}
+            action = {**draft, "kind": "create_booking", "kind_item": draft["kind"], "project_id": trip_pid, "title": draft["title_zh"]}
             _say(db, uid, trip_pid, body.mode, "roam",
                  f"已识别为{'航旅交通' if draft['kind'] == 'transit' else '住宿'}订单：{draft['badge']} · {draft['title_zh']}（{draft['start_time']}–{draft['end_time']}），确认后直接写入出行舱。",
-                 f"Parsed as a {draft['kind']} booking: {draft['badge']} · {draft['title_en']} ({draft['start_time']}–{draft['end_time']}). Confirm to add it to Trips.", action)
+                 f"Parsed as a {draft['kind']} booking: {draft['badge']} · {draft['title_en']} ({draft['start_time']}–{draft['end_time']}). Confirm to add it to Trips.",
+                 action, observe_as=observe_as, lang=lang)
         elif is_flight_query and trip_pid is not None:
             proj = db.execute("SELECT start_date, end_date FROM projects WHERE id=?", (trip_pid,)).fetchone()
             airports = travel._extract_ordered_airports(text)
@@ -1372,7 +1607,8 @@ def chat_send(body: ChatSend, ctx=Depends(auth)):
             }
             _say(db, uid, trip_pid, body.mode, "roam",
                  f"为你查到 {orig} → {dest}（{res['date']}）参考直飞：{lines_zh}。已将 {top['badge']} 整理为待确认登机牌草稿，你也可以在出行舱雷达里一键跳转 Google Flights / 携程核价下单。",
-                 f"Direct options for {orig} → {dest} ({res['date']}): {lines_en}. I drafted {top['badge']} below, or open Travel Radar in Trips for live Google Flights / Trip.com links.", action)
+                 f"Direct options for {orig} → {dest} ({res['date']}): {lines_en}. I drafted {top['badge']} below, or open Travel Radar in Trips for live Google Flights / Trip.com links.",
+                 action, observe_as=observe_as, lang=lang)
         elif is_radar_query and trip_pid is not None:
             proj = dict(db.execute("SELECT * FROM projects WHERE id=?", (trip_pid,)).fetchone())
             items = [dict(r) for r in db.execute("SELECT * FROM trip_items WHERE project_id=?", (trip_pid,)).fetchall()]
@@ -1390,40 +1626,44 @@ def chat_send(body: ChatSend, ctx=Depends(auth)):
             _say(db, uid, pid, "roundtable", "navi",
                  f"综合当前 {snap['open_hi_tasks']} 项高优任务与今日剩余 {snap['remaining']}h 容量，建议先锁定最小可交付版本。",
                  f"With {snap['open_hi_tasks']} high-priority tasks open and {snap['remaining']}h remaining today, ship the smallest deliverable first.")
+            slot_zh = f"最近可用专注窗为 {snap['next_slot']}。" if snap["next_slot"] else "今天已无可用的 60 分钟专注时段。"
+            slot_en = f"The earliest free 60-minute slot is {snap['next_slot']}." if snap["next_slot"] else "No 60-minute focus slots remain today."
             _say(db, uid, pid, "roundtable", "tempo",
-                 f"今日已排 {snap['planned']:.1f}/{snap['limit']:.1f}h，最近可用专注窗为 {snap['next_slot']}，已自动避开跨时区深夜。",
-                 f"Capacity is {snap['planned']:.1f}/{snap['limit']:.1f}h today; earliest free slot is {snap['next_slot']}, avoiding collaborators' night hours.")
+                 f"今日已排 {snap['planned']:.1f}/{snap['limit']:.1f}h。{slot_zh}",
+                 f"Capacity is {snap['planned']:.1f}/{snap['limit']:.1f}h today. {slot_en}")
             if third == "roam":
                 _say(db, uid, pid, "roundtable", "roam",
                      "已同步核对出行时区与生活证照效期，建议起降日留出倒时差缓冲。",
-                     "Cross-checked trip timezone and Life Vault documents; keep a jet-lag buffer on transit days.", rt_action)
+                     "Cross-checked trip timezone and Life Vault documents; keep a jet-lag buffer on transit days.", rt_action,
+                     observe_as=observe_as, lang=lang)
             else:
                 _say(db, uid, pid, "roundtable", "forge",
                      "研发路径可行：已按依赖顺序起草行动卡，确认后一次性落库。",
-                     "Engineering scope looks solid: drafted the action plan below for one-click confirmation.", rt_action)
+                     "Engineering scope looks solid: drafted the action plan below for one-click confirmation.", rt_action,
+                     observe_as=observe_as, lang=lang)
             llm.meter_agent_reply(db, uid, "navi", "roundtable", text, "roundtable-synthesis")
             llm.meter_agent_reply(db, uid, "tempo", "roundtable", text, "capacity-audit")
             llm.meter_agent_reply(db, uid, third, "roundtable", text, "domain-plan")
         elif pid is not None and llm._is_multistep_prompt(text):
             manifest = llm.build_multistep_manifest(db, uid, pid, domain, text, today.isoformat())
-            live_note = llm._try_live_summary(text, f"cabin={body.cabin}, steps={len(manifest['steps'])}", "deepseek-v4-flash")
-            zh_msg = live_note or f"已为你拆解为 {len(manifest['steps'])} 步变更清单（含任务与今日空闲专注块），确认后整包落库、支持一键撤销。"
-            en_msg = live_note or f"Decomposed into a {len(manifest['steps'])}-step Change Manifest (tasks + free focus slot). Apply all in one click or undo cleanly."
-            _say(db, uid, pid, body.mode, lead, zh_msg, en_msg, manifest)
+            zh_msg = f"已为你拆解为 {len(manifest['steps'])} 步变更清单，确认后可一次执行或撤销。"
+            en_msg = f"I drafted a {len(manifest['steps'])}-step Change Manifest. You can apply or undo it in one step."
+            _say(db, uid, pid, body.mode, lead, zh_msg, en_msg, manifest, observe_as=observe_as, lang=lang)
             llm.meter_agent_reply(db, uid, lead, body.mode, text, zh_msg)
         else:
             _say(db, uid, pid, body.mode, lead, "已整理成一张待确认的草稿，确认后才会生效。",
-                 "I turned that into a draft awaiting your confirmation.", action)
+                 "I turned that into a draft awaiting your confirmation.", action, observe_as=observe_as, lang=lang)
             llm.meter_agent_reply(db, uid, lead, body.mode, text, "draft")
-        if peer and peer_time and not is_booking_paste:
+        if not structured and peer and peer_time and not is_booking_paste:
             llm.meter_agent_reply(db, uid, "tempo", body.mode, text, "peer-time-convert")
-        elif is_booking_paste or is_flight_query:
+        elif not structured and (is_booking_paste or is_flight_query):
             llm.meter_agent_reply(db, uid, "roam", body.mode, text, "travel-parse")
-        elif is_radar_query:
+        elif not structured and is_radar_query:
             llm.meter_agent_reply(db, uid, "scout", body.mode, text, "travel-radar")
         rows = db.execute("SELECT * FROM agent_messages WHERE user_id=? ORDER BY id DESC LIMIT 60", (uid,)).fetchall()
     bump()
-    return {"messages": [_message_row(m) for m in reversed(rows)]}
+    messages = [_message_row(m) for m in reversed(rows)]
+    return {"messages": messages, "action_results": messages[-1]["action_results"]}
 
 
 def _apply_single_step(db, uid: int, speaker: str, step: dict) -> tuple[str, int]:
@@ -1453,18 +1693,57 @@ def _apply_single_step(db, uid: int, speaker: str, step: dict) -> tuple[str, int
     return "tasks", ref
 
 
+def _decide_structured_plan(db, uid: int, message, plan: dict, decision: str) -> tuple[str, list[dict]]:
+    if not plan["queued"]:
+        raise HTTPException(404, "no pending chat actions")
+    results = plan["results"]
+    if decision == "approve":
+        if message["action_state"] == "applied":
+            raise HTTPException(409, "already applied")
+        reversals = []
+        for item in plan["queued"]:
+            index = item["index"]
+            action = agent_brain.guard_action(db, uid, item["action"], message["project_id"])
+            if not action:
+                results[index]["status"] = "skipped"
+                continue
+            ref, reversal = agent_brain.apply_action(db, uid, message["speaker_slug"], action, message["project_id"])
+            results[index].update(status="applied", id=ref)
+            reversals.append({"index": index, "undo": reversal})
+        if not reversals:
+            plan["queued"] = []
+        state_name = "applied"
+    else:
+        if message["action_state"] != "applied":
+            raise HTTPException(409, "nothing to undo")
+        for ref in reversed(json.loads(message["applied_refs_json"])):
+            try:
+                heartbeat.reverse_run_action(db, uid, ref["undo"])
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            results[ref["index"]]["status"] = "undone"
+        reversals, state_name = [], "undone"
+    db.execute("UPDATE agent_messages SET action_state=?,action_json=?,applied_refs_json=? WHERE id=? AND user_id=?",
+               (state_name, json.dumps(plan, ensure_ascii=False), json.dumps(reversals), message["id"], uid))
+    return state_name, results
+
+
 @app.post("/api/chat/messages/{message_id}/action")
 def chat_action(message_id: int, body: Decision, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     if body.action not in ("approve", "dismiss"):
         raise HTTPException(422, "use approve (apply) or dismiss (undo)")
+    results = []
     with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
         m = db.execute("SELECT * FROM agent_messages WHERE id=? AND user_id=?", (message_id, uid)).fetchone()
         if not m or not m["action_json"]:
             raise HTTPException(404, "action not found")
         action = json.loads(m["action_json"])
         kind = action["kind"]
-        if body.action == "approve":
+        if kind == "structured_plan":
+            state_name, results = _decide_structured_plan(db, uid, m, action, body.action)
+        elif body.action == "approve":
             if m["action_state"] == "applied":
                 raise HTTPException(409, "already applied")
             if kind == "manifest":
@@ -1485,19 +1764,22 @@ def chat_action(message_id: int, body: Decision, ctx=Depends(auth)):
         else:
             if m["action_state"] != "applied":
                 raise HTTPException(409, "nothing to undo")
-            allowed_tables = {"schedule_blocks", "trip_items", "tasks"}
+            undo_kinds = {"schedule_blocks": ("delete_block", "block_id"), "trip_items": ("delete_trip_item", "item_id"),
+                          "tasks": ("delete_task", "task_id")}
             refs = json.loads(m["applied_refs_json"] or "[]")
-            if refs:
-                for item in refs:
-                    if item.get("table") in allowed_tables:
-                        db.execute(f"DELETE FROM {item['table']} WHERE id=?", (item["id"],))
-            else:
-                table = {"create_block": "schedule_blocks", "create_trip_item": "trip_items", "create_booking": "trip_items", "create_task": "tasks"}[kind]
-                db.execute(f"DELETE FROM {table} WHERE id=?", (m["applied_task_id"],))
+            if not refs:
+                table = {"create_block": "schedule_blocks", "create_trip_item": "trip_items", "create_booking": "trip_items"}.get(kind, "tasks")
+                refs = [{"table": table, "id": m["applied_task_id"]}]
+            for item in refs:
+                if undo := undo_kinds.get(item.get("table")):
+                    try:
+                        heartbeat.reverse_run_action(db, uid, {"kind": undo[0], undo[1]: item["id"]})
+                    except ValueError as exc:
+                        raise HTTPException(409, str(exc)) from exc
             db.execute("UPDATE agent_messages SET action_state='undone', applied_task_id=NULL, applied_refs_json='[]' WHERE id=?", (message_id,))
             state_name = "undone"
     bump()
-    return {"action_state": state_name}
+    return {"action_state": state_name, "action_results": results}
 
 
 # ---- live sync ----

@@ -9,27 +9,31 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WEB_SRC = ROOT / "web" / "src"
 EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50\u2B55]")
-UNSAFE_FR_RE = re.compile(r"grid-template-columns\s*:\s*(?:1fr\b|repeat\(\s*\d+\s*,\s*1fr\s*\))")
+BANNED_COMPANION_TERM = "\u5e55\u50da"
+GRID_TRACKS_RE = re.compile(r"grid-template(?:-columns|-rows)?\s*:\s*([^;{}]+)")
+MINMAX_RE = re.compile(r"minmax\([^()]*\)")
+BARE_FR_RE = re.compile(r"(?<![\w.-])1fr\b")
 
 
 def run_checks() -> list[str]:
     errors: list[str] = []
 
     # 1. Zero colorful Unicode emojis & zero legacy banned terms
-    for path in sorted(WEB_SRC.rglob("*")):
-        if path.suffix not in {".ts", ".tsx", ".css"}:
+    paths = [*WEB_SRC.rglob("*"), *(ROOT / "server").rglob("*.py")]
+    for path in sorted(paths):
+        if path.suffix not in {".ts", ".tsx", ".css", ".py"}:
             continue
         text = path.read_text(encoding="utf-8")
         if EMOJI_RE.search(text):
             errors.append(f"emoji found in {path.relative_to(ROOT)}")
-        if path.suffix in {".ts", ".tsx"} and "幕僚" in text:
-            errors.append(f"banned term '幕僚' found in {path.relative_to(ROOT)}")
+        if BANNED_COMPANION_TERM in text:
+            errors.append(f"legacy companion terminology found in {path.relative_to(ROOT)}")
 
     # 2. CSS Grid safety: disallow bare `1fr` tracks (must use `minmax(0, 1fr)`)
     css_path = WEB_SRC / "styles" / "prism-design.css"
     css = css_path.read_text(encoding="utf-8")
     for idx, line in enumerate(css.splitlines(), 1):
-        if UNSAFE_FR_RE.search(line):
+        if any(BARE_FR_RE.search(MINMAX_RE.sub("", tracks)) for tracks in GRID_TRACKS_RE.findall(line)):
             errors.append(f"unsafe bare 1fr grid track in prism-design.css:{idx}: {line.strip()[:100]}")
 
     # 3. Timeline HOUR_PX lockstep between ScheduleView.tsx and prism-design.css

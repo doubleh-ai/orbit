@@ -498,8 +498,7 @@ export function TripsView() {
       {finderOpen && (
         <section className="card pad stack">
           <div className="row-gap wrap">
-            <h3>{t("flightFinder")}</h3>
-            <div className="grow" />
+            <h3 className="grow">{t("flightFinder")}</h3>
             {flightRes && (
               <div className="row-gap wrap">
                 <a className="btn sm" href={flightRes.links.google_flights} target="_blank" rel="noopener noreferrer"><ExternalIcon size={13} /> {t("googleFlights")}</a>

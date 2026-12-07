@@ -1,0 +1,296 @@
+"""Run companion duties and track reversible changes in a user-scoped audit log."""
+
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from sqlite3 import Row
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from . import schedule, seed
+
+
+def _run_row(row) -> dict:
+    run = dict(row)
+    run["undo_payload"] = json.loads(run["undo_payload"])
+    return run
+
+
+def list_autopilot_runs(db, user_id: int, limit: int = 30) -> list[dict]:
+    return [_run_row(row) for row in db.execute(
+        "SELECT * FROM autopilot_runs WHERE user_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?", (user_id, limit),
+    )]
+
+
+def record_autopilot_run(db, user_id: int, agent_key: str, gear: str, action_type: str, title: str, summary: str,
+                         *, undo_payload: dict | None = None, status: str = "completed", title_zh: str | None = None,
+                         title_en: str | None = None, summary_zh: str | None = None, summary_en: str | None = None) -> dict:
+    run_id = uuid4().hex
+    db.execute(
+        "INSERT INTO autopilot_runs(id,user_id,agent_key,gear,action_type,title,summary,status,undo_payload,created_at,"
+        "title_zh,title_en,summary_zh,summary_en) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (run_id, user_id, agent_key, gear, action_type, title, summary, status, json.dumps(undo_payload or {}),
+         datetime.now(UTC).isoformat(), title_zh, title_en, summary_zh, summary_en),
+    )
+    return _run_row(db.execute("SELECT * FROM autopilot_runs WHERE id=?", (run_id,)).fetchone())
+
+
+@dataclass(frozen=True)
+class DutySignal:
+    key: str
+    title: tuple[str, str]
+    summary: tuple[str, str]
+    task: Row | None = None
+    slot: dict[str, str] | None = None
+
+
+def _task_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
+    uid = user["id"]
+    day = local_now.date().isoformat()
+    # P0/P1 are the top two native priorities. An overdue P2 still needs review.
+    task = db.execute(
+        "SELECT t.* FROM tasks t JOIN projects p ON p.id=t.project_id JOIN project_members m ON m.project_id=p.id "
+        "WHERE m.user_id=? AND m.role IN ('owner','editor') AND p.domain='work' AND t.status!='done' "
+        "AND (t.priority IN ('P0','P1') OR (t.due_date != '' AND t.due_date < ?)) "
+        "AND t.assignee_kind!='agent' AND (t.assignee IN ('', ?) OR "
+        "(t.assignee_kind='cowork' AND INSTR(' ' || t.assignee || ' ', ' ' || ? || ' ') > 0)) "
+        "AND NOT EXISTS (SELECT 1 FROM schedule_blocks s WHERE s.user_id=m.user_id AND s.task_id=t.id "
+        "AND s.date=? AND s.track='human') "
+        "ORDER BY (t.due_date != '' AND t.due_date < ?) DESC, t.priority, NULLIF(t.due_date,'') IS NULL, t.due_date, t.id LIMIT 1",
+        (uid, day, user["username"], user["username"], day, day),
+    ).fetchone()
+    if not task:
+        return None
+    # Start at the next quarter-hour so a slot never begins in the past.
+    now_min = local_now.hour * 60 + local_now.minute
+    first_min = max(9 * 60, (now_min // 15 + 1) * 15)
+    has_capacity = schedule.planned_hours(db, uid, day) + 1 <= user["daily_capacity_hours"]
+    slots = schedule.find_free_slots(db, uid, day, day_start=schedule.clock(first_min)) if has_capacity else []
+    title = (f"为「{task['title_zh']}」安排专注时间", f"Find focus time for “{task['title_en']}”")
+    due = task["due_date"]
+    if due and due < day:
+        detail_zh, detail_en = f"任务已逾期，应于 {due} 完成。", f"This task was due on {due}."
+    else:
+        detail_zh = f"{task['priority']} 任务尚未排入今日日程。"
+        detail_en = f"This {task['priority']} task has no block today."
+    if slots:
+        slot = slots[0]
+        window = f"{day} {slot['start']}–{slot['end']}"
+        return DutySignal(f"task:{task['id']}:{day}", title,
+                          (f"{detail_zh} 建议安排在 {window}。", f"{detail_en} The next available slot is {window}."), task, slot)
+    return DutySignal(f"task:{task['id']}:{day}", title,
+                      (f"{detail_zh} 今天没有符合日程规则及容量的 60 分钟空档。",
+                       f"{detail_en} No 60-minute slot fits today’s schedule rules and capacity."), task)
+
+
+def _vault_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
+    day = local_now.date().isoformat()
+    deadline = (local_now.date() + timedelta(days=30)).isoformat()
+    document = db.execute(
+        "SELECT * FROM life_vault WHERE user_id=? AND kind='document' AND expiry_date BETWEEN ? AND ? "
+        "ORDER BY expiry_date, id LIMIT 1", (user["id"], day, deadline),
+    ).fetchone()
+    if document:
+        expiry = document["expiry_date"]
+        return DutySignal(f"vault:{document['id']}:{expiry}",
+                          (f"「{document['title_zh']}」即将到期", f"“{document['title_en']}” expires soon"),
+                          (f"到期日为 {expiry}。请检查更新手续。", f"Expires on {expiry}. Review the renewal requirements."))
+    return None
+
+
+def _conflict_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
+    day = local_now.date().isoformat()
+    conflict = db.execute(
+        "SELECT f.* FROM schedule_blocks f WHERE f.user_id=? AND f.date=? AND f.track='human' AND f.kind='focus' "
+        "AND EXISTS (SELECT 1 FROM schedule_blocks s WHERE s.user_id=f.user_id AND s.date=f.date AND s.track='human' "
+        "AND s.kind IN ('meeting','external_cal') AND f.start_time<s.end_time AND s.start_time<f.end_time) "
+        "ORDER BY f.start_time, f.id LIMIT 1", (user["id"], day),
+    ).fetchone()
+    if conflict:
+        return DutySignal(f"conflict:{conflict['id']}:{day}",
+                          (f"「{conflict['title_zh']}」与其他日程冲突", f"Calendar conflict for “{conflict['title_en']}”"),
+                          ("专注时间与会议或外部日历事件重叠。请检查今日日程。",
+                           "A focus block overlaps a meeting or external event. Review today’s calendar."))
+    return None
+
+
+_DEFAULT_SIGNALS = (_task_signal, _vault_signal, _conflict_signal)
+_SIGNALS_BY_AGENT = {
+    "tempo": (_conflict_signal, _task_signal, _vault_signal),
+    "roam": (_vault_signal, _task_signal, _conflict_signal),
+    "scout": (_vault_signal, _conflict_signal, _task_signal),
+}
+
+
+def duty_slot_available(db, user, day: str, start: str, end: str, *, local_now: datetime | None = None) -> bool:
+    local_now = local_now or datetime.now(ZoneInfo(user["home_timezone"]))
+    if day != local_now.date().isoformat() or start <= local_now.strftime("%H:%M"):
+        return False
+    duration_hours = (schedule.minutes(end) - schedule.minutes(start)) / 60
+    uid = user["id"]
+    return (schedule.planned_hours(db, uid, day) + duration_hours <= user["daily_capacity_hours"]
+            and schedule.is_slot_free(db, uid, day, start, end))
+
+
+def _has_current_proposal(db, user: Row, local_now: datetime, signal: DutySignal) -> bool:
+    uid = user["id"]
+    item = db.execute(
+        "SELECT id,kind,status,payload_json FROM triage_items WHERE user_id=? "
+        "AND kind IN ('schedule_proposal','duty_reminder') "
+        "AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.duty_key') END=? "
+        "ORDER BY id DESC LIMIT 1", (uid, signal.key),
+    ).fetchone()
+    if not item:
+        return False
+    # Explicit decisions suppress the same signal for the lifetime of its key.
+    if item["status"] != "pending":
+        return True
+    if item["kind"] == "duty_reminder":
+        is_current = signal.slot is None
+    else:
+        payload = json.loads(item["payload_json"])
+        is_current = signal.slot is not None and duty_slot_available(
+            db, user, payload["date"], payload["start"], payload["end"], local_now=local_now,
+        )
+    if is_current:
+        return True
+    db.execute("UPDATE triage_items SET status='dismissed',payload_json=json_remove(payload_json, '$.duty_key') "
+               "WHERE id=? AND user_id=?", (item["id"], uid))
+    return False
+
+
+def _run_agent(db, user: Row, agent: Row, day: str, local_now: datetime, signal: DutySignal, lang: str) -> dict | None:
+    uid = user["id"]
+    gear, slug = agent["autonomy_gear"], agent["slug"]
+    title_zh, title_en = signal.title
+    summary_zh, summary_en = signal.summary
+    undo = None
+    if gear == "shadow":
+        action_type = "observe"
+    elif gear == "autopilot" and signal.slot is not None:
+        task, slot = signal.task, signal.slot
+        block_id = seed.add_block(db, uid, day, slot["start"], slot["end"], task["title_zh"], task["title_en"],
+                                  "human", "focus", source="autopilot", agent=slug, task_id=task["id"])
+        title_zh = f"已为「{task['title_zh']}」安排专注时间"
+        title_en = f"Scheduled focus time for “{task['title_en']}”"
+        summary_zh = f"已添加 {day} {slot['start']}–{slot['end']} 的专注块。"
+        summary_en = f"Added a focus block on {day} from {slot['start']} to {slot['end']}."
+        action_type = "auto_schedule_block"
+        undo = {"kind": "delete_block", "block_id": block_id,
+                "new_date": day, "new_start": slot["start"], "new_end": slot["end"]}
+    else:
+        if _has_current_proposal(db, user, local_now, signal):
+            return None
+        payload = {"duty_key": signal.key}
+        if signal.slot is not None:
+            task, slot = signal.task, signal.slot
+            payload.update(date=day, start=slot["start"], end=slot["end"], block_kind="focus", task_id=task["id"],
+                           title_zh=task["title_zh"], title_en=task["title_en"])
+        item_id = seed.add_triage(
+            db, uid, "action" if gear == "copilot" else "briefing", slug,
+            "schedule_proposal" if signal.slot is not None else "duty_reminder", title_zh, title_en,
+            (summary_zh,), (summary_en,), payload=payload, pid=signal.task["project_id"] if signal.task else None,
+        )
+        action_type = "propose_triage" if gear == "copilot" else "auto_reminder"
+        undo = {"kind": "delete_triage", "item_id": item_id}
+    return record_autopilot_run(
+        db, uid, slug, gear, action_type, title_en if lang == "en" else title_zh,
+        summary_en if lang == "en" else summary_zh, undo_payload=undo,
+        title_zh=title_zh, title_en=title_en, summary_zh=summary_zh, summary_en=summary_en,
+    )
+
+
+def run_user_duties(db, user_id: int, lang: str = "zh", agent_key: str | None = None) -> list[dict]:
+    from .agent_brain import AGENT_ALIASES
+
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    user = db.execute("SELECT * FROM users WHERE id=? AND is_active=1", (user_id,)).fetchone()
+    if not user:
+        return []
+    agents = db.execute("SELECT * FROM personal_agents WHERE user_id=? ORDER BY id", (user_id,)).fetchall()
+    if agent_key:
+        by_slug = {agent["slug"]: agent for agent in agents}
+        alternate = AGENT_ALIASES.get(agent_key) or next((key for key, slug in AGENT_ALIASES.items() if slug == agent_key), None)
+        agent = by_slug.get(agent_key) or by_slug.get(alternate)
+        if not agent:
+            raise LookupError("agent not found")
+        agents = [agent]
+    local_now = datetime.now(ZoneInfo(user["home_timezone"]))
+    day = local_now.date().isoformat()
+    runs = []
+    for agent in agents:
+        slug = AGENT_ALIASES.get(agent["slug"], agent["slug"])
+        for inspect in _SIGNALS_BY_AGENT.get(slug, _DEFAULT_SIGNALS):
+            signal = inspect(db, user, local_now)
+            if signal and (run := _run_agent(db, user, agent, day, local_now, signal, lang)):
+                runs.append(run)
+                break
+    return runs
+
+
+_MEMBER_SCOPE = ("project_id IN (SELECT project_id FROM project_members WHERE user_id=? "
+                 "AND role IN ('owner','editor'))")
+_DELETE_TARGETS = {
+    "delete_block": ("schedule_blocks", "block_id", "user_id=?"),
+    "delete_triage": ("triage_items", "item_id", "user_id=? AND status!='approved'"),
+    "delete_memory": ("companion_memories", "memory_id", "user_id=?"),
+    "delete_task": ("tasks", "task_id", _MEMBER_SCOPE),
+    "delete_trip_item": ("trip_items", "item_id", _MEMBER_SCOPE),
+    "delete_vault_item": ("life_vault", "item_id", "user_id=?"),
+}
+
+
+def _check_block_version(row, payload) -> None:
+    if row is None or any(payload.get(key, row[column]) != row[column] for key, column in (
+        ("new_date", "date"), ("new_start", "start_time"), ("new_end", "end_time"),
+    )):
+        raise ValueError("schedule block changed after the run")
+
+
+def reverse_run_action(db, user_id: int, payload: dict) -> None:
+    """Reverse one recorded change with the same access checks as its forward action."""
+    kind = payload.get("kind")
+    if kind in _DELETE_TARGETS:
+        table, id_key, scope = _DELETE_TARGETS[kind]
+        args = (payload.get(id_key), user_id)
+        block = None
+        if kind == "delete_block":
+            block = db.execute("SELECT * FROM schedule_blocks WHERE id=? AND user_id=?", args).fetchone()
+            _check_block_version(block, payload)
+        if db.execute(f"DELETE FROM {table} WHERE id=? AND {scope}", args).rowcount != 1:
+            raise ValueError("run target is no longer available to undo")
+        if block:
+            schedule.recompute_conflicts(db, user_id, block["date"])
+    elif kind == "restore_task_status":
+        scope = f"id=? AND {_MEMBER_SCOPE}"
+        args = (payload.get("task_id"), user_id)
+        task = db.execute(f"SELECT status FROM tasks WHERE {scope}", args).fetchone()
+        if not task or task["status"] != payload.get("new_status", task["status"]):
+            raise ValueError("task status changed after the run")
+        db.execute(f"UPDATE tasks SET status=?, updated_at=? WHERE {scope}",
+                   (payload["prev_status"], int(datetime.now(UTC).timestamp()), *args))
+    elif kind == "restore_block":
+        args = (payload.get("block_id"), user_id)
+        block = db.execute("SELECT * FROM schedule_blocks WHERE id=? AND user_id=?", args).fetchone()
+        _check_block_version(block, payload)
+        db.execute("UPDATE schedule_blocks SET date=?,start_time=?,end_time=? WHERE id=? AND user_id=?",
+                   (payload["prev_date"], payload["prev_start"], payload["prev_end"], *args))
+        for day in {block["date"], payload["prev_date"]}:
+            schedule.recompute_conflicts(db, user_id, day)
+    else:
+        raise ValueError("run has no reversible action")
+
+
+def undo_autopilot_run(db, user_id: int, run_id: str) -> dict:
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    row = db.execute("SELECT * FROM autopilot_runs WHERE id=? AND user_id=?", (run_id, user_id)).fetchone()
+    if not row:
+        raise LookupError("run not found")
+    if row["status"] != "completed":
+        raise ValueError("run has already been undone or skipped")
+    reverse_run_action(db, user_id, _run_row(row)["undo_payload"])
+    db.execute("UPDATE autopilot_runs SET status='undone', undone_at=? WHERE id=? AND user_id=?",
+               (datetime.now(UTC).isoformat(), run_id, user_id))
+    return _run_row(db.execute("SELECT * FROM autopilot_runs WHERE id=? AND user_id=?", (run_id, user_id)).fetchone())

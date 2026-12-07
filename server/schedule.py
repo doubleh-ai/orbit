@@ -1,5 +1,6 @@
 """Schedule helpers: conflicts, reflow, free slots, inbound/outbound ICS, and trip timezone jumps."""
 
+import json
 import re
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -107,13 +108,55 @@ def ics_feed(rows, owner: str, tz: str = "Asia/Shanghai") -> str:
     return "\r\n".join(lines) + "\r\n"
 
 
-def find_free_slots(db, user_id: int, day: str, duration_min: int = 60, day_start: str = "09:00", day_end: str = "20:30") -> list[dict]:
-    """Return non-overlapping free windows on `day` that can fit `duration_min`."""
+def memory_blocked_windows(db, user_id: int, day: str) -> list[tuple[int, int]]:
+    """Read active schedule rules as half-open minute windows on the user's local day."""
+    weekday = date.fromisoformat(day).weekday()
     rows = db.execute(
-        "SELECT start_time, end_time FROM schedule_blocks WHERE user_id=? AND date=? AND track='human' ORDER BY start_time",
+        "SELECT rule_json FROM companion_memories WHERE user_id=? AND active=1 "
+        "AND (category='schedule_rule' OR TRIM(rule_json) NOT IN ('', '{}'))",
+        (user_id,),
+    ).fetchall()
+    windows = []
+    for row in rows:
+        try:
+            rule = json.loads(row["rule_json"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(rule, dict):
+            continue
+        days = rule.get("blocked_weekdays")
+        if not isinstance(days, list) or not any(type(day) is int and day == weekday for day in days):
+            continue
+        start, end = rule.get("start_min"), rule.get("end_min", 1440)
+        if start is None and type(rule.get("after_hour")) is int:
+            start = rule["after_hour"] * 60
+        if type(start) is int and type(end) is int and 0 <= start < end <= 1440:
+            windows.append((start, end))
+    return windows
+
+
+def _busy_windows(db, user_id: int, day: str, exclude_block_id: int | None = None) -> list[tuple[int, int]]:
+    rows = db.execute(
+        "SELECT id, start_time, end_time FROM schedule_blocks WHERE user_id=? AND date=? AND track='human'",
         (user_id, day),
     ).fetchall()
-    busy = [(minutes(r["start_time"]), minutes(r["end_time"])) for r in rows]
+    busy = [(minutes(r["start_time"]), minutes(r["end_time"])) for r in rows if r["id"] != exclude_block_id]
+    return sorted(busy + memory_blocked_windows(db, user_id, day))
+
+
+def is_slot_free(db, user_id: int, day: str, start: str, end: str, exclude_block_id: int | None = None) -> bool:
+    start_min, end_min = minutes(start), minutes(end)
+    return 0 <= start_min < end_min <= 1440 and not any(
+        overlaps(start_min, end_min, busy_start, busy_end)
+        for busy_start, busy_end in _busy_windows(db, user_id, day, exclude_block_id)
+    )
+
+
+def find_free_slots(db, user_id: int, day: str, duration_min: int = 60, day_start: str = "09:00", day_end: str = "20:30") -> list[dict]:
+    """Return non-overlapping slots avoiding personal calendar blocks and active memory rules."""
+    if duration_min <= 0:
+        return []
+    busy = _busy_windows(db, user_id, day)
     cursor = minutes(day_start)
     limit = minutes(day_end)
     slots: list[dict] = []
@@ -123,7 +166,7 @@ def find_free_slots(db, user_id: int, day: str, duration_min: int = 60, day_star
             slots.append({"start": clock(cursor), "end": clock(cursor + duration_min)})
             cursor += duration_min
         else:
-            cursor = max(cursor + 15, hit[1])
+            cursor = hit[1]
     return slots
 
 

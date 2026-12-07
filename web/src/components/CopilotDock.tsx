@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { Check } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
-import type { Bi, Cabin, Message } from "../types";
+import type { Bi, Cabin, ManifestStep, Message } from "../types";
 import { Seg, Select } from "../ui";
 import { MascotAvatar } from "./MascotAvatar";
 import { ArrowRightIcon, CheckIcon, CloseIcon, UndoIcon } from "./Icons";
@@ -41,34 +42,82 @@ interface Props {
   target: string; setTarget: (slug: string) => void;
 }
 
+function ActionResults({ message }: { message: Message }) {
+  const { t } = useApp();
+  const counts = { saved: 0, applied: 0, queued: 0, observed: 0, skipped: 0, undone: 0 };
+  for (const result of message.action_results ?? []) {
+    if (result.status === "applied" && result.type === "save_memory") counts.saved++;
+    else counts[result.status]++;
+  }
+  const badgeLabels = [
+    { count: counts.saved, label: t("chatMemorySaved"), confirmed: true },
+    { count: counts.applied, label: t("chatActionsApplied", { n: counts.applied }), confirmed: true },
+    { count: message.action ? 0 : counts.queued, label: t("chatActionsQueued", { n: counts.queued }) },
+    { count: counts.observed, label: t("chatActionsObserved", { n: counts.observed }) },
+    { count: counts.skipped, label: t("chatActionsSkipped", { n: counts.skipped }) },
+    { count: message.action ? 0 : counts.undone, label: t("undone") },
+  ].filter((status) => status.count);
+  if (!badgeLabels.length) return null;
+  return (
+    <div className="chips chat-results">
+      {badgeLabels.map(({ label, confirmed }) => (
+        <span className={`badge${confirmed ? " shield" : ""}`} key={label}>
+          {confirmed && <Check size={13} strokeWidth={1.65} aria-hidden="true" />} {label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }: Props) {
-  const { state, t, b, locale, cabin, run, reload } = useApp();
+  const { state, t, b, locale, cabin, run } = useApp();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [deciding, setDeciding] = useState<number | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const lead = state.agents.find((a) => a.slug === (mode === "direct" ? target : LEAD[cabin])) ?? state.agents[0];
   const messages = state.messages.filter((m) => m.mode === mode);
+  const latestId = messages[messages.length - 1]?.id;
 
-  useEffect(() => { endRef.current?.scrollIntoView({ block: "end" }); }, [messages.length, open]);
+  useEffect(() => { if (open) endRef.current?.scrollIntoView({ block: "end" }); }, [latestId, open]);
 
   async function send(message: string) {
     const body = message.trim();
     if (!body || busy) return;
     setBusy(true);
     setText("");
-    await run(() => api("/api/chat/send", "POST", { message: body, mode, cabin, target }));
-    setBusy(false);
+    try {
+      const sent = await run(() => api("/api/chat/send", "POST", { message: body, mode, cabin, target }));
+      if (!sent) setText((current) => current || message);
+    } finally {
+      setBusy(false);
+    }
   }
   const decide = async (m: Message, action: "approve" | "dismiss") => {
-    await run(() => api(`/api/chat/messages/${m.id}/action`, "POST", { action }));
-    await reload();
+    if (deciding !== null) return;
+    setDeciding(m.id);
+    try {
+      await run(() => api(`/api/chat/messages/${m.id}/action`, "POST", { action }));
+    } finally {
+      setDeciding(null);
+    }
   };
-  const describe = (m: Message) => {
-    const a = m.action;
-    if (!a) return "";
-    if (a.kind === "create_block") return t("actBlock", { title: String(a.title), start: String(a.start), end: String(a.end), date: String(a.date) });
-    if (a.kind === "create_booking") return t("actBooking", { badge: String(a.badge ?? ""), title: String(locale === "en" ? (a.title_en ?? a.title) : (a.title_zh ?? a.title)) });
-    return t(a.kind === "create_trip_item" ? "actTrip" : "actTask", { title: String(a.title) });
+  const describe = (action: ManifestStep) => {
+    const title = String(action[`title_${locale}`] ?? action.title);
+    switch (action.kind) {
+      case "create_block":
+      case "move_block":
+        return t(action.kind === "create_block" ? "actBlock" : "actMoveBlock", {
+          title, start: String(action.start ?? ""), end: String(action.end ?? ""), date: String(action.date ?? ""),
+        });
+      case "create_booking": return t("actBooking", { badge: String(action.badge ?? ""), title });
+      case "create_trip_item": return t("actTrip", { title });
+      case "create_task": return t("actTask", { title });
+      case "update_task": return t("actUpdateTask", { title, status: t(`chatTaskStatus_${String(action.status)}`) });
+      case "create_vault_item": return t("actVault", { title });
+      case "save_memory": return t("actMemory", { title });
+      default: return title;
+    }
   };
 
   return (
@@ -112,6 +161,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
               <div>
                 <small className="muted">{agent?.name}</small>
                 <p>{b(m.content)}</p>
+                <ActionResults message={m} />
                 {m.action && (
                   <div className="action-card">
                     {m.action.kind === "manifest" && Array.isArray(m.action.steps) ? (
@@ -120,20 +170,25 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                           {m.action.steps.map((st, idx) => (
                             <li key={idx}>
                               <span className="badge tnum">{idx + 1}</span>
-                              <span>{locale === "en" && st.title_en ? st.title_en : st.title}{st.start ? ` (${st.start}–${st.end})` : ""}</span>
+                              <span>{describe(st)}</span>
                             </li>
                           ))}
                         </ol>
                       </div>
                     ) : (
-                      <span className="grow">{describe(m)}</span>
+                      <span className="grow">{describe(m.action)}</span>
                     )}
                     {m.action_state === "applied" ? (
-                      <><span className="ok"><CheckIcon size={14} /> {t("applied")}</span><button type="button" className="btn sm" onClick={() => decide(m, "dismiss")}><UndoIcon size={14} /> {m.action.kind === "manifest" ? t("undoManifest") : t("undo")}</button></>
+                      <>
+                        {!m.action_results?.some((result) => result.status === "applied") && <span className="ok"><CheckIcon size={14} /> {t("applied")}</span>}
+                        <button type="button" className="btn sm" disabled={deciding !== null} onClick={() => void decide(m, "dismiss")}>
+                          <UndoIcon size={14} /> {m.action.kind === "manifest" ? t("undoManifest") : t("undo")}
+                        </button>
+                      </>
                     ) : m.action_state === "undone" ? (
                       <span className="muted">{t("undone")}</span>
                     ) : (
-                      <button type="button" className="btn primary sm" onClick={() => decide(m, "approve")}>
+                      <button type="button" className="btn primary sm" disabled={deciding !== null} onClick={() => void decide(m, "approve")}>
                         {m.action.kind === "manifest" && m.action.steps ? t("applyManifest", { n: m.action.steps.length }) : t("apply")}
                       </button>
                     )}

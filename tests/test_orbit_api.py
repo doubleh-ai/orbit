@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parent.parent
 def app(tmp_path, monkeypatch):
     monkeypatch.setenv("ORBIT_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("ORBIT_DEMO", "1")
+    for key in ("ORBIT_LLM_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
     from server import security
     from server.app import app as application
 
@@ -376,7 +378,7 @@ def test_chat_travel_flight_search_and_booking_paste(owner):
 def test_no_legacy_muliao_copy_in_frontend():
     offenders = []
     for path in (ROOT / "web" / "src").rglob("*"):
-        if path.suffix in {".ts", ".tsx"} and "幕僚" in path.read_text(encoding="utf-8"):
+        if path.suffix in {".ts", ".tsx"} and "\u5e55\u50da" in path.read_text(encoding="utf-8"):
             offenders.append(str(path))
     assert not offenders, offenders
 
@@ -578,13 +580,17 @@ def test_production_bootstrap_invite_gate_and_ops_console(tmp_path, monkeypatch)
 def test_smart_llm_proxy_routing_and_gemini_normalization(tmp_path, monkeypatch):
     monkeypatch.setenv("ORBIT_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("ORBIT_LLM_PROXY", "http://127.0.0.1:7890")
+    monkeypatch.setenv("ORBIT_LLM_API_KEY", "environment-key")
     from server import db as orbit_db, ops
 
     orbit_db.init_db()
     with orbit_db.get_db() as conn:
         ops.set_setting(conn, "llm_provider", "gemini")
         ops.set_setting(conn, "llm_base_url", "https://generativelanguage.googleapis.com/v1beta")
+        ops.set_setting(conn, "llm_api_key", "saved-gateway-key")
+        ops.set_setting(conn, "llm_model", "saved-gateway-model")
         cfg = ops.get_llm_config(conn)
+        assert (cfg["api_key"], cfg["model"]) == ("saved-gateway-key", "saved-gateway-model")
         assert cfg["base_url"] == "https://generativelanguage.googleapis.com/v1beta/openai"
         assert cfg["effective_proxy"] == "http://127.0.0.1:7890"
 
@@ -592,3 +598,30 @@ def test_smart_llm_proxy_routing_and_gemini_normalization(tmp_path, monkeypatch)
     assert ops._is_domestic_host("https://api.minimaxi.com/v1/chat/completions") is True
     assert ops._is_domestic_host("https://api.openai.com/v1/models") is False
     assert ops._is_domestic_host("https://generativelanguage.googleapis.com/v1beta/openai/models") is False
+
+
+@pytest.mark.parametrize(("environment", "expected"), [
+    ({"DEEPSEEK_API_KEY": "deepseek-key"}, ("deepseek", "https://api.deepseek.com/v1", "deepseek-key", "deepseek-chat")),
+    ({"OPENAI_API_KEY": "openai-key", "GEMINI_API_KEY": "gemini-key"},
+     ("openai-compatible", "https://api.openai.com/v1", "openai-key", "gpt-4o-mini")),
+    ({"ORBIT_LLM_API_KEY": "orbit-key", "GEMINI_API_KEY": "gemini-key"},
+     ("openai-compatible", "https://api.openai.com/v1", "orbit-key", "")),
+    ({"ORBIT_LLM_PROVIDER": "gemini", "OPENAI_API_KEY": "openai-key", "GEMINI_API_KEY": "gemini-key"},
+     ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-key", "gemini-2.5-flash")),
+    ({"ORBIT_LLM_BASE_URL": "https://generativelanguage.googleapis.com/v1beta", "OPENAI_API_KEY": "openai-key"},
+     ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "", "")),
+    ({"ORBIT_LLM_BASE_URL": "https://example.org/v1", "ORBIT_LLM_PROVIDER": "deepseek", "DEEPSEEK_API_KEY": "deepseek-key"},
+     ("deepseek", "https://example.org/v1", "deepseek-key", "")),
+    ({"DEEPSEEK_API_KEY": "deepseek-key", "ORBIT_LLM_MODEL": "configured-model"},
+     ("deepseek", "https://api.deepseek.com/v1", "deepseek-key", "configured-model")),
+])
+def test_llm_key_alias_matches_route(monkeypatch, environment, expected):
+    from server import ops
+
+    for name in ("ORBIT_LLM_BASE_URL", "ORBIT_LLM_PROVIDER", "ORBIT_LLM_MODEL", "ORBIT_LLM_API_KEY",
+                 "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    config = ops.get_llm_config()
+    assert (config["provider"], config["base_url"], config["api_key"], config["model"]) == expected

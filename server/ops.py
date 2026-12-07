@@ -32,6 +32,16 @@ DOMESTIC_DIRECT_HOSTS = (
     "api.deepseek.com", "api.minimaxi.com", "api.minimax.chat",
     "open.bigmodel.cn", "dashscope.aliyuncs.com", "ark.cn-beijing.volces.com",
 )
+_LLM_DEFAULT_PROVIDER = "openai-compatible"
+_LLM_NATIVE_GATEWAYS = {
+    _LLM_DEFAULT_PROVIDER: {"base_url": "https://api.openai.com/v1", "env_key": "OPENAI_API_KEY", "model": "gpt-4o-mini"},
+    "deepseek": {"base_url": "https://api.deepseek.com/v1", "env_key": "DEEPSEEK_API_KEY", "model": "deepseek-chat"},
+    "gemini": {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+               "env_key": "GEMINI_API_KEY", "model": "gemini-2.5-flash"},
+}
+_LLM_PROVIDERS_BY_HOST = {
+    urllib.parse.urlsplit(gateway["base_url"]).hostname: provider for provider, gateway in _LLM_NATIVE_GATEWAYS.items()
+}
 
 
 class OpsBody(BaseModel):
@@ -121,20 +131,35 @@ def get_llm_config(db=None) -> dict:
     db_proxy = get_setting(db, "llm_proxy_url") if db is not None else ""
     db_budget = get_setting(db, "global_monthly_budget_cny") if db is not None else ""
 
-    api_key = (
-        db_key
-        or os.environ.get("ORBIT_LLM_API_KEY", "")
-        or os.environ.get("OPENAI_API_KEY", "")
-        or os.environ.get("DEEPSEEK_API_KEY", "")
-        or os.environ.get("GEMINI_API_KEY", "")
-    ).strip()
-    provider = (db_provider or os.environ.get("ORBIT_LLM_PROVIDER", "") or ("gemini" if (not db_key and os.environ.get("GEMINI_API_KEY")) else "openai-compatible")).strip()
-    base_url = (db_base or os.environ.get("ORBIT_LLM_BASE_URL", "https://api.openai.com/v1")).strip().rstrip("/")
-    if "generativelanguage.googleapis.com" in base_url and "/openai" not in base_url:
-        base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
-    elif provider.lower() == "gemini" and not db_base and "openai.com" in base_url:
-        base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+    provider = (db_provider or os.environ.get("ORBIT_LLM_PROVIDER", "")).strip()
+    base_url = (db_base or os.environ.get("ORBIT_LLM_BASE_URL", "")).strip().rstrip("/")
+    try:
+        base_provider = _LLM_PROVIDERS_BY_HOST.get(urllib.parse.urlsplit(base_url).hostname)
+    except ValueError:
+        base_provider = None
+    declared_provider = _LLM_DEFAULT_PROVIDER if provider.lower() == "openai" else provider.lower()
+    resolved_provider = base_provider or declared_provider
+    api_key = (db_key or os.environ.get("ORBIT_LLM_API_KEY", "")).strip()
+    has_dedicated_key = bool(api_key)
+    if not has_dedicated_key:
+        if provider or base_url:
+            # Explicit gateway settings can only borrow a provider-specific credential that matches.
+            gateway = _LLM_NATIVE_GATEWAYS.get(resolved_provider)
+            api_key = os.environ.get(gateway["env_key"], "").strip() if gateway else ""
+        else:
+            for name, gateway in _LLM_NATIVE_GATEWAYS.items():
+                if api_key := os.environ.get(gateway["env_key"], "").strip():
+                    resolved_provider = name
+                    break
+    provider = provider or resolved_provider or _LLM_DEFAULT_PROVIDER
     model = (db_model or os.environ.get("ORBIT_LLM_MODEL", "")).strip()
+    if not base_url:
+        gateway = _LLM_NATIVE_GATEWAYS.get(resolved_provider, _LLM_NATIVE_GATEWAYS[_LLM_DEFAULT_PROVIDER])
+        base_url = gateway["base_url"]
+        if api_key and not has_dedicated_key and not model:
+            model = gateway["model"]
+    elif base_provider == "gemini" and "/openai" not in base_url:
+        base_url = _LLM_NATIVE_GATEWAYS["gemini"]["base_url"]
     env_proxy = (
         os.environ.get("ORBIT_LLM_PROXY")
         or os.environ.get("https_proxy")

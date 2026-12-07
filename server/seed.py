@@ -135,8 +135,22 @@ def add_trip_expense(db, pid, payer, amount, currency, category, zh, en) -> int:
 
 
 def ensure_phase2_demo(db, owner: int) -> None:
-    """Idempotently backfill Phase 2 demo vault & trip expenses for an existing demo DB."""
+    """Idempotently backfill the demo workspace."""
+    from .agent_brain import create_memory
+    from .heartbeat import record_autopilot_run
+
     today = date.fromisoformat(today_in("Asia/Shanghai"))
+    if not db.execute("SELECT 1 FROM companion_memories WHERE user_id=? LIMIT 1", (owner,)).fetchone():
+        create_memory(db, owner, "tempo", "schedule_rule", "周五下午不排会，保留深度复盘时间", importance=4)
+        create_memory(db, owner, "roam", "preference", "差旅优先选择靠窗座位与近地铁酒店")
+    if not db.execute("SELECT 1 FROM autopilot_runs WHERE user_id=? LIMIT 1", (owner,)).fetchone():
+        title_zh, title_en = "演示巡检：周五下午", "Demo duty · Friday afternoons"
+        summary_zh = "周五下午的日程规则启用时，建议时段会避开这段时间。"
+        summary_en = "Suggested slots avoid Friday afternoons when that schedule rule is active."
+        record_autopilot_run(
+            db, owner, "tempo", "shadow", "observe", title_zh, summary_zh,
+            title_zh=title_zh, title_en=title_en, summary_zh=summary_zh, summary_en=summary_en,
+        )
     if db.execute("SELECT COUNT(*) FROM life_vault WHERE user_id=?", (owner,)).fetchone()[0] == 0:
         add_vault_item(
             db, owner, "document", "中国普通护照", "Passport (PRC)",
@@ -197,6 +211,8 @@ def seed_starter(db, uid: int, home_tz: str = "Asia/Shanghai") -> None:
 
 def seed_demo(db) -> int:
     """Demo owner `avery` (Shanghai) with collaborators alex (London) and lin (Tokyo)."""
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     row = db.execute("SELECT id FROM users WHERE username='avery'").fetchone()
     if row:
         ensure_phase2_demo(db, row["id"])

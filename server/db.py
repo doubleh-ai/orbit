@@ -233,6 +233,34 @@ CREATE TABLE IF NOT EXISTS life_vault (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS companion_memories (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  agent_key TEXT NOT NULL DEFAULT 'orbit',
+  category TEXT NOT NULL DEFAULT 'preference',
+  content TEXT NOT NULL,
+  rule_json TEXT NOT NULL DEFAULT '{}',
+  importance INTEGER NOT NULL DEFAULT 3,
+  source TEXT NOT NULL DEFAULT 'user',
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS companion_memories_user_active ON companion_memories(user_id, active);
+CREATE TABLE IF NOT EXISTS autopilot_runs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  agent_key TEXT NOT NULL,
+  gear TEXT NOT NULL,
+  action_type TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'completed',
+  undo_payload TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  undone_at TEXT
+);
+CREATE INDEX IF NOT EXISTS autopilot_runs_user_created ON autopilot_runs(user_id, created_at);
 CREATE TABLE IF NOT EXISTS system_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
@@ -277,7 +305,12 @@ def _ensure_column(db, table: str, column: str, ddl: str) -> None:
 def init_db() -> None:
     with get_db() as db:
         db.executescript(SCHEMA)
+        db.execute("BEGIN IMMEDIATE")
         _ensure_column(db, "notification_channels", "webhook_url", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "agent_messages", "applied_refs_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(db, "users", "is_owner", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "users", "is_active", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(db, "autopilot_runs", "title_zh", "TEXT")
+        _ensure_column(db, "autopilot_runs", "title_en", "TEXT")
+        _ensure_column(db, "autopilot_runs", "summary_zh", "TEXT")
+        _ensure_column(db, "autopilot_runs", "summary_en", "TEXT")

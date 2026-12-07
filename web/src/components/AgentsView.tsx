@@ -5,8 +5,9 @@ import type { Agent } from "../types";
 import { Seg, Select } from "../ui";
 import { MascotAvatar } from "./MascotAvatar";
 import { ChevronDownIcon, CopyIcon } from "./Icons";
+import { MemoryDuty } from "./MemoryDuty";
 
-type Tab = "seats" | "finops" | "time";
+type Tab = "seats" | "finops" | "time" | "memory";
 
 function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; onToggle: () => void }) {
   const { state, t, b, run } = useApp();
@@ -80,9 +81,16 @@ export function AgentsView() {
   };
   return (
     <div className="stack-lg">
-      <Seg value={tab} label={t("navAgents")} onChange={setTab} options={[
-        { id: "seats", label: t("tabSeats") }, { id: "finops", label: t("tabFinops") }, { id: "time", label: t("tabTime") },
-      ]} />
+      <div className="agents-nav">
+        <Seg value={tab} label={t("navAgents")} onChange={setTab} options={[
+          { id: "seats", label: t("tabSeats") },
+          { id: "finops", label: t("tabFinops"), shortLabel: t("tabFinopsShort") },
+          { id: "time", label: t("tabTime"), shortLabel: t("tabTimeShort") },
+          { id: "memory", label: t("tabMemoryDuty") },
+        ]} />
+      </div>
+
+      {tab === "memory" && <MemoryDuty />}
 
       {tab === "seats" && (
         <div className="grid-2 seats">
@@ -166,7 +174,7 @@ export function AgentsView() {
               <small className="muted">{t("icsHint")}</small>
             </div>
           </section>
-          <section className="card pad stack">
+          <section className="card pad stack channels-card">
             <div className="row-gap wrap">
               <div className="grow">
                 <h3>{t("channelsTitle")}</h3>

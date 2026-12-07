@@ -34,9 +34,24 @@ export interface Agent {
   role: Bi; charter: Bi; gear: "shadow" | "copilot" | "autopilot"; primary_model: string; fallback_model: string;
   connectors: string[]; today_cost_cny: number; monthly_budget_cny: number;
 }
+export type MemoryCategory = "preference" | "schedule_rule" | "fact" | "style";
+export interface CompanionMemory {
+  id: string; user_id: string; agent_key: string; category: MemoryCategory; content: string;
+  rule_json: { blocked_weekdays?: number[]; start_min?: number; end_min?: number; after_hour?: number };
+  importance: number; source: "user" | "chat" | "autopilot"; active: boolean; created_at: string; updated_at: string;
+}
+export interface AutopilotRun {
+  id: string; user_id: string; agent_key: string; gear: Agent["gear"]; action_type: string;
+  title: string; title_zh?: string; title_en?: string; summary: string; summary_zh?: string; summary_en?: string;
+  status: "completed" | "undone" | "skipped"; undo_payload: Record<string, unknown>; created_at: string; undone_at: string | null;
+}
 export interface Channel { id: number; provider: string; label: string; enabled: boolean; min_tier: string; respect_focus_dnd: boolean; webhook_url?: string }
 export interface ManifestStep { kind: string; title: string; title_en?: string; start?: string; end?: string; date?: string; [k: string]: unknown }
-export interface ChatAction { kind: "create_task" | "create_trip_item" | "create_booking" | "create_block" | "manifest"; title: string; steps?: ManifestStep[]; [k: string]: unknown }
+export type ChatActionKind = "create_task" | "update_task" | "create_trip_item" | "create_booking" | "create_block" | "move_block" | "create_vault_item" | "save_memory" | "manifest";
+export interface ChatAction { kind: ChatActionKind; title: string; steps?: ManifestStep[]; [k: string]: unknown }
+export interface ChatActionResult {
+  type: ChatActionKind; status: "applied" | "queued" | "observed" | "skipped" | "undone"; id?: string | number; title?: string;
+}
 export interface VaultItem { id: number; kind: "document" | "subscription" | "routine"; title: Bi; expiry_date: string; cadence_days: number; note: Bi; days_left: number; status: "urgent" | "warn" | "ok" }
 export interface TripExpenseItem { id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi }
 export interface ExpenseSummary { total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
@@ -73,6 +88,7 @@ export interface FlightSearchResult {
 export interface Message {
   id: number; mode: "router" | "direct" | "roundtable"; sender: "user" | "agent"; speaker: string;
   speaker_name: Bi; content: Bi; action: ChatAction | null; action_state: "" | "applied" | "undone";
+  action_results?: ChatActionResult[];
 }
 export interface Overlap { start: string; end: string }
 export interface UserInfo {
@@ -83,7 +99,7 @@ export interface Shield {
   project_id: number; name: Bi; destination: Bi; timezone: string; start_date: string; end_date: string;
   active: boolean; days_until: number;
 }
-export interface AppState {
+export interface OrbitState {
   user: UserInfo; today: string; schedule_date: string; projects: Project[]; tasks: Task[]; trip_items: TripItem[];
   trip_expenses: Record<number, ExpenseSummary>; schedule: Block[]; tz_jump: TzJump | null; free_slots: Overlap[];
   booking_links: BookingLink[]; ics_subscriptions: IcsSub[]; life_vault: VaultItem[];
@@ -97,4 +113,6 @@ export interface AppState {
   travel_shield: Shield | null;
   mascots: { animals: { id: string; name: Bi }[]; styles: { id: string; name: Bi }[] };
   triage: TriageItem[]; agents: Agent[]; channels: Channel[]; messages: Message[]; revision: number;
+  memories: CompanionMemory[]; autopilot_runs: AutopilotRun[];
 }
+export type AppState = OrbitState;

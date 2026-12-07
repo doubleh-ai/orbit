@@ -291,7 +291,7 @@ export default function App() {
             </div>
             <span className="topbar-sep" aria-hidden="true" />
             <div className="clocks" aria-label={t("clocks")}>
-              <span className="clock-capsule">
+              <span className="clock-capsule" title={`${tz.home.city} · ${tz.home.offset}`}>
                 <span className="clock-seg"><TzDot state={tz.home.state} /><b>{tz.home.city}</b><span className="tnum">{tz.home.local_time}</span></span>
                 <span className="clock-seg sec"><TzDot state={tz.secondary.state} /><b>{tz.secondary.city}</b><span className="tnum">{tz.secondary.local_time}</span></span>
               </span>
@@ -306,7 +306,7 @@ export default function App() {
             <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>{theme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}</button>
             <button type="button" className="icon-btn mobile-signout" onClick={logout} aria-label={t("signOut")} title={`${state.user.display_name} · ${t("signOut")}`}><LogoutIcon size={16} /></button>
             <span className="topbar-sep" aria-hidden="true" />
-            <button type="button" className="agent-pill" aria-pressed={dockOpen} onClick={() => setDockOpen(!dockOpen)}>
+            <button type="button" className="agent-pill" aria-label={t("agentDock")} aria-pressed={dockOpen} onClick={() => setDockOpen(!dockOpen)}>
               {lead ? <MascotAvatar url={lead.avatar_url} name={lead.name} size={24} ring={false} /> : <ChatIcon size={16} />}
               <span>{t("agentDock")}</span>
             </button>
