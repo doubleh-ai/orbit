@@ -177,6 +177,18 @@ input.plain { border: 0; background: none; padding: 0; }
 .check { cursor: pointer; position: relative; } .check input { position: absolute; opacity: 0; } .box { width: 20px; height: 20px; border-radius: 6px; border: 1.5px solid var(--border2); display: grid; place-items: center; color: transparent; flex: none; transition: all 0.15s; background: var(--surface); }
 .check input:checked + .box { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); } .check input:focus-visible + .box { outline: 2px solid var(--accent); outline-offset: 2px; }
 [data-done="true"] { text-decoration: line-through; color: var(--text3); }
+.area { width: 100%; min-width: 0; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border2); background: var(--surface); font: inherit; color: inherit; resize: vertical; }
+.upload-btn { position: relative; overflow: hidden; cursor: pointer; } .upload-btn input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.draft-box { padding: 12px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--border); }
+.weather-strip { display: flex; gap: 6px; flex-wrap: wrap; }
+.wx-pill { display: grid; gap: 1px; padding: 6px 10px; border-radius: 9px; background: var(--bg2); border: 1px solid var(--border); font-size: 11.5px; line-height: 1.25; }
+.wx-pill strong { display: inline-flex; align-items: center; gap: 4px; color: var(--text); font-size: 12.5px; }
+.radar-alerts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.radar-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--border); }
+.radar-alert[data-sev="warn"] { background: var(--amber-bg); border-color: rgba(154, 103, 0, 0.25); }
+.flight-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.flight-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--border); }
+.flight-row .price { color: var(--accent); font-size: 14px; }
 
 /* ---------- agents ---------- */
 .seat { padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; } .seat header { display: flex; gap: 14px; align-items: flex-start; }

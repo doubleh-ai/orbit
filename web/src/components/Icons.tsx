@@ -41,3 +41,6 @@ export const MapPinIcon = ({ size }: P) => <Svg size={size}><path d="M12 21s6.5-
 export const CopyIcon = ({ size }: P) => <Svg size={size}><rect x="8.5" y="8.5" width="11" height="11" rx="2" /><path d="M15.5 8.5V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7.5a2 2 0 002 2h2.5" /></Svg>;
 export const LogoutIcon = ({ size }: P) => <Svg size={size}><path d="M14 4.5H7A2 2 0 005 6.5v11a2 2 0 002 2h7M10 12h10M17 8l3.5 4-3.5 4" /></Svg>;
 export const CloseIcon = ({ size }: P) => <Svg size={size}><path d="M6 6l12 12M18 6L6 18" /></Svg>;
+export const CloudIcon = ({ size }: P) => <Svg size={size}><path d="M7 18h10.5a3.5 3.5 0 00.5-6.95A5.5 5.5 0 007.3 9.2 3.8 3.8 0 007 18z" /></Svg>;
+export const RadarIcon = ({ size }: P) => <Svg size={size}><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="4.2" /><path d="M12 12l5.8-5.8" /></Svg>;
+export const ExternalIcon = ({ size }: P) => <Svg size={size}><path d="M14 5h5v5M19 5l-9 9M18 13v5a1.5 1.5 0 01-1.5 1.5h-10A1.5 1.5 0 015 18V7.5A1.5 1.5 0 016.5 6H11" /></Svg>;

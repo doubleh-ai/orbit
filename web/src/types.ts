@@ -35,7 +35,29 @@ export interface Agent {
   connectors: string[]; today_cost_cny: number; monthly_budget_cny: number;
 }
 export interface Channel { id: number; provider: string; label: string; enabled: boolean; min_tier: string; respect_focus_dnd: boolean }
-export interface ChatAction { kind: "create_task" | "create_trip_item" | "create_block"; title: string; [k: string]: unknown }
+export interface ChatAction { kind: "create_task" | "create_trip_item" | "create_booking" | "create_block"; title: string; [k: string]: unknown }
+export interface BookingDraft {
+  kind: "transit" | "stay"; day_index: number; badge: string; title_zh: string; title_en: string;
+  start_time: string; end_time: string; origin_tz: string; dest_tz: string; day_offset: number;
+  meta_zh: string; meta_en: string; engine: string;
+}
+export interface WeatherDay { date: string; min_c: number; max_c: number; precip_pct: number; condition: string; label: Bi }
+export interface RadarAlert {
+  kind: string; severity: "warn" | "info"; agent: string; title: Bi; detail: Bi;
+  suggested_search?: { origin: string; destination: string; date: string };
+}
+export interface RadarData { city: Bi; timezone: string; weather_source: string; weather: WeatherDay[]; alerts: RadarAlert[] }
+export interface FlightOption {
+  badge: string; carrier: Bi; origin_code: string; dest_code: string; origin_tz: string; dest_tz: string;
+  start_time: string; end_time: string; day_offset: number; duration_min: number; price_cny: number;
+  title_zh: string; title_en: string; meta_zh: string; meta_en: string;
+}
+export interface FlightSearchResult {
+  origin: { code: string; city: Bi; tz: string };
+  destination: { code: string; city: Bi; tz: string };
+  date: string; source: string; flights: FlightOption[];
+  links: { google_flights: string; trip_com: string };
+}
 export interface Message {
   id: number; mode: "router" | "direct" | "roundtable"; sender: "user" | "agent"; speaker: string;
   speaker_name: Bi; content: Bi; action: ChatAction | null; action_state: "" | "applied" | "undone";

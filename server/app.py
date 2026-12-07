@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import config, mascots, schedule, seed, timezones
+from . import config, mascots, schedule, seed, timezones, travel
 from .db import get_db, init_db
 from .security import new_token, throttled, token_hash, verify_password
 
@@ -115,6 +115,40 @@ class TripItemPatch(Body):
     checked: bool | None = None
     start_time: str | None = Field(default=None, pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
     end_time: str | None = Field(default=None, pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
+
+
+class BookingParseReq(Body):
+    text: str = Field(default="", max_length=3000)
+    filename: str = Field(default="", max_length=120)
+    image_data_url: str = Field(default="", max_length=2_500_000)
+
+
+class BookingCommitReq(Body):
+    kind: str = Field(pattern="^(transit|stay|activity)$")
+    day_index: int = Field(default=1, ge=1, le=60)
+    badge: str = Field(default="", max_length=24)
+    title_zh: str = Field(min_length=1, max_length=120)
+    title_en: str = Field(default="", max_length=120)
+    start_time: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
+    end_time: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
+    origin_tz: str = Field(default="")
+    dest_tz: str = Field(default="")
+    day_offset: int = Field(default=0, ge=0, le=3)
+    meta_zh: str = Field(default="", max_length=160)
+    meta_en: str = Field(default="", max_length=160)
+
+    @field_validator("origin_tz", "dest_tz")
+    @classmethod
+    def check_opt_tz(cls, value):
+        if value and not timezones.valid_tz(value):
+            raise ValueError("unknown timezone")
+        return value
+
+
+class FlightSearchReq(Body):
+    origin: str = Field(min_length=1, max_length=40)
+    destination: str = Field(min_length=1, max_length=40)
+    date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
 
 
 class Decision(Body):
@@ -506,6 +540,67 @@ def patch_trip_item(item_id: int, body: TripItemPatch, ctx=Depends(auth)):
     return {"ok": True}
 
 
+@app.post("/api/trips/{project_id}/ingest/parse")
+def parse_trip_booking(project_id: int, body: BookingParseReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    if not body.text and not body.image_data_url:
+        raise HTTPException(422, "provide booking text or an image")
+    with get_db() as db:
+        _need_role(db, project_id, uid, write=True)
+        project = db.execute("SELECT domain, timezone, start_date, end_date FROM projects WHERE id=?", (project_id,)).fetchone()
+        if project["domain"] != "trip":
+            raise HTTPException(422, "not a trip")
+        trip_days = 5
+        if project["start_date"] and project["end_date"]:
+            try:
+                trip_days = max(1, (date.fromisoformat(project["end_date"]) - date.fromisoformat(project["start_date"])).days + 1)
+            except ValueError:
+                pass
+    draft = travel.parse_booking(body.text, body.filename, body.image_data_url, project["timezone"], project["start_date"], trip_days)
+    return {"draft": draft}
+
+
+@app.post("/api/trips/{project_id}/ingest/commit", status_code=201)
+def commit_trip_booking(project_id: int, body: BookingCommitReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        _need_role(db, project_id, uid, write=True)
+        project = db.execute("SELECT domain, timezone FROM projects WHERE id=?", (project_id,)).fetchone()
+        if project["domain"] != "trip":
+            raise HTTPException(422, "not a trip")
+        iid = seed.add_trip_item(
+            db, project_id, body.kind, body.title_zh, body.title_en or body.title_zh, body.day_index,
+            body.start_time, body.end_time, body.origin_tz, body.dest_tz or project["timezone"],
+            body.day_offset, body.badge, body.meta_zh, body.meta_en or body.meta_zh, who=ctx["user"]["username"],
+        )
+    bump()
+    return {"id": iid}
+
+
+@app.get("/api/trips/{project_id}/radar")
+def get_trip_radar(project_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        _need_role(db, project_id, uid, write=False)
+        project = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+        if project["domain"] != "trip":
+            raise HTTPException(422, "not a trip")
+        items = db.execute("SELECT * FROM trip_items WHERE project_id=? ORDER BY day_index, start_time, id", (project_id,)).fetchall()
+    return travel.trip_radar(dict(project), [dict(r) for r in items])
+
+
+@app.post("/api/trips/{project_id}/flights/search")
+def search_trip_flights(project_id: int, body: FlightSearchReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        _need_role(db, project_id, uid, write=False)
+        project = db.execute("SELECT domain, start_date, end_date FROM projects WHERE id=?", (project_id,)).fetchone()
+        if project["domain"] != "trip":
+            raise HTTPException(422, "not a trip")
+    d = body.date or project["end_date"] or project["start_date"] or _today(ctx["user"])
+    return travel.search_flights(body.origin, body.destination, d)
+
+
 # ---- triage ----
 @app.post("/api/triage/{item_id}/decide")
 def decide(item_id: int, body: Decision, ctx=Depends(auth)):
@@ -665,7 +760,13 @@ def chat_send(body: ChatSend, ctx=Depends(auth)):
         peer = next((z for key, z in PEER_ZONES.items() if key in lowered), None)
         peer_time = _parse_time(lowered)
         lead = body.target if body.mode == "direct" else LEAD[body.cabin]
-        if peer and peer_time:
+        trip_pid = pid if domain == "trip" else _pick_project(db, uid, "trip")
+        has_flight_code = bool(re.search(r"\b([A-Z]{2}\d{2,4}|[GD]\d{2,4})\b", text.upper()))
+        is_booking_paste = bool(trip_pid and ((has_flight_code and (_parse_time(lowered) or "→" in text or "->" in text)) or re.search(r"确认单|确认号|预订确认|booking confirmed", lowered)))
+        is_flight_query = bool(trip_pid and re.search(r"查.*(航班|机票)|搜.*(航班|机票)|返程航班|flights?\s+from|search.*flights?", lowered) and not is_booking_paste)
+        is_radar_query = bool(trip_pid and re.search(r"天气|动线|排雷|店休|weather|radar|audit.*itinerary", lowered))
+
+        if peer and peer_time and not is_booking_paste:
             home_time, delta = timezones.convert_hhmm(peer_time, peer, home, today)
             minutes = min(schedule.minutes(home_time) + 45, 23 * 60 + 59)
             end = schedule.clock(minutes)
@@ -677,6 +778,45 @@ def chat_send(body: ChatSend, ctx=Depends(auth)):
                  f"已起草一个 45 分钟会议块，确认后写入日程。",
                  f"{peer_time} in {peer} is {home_time} for you ({'same day' if delta == 0 else f'{delta:+d} day'}). "
                  f"I drafted a 45-minute meeting block; it lands on your schedule once you confirm.", action)
+        elif is_booking_paste and trip_pid is not None:
+            proj = db.execute("SELECT timezone, start_date, end_date FROM projects WHERE id=?", (trip_pid,)).fetchone()
+            tdays = max(1, (date.fromisoformat(proj["end_date"]) - date.fromisoformat(proj["start_date"])).days + 1) if proj["start_date"] and proj["end_date"] else 5
+            draft = travel.parse_booking(text, "", "", proj["timezone"], proj["start_date"], tdays)
+            action = {"kind": "create_booking", "project_id": trip_pid, "title": draft["title_zh"], **draft}
+            _say(db, uid, trip_pid, body.mode, "roam",
+                 f"已识别为{'航旅交通' if draft['kind'] == 'transit' else '住宿'}订单：{draft['badge']} · {draft['title_zh']}（{draft['start_time']}–{draft['end_time']}），确认后直接写入出行舱。",
+                 f"Parsed as a {draft['kind']} booking: {draft['badge']} · {draft['title_en']} ({draft['start_time']}–{draft['end_time']}). Confirm to add it to Trips.", action)
+        elif is_flight_query and trip_pid is not None:
+            proj = db.execute("SELECT start_date, end_date FROM projects WHERE id=?", (trip_pid,)).fetchone()
+            airports = travel._extract_ordered_airports(text)
+            orig = airports[0][0] if len(airports) >= 1 else "KIX"
+            dest = airports[1][0] if len(airports) >= 2 else "PVG"
+            if orig == dest:
+                dest = "PVG" if orig != "PVG" else "KIX"
+            res = travel.search_flights(orig, dest, proj["end_date"] or proj["start_date"] or _today(user))
+            top = res["flights"][1] if len(res["flights"]) > 1 else res["flights"][0]
+            tdays = max(1, (date.fromisoformat(proj["end_date"]) - date.fromisoformat(proj["start_date"])).days + 1) if proj["start_date"] and proj["end_date"] else 5
+            lines_zh = "；".join(f"{f['badge']} {f['start_time']}→{f['end_time']}（{f['carrier']['zh']} ¥{f['price_cny']}起）" for f in res["flights"][:3])
+            lines_en = "; ".join(f"{f['badge']} {f['start_time']}→{f['end_time']} ({f['carrier']['en']} CNY {f['price_cny']}+)" for f in res["flights"][:3])
+            action = {
+                "kind": "create_booking", "project_id": trip_pid, "title": top["title_zh"], "kind_item": "transit",
+                "day_index": tdays, "badge": top["badge"], "title_zh": top["title_zh"], "title_en": top["title_en"],
+                "start_time": top["start_time"], "end_time": top["end_time"], "origin_tz": top["origin_tz"],
+                "dest_tz": top["dest_tz"], "day_offset": top["day_offset"], "meta_zh": top["meta_zh"], "meta_en": top["meta_en"],
+            }
+            _say(db, uid, trip_pid, body.mode, "roam",
+                 f"为你查到 {orig} → {dest}（{res['date']}）参考直飞：{lines_zh}。已将 {top['badge']} 整理为待确认登机牌草稿，你也可以在出行舱雷达里一键跳转 Google Flights / 携程核价下单。",
+                 f"Direct options for {orig} → {dest} ({res['date']}): {lines_en}. I drafted {top['badge']} below, or open Travel Radar in Trips for live Google Flights / Trip.com links.", action)
+        elif is_radar_query and trip_pid is not None:
+            proj = dict(db.execute("SELECT * FROM projects WHERE id=?", (trip_pid,)).fetchone())
+            items = [dict(r) for r in db.execute("SELECT * FROM trip_items WHERE project_id=?", (trip_pid,)).fetchall()]
+            radar = travel.trip_radar(proj, items)
+            w0 = radar["weather"][0]
+            tips_zh = " ".join(a["title"]["zh"] for a in radar["alerts"][:2])
+            tips_en = " ".join(a["title"]["en"] for a in radar["alerts"][:2])
+            _say(db, uid, trip_pid, body.mode, "scout",
+                 f"{radar['city']['zh']}未来 5 日预报（{w0['min_c']}–{w0['max_c']}°C，{w0['label']['zh']}）。巡检发现：{tips_zh}。详情已同步到出行舱的「出行雷达」卡片。",
+                 f"{radar['city']['en']} 5-day forecast ({w0['min_c']}–{w0['max_c']}°C, {w0['label']['en']}). Audit: {tips_en}. Full details are in Trips → Travel Radar.")
         elif body.mode == "roundtable":
             third = "roam" if body.cabin in ("trips", "life") else "forge"
             _say(db, uid, pid, "roundtable", "navi", "先拆成可交付的最小版本，再排期。", "Ship the smallest deliverable first, then schedule.")
@@ -719,6 +859,15 @@ def chat_action(message_id: int, body: Decision, ctx=Depends(auth)):
                 if kind == "create_trip_item":
                     ref = seed.add_trip_item(db, action["project_id"], "activity", action["title"], action["title"], 1,
                                              who=m["speaker_slug"])
+                elif kind == "create_booking":
+                    item_kind = action.get("kind_item") or ("stay" if action.get("origin_tz", "") == "" and str(action.get("badge", "")).startswith("#") else "transit")
+                    ref = seed.add_trip_item(
+                        db, action["project_id"], item_kind, action.get("title_zh", action["title"]),
+                        action.get("title_en", action["title"]), int(action.get("day_index", 1)),
+                        action.get("start_time", ""), action.get("end_time", ""),
+                        action.get("origin_tz", ""), action.get("dest_tz", ""), int(action.get("day_offset", 0)),
+                        action.get("badge", ""), action.get("meta_zh", ""), action.get("meta_en", ""), who=m["speaker_slug"],
+                    )
                 else:
                     ref = seed.add_task(db, action["project_id"], action["title"], action["title"], "backlog", "P2", "agent",
                                         m["speaker_slug"])
@@ -727,7 +876,7 @@ def chat_action(message_id: int, body: Decision, ctx=Depends(auth)):
         else:
             if m["action_state"] != "applied":
                 raise HTTPException(409, "nothing to undo")
-            table = {"create_block": "schedule_blocks", "create_trip_item": "trip_items", "create_task": "tasks"}[kind]
+            table = {"create_block": "schedule_blocks", "create_trip_item": "trip_items", "create_booking": "trip_items", "create_task": "tasks"}[kind]
             db.execute(f"DELETE FROM {table} WHERE id=?", (m["applied_task_id"],))  # table name from a closed map
             db.execute("UPDATE agent_messages SET action_state='undone', applied_task_id=NULL WHERE id=?", (message_id,))
             state_name = "undone"

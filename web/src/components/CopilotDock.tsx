@@ -22,15 +22,16 @@ const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
     { title: { zh: "新建一个任务", en: "Create a task" }, body: { zh: "一句话生成任务卡", en: "One sentence becomes a card" }, prompt: { zh: "修复手机端分栏的横向溢出", en: "Fix horizontal overflow in the mobile split" } },
   ],
   trips: [
-    { title: { zh: "加一个行程站点", en: "Add an itinerary stop" }, body: { zh: "按目的地当地时间排入", en: "Placed in destination local time" }, prompt: { zh: "第三天清晨去伏见稻荷大社", en: "Fushimi Inari at sunrise on day three" } },
-    { title: { zh: "补全打包清单", en: "Complete the packing list" }, body: { zh: "结合天气与行程", en: "Based on weather and plans" }, prompt: { zh: "京都冬天还需要带什么？", en: "What else to pack for Kyoto in winter?" } },
+    { title: { zh: "查大阪飞上海返程航班", en: "Search KIX → PVG return flights" }, body: { zh: "双时区班次比选 + 一键入舱", en: "Dual-zone options + 1-click add" }, prompt: { zh: "帮我查大阪 KIX 飞上海 PVG 的返程航班", en: "Search return flights from Osaka KIX to Shanghai PVG" } },
+    { title: { zh: "粘贴订单一键入舱", en: "Import a booking confirmation" }, body: { zh: "自动识别航班号与时区", en: "Auto-parses flight & timezones" }, prompt: { zh: "返程预订确认：NH959 KIX 14:10 → PVG 16:00 经济舱 23A 行李 23kg", en: "Booking confirmed: NH959 KIX 14:10 -> PVG 16:00 Economy 23A 23kg" } },
+    { title: { zh: "天气与动线排雷", en: "Weather & itinerary audit" }, body: { zh: "Scout 检查降温与店休风险", en: "Scout checks weather & pacing" }, prompt: { zh: "查一下京都这几天天气和行程动线有没有坑", en: "Check Kyoto weather and audit our itinerary" } },
   ],
   life: [
     { title: { zh: "安排一次体检", en: "Book a health check" }, body: { zh: "进入生活清单", en: "Added to your life list" }, prompt: { zh: "本月安排一次全身体检", en: "Book a full health check this month" } },
     { title: { zh: "整理证照效期", en: "Review document expiry" }, body: { zh: "提前提醒续期", en: "Renewal reminders ahead" }, prompt: { zh: "检查护照与签证的有效期", en: "Check passport and visa expiry" } },
   ],
   agents: [
-    { title: { zh: "召开圆桌会诊", en: "Hold a roundtable" }, body: { zh: "多位幕僚给出不同视角", en: "Several seats weigh in" }, prompt: { zh: "元旦能不能把出行和发布都排下？", en: "Can we fit both the trip and the launch around New Year?" } },
+    { title: { zh: "召开圆桌会诊", en: "Hold a roundtable" }, body: { zh: "多位伙伴给出不同视角", en: "Several companions weigh in" }, prompt: { zh: "元旦能不能把出行和发布都排下？", en: "Can we fit both the trip and the launch around New Year?" } },
   ],
 };
 
@@ -63,6 +64,7 @@ export function CopilotDock({ open, onClose, mode, setMode }: Props) {
     const a = m.action;
     if (!a) return "";
     if (a.kind === "create_block") return t("actBlock", { title: String(a.title), start: String(a.start), end: String(a.end), date: String(a.date) });
+    if (a.kind === "create_booking") return t("actBooking", { badge: String(a.badge ?? ""), title: String(locale === "en" ? (a.title_en ?? a.title) : (a.title_zh ?? a.title)) });
     return t(a.kind === "create_trip_item" ? "actTrip" : "actTask", { title: String(a.title) });
   };
 

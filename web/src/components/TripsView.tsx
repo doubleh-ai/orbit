@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { clockIn, fmtDuration, offsetLabel, shortDate, zonedInstant } from "../time";
-import type { TripItem } from "../types";
+import type { BookingDraft, FlightOption, FlightSearchResult, RadarData, TripItem } from "../types";
 import { Empty, Modal, TzDot } from "../ui";
-import { Monogram } from "./MascotAvatar";
-import { BedIcon, CheckIcon, MapPinIcon, PlusIcon, ShieldIcon, TripIcon } from "./Icons";
+import { MascotAvatar, Monogram } from "./MascotAvatar";
+import {
+  BedIcon, CheckIcon, CloudIcon, ExternalIcon, MapPinIcon, PaperclipIcon, PlusIcon, RadarIcon, SearchIcon, ShieldIcon, TripIcon,
+} from "./Icons";
 
 function Transit({ item, date }: { item: TripItem; date: string }) {
   const { b, t, locale } = useApp();
@@ -44,9 +46,35 @@ export function TripsView() {
   const trips = state.projects.filter((p) => p.domain === "trip");
   const [pid, setPid] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [rawText, setRawText] = useState("");
+  const [shotName, setShotName] = useState("");
+  const [shotData, setShotData] = useState("");
+  const [draft, setDraft] = useState<BookingDraft | null>(null);
+  const [parsing, setParsing] = useState(false);
+
+  const [radar, setRadar] = useState<RadarData | null>(null);
+  const [finderOpen, setFinderOpen] = useState(false);
+  const [originQ, setOriginQ] = useState("KIX");
+  const [destQ, setDestQ] = useState("PVG");
+  const [flightDate, setFlightDate] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [flightRes, setFlightRes] = useState<FlightSearchResult | null>(null);
+
   const trip = trips.find((p) => p.id === pid) ?? trips[0];
   const items = trip ? state.trip_items.filter((i) => i.project_id === trip.id) : [];
   const canWrite = trip ? trip.role !== "viewer" : false;
+  const agentBy = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
+
+  useEffect(() => {
+    if (!trip) return;
+    let alive = true;
+    setFlightDate(trip.end_date || trip.start_date || state.today);
+    api<RadarData>(`/api/trips/${trip.id}/radar`)
+      .then((data) => { if (alive) setRadar(data); })
+      .catch(() => { if (alive) setRadar(null); });
+    return () => { alive = false; };
+  }, [trip?.id, items.length, state.today]);
 
   async function create(form: HTMLFormElement) {
     const d = new FormData(form);
@@ -60,6 +88,99 @@ export function TripsView() {
     setCreating(false);
   }
 
+  async function runParse(overrideText?: string, overrideName?: string, overrideData?: string) {
+    if (!trip) return;
+    const textVal = (overrideText ?? rawText).trim();
+    const imgVal = overrideData ?? shotData;
+    const fileVal = overrideName ?? shotName;
+    if (!textVal && !imgVal) return;
+    setParsing(true);
+    try {
+      const res = await api<{ draft: BookingDraft }>(`/api/trips/${trip.id}/ingest/parse`, "POST", {
+        text: textVal, filename: fileVal, image_data_url: imgVal,
+      });
+      setDraft(res.draft);
+    } catch {
+      toast(t("actionFailed"));
+    } finally {
+      setParsing(false);
+    }
+  }
+
+  async function commitDraft() {
+    if (!trip || !draft) return;
+    const ok = await run(() => api(`/api/trips/${trip.id}/ingest/commit`, "POST", {
+      kind: draft.kind, day_index: draft.day_index, badge: draft.badge,
+      title_zh: draft.title_zh, title_en: draft.title_en || draft.title_zh,
+      start_time: draft.start_time, end_time: draft.end_time,
+      origin_tz: draft.origin_tz, dest_tz: draft.dest_tz, day_offset: draft.day_offset,
+      meta_zh: draft.meta_zh, meta_en: draft.meta_en || draft.meta_zh,
+    }));
+    if (ok) {
+      toast(t("bookingAdded"));
+      setImporting(false);
+      setDraft(null);
+      setRawText("");
+      setShotName("");
+      setShotData("");
+    }
+  }
+
+  function onFile(file: File | undefined) {
+    if (!file) return;
+    setShotName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      setShotData(dataUrl);
+      void runParse(rawText, file.name, dataUrl);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function runFlightSearch(o?: string, d?: string, dt?: string) {
+    if (!trip) return;
+    const orig = (o ?? originQ).trim();
+    const dest = (d ?? destQ).trim();
+    const dateVal = dt ?? flightDate;
+    if (!orig || !dest) return;
+    setOriginQ(orig);
+    setDestQ(dest);
+    if (dt !== undefined) setFlightDate(dt);
+    setFinderOpen(true);
+    setSearching(true);
+    try {
+      const res = await api<FlightSearchResult>(`/api/trips/${trip.id}/flights/search`, "POST", {
+        origin: orig, destination: dest, date: dateVal,
+      });
+      setFlightRes(res);
+    } catch {
+      toast(t("actionFailed"));
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  async function addFlightOption(f: FlightOption) {
+    if (!trip) return;
+    const tripDays = trip.start_date && trip.end_date
+      ? Math.max(1, Math.round((Date.parse(trip.end_date) - Date.parse(trip.start_date)) / 86400000) + 1)
+      : 5;
+    let dayIdx = tripDays;
+    if (trip.start_date && flightRes?.date) {
+      const diff = Math.round((Date.parse(flightRes.date) - Date.parse(trip.start_date)) / 86400000) + 1;
+      if (diff >= 1 && diff <= 60) dayIdx = diff;
+    }
+    const ok = await run(() => api(`/api/trips/${trip.id}/ingest/commit`, "POST", {
+      kind: "transit", day_index: dayIdx, badge: f.badge,
+      title_zh: f.title_zh, title_en: f.title_en,
+      start_time: f.start_time, end_time: f.end_time,
+      origin_tz: f.origin_tz, dest_tz: f.dest_tz, day_offset: f.day_offset,
+      meta_zh: f.meta_zh, meta_en: f.meta_en,
+    }));
+    if (ok) toast(t("bookingAdded"));
+  }
+
   const modal = creating && (
     <Modal title={t("newTrip")} closeLabel={t("close")} onClose={() => setCreating(false)}>
       <form className="stack" onSubmit={(e) => { e.preventDefault(); void create(e.currentTarget); }}>
@@ -69,6 +190,82 @@ export function TripsView() {
         <div className="form-row"><input name="start" type="date" aria-label={t("start")} /><input name="end" type="date" aria-label={t("end")} /></div>
         <div className="row-gap end"><button type="button" className="btn" onClick={() => setCreating(false)}>{t("cancel")}</button><button className="btn primary">{t("create")}</button></div>
       </form>
+    </Modal>
+  );
+
+  const importModal = importing && trip && (
+    <Modal title={t("importBooking")} closeLabel={t("close")} onClose={() => { setImporting(false); setDraft(null); }}>
+      <div className="stack">
+        <p className="muted small">{t("importHint")}</p>
+        <div className="chips">
+          <button type="button" className="chip pick" onClick={() => {
+            const s = "返程预订确认：NH959 大阪关西 KIX 14:10 → 上海浦东 PVG 16:00 经济舱 23A 行李 23kg";
+            setRawText(s);
+            void runParse(s);
+          }}>{t("sampleFlight")}</button>
+          <button type="button" className="chip pick" onClick={() => {
+            const s = "岚山翠岚温泉旅馆 确认号 #SR-702 入住 15:00 退房 11:00 Day 3";
+            setRawText(s);
+            void runParse(s);
+          }}>{t("sampleStay")}</button>
+        </div>
+        <textarea className="area" rows={3} value={rawText} onChange={(e) => setRawText(e.target.value)} placeholder={t("pasteOrder")} />
+        <div className="row-gap wrap">
+          <label className="btn sm upload-btn">
+            <PaperclipIcon size={14} /> {shotName || t("uploadShot")}
+            <input type="file" accept="image/*" onChange={(e) => onFile(e.target.files?.[0])} />
+          </label>
+          <div className="grow" />
+          <button type="button" className="btn primary sm" disabled={parsing || (!rawText.trim() && !shotData)} onClick={() => void runParse()}>
+            {t("parseBtn")}
+          </button>
+        </div>
+        {draft && (
+          <div className="draft-box stack">
+            {draft.engine === "image-fallback" && <p className="notice warn small">{t("engineImageHint")}</p>}
+            <div className="grid-2">
+              <label className="field">{t("bookingKind")}
+                <select value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value as "transit" | "stay" })}>
+                  <option value="transit">{t("kindTransit")}</option>
+                  <option value="stay">{t("kindStay")}</option>
+                </select>
+              </label>
+              <label className="field">{t("bookingCode")}
+                <input value={draft.badge} onChange={(e) => setDraft({ ...draft, badge: e.target.value })} />
+              </label>
+            </div>
+            <label className="field">{t("bookingTitle")}
+              <input value={locale === "en" ? draft.title_en : draft.title_zh} onChange={(e) => setDraft({ ...draft, title_zh: e.target.value, title_en: e.target.value })} />
+            </label>
+            <div className="grid-2">
+              <label className="field">{t("start")}<input type="time" value={draft.start_time} onChange={(e) => setDraft({ ...draft, start_time: e.target.value })} /></label>
+              <label className="field">{t("end")}<input type="time" value={draft.end_time} onChange={(e) => setDraft({ ...draft, end_time: e.target.value })} /></label>
+            </div>
+            {draft.kind === "transit" && (
+              <div className="grid-2">
+                <label className="field">{t("originTz")}
+                  <select value={draft.origin_tz || "Asia/Shanghai"} onChange={(e) => setDraft({ ...draft, origin_tz: e.target.value })}>
+                    {state.timezones.catalog.map((c) => <option key={c.tz} value={c.tz}>{c.city} · {c.tz}</option>)}
+                  </select>
+                </label>
+                <label className="field">{t("destTz")}
+                  <select value={draft.dest_tz || trip.timezone} onChange={(e) => setDraft({ ...draft, dest_tz: e.target.value })}>
+                    {state.timezones.catalog.map((c) => <option key={c.tz} value={c.tz}>{c.city} · {c.tz}</option>)}
+                  </select>
+                </label>
+              </div>
+            )}
+            <div className="grid-2">
+              <label className="field">{t("dayIndexLabel")}<input type="number" min={1} max={60} value={draft.day_index} onChange={(e) => setDraft({ ...draft, day_index: Number(e.target.value) || 1 })} /></label>
+              <label className="field">{t("bookingMeta")}<input value={locale === "en" ? draft.meta_en : draft.meta_zh} onChange={(e) => setDraft({ ...draft, meta_zh: e.target.value, meta_en: e.target.value })} /></label>
+            </div>
+            <div className="row-gap end">
+              <button type="button" className="btn" onClick={() => setDraft(null)}>{t("cancel")}</button>
+              <button type="button" className="btn primary" onClick={() => void commitDraft()}>{t("commitBooking")}</button>
+            </div>
+          </div>
+        )}
+      </div>
     </Modal>
   );
 
@@ -96,7 +293,12 @@ export function TripsView() {
         <div className="chips">
           {trips.map((p) => <button type="button" key={p.id} className="chip pick" data-on={p.id === trip.id} onClick={() => setPid(p.id)}><TripIcon size={14} /> {b(p.name)}</button>)}
         </div>
-        <button type="button" className="btn" onClick={() => setCreating(true)}><PlusIcon size={16} /> {t("newTrip")}</button>
+        <div className="grow" />
+        <div className="row-gap wrap">
+          <button type="button" className="btn" onClick={() => setFinderOpen(!finderOpen)}><SearchIcon size={15} /> {t("flightFinder")}</button>
+          {canWrite && <button type="button" className="btn primary" onClick={() => setImporting(true)}><PaperclipIcon size={15} /> {t("importBooking")}</button>}
+          <button type="button" className="btn" onClick={() => setCreating(true)}><PlusIcon size={15} /> {t("newTrip")}</button>
+        </div>
       </section>
 
       <section className="card pad trip-head">
@@ -116,6 +318,86 @@ export function TripsView() {
           ))}
         </div>
       </section>
+
+      {radar && (
+        <section className="card pad stack radar-card">
+          <div className="row-gap wrap">
+            <span className="kpi-ic"><RadarIcon size={18} /></span>
+            <div className="grow">
+              <h3>{t("radarTitle")}</h3>
+              <small className="muted">{b(radar.city)} · {radar.weather_source === "open-meteo" ? t("weatherLive") : t("weatherEst")}</small>
+            </div>
+            <div className="weather-strip">
+              {radar.weather.map((w) => (
+                <div key={w.date} className="wx-pill">
+                  <small className="tnum">{w.date.slice(5)}</small>
+                  <strong className="tnum"><CloudIcon size={13} /> {w.min_c}°/{w.max_c}°</strong>
+                  <small className="muted">{b(w.label)} · {w.precip_pct}%</small>
+                </div>
+              ))}
+            </div>
+          </div>
+          {radar.alerts.length > 0 && (
+            <div className="radar-alerts">
+              {radar.alerts.map((al) => {
+                const ag = agentBy[al.agent];
+                return (
+                  <div key={al.kind} className="radar-alert" data-sev={al.severity}>
+                    {ag && <MascotAvatar url={ag.avatar_url} name={ag.name} size={28} ring={false} />}
+                    <div className="grow">
+                      <strong>{b(al.title)}</strong>
+                      <p className="small muted">{b(al.detail)}</p>
+                    </div>
+                    {al.suggested_search && (
+                      <button type="button" className="btn sm primary" onClick={() => void runFlightSearch(al.suggested_search!.origin, al.suggested_search!.destination, al.suggested_search!.date)}>
+                        <SearchIcon size={13} /> {t("queryReturnBtn", { o: al.suggested_search.origin, d: al.suggested_search.destination })}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {finderOpen && (
+        <section className="card pad stack">
+          <div className="row-gap wrap">
+            <h3>{t("flightFinder")}</h3>
+            <div className="grow" />
+            {flightRes && (
+              <div className="row-gap wrap">
+                <a className="btn sm" href={flightRes.links.google_flights} target="_blank" rel="noopener noreferrer"><ExternalIcon size={13} /> {t("googleFlights")}</a>
+                <a className="btn sm" href={flightRes.links.trip_com} target="_blank" rel="noopener noreferrer"><ExternalIcon size={13} /> {t("tripCom")}</a>
+              </div>
+            )}
+          </div>
+          <form className="form-row wrap" onSubmit={(e) => { e.preventDefault(); void runFlightSearch(); }}>
+            <input value={originQ} onChange={(e) => setOriginQ(e.target.value)} placeholder={t("fromPlace")} aria-label={t("fromPlace")} />
+            <input value={destQ} onChange={(e) => setDestQ(e.target.value)} placeholder={t("toPlace")} aria-label={t("toPlace")} />
+            <input type="date" value={flightDate} onChange={(e) => setFlightDate(e.target.value)} aria-label={t("start")} />
+            <button className="btn primary" disabled={searching}><SearchIcon size={14} /> {t("searchFlights")}</button>
+          </form>
+          {flightRes && (
+            <div className="flight-list">
+              {flightRes.flights.map((f) => (
+                <div key={f.badge} className="flight-row">
+                  <span className="badge tnum">{f.badge}</span>
+                  <div className="grow">
+                    <strong>{locale === "en" ? f.title_en : f.title_zh}</strong>
+                    <div className="small muted tnum">
+                      {f.start_time} {f.origin_code} → {f.end_time}{f.day_offset > 0 ? ` +${f.day_offset}d` : ""} {f.dest_code} · {fmtDuration(f.duration_min)} · {b(f.carrier)}
+                    </div>
+                  </div>
+                  <strong className="tnum price">¥{f.price_cny}+</strong>
+                  {canWrite && <button type="button" className="btn sm primary" onClick={() => void addFlightOption(f)}><PlusIcon size={13} /> {t("pickFlight")}</button>}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       <div className="grid-2 trip-grid">
         <section className="stack">
@@ -178,6 +460,7 @@ export function TripsView() {
         </section>
       </div>
       {modal}
+      {importModal}
     </div>
   );
 }

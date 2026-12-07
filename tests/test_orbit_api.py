@@ -317,3 +317,62 @@ def test_meeting_proposal_approval_adds_meeting_block(owner):
     owner.post(f"/api/triage/{item['id']}/decide", {"action": "approve"})
     block = next(b for b in owner.get("/api/state").json()["schedule"] if b["title"]["en"].startswith("Interface sync"))
     assert block["kind"] == "meeting" and (block["start"], block["end"]) == ("18:00", "18:45")
+
+
+def test_travel_ingest_flights_and_radar(owner):
+    st = owner.get("/api/state").json()
+    trip = project_ids(st)["kyoto-winter"]
+
+    # Radar detects missing return flight on Kyoto demo trip & returns 5-day forecast
+    radar = owner.get(f"/api/trips/{trip}/radar")
+    assert radar.status_code == 200
+    rdata = radar.json()
+    assert len(rdata["weather"]) == 5 and rdata["city"]["en"] == "Kyoto"
+    miss = next(a for a in rdata["alerts"] if a["kind"] == "missing_return")
+    assert miss["suggested_search"]["origin"] == "KIX" and miss["suggested_search"]["destination"] == "PVG"
+
+    # Flight search returns dual-timezone options + live comparison links
+    sr = owner.post(f"/api/trips/{trip}/flights/search", {"origin": "大阪", "destination": "上海"})
+    assert sr.status_code == 200
+    sdata = sr.json()
+    assert sdata["origin"]["code"] == "KIX" and sdata["destination"]["code"] == "PVG"
+    assert len(sdata["flights"]) >= 3 and "google.com/travel/flights" in sdata["links"]["google_flights"]
+
+    # Smart booking parse (flight + hotel) and commit
+    parsed = owner.post(f"/api/trips/{trip}/ingest/parse", {
+        "text": "返程预订确认：NH959 大阪关西 KIX 14:10 → 上海浦东 PVG 16:00 经济舱 23A 行李 23kg"
+    })
+    assert parsed.status_code == 200
+    draft = parsed.json()["draft"]
+    assert draft["kind"] == "transit" and draft["badge"] == "NH959"
+    assert draft["origin_tz"] == "Asia/Tokyo" and draft["dest_tz"] == "Asia/Shanghai"
+    committed = owner.post(f"/api/trips/{trip}/ingest/commit", {
+        "kind": draft["kind"], "day_index": draft["day_index"], "badge": draft["badge"],
+        "title_zh": draft["title_zh"], "title_en": draft["title_en"],
+        "start_time": draft["start_time"], "end_time": draft["end_time"],
+        "origin_tz": draft["origin_tz"], "dest_tz": draft["dest_tz"],
+        "day_offset": draft["day_offset"], "meta_zh": draft["meta_zh"], "meta_en": draft["meta_en"],
+    })
+    assert committed.status_code == 201
+    # After return flight is added, missing_return alert disappears
+    radar2 = owner.get(f"/api/trips/{trip}/radar").json()
+    assert not any(a["kind"] == "missing_return" for a in radar2["alerts"])
+
+    hotel = owner.post(f"/api/trips/{trip}/ingest/parse", {"text": "岚山翠岚温泉旅馆 确认号 #SR-702 入住 15:00 退房 11:00 Day 3"}).json()["draft"]
+    assert hotel["kind"] == "stay" and hotel["badge"] == "#SR-702" and hotel["day_index"] == 3
+
+
+def test_chat_travel_flight_search_and_booking_paste(owner):
+    msgs = owner.post("/api/chat/send", {"message": "帮我查大阪 KIX 飞上海 PVG 的返程航班", "cabin": "trips"}).json()["messages"]
+    reply = next(m for m in reversed(msgs) if m["sender"] == "agent")
+    assert reply["speaker"] == "roam" and reply["action"]["kind"] == "create_booking"
+    assert owner.post(f"/api/chat/messages/{reply['id']}/action", {"action": "approve"}).json()["action_state"] == "applied"
+    assert owner.post(f"/api/chat/messages/{reply['id']}/action", {"action": "dismiss"}).json()["action_state"] == "undone"
+
+
+def test_no_legacy_muliao_copy_in_frontend():
+    offenders = []
+    for path in (ROOT / "web" / "src").rglob("*"):
+        if path.suffix in {".ts", ".tsx"} and "幕僚" in path.read_text(encoding="utf-8"):
+            offenders.append(str(path))
+    assert not offenders, offenders
