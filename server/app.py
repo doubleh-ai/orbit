@@ -10,13 +10,15 @@ import secrets
 import time
 import urllib.request
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from typing import Annotated
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from . import agent_brain, config, heartbeat, llm, mascots, notify, ops, schedule, seed, timezones, travel
 from .db import get_db, init_db
@@ -50,6 +52,12 @@ class Body(BaseModel):
 def _tz(value: str | None) -> str | None:
     if value is not None and not timezones.valid_tz(value):
         raise ValueError("unknown timezone")
+    return value
+
+
+def _optional_day(value: str | None) -> str | None:
+    if value:
+        date.fromisoformat(value)
     return value
 
 
@@ -87,11 +95,35 @@ class ProjectCreate(Body):
     start_date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     end_date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     destination: str = Field(default="", max_length=60)
+    summary: str | None = Field(default=None, max_length=2000)
+    description: str | None = Field(default=None, max_length=2000)
+    status: str = Field(default="active", min_length=1, max_length=32)
+    target_date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    color: str = Field(default="", max_length=32)
 
     @field_validator("timezone")
     @classmethod
     def check_tz(cls, value):
         return _tz(value)
+
+    @field_validator("start_date", "end_date", "target_date")
+    @classmethod
+    def check_date(cls, value):
+        return _optional_day(value)
+
+
+class ProjectPatch(Body):
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    summary: str | None = Field(default=None, max_length=2000)
+    description: str | None = Field(default=None, max_length=2000)
+    status: str | None = Field(default=None, min_length=1, max_length=32)
+    target_date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    color: str | None = Field(default=None, max_length=32)
+
+    @field_validator("target_date")
+    @classmethod
+    def check_date(cls, value):
+        return _optional_day(value)
 
 
 class MemberInvite(Body):
@@ -106,9 +138,46 @@ class TaskCreate(Body):
 
 
 class TaskPatch(Body):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
     status: str | None = Field(default=None, pattern="^(backlog|in_progress|review|done)$")
     priority: str | None = Field(default=None, pattern="^P[012]$")
     appetite_blocks: int | None = Field(default=None, ge=1, le=20)
+    project_id: int | None = None
+    due_date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    notes_md: Annotated[str, StringConstraints(strip_whitespace=False, max_length=16000)] | None = None
+    estimate_min: int | None = Field(default=None, ge=1, le=1440)
+
+    @field_validator("due_date")
+    @classmethod
+    def check_date(cls, value):
+        return _optional_day(value)
+
+
+class SubtaskCreate(Body):
+    title: str = Field(min_length=1, max_length=120)
+
+
+class SubtaskPatch(Body):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    done: bool | None = None
+    sort_order: int | None = Field(default=None, ge=0, le=1_000_000)
+
+
+class TaskCommentCreate(Body):
+    body: str = Field(min_length=1, max_length=4000)
+    author_type: str = Field(default="user", pattern="^(user|agent)$")
+    author_name: str = Field(default="", max_length=80)
+
+
+class FocusSessionCreate(Body):
+    title: str = Field(min_length=1, max_length=120)
+    planned_min: int = Field(default=25, ge=1, le=1440)
+    actual_min: int = Field(default=25, ge=0, le=1440)
+    status: str = Field(default="completed", pattern="^(completed|cancelled)$")
+    block_id: int | None = None
+    task_id: int | None = None
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
 
 
 class TripItemCreate(Body):
@@ -532,12 +601,40 @@ def preferences(body: Preferences, ctx=Depends(auth)):
 
 
 # ---- state ----
+_TASK_WITH_COUNTS = """
+    SELECT t.*,
+        (SELECT COUNT(*) FROM task_subtasks WHERE task_id=CAST(t.id AS TEXT) AND user_id=:user_id) AS subtasks_total,
+        (SELECT COUNT(*) FROM task_subtasks WHERE task_id=CAST(t.id AS TEXT) AND user_id=:user_id AND done=1) AS subtasks_done,
+        (SELECT COUNT(*) FROM task_comments WHERE task_id=CAST(t.id AS TEXT) AND user_id=:user_id) AS comments_count
+    FROM tasks t
+"""
+
+
 def _task_row(r) -> dict:
     return {"id": r["id"], "project_id": r["project_id"], "title": {"zh": r["title_zh"], "en": r["title_en"]},
             "status": r["status"], "priority": r["priority"], "assignee_kind": r["assignee_kind"],
             "assignee": r["assignee"], "appetite_blocks": r["appetite_blocks"], "due_date": r["due_date"],
             "artifact": {"zh": r["artifact_label_zh"], "en": r["artifact_label_en"]} if r["artifact_label_zh"] else None,
-            "is_milestone": bool(r["is_milestone"])}
+            "is_milestone": bool(r["is_milestone"]), "notes_md": r["notes_md"], "estimate_min": r["estimate_min"],
+            "subtasks_total": r["subtasks_total"], "subtasks_done": r["subtasks_done"], "comments_count": r["comments_count"]}
+
+
+def _task_role(db, task, user_id: int) -> str | None:
+    if not task:
+        return None
+    if task["project_id"] is None:
+        return "owner" if task["owner_id"] == user_id else None
+    return _role(db, task["project_id"], user_id)
+
+
+def _need_task(db, task_id: int, user_id: int, write: bool = False):
+    task = db.execute(_TASK_WITH_COUNTS + "WHERE t.id=:task_id", {"user_id": user_id, "task_id": task_id}).fetchone()
+    role = _task_role(db, task, user_id)
+    if role is None:
+        raise HTTPException(404, "task not found")
+    if write and role not in ROLES_WRITE:
+        raise HTTPException(403, "read-only member")
+    return task
 
 
 def _trip_row(r, project, home_tz: str) -> dict:
@@ -567,6 +664,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
     home = user["home_timezone"]
     now_utc = timezones.datetime.now(timezones.UTC)
     with get_db() as db:
+        db.execute("BEGIN")
         rows = db.execute(
             "SELECT p.*, m.role FROM projects p JOIN project_members m ON m.project_id=p.id WHERE m.user_id=? ORDER BY p.id", (uid,)
         ).fetchall()
@@ -584,18 +682,23 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                              "description": {"zh": p["description_zh"], "en": p["description_en"]},
                              "visibility": "shared" if len(members) > 1 else "private", "cycle": p["cycle_label"],
                              "timezone": p["timezone"], "start_date": p["start_date"], "end_date": p["end_date"],
+                             "status": p["status"], "target_date": p["target_date"], "color": p["color"],
                              "destination": {"zh": p["destination_zh"], "en": p["destination_en"]},
                              "role": p["role"], "members": members})
         ids = [p["id"] for p in projects if project_id is None or p["id"] == project_id]
         if project_id is not None and not ids:
             raise HTTPException(404, "project not found")
-        tasks, trip_items = [], []
+        tasks = [_task_row(r) for r in db.execute(
+            _TASK_WITH_COUNTS + "WHERE (t.project_id IS NULL AND t.owner_id=:user_id AND :project_id IS NULL) "
+            "OR t.project_id IN (SELECT project_id FROM project_members WHERE user_id=:user_id "
+            "AND (:project_id IS NULL OR project_id=:project_id)) ORDER BY t.id",
+            {"user_id": uid, "project_id": project_id},
+        )]
+        trip_items = []
         expense_summaries: dict[int, dict] = {}
         by_id = {p["id"]: p for p in rows}
         proj_by_id = {p["id"]: p for p in projects}
         if ids:
-            marks = ",".join("?" * len(ids))
-            tasks = [_task_row(r) for r in db.execute(f"SELECT * FROM tasks WHERE project_id IN ({marks}) ORDER BY id", ids).fetchall()]
             trip_ids = [i for i in ids if by_id[i]["domain"] == "trip"]
             if trip_ids:
                 marks = ",".join("?" * len(trip_ids))
@@ -605,10 +708,10 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                     exps = [dict(r) for r in db.execute("SELECT * FROM trip_expenses WHERE project_id=? ORDER BY id DESC", (tid,)).fetchall()]
                     mnames = [m["username"] for m in proj_by_id[tid]["members"]]
                     expense_summaries[tid] = travel.summarize_expenses(exps, mnames)
-        blocks = [{"id": b["id"], "date": b["date"], "start": b["start_time"], "end": b["end_time"], "task_id": b["task_id"],
-                   "title": {"zh": b["title_zh"], "en": b["title_en"]}, "track": b["track"], "kind": b["kind"],
-                   "source": b["source"], "agent": b["agent_slug"], "conflict": bool(b["conflict"])}
-                  for b in db.execute("SELECT * FROM schedule_blocks WHERE user_id=? AND date=? ORDER BY start_time", (uid, view_date))]
+        blocks = [schedule.block_row(b) for b in db.execute(
+            "SELECT * FROM schedule_blocks WHERE user_id=? AND date=? ORDER BY start_time,id", (uid, view_date),
+        )]
+        focus_summary = schedule.focus_summary(db, uid, home, now_utc)
         triage = []
         for t in db.execute("SELECT * FROM triage_items WHERE user_id=? AND status='pending' ORDER BY id", (uid,)):
             triage.append({"id": t["id"], "tier": t["tier"], "agent": t["source_agent"], "kind": t["kind"],
@@ -687,19 +790,58 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                           "team": list(team.values())},
             "travel_shield": shield, "mascots": mascots.catalog(),
             "triage": triage, "agents": agents, "channels": channels, "messages": messages, "revision": _revision["n"],
-            "memories": memories, "autopilot_runs": autopilot_runs}
+            "memories": memories, "autopilot_runs": autopilot_runs, "focus_summary": focus_summary}
 
 
 # ---- projects ----
 @app.post("/api/projects", status_code=201)
 def create_project(body: ProjectCreate, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
+    description = body.description if body.description is not None else (body.summary or "")
     with get_db() as db:
-        slug = f"p{int(time.time() * 1000)}"
-        pid = seed.add_project(db, uid, slug, body.name, body.name, "", "", "", domain=body.domain, tz=body.timezone,
+        slug = f"p-{uuid4().hex}"
+        pid = seed.add_project(db, uid, slug, body.name, body.name, description, description, "", domain=body.domain, tz=body.timezone,
                                start=body.start_date, end=body.end_date, dest_zh=body.destination, dest_en=body.destination)
+        db.execute("UPDATE projects SET status=?, target_date=?, color=? WHERE id=?", (body.status, body.target_date, body.color, pid))
     bump()
     return {"id": pid}
+
+
+@app.patch("/api/projects/{project_id}")
+def patch_project(project_id: int, body: ProjectPatch, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    changes = {key: value for key, value in body.model_dump(exclude_none=True).items()
+               if key in ("status", "target_date", "color")}
+    for key, value in (("name", body.name), ("description", body.description if body.description is not None else body.summary)):
+        if value is not None:
+            changes[f"{key}_zh"] = changes[f"{key}_en"] = value
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_role(db, project_id, uid, write=True)
+        if changes:
+            changes["updated_at"] = int(time.time())
+            assignments = ", ".join(f"{key}=?" for key in changes)
+            db.execute(f"UPDATE projects SET {assignments} WHERE id=?", (*changes.values(), project_id))
+        row = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+    if changes:
+        bump()
+    return {"id": project_id, "name": {"zh": row["name_zh"], "en": row["name_en"]},
+            "description": {"zh": row["description_zh"], "en": row["description_en"]},
+            "status": row["status"], "target_date": row["target_date"], "color": row["color"]}
+
+
+@app.delete("/api/projects/{project_id}")
+def delete_project(project_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if _need_role(db, project_id, uid, write=True) != "owner":
+            raise HTTPException(403, "only the owner can delete the project")
+        db.execute("UPDATE tasks SET owner_id=?, project_id=NULL, updated_at=? WHERE project_id=?",
+                   (uid, int(time.time()), project_id))
+        db.execute("DELETE FROM projects WHERE id=?", (project_id,))
+    bump()
+    return {"ok": True}
 
 
 @app.post("/api/projects/{project_id}/members", status_code=201)
@@ -724,6 +866,7 @@ def invite(project_id: int, body: MemberInvite, ctx=Depends(auth)):
 def create_task(body: TaskCreate, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
         _need_role(db, body.project_id, uid, write=True)
         tid = seed.add_task(db, body.project_id, body.title, body.title, "backlog", body.priority, "human", ctx["user"]["username"])
     bump()
@@ -733,17 +876,175 @@ def create_task(body: TaskCreate, ctx=Depends(auth)):
 @app.patch("/api/tasks/{task_id}")
 def patch_task(task_id: int, body: TaskPatch, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
-    changes = {k: v for k, v in body.model_dump().items() if v is not None}
+    changes = body.model_dump(exclude_none=True, exclude={"title", "project_id"})
+    if body.title is not None:
+        changes["title_zh"] = changes["title_en"] = body.title
     with get_db() as db:
-        task = db.execute("SELECT project_id FROM tasks WHERE id=?", (task_id,)).fetchone()
-        if not task:
-            raise HTTPException(404, "task not found")
-        _need_role(db, task["project_id"], uid, write=True)
-        for key, value in changes.items():
-            db.execute(f"UPDATE tasks SET {key}=?, updated_at=? WHERE id=?", (value, int(time.time()), task_id))
-        row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-    bump()
+        db.execute("BEGIN IMMEDIATE")
+        task = _need_task(db, task_id, uid, write=True)
+        if "project_id" in body.model_fields_set and body.project_id != task["project_id"]:
+            if task["owner_id"] != uid:
+                raise HTTPException(403, "only the project owner can move the task")
+            if body.project_id is None:
+                changes["owner_id"] = uid
+            else:
+                _need_role(db, body.project_id, uid, write=True)
+                project = db.execute("SELECT owner_id FROM projects WHERE id=?", (body.project_id,)).fetchone()
+                changes["owner_id"] = project["owner_id"]
+            changes["project_id"] = body.project_id
+        if changes:
+            changes["updated_at"] = int(time.time())
+            assignments = ", ".join(f"{key}=?" for key in changes)
+            db.execute(f"UPDATE tasks SET {assignments} WHERE id=?", (*changes.values(), task_id))
+        row = _need_task(db, task_id, uid, write=True)
+    if changes:
+        bump()
     return _task_row(row)
+
+
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_task(db, task_id, uid, write=True)
+        db.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+    bump()
+    return {"ok": True}
+
+
+def _subtask_row(row) -> dict:
+    return {**dict(row), "done": bool(row["done"])}
+
+
+@app.get("/api/tasks/{task_id}/details")
+def task_details(task_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN")
+        task = _need_task(db, task_id, uid)
+        subtasks = [_subtask_row(row) for row in db.execute(
+            "SELECT * FROM task_subtasks WHERE task_id=? AND user_id=? ORDER BY sort_order,created_at,id", (task_id, uid),
+        )]
+        comments = [dict(row) for row in db.execute(
+            "SELECT * FROM task_comments WHERE task_id=? AND user_id=? ORDER BY created_at,id", (task_id, uid),
+        )]
+    return {"task": _task_row(task), "subtasks": subtasks, "comments": comments}
+
+
+def _insert_subtasks(db, task_id: int, uid: int, titles: list[str]) -> list[dict]:
+    order = db.execute(
+        "SELECT COALESCE(MAX(sort_order)+1,0) FROM task_subtasks WHERE task_id=? AND user_id=?", (task_id, uid),
+    ).fetchone()[0]
+    stamp = schedule.utc_stamp(datetime.now(UTC))
+    rows = [{"id": str(uuid4()), "task_id": str(task_id), "user_id": str(uid), "title": title, "done": False,
+             "sort_order": order + offset, "created_at": stamp, "updated_at": stamp}
+            for offset, title in enumerate(titles)]
+    db.executemany(
+        "INSERT INTO task_subtasks(id,task_id,user_id,title,done,sort_order,created_at,updated_at) "
+        "VALUES(:id,:task_id,:user_id,:title,:done,:sort_order,:created_at,:updated_at)", rows,
+    )
+    return rows
+
+
+@app.post("/api/tasks/{task_id}/subtasks", status_code=201)
+def create_subtask(task_id: int, body: SubtaskCreate, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_task(db, task_id, uid, write=True)
+        row = _insert_subtasks(db, task_id, uid, [body.title])[0]
+    bump()
+    return row
+
+
+@app.patch("/api/tasks/{task_id}/subtasks/{subtask_id}")
+def patch_subtask(task_id: int, subtask_id: str, body: SubtaskPatch, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    where = "WHERE id=? AND task_id=? AND user_id=?"
+    params = (subtask_id, task_id, uid)
+    changes = body.model_dump(exclude_none=True)
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_task(db, task_id, uid, write=True)
+        if changes:
+            changes["updated_at"] = schedule.utc_stamp(datetime.now(UTC))
+            assignments = ", ".join(f"{key}=?" for key in changes)
+            db.execute(f"UPDATE task_subtasks SET {assignments} {where}", (*changes.values(), *params))
+        row = db.execute(f"SELECT * FROM task_subtasks {where}", params).fetchone()
+        if not row:
+            raise HTTPException(404, "subtask not found")
+    if changes:
+        bump()
+    return _subtask_row(row)
+
+
+@app.delete("/api/tasks/{task_id}/subtasks/{subtask_id}")
+def delete_subtask(task_id: int, subtask_id: str, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_task(db, task_id, uid, write=True)
+        if not db.execute("DELETE FROM task_subtasks WHERE id=? AND task_id=? AND user_id=?", (subtask_id, task_id, uid)).rowcount:
+            raise HTTPException(404, "subtask not found")
+    bump()
+    return {"ok": True}
+
+
+@app.post("/api/tasks/{task_id}/ai-subtasks")
+def generate_subtasks(task_id: int, ctx=Depends(auth)):
+    uid, lang = ctx["user"]["id"], ctx["user"]["locale"]
+    with get_db() as db:
+        task = _need_task(db, task_id, uid, write=True)
+        title, notes = task[f"title_{lang}"], task["notes_md"]
+        forge = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='forge'", (uid,)).fetchone()
+        live = llm.try_live_subtasks(db, uid, forge, title, notes, lang)
+        if live:
+            llm.record_usage(db, uid, "forge", live["model"], "task_breakdown", live["prompt_tokens"], live["completion_tokens"], title)
+    titles = live["titles"] if live else None
+    source = "live" if titles else "local"
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        task = _need_task(db, task_id, uid, write=True)
+        if (task[f"title_{lang}"], task["notes_md"]) != (title, notes):
+            raise HTTPException(409, "task changed during breakdown")
+        if titles is None:
+            titles = llm.local_subtasks(title, notes, lang)
+        existing = {row[0].casefold() for row in db.execute(
+            "SELECT title FROM task_subtasks WHERE task_id=? AND user_id=?", (task_id, uid),
+        )}
+        rows = _insert_subtasks(db, task_id, uid, [title for title in titles if title.casefold() not in existing])
+    if rows or live:
+        bump()
+    return {"subtasks": rows, "source": source}
+
+
+@app.post("/api/tasks/{task_id}/comments", status_code=201)
+def create_task_comment(task_id: int, body: TaskCommentCreate, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    row = {"id": str(uuid4()), "task_id": str(task_id), "user_id": str(uid), **body.model_dump(),
+           "created_at": schedule.utc_stamp(datetime.now(UTC))}
+    if body.author_type == "user" and not body.author_name:
+        row["author_name"] = ctx["user"]["display_name"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_task(db, task_id, uid, write=True)
+        db.execute("INSERT INTO task_comments(id,task_id,user_id,author_type,author_name,body,created_at) "
+                   "VALUES(:id,:task_id,:user_id,:author_type,:author_name,:body,:created_at)", row)
+    bump()
+    return row
+
+
+@app.delete("/api/tasks/{task_id}/comments/{comment_id}")
+def delete_task_comment(task_id: int, comment_id: str, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_task(db, task_id, uid, write=True)
+        if not db.execute("DELETE FROM task_comments WHERE id=? AND task_id=? AND user_id=?", (comment_id, task_id, uid)).rowcount:
+            raise HTTPException(404, "comment not found")
+    bump()
+    return {"ok": True}
 
 
 # ---- trips ----
@@ -897,25 +1198,23 @@ def decide(item_id: int, body: Decision, ctx=Depends(auth)):
                     available = "date" not in payload or schedule.is_slot_free(db, uid, day, payload["start"], payload["end"])
                 if not available:
                     raise HTTPException(409, "slot no longer available")
+                if task_id is not None:
+                    task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+                    role = _task_role(db, task, uid)
+                    if role is None:
+                        raise HTTPException(409, "proposal task is no longer available")
                 if payload.get("duty_key") and task_id is not None:
-                    task = db.execute(
-                        "SELECT t.status FROM tasks t JOIN project_members m ON m.project_id=t.project_id "
-                        "WHERE t.id=? AND m.user_id=? AND m.role IN ('owner','editor')", (task_id, uid),
-                    ).fetchone()
                     scheduled = db.execute(
                         "SELECT 1 FROM schedule_blocks WHERE user_id=? AND task_id=? AND date=? AND track='human'",
                         (uid, task_id, day),
                     ).fetchone()
-                    if not task or task["status"] == "done" or scheduled:
+                    if role not in ROLES_WRITE or task["status"] == "done" or scheduled:
                         raise HTTPException(409, "duty proposal is no longer current")
                 seed.add_block(db, uid, day, payload["start"], payload["end"], payload["title_zh"], payload["title_en"],
                                "human", payload.get("block_kind", "focus"), source=item["source_agent"], task_id=task_id)
                 schedule.recompute_conflicts(db, uid, day)
             elif item["kind"] == "milestone_approval":
-                task = db.execute("SELECT project_id FROM tasks WHERE id=?", (payload["task_id"],)).fetchone()
-                if not task:
-                    raise HTTPException(404, "task not found")
-                _need_role(db, task["project_id"], uid, write=True)
+                _need_task(db, payload["task_id"], uid, write=True)
                 db.execute("UPDATE tasks SET due_date=?, updated_at=? WHERE id=?",
                            (payload["new_due"], int(time.time()), payload["task_id"]))
         db.execute("UPDATE triage_items SET status=? WHERE id=?", (status, item_id))
@@ -924,6 +1223,74 @@ def decide(item_id: int, body: Decision, ctx=Depends(auth)):
 
 
 # ---- schedule ----
+@app.get("/api/schedule/week")
+def get_schedule_week(start_date: str | None = None, ctx=Depends(auth)):
+    user = ctx["user"]
+    try:
+        if start_date is None:
+            start = schedule.monday(date.fromisoformat(_today(user)))
+        else:
+            if not re.fullmatch(DATE_RE, start_date):
+                raise ValueError("expected YYYY-MM-DD")
+            start = date.fromisoformat(start_date)
+        if start > date.max - timedelta(days=6):
+            raise ValueError("week ends beyond supported dates")
+    except ValueError as exc:
+        raise HTTPException(422, "invalid week start date") from exc
+    with get_db() as db:
+        return schedule.week_schedule(db, user["id"], start)
+
+
+@app.get("/api/schedule/focus-sessions")
+def get_focus_sessions(ctx=Depends(auth)):
+    user = ctx["user"]
+    with get_db() as db:
+        db.execute("BEGIN")
+        summary = schedule.focus_summary(db, user["id"], user["home_timezone"])
+    return {**summary, "sessions": summary["recent_sessions"]}
+
+
+@app.post("/api/schedule/focus-sessions", status_code=201)
+def create_focus_session(body: FocusSessionCreate, ctx=Depends(auth)):
+    user = ctx["user"]
+    uid, tz = user["id"], user["home_timezone"]
+    now = datetime.now(UTC)
+
+    def in_utc(value: datetime) -> datetime:
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=ZoneInfo(tz))
+        return value.astimezone(UTC)
+
+    try:
+        end = in_utc(body.ended_at) if body.ended_at else now
+        start = in_utc(body.started_at) if body.started_at else end - timedelta(minutes=body.actual_min)
+        if start > end:
+            raise ValueError("end precedes start")
+    except (OverflowError, ValueError) as exc:
+        raise HTTPException(422, "invalid focus session times") from exc
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        block_task = None
+        if body.block_id is not None:
+            block = db.execute("SELECT task_id FROM schedule_blocks WHERE id=? AND user_id=?", (body.block_id, uid)).fetchone()
+            if not block:
+                raise HTTPException(404, "block not found")
+            block_task = block["task_id"]
+        task_id = body.task_id if body.task_id is not None else block_task
+        if task_id is not None:
+            task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if _task_role(db, task, uid) is None:
+                if task_id != block_task:
+                    raise HTTPException(404, "task not found")
+                # The owner can still log time for an old block after its project access changes.
+                task_id = None
+        session = schedule.add_focus_session(db, uid, body.title, body.planned_min, body.actual_min, body.status,
+                                             start, end, body.block_id, task_id, now)
+        summary = schedule.focus_summary(db, uid, tz, now)
+    bump()
+    return {"session": session, "today_focus_min": summary["today_focus_min"], "week_focus_min": summary["week_focus_min"]}
+
+
 @app.post("/api/schedule/blocks", status_code=201)
 def add_block(body: BlockCreate, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
@@ -931,11 +1298,9 @@ def add_block(body: BlockCreate, ctx=Depends(auth)):
         raise HTTPException(422, "end must be after start")
     day = body.date or _today(ctx["user"])
     with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
         if body.task_id is not None:
-            task = db.execute("SELECT project_id FROM tasks WHERE id=?", (body.task_id,)).fetchone()
-            if not task:
-                raise HTTPException(404, "task not found")
-            _need_role(db, task["project_id"], uid, write=False)
+            _need_task(db, body.task_id, uid)
         bid = seed.add_block(db, uid, day, body.start, body.end, body.title, body.title, "human", "focus", task_id=body.task_id)
         schedule.recompute_conflicts(db, uid, day)
     bump()
@@ -980,10 +1345,8 @@ def timebox_task(body: TimeboxReq, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     day = body.date or _today(ctx["user"])
     with get_db() as db:
-        task = db.execute("SELECT * FROM tasks WHERE id=?", (body.task_id,)).fetchone()
-        if not task:
-            raise HTTPException(404, "task not found")
-        _need_role(db, task["project_id"], uid, write=False)
+        db.execute("BEGIN IMMEDIATE")
+        task = _need_task(db, body.task_id, uid)
         if body.start and body.end and schedule.minutes(body.end) > schedule.minutes(body.start):
             start_s, end_s = body.start, body.end
         else:
@@ -1178,7 +1541,7 @@ def ritual_kickoff(body: KickoffReq, ctx=Depends(auth)):
         db.execute("UPDATE users SET daily_capacity_hours=? WHERE id=?", (body.capacity_hours, uid))
         for tid in body.task_ids:
             task = db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
-            if not task or _role(db, task["project_id"], uid) is None:
+            if _task_role(db, task, uid) is None:
                 continue
             if task["status"] == "backlog":
                 db.execute("UPDATE tasks SET status='in_progress', updated_at=? WHERE id=?", (int(time.time()), tid))

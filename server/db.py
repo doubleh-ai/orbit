@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS project_members (
 );
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
   title_zh TEXT NOT NULL,
   title_en TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'backlog' CHECK(status IN ('backlog','in_progress','review','done')),
@@ -90,6 +90,27 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS task_subtasks (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  done INTEGER NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_subtasks_task_sort ON task_subtasks(task_id, sort_order);
+CREATE TABLE IF NOT EXISTS task_comments (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  author_type TEXT NOT NULL DEFAULT 'user' CHECK(author_type IN ('user','agent')),
+  author_name TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_comments_task_created ON task_comments(task_id, created_at);
 CREATE TABLE IF NOT EXISTS schedule_blocks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -107,6 +128,20 @@ CREATE TABLE IF NOT EXISTS schedule_blocks (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS schedule_user_date ON schedule_blocks(user_id, date);
+CREATE TABLE IF NOT EXISTS focus_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  block_id TEXT REFERENCES schedule_blocks(id) ON DELETE SET NULL,
+  task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  planned_min INTEGER NOT NULL DEFAULT 25,
+  actual_min INTEGER NOT NULL DEFAULT 25,
+  status TEXT NOT NULL DEFAULT 'completed' CHECK(status IN ('completed','cancelled')),
+  started_at TEXT NOT NULL,
+  ended_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS focus_sessions_user_created ON focus_sessions(user_id, created_at);
 CREATE TABLE IF NOT EXISTS triage_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -302,6 +337,33 @@ def _ensure_column(db, table: str, column: str, ddl: str) -> None:
         db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 
+def _allow_unassigned_tasks(db) -> None:
+    """Relax the original project constraint in place, keeping task IDs and incoming references."""
+    schema = db.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name='tasks'").fetchone()[0]
+    old = "project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE"
+    new = "project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL"
+    if new in schema:
+        return
+    if schema.count(old) != 1:
+        raise RuntimeError("Unexpected task project constraint")
+
+    # SQLite's ALTER TABLE procedure (§8) supports removing constraints without rebuilding the table.
+    version = db.execute("PRAGMA schema_version").fetchone()[0]
+    db.execute("PRAGMA writable_schema=ON")
+    try:
+        db.execute("UPDATE sqlite_schema SET sql=? WHERE type='table' AND name='tasks'", (schema.replace(old, new),))
+        db.execute(f"PRAGMA schema_version={version + 1}")
+    finally:
+        db.execute("PRAGMA writable_schema=RESET")
+        db.execute("PRAGMA writable_schema=OFF")
+    project_column = next(r for r in db.execute("PRAGMA table_info('tasks')") if r["name"] == "project_id")
+    project_key = next(r for r in db.execute("PRAGMA foreign_key_list('tasks')") if r["from"] == "project_id")
+    if (project_column["notnull"] or project_key["on_delete"] != "SET NULL"
+            or db.execute("PRAGMA integrity_check('tasks')").fetchone()[0] != "ok"
+            or db.execute("PRAGMA foreign_key_check('tasks')").fetchone()):
+        raise RuntimeError("Task project constraint migration failed its integrity checks")
+
+
 def init_db() -> None:
     with get_db() as db:
         db.executescript(SCHEMA)
@@ -314,3 +376,12 @@ def init_db() -> None:
         _ensure_column(db, "autopilot_runs", "title_en", "TEXT")
         _ensure_column(db, "autopilot_runs", "summary_zh", "TEXT")
         _ensure_column(db, "autopilot_runs", "summary_en", "TEXT")
+        _allow_unassigned_tasks(db)
+        _ensure_column(db, "tasks", "notes_md", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "tasks", "estimate_min", "INTEGER NOT NULL DEFAULT 30")
+        _ensure_column(db, "tasks", "owner_id", "INTEGER REFERENCES users(id) ON DELETE CASCADE")
+        _ensure_column(db, "projects", "status", "TEXT NOT NULL DEFAULT 'active'")
+        _ensure_column(db, "projects", "target_date", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "projects", "color", "TEXT NOT NULL DEFAULT ''")
+        db.execute("UPDATE tasks SET owner_id=(SELECT owner_id FROM projects WHERE id=tasks.project_id) "
+                   "WHERE owner_id IS NULL AND project_id IS NOT NULL")

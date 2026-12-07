@@ -9,11 +9,24 @@ export interface Project {
   id: number; slug: string; domain: "work" | "trip" | "life"; name: Bi; description: Bi;
   visibility: "private" | "shared"; cycle: string; timezone: string; start_date: string; end_date: string;
   destination: Bi; role: "owner" | "editor" | "viewer"; members: Member[];
+  status: string; target_date: string; color: string;
 }
 export interface Task {
-  id: number; project_id: number; title: Bi; status: "backlog" | "in_progress" | "review" | "done";
+  id: number; project_id: number | null; title: Bi; status: "backlog" | "in_progress" | "review" | "done";
   priority: "P0" | "P1" | "P2"; assignee_kind: "human" | "agent" | "cowork"; assignee: string;
   appetite_blocks: number; due_date: string; artifact: Bi | null; is_milestone: boolean;
+  notes_md: string; estimate_min: number; subtasks_total: number; subtasks_done: number; comments_count: number;
+}
+export interface TaskSubtask {
+  id: string; task_id: string; user_id: string; title: string; done: boolean; sort_order: number;
+  created_at: string; updated_at: string;
+}
+export interface TaskComment {
+  id: string; task_id: string; user_id: string; author_type: "user" | "agent"; author_name: string;
+  body: string; created_at: string;
+}
+export interface TaskDetails {
+  task: Task; subtasks: TaskSubtask[]; comments: TaskComment[];
 }
 export interface TripItem {
   id: number; project_id: number; day: number; kind: "transit" | "stay" | "activity" | "checklist";
@@ -25,6 +38,16 @@ export interface Block {
   id: number; date?: string; start: string; end: string; task_id?: number | null; title: Bi; track: "human" | "agent";
   kind: "focus" | "meeting" | "external_cal" | "agent_duty"; source: string; agent: string; conflict: boolean;
 }
+export interface WeekDay {
+  date: string; weekday: number; blocks: Block[]; total_busy_min: number; focus_min: number;
+}
+export interface ScheduleWeek { start_date: string; days: WeekDay[] }
+export interface FocusSession {
+  id: string; user_id: string; block_id: number | null; task_id: number | null; title: string;
+  planned_min: number; actual_min: number; status: "completed" | "cancelled";
+  started_at: string; ended_at: string; created_at: string;
+}
+export interface FocusSummary { today_focus_min: number; week_focus_min: number; recent_sessions: FocusSession[] }
 export interface TriageItem {
   id: number; tier: "action" | "briefing" | "pulse"; agent: string; kind: string; project_id: number | null;
   title: Bi; bullets: { zh: string[]; en: string[] }; repeat: number;
@@ -102,6 +125,7 @@ export interface Shield {
 export interface OrbitState {
   user: UserInfo; today: string; schedule_date: string; projects: Project[]; tasks: Task[]; trip_items: TripItem[];
   trip_expenses: Record<number, ExpenseSummary>; schedule: Block[]; tz_jump: TzJump | null; free_slots: Overlap[];
+  focus_summary?: FocusSummary;
   booking_links: BookingLink[]; ics_subscriptions: IcsSub[]; life_vault: VaultItem[];
   llm_gateway: { mode: string; provider: string; label: Bi }; llm_ledger: LedgerEntry[]; notification_logs: NotifLog[];
   capacity: { planned: number; limit: number };

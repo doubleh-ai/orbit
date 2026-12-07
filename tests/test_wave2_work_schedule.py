@@ -1,0 +1,337 @@
+import json
+import sqlite3
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from server import db, ops
+from test_orbit_api import Session, app, owner, register
+from test_wave1_brain import _mock_live_gateway
+
+
+@pytest.fixture()
+def member(app):
+    session = register(app, "wave2-member")
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def _created(response):
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _ok(response):
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _task(session, title="Review the release checklist", project_id=None):
+    if project_id is None:
+        state = _ok(session.get("/api/state"))
+        project_id = next(project["id"] for project in state["projects"] if project["domain"] == "work")
+    task_id = _created(session.post("/api/tasks", {"title": title, "project_id": project_id}))["id"]
+    return f"/api/tasks/{task_id}", task_id
+
+
+def test_task_inspector_patch_and_delete_cascade(owner, member):
+    url, task_id = _task(owner)
+    subtask = _created(owner.post(f"{url}/subtasks", {"title": "Check existing rollout notes"}))
+    comment = _created(owner.post(f"{url}/comments", {"body": "Ask QA to verify the checklist."}))
+
+    changes = {"title": "Release readiness", "priority": "P0", "status": "review", "due_date": "2026-12-10",
+               "notes_md": "# Outcome\n- **Verify** the `release` tag", "estimate_min": 75}
+    task = _ok(owner.patch(url, changes))
+    assert task["title"] == {"en": changes["title"], "zh": changes["title"]}
+    for key in ("priority", "status", "due_date", "notes_md", "estimate_min"):
+        assert task[key] == changes[key]
+    assert (task["subtasks_total"], task["subtasks_done"], task["comments_count"]) == (1, 0, 1)
+    assert owner.patch(url, {"estimate_min": 0}).status_code == 422
+    assert owner.patch(url, {"status": "finished"}).status_code == 422
+
+    assert member.patch(url, {"priority": "P1"}).status_code == 404
+    assert member.delete(url).status_code == 404
+    assert member.get(f"{url}/details").status_code == 404
+    assert member.post(f"{url}/subtasks", {"title": "Outside scope"}).status_code == 404
+    assert member.patch(f"{url}/subtasks/{subtask['id']}", {"done": True}).status_code == 404
+    assert member.post(f"{url}/ai-subtasks").status_code == 404
+    assert member.post(f"{url}/comments", {"body": "Outside scope"}).status_code == 404
+    assert member.delete(f"{url}/comments/{comment['id']}").status_code == 404
+    stranger_project = next(project["id"] for project in _ok(member.get("/api/state"))["projects"])
+    assert owner.patch(url, {"project_id": stranger_project}).status_code == 404
+
+    assert _ok(owner.delete(url))["ok"]
+    assert owner.get(f"{url}/details").status_code == 404
+    assert all(task["id"] != task_id for task in _ok(owner.get("/api/state"))["tasks"])
+    with db.get_db() as conn:
+        assert conn.execute("SELECT 1 FROM task_subtasks WHERE id=?", (subtask["id"],)).fetchone() is None
+        assert conn.execute("SELECT 1 FROM task_comments WHERE id=?", (comment["id"],)).fetchone() is None
+
+
+def test_subtask_and_comment_crud_update_details_and_state(member):
+    url, task_id = _task(member)
+    other_url, _ = _task(member, title="Independent task")
+    first = _created(member.post(f"{url}/subtasks", {"title": "Draft plan"}))
+    second = _created(member.post(f"{url}/subtasks", {"title": "Review plan"}))
+    assert first["sort_order"] < second["sort_order"] and first["done"] is False
+    assert member.patch(f"{other_url}/subtasks/{first['id']}", {"done": True}).status_code == 404
+    patched = _ok(member.patch(f"{url}/subtasks/{first['id']}", {
+        "title": "Draft release plan", "done": True, "sort_order": second["sort_order"] + 1,
+    }))
+    assert patched["title"] == "Draft release plan" and patched["done"] is True
+
+    human = _created(member.post(f"{url}/comments", {"body": "First draft ready."}))
+    agent = _created(member.post(f"{url}/comments", {
+        "body": "Check the rollback instructions.", "author_type": "agent", "author_name": "Forge",
+    }))
+    assert human["author_type"] == "user"
+    assert (agent["author_type"], agent["author_name"]) == ("agent", "Forge")
+    assert member.delete(f"{other_url}/comments/{human['id']}").status_code == 404
+
+    details = _ok(member.get(f"{url}/details"))
+    assert [row["id"] for row in details["subtasks"]] == [second["id"], first["id"]]
+    assert [row["id"] for row in details["comments"]] == [human["id"], agent["id"]]
+    assert details["task"]["id"] == task_id
+    assert (details["task"]["subtasks_total"], details["task"]["subtasks_done"], details["task"]["comments_count"]) == (2, 1, 2)
+
+    assert _ok(member.delete(f"{url}/subtasks/{first['id']}"))["ok"]
+    assert _ok(member.delete(f"{url}/comments/{human['id']}"))["ok"]
+    assert member.patch(f"{url}/subtasks/{first['id']}", {"done": False}).status_code == 404
+    assert member.delete(f"{url}/comments/{human['id']}").status_code == 404
+    details = _ok(member.get(f"{url}/details"))
+    assert details["subtasks"] == [second] and details["comments"] == [agent]
+    state_task = next(task for task in _ok(member.get("/api/state"))["tasks"] if task["id"] == task_id)
+    assert (state_task["subtasks_total"], state_task["subtasks_done"], state_task["comments_count"]) == (1, 0, 1)
+
+
+def test_shared_task_details_isolate_each_members_subtasks_and_comments(owner, member):
+    project_id = next(project["id"] for project in _ok(owner.get("/api/state"))["projects"] if project["slug"] == "orbit-launch")
+    url, task_id = _task(owner, project_id=project_id)
+    _created(owner.post(f"/api/projects/{project_id}/members", {"username": "wave2-member", "role": "editor"}))
+    owner_subtask = _created(owner.post(f"{url}/subtasks", {"title": "Review owner checklist"}))
+    owner_comment = _created(owner.post(f"{url}/comments", {"body": "Owner activity"}))
+    member_subtask = _created(member.post(f"{url}/subtasks", {"title": "Review member checklist"}))
+    member_comment = _created(member.post(f"{url}/comments", {"body": "Member activity"}))
+
+    for session, subtask, comment in ((owner, owner_subtask, owner_comment), (member, member_subtask, member_comment)):
+        details = _ok(session.get(f"{url}/details"))
+        assert details["subtasks"] == [subtask] and details["comments"] == [comment]
+        task = next(task for task in _ok(session.get("/api/state"))["tasks"] if task["id"] == task_id)
+        assert task["subtasks_total"] == task["comments_count"] == 1
+    assert member.delete(f"{url}/subtasks/{owner_subtask['id']}").status_code == 404
+    assert owner.delete(f"{url}/comments/{member_comment['id']}").status_code == 404
+
+
+@pytest.mark.parametrize("locale,title,note", [
+    ("en", "Review the release checklist", "Verify the rollback steps."),
+    ("zh", "检查发布清单", "核对回滚步骤。"),
+])
+def test_forge_local_breakdown_uses_task_context_and_locale(member, locale, title, note):
+    _ok(member.patch("/api/me/preferences", {"locale": locale}))
+    url, _ = _task(member, title)
+    _ok(member.patch(url, {"notes_md": note}))
+    response = _ok(member.post(f"{url}/ai-subtasks"))
+    assert response["source"] == "local"
+    titles = [row["title"] for row in response["subtasks"]]
+    assert 3 <= len(set(titles)) == len(titles) <= 5
+    assert any(title in step for step in titles)
+    assert any(note.rstrip("。.") in step for step in titles)
+    assert all(row["done"] is False for row in response["subtasks"])
+    assert _ok(member.get(f"{url}/details"))["subtasks"] == response["subtasks"]
+
+
+@pytest.mark.parametrize("gateway_mode", ["live", "malformed", "companion_cap", "global_cap"])
+def test_forge_live_gateway_respects_finops_and_falls_back(member, monkeypatch, gateway_mode):
+    url, _ = _task(member, "Prepare a release")
+    _ok(member.patch(url, {"notes_md": "Use the signed manifest."}))
+    steps = ["Verify manifest signatures", "Run smoke checks", "Hand off the release"]
+    wire = _mock_live_gateway(monkeypatch, json.dumps(steps) if gateway_mode != "malformed" else "invalid JSON")
+    uid = _ok(member.get("/api/me"))["user"]["id"]
+    if gateway_mode in {"global_cap", "companion_cap"}:
+        with db.get_db() as conn:
+            ops.set_setting(conn, "global_monthly_budget_cny", "1" if gateway_mode == "global_cap" else "0")
+            if gateway_mode == "companion_cap":
+                conn.execute("UPDATE personal_agents SET monthly_budget_cny=1 WHERE user_id=? AND slug='forge'", (uid,))
+            conn.execute(
+                "INSERT INTO llm_ledger(user_id,agent_slug,model,cost_cny,created_at) VALUES(?,?,?,?,?)",
+                (uid, "forge", "fixture-model", 1, int(datetime.now(UTC).timestamp())),
+            )
+    result = _ok(member.post(f"{url}/ai-subtasks"))
+    assert result["source"] == ("live" if gateway_mode == "live" else "local")
+    assert 3 <= len(result["subtasks"]) <= 5
+    assert _ok(member.get(f"{url}/details"))["subtasks"] == result["subtasks"]
+    if gateway_mode.endswith("_cap"):
+        assert wire.requests == []
+    else:
+        request, = wire.requests
+        assert "Forge" in request["messages"][0]["content"]
+        assert "Prepare a release" in request["messages"][-1]["content"]
+        assert "Use the signed manifest." in request["messages"][-1]["content"]
+        assert any(entry["agent_slug"] == "forge" for entry in _ok(member.get("/api/state"))["llm_ledger"])
+    if gateway_mode == "live":
+        assert [row["title"] for row in result["subtasks"]] == steps
+
+
+def test_project_crud_and_task_detachment(owner, member):
+    project_id = _created(owner.post("/api/projects", {
+        "name": "Launch planning", "summary": "Plan the customer preview", "status": "active",
+        "target_date": "2026-12-14", "color": "#2d6b58",
+    }))["id"]
+    project_url = f"/api/projects/{project_id}"
+    url, task_id = _task(owner, project_id=project_id)
+    _created(owner.post(f"{url}/subtasks", {"title": "Draft the preview agenda"}))
+
+    state = _ok(owner.get(f"/api/state?project_id={project_id}"))
+    project = next(project for project in state["projects"] if project["id"] == project_id)
+    assert project["description"]["en"] == "Plan the customer preview"
+    assert (project["status"], project["target_date"], project["color"]) == ("active", "2026-12-14", "#2d6b58")
+    assert member.patch(project_url, {"name": "Outside scope"}).status_code == 404
+    assert member.delete(project_url).status_code == 404
+
+    _ok(owner.patch(project_url, {"name": "Preview planning", "description": "Updated brief", "target_date": ""}))
+    project = next(project for project in _ok(owner.get("/api/state"))["projects"] if project["id"] == project_id)
+    assert (project["name"]["en"], project["description"]["en"], project["target_date"]) == ("Preview planning", "Updated brief", "")
+    assert _ok(owner.delete(project_url))["ok"]
+    assert owner.get(f"/api/state?project_id={project_id}").status_code == 404
+    details = _ok(owner.get(f"{url}/details"))
+    assert details["task"]["project_id"] is None and len(details["subtasks"]) == 1
+    assert any(task["id"] == task_id and task["project_id"] is None for task in _ok(owner.get("/api/state"))["tasks"])
+    assert member.get(f"{url}/details").status_code == 404
+    with db.get_db() as conn:
+        assert conn.execute("SELECT project_id FROM tasks WHERE id=?", (task_id,)).fetchone()[0] is None
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+    replacement_id = _created(owner.post("/api/projects", {"name": "Replacement project"}))["id"]
+    assert _ok(owner.patch(url, {"project_id": replacement_id}))["project_id"] == replacement_id
+    assert _ok(owner.patch(url, {"project_id": None}))["project_id"] is None
+
+
+def test_week_is_sorted_counts_unique_human_busy_time_and_is_private(owner, member, app):
+    start = date(2027, 1, 4)
+    day = start.isoformat()
+    _created(member.post("/api/schedule/blocks", {"title": "Review", "date": day, "start": "09:30", "end": "10:30"}))
+    _created(member.post("/api/schedule/blocks", {"title": "Draft", "date": day, "start": "09:00", "end": "10:00"}))
+    _created(owner.post("/api/schedule/blocks", {"title": "Private", "date": day, "start": "11:00", "end": "12:00"}))
+    member_id = _ok(member.get("/api/me"))["user"]["id"]
+    with db.get_db() as conn:
+        from server.seed import add_block
+
+        add_block(conn, member_id, day, "10:15", "11:00", "会议", "Meeting", "human", "meeting")
+        add_block(conn, member_id, day, "12:00", "12:30", "巡检", "Duty", "agent", "agent_duty")
+
+    url = "/api/schedule/week"
+    week = _ok(member.get(f"{url}?start_date={day}"))
+    assert week["start_date"] == day
+    assert [row["date"] for row in week["days"]] == [(start + timedelta(days=offset)).isoformat() for offset in range(7)]
+    assert [row["weekday"] for row in week["days"]] == list(range(7))
+    first, *rest = week["days"]
+    assert [block["title"]["en"] for block in first["blocks"]] == ["Draft", "Review", "Meeting", "Duty"]
+    assert (first["total_busy_min"], first["focus_min"]) == (120, 90)
+    assert all(row["blocks"] == [] and row["total_busy_min"] == row["focus_min"] == 0 for row in rest)
+    today = date.fromisoformat(_ok(member.get("/api/state"))["today"])
+    assert _ok(member.get(url))["start_date"] == (today - timedelta(days=today.weekday())).isoformat()
+    assert member.get(f"{url}?start_date=2027-02-30").status_code == 422
+
+    anonymous = Session(app)
+    try:
+        assert anonymous.get(url).status_code == 401
+        assert anonymous.get("/api/schedule/focus-sessions").status_code == 401
+    finally:
+        anonymous.close()
+
+
+def test_focus_sessions_are_scoped_and_update_today_week_and_state(owner, member):
+    _ok(member.patch("/api/me/preferences", {"home_timezone": "Pacific/Auckland"}))
+    state = _ok(member.get("/api/state"))
+    assert state["focus_summary"] == {"today_focus_min": 0, "week_focus_min": 0, "recent_sessions": []}
+    today = date.fromisoformat(state["today"])
+    zone = ZoneInfo("Pacific/Auckland")
+    monday = today - timedelta(days=today.weekday())
+    url = "/api/schedule/focus-sessions"
+    task_url, task_id = _task(member)
+    assert _ok(member.get(f"{task_url}/details"))["task"]["id"] == task_id
+    block_id = _created(member.post("/api/schedule/blocks", {
+        "title": "Draft proposal", "start": "10:00", "end": "10:45", "date": today.isoformat(), "task_id": task_id,
+    }))["id"]
+
+    def entry(day, status="completed", minutes=45):
+        end = datetime.combine(day, time(0, minutes), tzinfo=zone)
+        start = end - timedelta(minutes=minutes)
+        return {"title": "Draft proposal", "planned_min": 45, "actual_min": minutes, "status": status,
+                "started_at": start.astimezone(UTC).isoformat(), "ended_at": end.astimezone(UTC).isoformat()}
+
+    old = _created(member.post(url, entry(monday - timedelta(days=1))))
+    assert (old["today_focus_min"], old["week_focus_min"]) == (0, 0)
+    result = _created(member.post(url, {**entry(today), "block_id": block_id, "task_id": task_id}))
+    assert (result["today_focus_min"], result["week_focus_min"]) == (45, 45)
+    assert (int(result["session"]["block_id"]), int(result["session"]["task_id"])) == (block_id, task_id)
+    cancelled = _created(member.post(url, entry(today, "cancelled", 15)))
+    assert (cancelled["today_focus_min"], cancelled["week_focus_min"]) == (45, 45)
+    assert owner.post(url, {**entry(today), "block_id": block_id}).status_code == 404
+    assert owner.post(url, {**entry(today), "task_id": task_id}).status_code == 404
+
+    sessions = _ok(member.get(url))
+    assert (sessions["today_focus_min"], sessions["week_focus_min"]) == (45, 45)
+    session_ids = {row["id"] for row in sessions["recent_sessions"]}
+    assert session_ids == {old["session"]["id"], result["session"]["id"], cancelled["session"]["id"]}
+    summary = _ok(member.get("/api/state"))["focus_summary"]
+    assert summary["today_focus_min"] == summary["week_focus_min"] == 45
+    assert {row["id"] for row in summary["recent_sessions"]} == session_ids
+    assert session_ids.isdisjoint(row["id"] for row in _ok(owner.get(url))["recent_sessions"])
+
+
+def test_focus_session_history_is_limited_without_truncating_totals(member):
+    url = "/api/schedule/focus-sessions"
+    for index in range(21):
+        _created(member.post(url, {"title": f"Focus session {index}", "planned_min": 15, "actual_min": 5}))
+
+    summary = _ok(member.get(url))
+    assert [row["title"] for row in summary["recent_sessions"]] == [f"Focus session {index}" for index in range(20, 0, -1)]
+    assert summary["today_focus_min"] == summary["week_focus_min"] == 105
+    assert member.post(url, {"title": "Reversed focus", "started_at": "2026-12-09T11:00:00Z",
+                             "ended_at": "2026-12-09T10:00:00Z"}).status_code == 422
+
+
+def test_demo_work_and_focus_backfill_is_idempotent(owner):
+    before = _ok(owner.get("/api/state"))
+    tasks = [task for task in before["tasks"] if task["notes_md"] and task["subtasks_total"]]
+    assert len(tasks) >= 2 and all(2 <= task["subtasks_total"] <= 3 for task in tasks[:2])
+    assert 1 <= len(before["focus_summary"]["recent_sessions"]) <= 2
+    assert before["focus_summary"]["today_focus_min"] > 0
+    owner.start(owner.c.post("/api/auth/demo"))
+    after = _ok(owner.get("/api/state"))
+    assert after["tasks"] == before["tasks"]
+    assert after["focus_summary"] == before["focus_summary"]
+
+
+def test_migrate_existing_task_table_without_rebuilding(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORBIT_DATA_DIR", str(tmp_path))
+    legacy = """
+    CREATE TABLE users (id INTEGER PRIMARY KEY);
+    CREATE TABLE projects (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL);
+    CREATE TABLE tasks (
+      id INTEGER PRIMARY KEY,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      title_en TEXT NOT NULL
+    );
+    INSERT INTO users (id) VALUES (9);
+    INSERT INTO projects (id,owner_id) VALUES (4,9);
+    INSERT INTO tasks (id,project_id,title_en) VALUES (6,4,'Keep my task');
+    """
+    with sqlite3.connect(tmp_path / "orbit.db") as conn:
+        conn.executescript(legacy)
+        rootpage = conn.execute("SELECT rootpage FROM sqlite_schema WHERE name='tasks'").fetchone()[0]
+
+    db.init_db()
+    db.init_db()
+    with db.get_db() as conn:
+        row = conn.execute("SELECT title_en,project_id,notes_md,estimate_min FROM tasks WHERE id=6").fetchone()
+        assert tuple(row) == ("Keep my task", 4, "", 30)
+        assert conn.execute("SELECT rootpage FROM sqlite_schema WHERE name='tasks'").fetchone()[0] == rootpage
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        conn.execute("DELETE FROM projects WHERE id=4")
+        assert conn.execute("SELECT project_id FROM tasks WHERE id=6").fetchone()[0] is None
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()

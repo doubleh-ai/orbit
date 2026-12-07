@@ -3,6 +3,7 @@
 import json
 import re
 from datetime import UTC, date, datetime, time, timedelta
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from . import config, timezones
@@ -19,6 +20,87 @@ def clock(total: int) -> str:
 
 def overlaps(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
     return a_start < b_end and b_start < a_end
+
+
+def block_row(row) -> dict:
+    return {"id": row["id"], "date": row["date"], "start": row["start_time"], "end": row["end_time"],
+            "task_id": row["task_id"], "title": {"zh": row["title_zh"], "en": row["title_en"]},
+            "track": row["track"], "kind": row["kind"], "source": row["source"],
+            "agent": row["agent_slug"], "conflict": bool(row["conflict"])}
+
+
+def monday(day: date) -> date:
+    return day - timedelta(days=day.weekday())
+
+
+def _covered_minutes(blocks: list[dict]) -> int:
+    total, latest_end = 0, 0
+    for block in blocks:  # Already sorted by start time.
+        start, end = minutes(block["start"]), minutes(block["end"])
+        if end > max(start, latest_end):
+            total += end - max(start, latest_end)
+            latest_end = end
+    return total
+
+
+def week_schedule(db, user_id: int, start: date) -> dict:
+    days = [{"date": (start + timedelta(days=i)).isoformat(), "weekday": (start.weekday() + i) % 7, "blocks": []}
+            for i in range(7)]
+    by_date = {day["date"]: day for day in days}
+    for row in db.execute(
+        "SELECT * FROM schedule_blocks WHERE user_id=? AND date BETWEEN ? AND ? ORDER BY date,start_time,id",
+        (user_id, days[0]["date"], days[-1]["date"]),
+    ):
+        by_date[row["date"]]["blocks"].append({**block_row(row), "start_time": row["start_time"], "end_time": row["end_time"]})
+    for day in days:
+        human_blocks = [block for block in day["blocks"] if block["track"] == "human"]
+        day["total_busy_min"] = _covered_minutes(human_blocks)
+        day["focus_min"] = _covered_minutes([block for block in human_blocks if block["kind"] == "focus"])
+    return {"start_date": days[0]["date"], "days": days}
+
+
+def utc_stamp(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def _focus_session_row(row) -> dict:
+    session = dict(row)
+    for key in ("block_id", "task_id"):
+        if session[key] is not None:
+            session[key] = int(session[key])
+    return session
+
+
+def focus_summary(db, user_id: int, tz: str, now: datetime | None = None) -> dict:
+    zone = ZoneInfo(tz)
+    today = (now or datetime.now(UTC)).astimezone(zone).date()
+    week = monday(today)
+    today_start = utc_stamp(datetime.combine(today, time.min, zone))
+    today_end = utc_stamp(datetime.combine(today + timedelta(days=1), time.min, zone))
+    week_start = utc_stamp(datetime.combine(week, time.min, zone))
+    week_end = utc_stamp(datetime.combine(week + timedelta(days=7), time.min, zone))
+    totals = db.execute(
+        "SELECT COALESCE(SUM(CASE WHEN ended_at>=? AND ended_at<? THEN actual_min ELSE 0 END),0), "
+        "COALESCE(SUM(actual_min),0) FROM focus_sessions "
+        "WHERE user_id=? AND status='completed' AND ended_at>=? AND ended_at<?",
+        (today_start, today_end, user_id, week_start, week_end),
+    ).fetchone()
+    recent = db.execute("SELECT * FROM focus_sessions WHERE user_id=? ORDER BY created_at DESC, id DESC LIMIT 20", (user_id,))
+    return {"today_focus_min": totals[0], "week_focus_min": totals[1],
+            "recent_sessions": [_focus_session_row(row) for row in recent]}
+
+
+def add_focus_session(db, user_id: int, title: str, planned_min: int, actual_min: int, status: str,
+                      started_at: datetime, ended_at: datetime, block_id: int | None = None,
+                      task_id: int | None = None, created_at: datetime | None = None) -> dict:
+    session_id = str(uuid4())
+    db.execute(
+        "INSERT INTO focus_sessions(id,user_id,block_id,task_id,title,planned_min,actual_min,status,started_at,ended_at,created_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (session_id, user_id, block_id, task_id, title, planned_min, actual_min, status,
+         utc_stamp(started_at), utc_stamp(ended_at), utc_stamp(created_at or datetime.now(UTC))),
+    )
+    return _focus_session_row(db.execute("SELECT * FROM focus_sessions WHERE id=? AND user_id=?", (session_id, user_id)).fetchone())
 
 
 def recompute_conflicts(db, user_id: int, day: str) -> int:

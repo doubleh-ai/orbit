@@ -1,11 +1,14 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight, Play, Timer } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { convert, toMinutes } from "../time";
-import type { Block, Overlap } from "../types";
-import { Empty, Select, TzDot } from "../ui";
+import type { Block, Overlap, ScheduleWeek } from "../types";
+import { Empty, Seg, Select, TzDot } from "../ui";
+import { FocusTimerModal, type FocusTarget } from "./FocusTimerModal";
 import { MascotAvatar } from "./MascotAvatar";
 import { ClockIcon, CloseIcon, CopyIcon, ExternalIcon, GlobeIcon, PlusIcon, RefreshIcon, TripIcon } from "./Icons";
+import "../styles/week-focus.css";
 
 const FIRST = 7;
 const LAST = 23;
@@ -17,6 +20,78 @@ function shiftDate(iso: string, delta: number): string {
   const d = new Date(`${iso}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + delta);
   return d.toISOString().slice(0, 10);
+}
+
+function mondayOf(iso: string): string {
+  const weekday = new Date(`${iso}T00:00:00Z`).getUTCDay();
+  return shiftDate(iso, -((weekday + 6) % 7));
+}
+
+function WeekMatrix({ start, onDay, onBlock }: {
+  start: string;
+  onDay: (date: string) => void;
+  onBlock: (block: Block) => void;
+}) {
+  const { state, locale, t, b } = useApp();
+  const [result, setResult] = useState<ScheduleWeek | { start_date: string; failed: true } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const { revision, today } = state;
+
+  useEffect(() => {
+    let active = true;
+    void api<ScheduleWeek>(`/api/schedule/week?start_date=${encodeURIComponent(start)}`)
+      .then((week) => { if (active) setResult(week); })
+      .catch(() => { if (active) setResult({ start_date: start, failed: true }); });
+    return () => { active = false; };
+  }, [start, revision, attempt]);
+
+  const week = result?.start_date === start ? result : null;
+  if (!week) return <section className="card pad" role="status">{t("weekLoading")}</section>;
+  if ("failed" in week) {
+    return (
+      <section className="card pad row-gap wrap" role="status">
+        <span>{t("weekLoadFailed")}</span>
+        <button type="button" className="btn sm" onClick={() => { setResult(null); setAttempt((n) => n + 1); }}>{t("weekRetry")}</button>
+      </section>
+    );
+  }
+  const weekdayName = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
+  const dateLabel = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone: "UTC" });
+  const fullLabel = new Intl.DateTimeFormat(locale, { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+
+  return (
+    <section className="week-matrix" aria-label={t("scheduleWeek")}>
+      {week.days.map((day) => {
+        const date = new Date(`${day.date}T00:00:00Z`);
+        return (
+          <article key={day.date} className="card week-day" data-today={day.date === today}>
+            <header className="week-day-head">
+              <button type="button" className="week-day-button" aria-label={fullLabel.format(date)} onClick={() => onDay(day.date)}>
+                <strong>{weekdayName.format(date)}</strong>
+                <time dateTime={day.date} className="tnum">{dateLabel.format(date)}</time>
+              </button>
+              <div className="week-minutes">
+                <span className="badge tnum">{t("weekBusy", { n: day.total_busy_min })}</span>
+                <span className="badge shield tnum">{t("weekFocus", { n: day.focus_min })}</span>
+              </div>
+            </header>
+            {day.blocks.length > 0 ? (
+              <ul className="week-blocks">
+                {day.blocks.map((block) => (
+                  <li key={block.id}>
+                    <button type="button" className="week-block" data-kind={block.kind} title={t("startFocus")} onClick={() => onBlock(block)}>
+                      <span className="tnum">{block.start}–{block.end}</span>
+                      <strong>{b(block.title)}</strong>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : <div className="week-empty muted small">{t("weekNoBlocks")}</div>}
+          </article>
+        );
+      })}
+    </section>
+  );
 }
 
 function Band({ w, kind, label }: { w: Overlap; kind: "team" | "second"; label: string }) {
@@ -32,6 +107,9 @@ function Band({ w, kind, label }: { w: Overlap; kind: "team" | "second"; label: 
 
 export function ScheduleView() {
   const { state, t, b, run, setSecondary, openDock, scheduleDate, setScheduleDate, toast } = useApp();
+  const [view, setView] = useState<"day" | "week">("day");
+  const [weekStart, setWeekStart] = useState("");
+  const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
   const [adding, setAdding] = useState(false);
   const [drawer, setDrawer] = useState<"none" | "pool" | "scrubber" | "ics">("none");
   const [scrubSlot, setScrubSlot] = useState(34); // 17:00
@@ -39,6 +117,7 @@ export function ScheduleView() {
   const [dragTaskId, setDragTaskId] = useState<number | null>(null);
   const tz = state.timezones;
   const viewDate = state.schedule_date || scheduleDate || state.today;
+  const activeWeek = weekStart || mondayOf(viewDate);
   const hours = useMemo(() => Array.from({ length: LAST - FIRST + 1 }, (_, i) => FIRST + i), []);
   const nowMin = toMinutes(tz.home.local_time);
   const conflicts = state.schedule.filter((s) => s.conflict).length;
@@ -46,6 +125,25 @@ export function ScheduleView() {
   const scheduledTaskIds = new Set(state.schedule.map((s) => s.task_id).filter(Boolean));
   const poolTasks = state.tasks.filter((tk) => (tk.status === "backlog" || tk.status === "in_progress") && !scheduledTaskIds.has(tk.id)).slice(0, 10);
   const toggleDrawer = (next: "pool" | "scrubber" | "ics") => setDrawer((cur) => (cur === next ? "none" : next));
+
+  function switchView(next: typeof view) {
+    if (next === "week" && view !== "week") setWeekStart(mondayOf(viewDate));
+    setView(next);
+  }
+
+  function showDay(date: string) {
+    setScheduleDate(date);
+    setView("day");
+  }
+
+  function focusBlock(block: Block) {
+    setFocusTarget({
+      title: block.title,
+      durationMin: Math.max(1, toMinutes(block.end) - toMinutes(block.start)),
+      blockId: block.id,
+      taskId: block.task_id,
+    });
+  }
 
   async function nudgeBlock(s: Block, deltaMin: number) {
     const startM = Math.max(FIRST * 60, Math.min((LAST - 1) * 60, toMinutes(s.start) + deltaMin));
@@ -101,6 +199,15 @@ export function ScheduleView() {
             </small>
           )}
         </div>
+        <button
+          type="button"
+          className="blk-focus"
+          aria-label={`${t("startFocus")} · ${b(s.title)}`}
+          title={t("startFocus")}
+          onClick={() => focusBlock(s)}
+        >
+          <Play size={13} strokeWidth={1.65} />
+        </button>
         {s.track === "human" && s.kind === "focus" && !compact && (
           <div className="blk-acts">
             <button type="button" className="blk-btn" title="+30m" onClick={() => void nudgeBlock(s, 30)}>+30</button>
@@ -131,16 +238,55 @@ export function ScheduleView() {
 
   return (
     <div className="stack-lg">
-      <section className="toolbar">
-        <div className="tz-pair">
-          <div className="date-nav">
-            <button type="button" className="btn sm ghost" aria-label="Previous day" onClick={() => setScheduleDate(shiftDate(viewDate, -1))}>‹</button>
-            <button type="button" className="btn sm" onClick={() => setScheduleDate(state.today)}>
-              <span className="tnum">{viewDate === state.today ? `${t("todayLabel")} · ${viewDate.slice(5)}` : viewDate}</span>
-            </button>
-            <button type="button" className="btn sm ghost" aria-label="Next day" onClick={() => setScheduleDate(shiftDate(viewDate, 1))}>›</button>
+      <section className="toolbar schedule-toolbar">
+        <div className="schedule-navline">
+          <div className="row-gap wrap schedule-navigation">
+            <Seg
+              value={view}
+              label={t("scheduleView")}
+              onChange={switchView}
+              options={[
+                { id: "day", label: t("scheduleDay") },
+                { id: "week", label: t("scheduleWeek") },
+              ]}
+            />
+            <div className="date-nav">
+              {view === "day" ? (
+                <>
+                  <button type="button" className="btn sm ghost" aria-label={t("previousDay")} title={t("previousDay")} onClick={() => setScheduleDate(shiftDate(viewDate, -1))}>
+                    <ChevronLeft size={15} strokeWidth={1.65} />
+                  </button>
+                  <button type="button" className="btn sm" onClick={() => setScheduleDate(state.today)}>
+                    <span className="tnum">{viewDate === state.today ? `${t("todayLabel")} · ${viewDate.slice(5)}` : viewDate}</span>
+                  </button>
+                  <button type="button" className="btn sm ghost" aria-label={t("nextDay")} title={t("nextDay")} onClick={() => setScheduleDate(shiftDate(viewDate, 1))}>
+                    <ChevronRight size={15} strokeWidth={1.65} />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button type="button" className="btn sm ghost" aria-label={t("previousWeek")} title={t("previousWeek")} onClick={() => setWeekStart(shiftDate(activeWeek, -7))}>
+                    <ChevronLeft size={15} strokeWidth={1.65} />
+                  </button>
+                  <button type="button" className="btn sm" onClick={() => setWeekStart(mondayOf(state.today))}>{t("thisWeek")}</button>
+                  <button type="button" className="btn sm ghost" aria-label={t("nextWeek")} title={t("nextWeek")} onClick={() => setWeekStart(shiftDate(activeWeek, 7))}>
+                    <ChevronRight size={15} strokeWidth={1.65} />
+                  </button>
+                </>
+              )}
+            </div>
           </div>
-          {state.travel_shield && state.travel_shield.start_date && viewDate !== state.travel_shield.start_date && (
+          <div className="row-gap wrap schedule-focus">
+            <span className="badge shield tnum">
+              <Timer size={13} strokeWidth={1.65} /> {t("todayFocus")} · {t("focusMinutes", { n: state.focus_summary?.today_focus_min ?? 0 })}
+            </span>
+            <button type="button" className="btn sm" onClick={() => setFocusTarget({ durationMin: 25 })}>
+              <Play size={14} strokeWidth={1.65} /> {t("startFocus")}
+            </button>
+          </div>
+        </div>
+        <div className="tz-pair">
+          {view === "day" && state.travel_shield && state.travel_shield.start_date && viewDate !== state.travel_shield.start_date && (
             <button type="button" className="chip pick" onClick={() => setScheduleDate(state.travel_shield!.start_date)}>
               <TripIcon size={13} /> {t("jumpDeparture")}
             </button>
@@ -164,19 +310,20 @@ export function ScheduleView() {
             </div>
           </div>
         </div>
-        <div className="grow" />
-        <div className="row-gap wrap">
-          <button type="button" className="chip pick" data-on={drawer === "pool"} onClick={() => toggleDrawer("pool")}><ClockIcon size={13} /> {t("taskPool")} ({poolTasks.length})</button>
-          <button type="button" className="chip pick" data-on={drawer === "scrubber"} onClick={() => toggleDrawer("scrubber")}><GlobeIcon size={13} /> {t("worldScrubber")}</button>
-          <button type="button" className="chip pick" data-on={drawer === "ics"} onClick={() => toggleDrawer("ics")}>{t("icsImport")}</button>
-          <button type="button" className="btn sm" onClick={() => setAdding(!adding)}><PlusIcon size={14} /> {t("addBlock")}</button>
-          <button type="button" className="btn sm primary" onClick={() => run(() => api("/api/schedule/reflow", "POST"))}>
-            <RefreshIcon size={14} /> {t("reflow")}
-          </button>
-        </div>
+        {view === "day" && (
+          <div className="row-gap wrap schedule-tools">
+            <button type="button" className="chip pick" data-on={drawer === "pool"} onClick={() => toggleDrawer("pool")}><ClockIcon size={13} /> {t("taskPool")} ({poolTasks.length})</button>
+            <button type="button" className="chip pick" data-on={drawer === "scrubber"} onClick={() => toggleDrawer("scrubber")}><GlobeIcon size={13} /> {t("worldScrubber")}</button>
+            <button type="button" className="chip pick" data-on={drawer === "ics"} onClick={() => toggleDrawer("ics")}>{t("icsImport")}</button>
+            <button type="button" className="btn sm" onClick={() => setAdding(!adding)}><PlusIcon size={14} /> {t("addBlock")}</button>
+            <button type="button" className="btn sm primary" onClick={() => run(() => api("/api/schedule/reflow", "POST"))}>
+              <RefreshIcon size={14} /> {t("reflow")}
+            </button>
+          </div>
+        )}
       </section>
 
-      {state.tz_jump && (
+      {view === "day" && state.tz_jump && (
         <div className="notice">
           <TripIcon size={15} /> {t("tzJumpBanner", {
             badge: state.tz_jump.badge || "FLIGHT",
@@ -186,9 +333,9 @@ export function ScheduleView() {
         </div>
       )}
 
-      {conflicts > 0 && <div className="notice warn">{t("conflictsN", { n: conflicts })} <button type="button" className="link" onClick={() => openDock("direct", "tempo")}>{t("askTempo")}</button></div>}
+      {view === "day" && conflicts > 0 && <div className="notice warn">{t("conflictsN", { n: conflicts })} <button type="button" className="link" onClick={() => openDock("direct", "tempo")}>{t("askTempo")}</button></div>}
 
-      {drawer === "pool" && (
+      {view === "day" && drawer === "pool" && (
         <section className="card pad stack">
           <div className="row-gap wrap">
             <h3>{t("taskPool")}</h3>
@@ -215,7 +362,7 @@ export function ScheduleView() {
         </section>
       )}
 
-      {drawer === "scrubber" && (
+      {view === "day" && drawer === "scrubber" && (
         <section className="card pad stack">
           <div className="row-gap wrap">
             <div className="grow">
@@ -257,7 +404,7 @@ export function ScheduleView() {
         </section>
       )}
 
-      {drawer === "ics" && (
+      {view === "day" && drawer === "ics" && (
         <section className="card pad stack">
           <div>
             <h3>{t("icsImport")}</h3>
@@ -271,7 +418,7 @@ export function ScheduleView() {
         </section>
       )}
 
-      {adding && (
+      {view === "day" && adding && (
         <form className="card pad form-row" onSubmit={(e) => { e.preventDefault(); void submit(e.currentTarget); }}>
           <input name="title" placeholder={t("blockTitle")} required maxLength={120} />
           <input name="start" type="time" required aria-label={t("start")} />
@@ -280,6 +427,7 @@ export function ScheduleView() {
         </form>
       )}
 
+      {view === "week" ? <WeekMatrix start={activeWeek} onDay={showDay} onBlock={focusBlock} /> : (
       <section className="card tl-wrap">
         <div className="tl-head">
           <span>{tz.home.city}</span><span>{tz.secondary.city}</span>
@@ -322,6 +470,8 @@ export function ScheduleView() {
         </div>
         {state.schedule.length === 0 && <Empty>{t("noBlocks")}</Empty>}
       </section>
+      )}
+      {focusTarget && <FocusTimerModal target={focusTarget} onClose={() => setFocusTarget(null)} />}
     </div>
   );
 }

@@ -3,9 +3,11 @@
 import json
 import secrets
 import time
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from uuid import uuid4
+from zoneinfo import ZoneInfo
 
-from .schedule import recompute_conflicts
+from .schedule import add_focus_session, recompute_conflicts, utc_stamp
 from .security import hash_password
 from .timezones import convert_hhmm, today_in
 
@@ -80,8 +82,9 @@ def add_task(db, pid, zh, en, status="backlog", prio="P2", kind="human", who="",
     now = _now()
     cur = db.execute(
         "INSERT INTO tasks(project_id,title_zh,title_en,status,priority,assignee_kind,assignee,appetite_blocks,due_date,"
-        "artifact_label_zh,artifact_label_en,is_milestone,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (pid, zh, en, status, prio, kind, who, appetite, due, art[0], art[1], milestone, now, now),
+        "artifact_label_zh,artifact_label_en,is_milestone,created_at,updated_at,owner_id) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT owner_id FROM projects WHERE id=?))",
+        (pid, zh, en, status, prio, kind, who, appetite, due, art[0], art[1], milestone, now, now, pid),
     )
     return cur.lastrowid
 
@@ -177,6 +180,46 @@ def ensure_phase2_demo(db, owner: int) -> None:
         add_trip_expense(db, trip["id"], "avery", 56000, "JPY", "stay", "柊家旅馆首晚定金", "Hiiragiya Ryokan deposit")
         add_trip_expense(db, trip["id"], "lin", 16800, "JPY", "dining", "岚山祐斋亭怀石午宴", "Arashiyama Yusaitei lunch")
         add_trip_expense(db, trip["id"], "avery", 3580, "CNY", "transit", "去程双人机票 NH960", "Outbound flights NH960 (x2)")
+
+    user = db.execute("SELECT locale, home_timezone FROM users WHERE id=?", (owner,)).fetchone()
+    lang = user["locale"]
+    if not db.execute("SELECT 1 FROM task_subtasks WHERE user_id=? LIMIT 1", (owner,)).fetchone():
+        examples = {
+            "zh": [
+                ("## 验收目标\n同一标的在 `60 秒` 内仅播报一次。\n- 保留首次播报\n- 收盘后生成重复事件清单",
+                 ["提取一组重复触发样本", "实现按标的和时间窗口去重", "重放历史数据验证漏报和误报"]),
+                ("## 评测范围\n加入业务规则冲突和缺失数据。\n- 记录推理成本与延迟\n- 人工复核关键样本",
+                 ["收集有歧义的典型样本", "为样本定义评分标准", "对比通过率与单次成本"]),
+            ],
+            "en": [
+                ("## Acceptance criteria\nNotify once per instrument in a `60-second` window.\n- Keep the first alert\n- Review duplicate events after close",
+                 ["Collect representative duplicate alerts", "Deduplicate by instrument and time window", "Replay historical data to check missed and false alerts"]),
+                ("## Evaluation scope\nInclude conflicting business rules and missing data.\n- Record inference cost and latency\n- Review critical samples manually",
+                 ["Collect representative ambiguous examples", "Define a rubric for each example", "Compare pass rates and per-run cost"]),
+            ],
+        }
+        tasks = db.execute(
+            "SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id "
+            "WHERE p.owner_id=? AND p.slug='prism-v2' ORDER BY t.id LIMIT 2", (owner,),
+        ).fetchall()
+        stamp = utc_stamp(datetime.now(UTC))
+        for index, (task, (notes, titles)) in enumerate(zip(tasks, examples[lang])):
+            db.execute("UPDATE tasks SET notes_md=? WHERE id=? AND notes_md=''", (notes, task["id"]))
+            db.executemany(
+                "INSERT INTO task_subtasks(id,task_id,user_id,title,done,sort_order,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                [(str(uuid4()), task["id"], owner, title, int(index == order == 0), order, stamp, stamp)
+                 for order, title in enumerate(titles)],
+            )
+    if not db.execute("SELECT 1 FROM focus_sessions WHERE user_id=? LIMIT 1", (owner,)).fetchone():
+        now = datetime.now(UTC)
+        first_title = "回放盘中异动数据" if lang == "zh" else "Replay intraday mover data"
+        add_focus_session(db, owner, first_title, 25, 25, "completed", now - timedelta(minutes=25), now)
+        local_now = now.astimezone(ZoneInfo(user["home_timezone"]))
+        if local_now.hour >= 2:
+            earlier = now - timedelta(minutes=50)
+            second_title = "整理模型评测样本" if lang == "zh" else "Organize model evaluation samples"
+            add_focus_session(db, owner, second_title, 25, 20, "completed", earlier - timedelta(minutes=20), earlier,
+                              created_at=earlier)
 
 
 def agent_duty(db, uid: int, day: str) -> None:
