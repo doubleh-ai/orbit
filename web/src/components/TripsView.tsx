@@ -3,7 +3,7 @@ import { api } from "../api";
 import { useApp } from "../ctx";
 import { clockIn, fmtDuration, offsetLabel, shortDate, zonedInstant } from "../time";
 import type { BookingDraft, FlightOption, FlightSearchResult, RadarData, TripItem } from "../types";
-import { Empty, Modal, TzDot } from "../ui";
+import { Empty, Modal, Select, TzDot } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import {
   BedIcon, CheckIcon, CloudIcon, ExternalIcon, MapPinIcon, PaperclipIcon, PlusIcon, RadarIcon, SearchIcon, ShieldIcon, TripIcon,
@@ -186,8 +186,8 @@ export function TripsView() {
       <form className="stack" onSubmit={(e) => { e.preventDefault(); void create(e.currentTarget); }}>
         <input name="name" placeholder={t("tripName")} required maxLength={60} autoFocus />
         <input name="destination" placeholder={t("destination")} maxLength={60} />
-        <label className="field">{t("destTz")}<select name="timezone" defaultValue="Asia/Tokyo">{state.timezones.catalog.map((c) => <option key={c.tz} value={c.tz}>{c.city} · {c.tz} · {c.offset}</option>)}</select></label>
-        <div className="form-row"><input name="start" type="date" aria-label={t("start")} /><input name="end" type="date" aria-label={t("end")} /></div>
+        <div className="field"><span>{t("destTz")}</span><Select name="timezone" ariaLabel={t("destTz")} defaultValue="Asia/Tokyo" options={state.timezones.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz} · ${c.offset}` }))} /></div>
+        <div className="grid-2"><label className="field">{t("start")}<input name="start" type="date" /></label><label className="field">{t("end")}<input name="end" type="date" /></label></div>
         <div className="row-gap end"><button type="button" className="btn" onClick={() => setCreating(false)}>{t("cancel")}</button><button className="btn primary">{t("create")}</button></div>
       </form>
     </Modal>
@@ -224,12 +224,12 @@ export function TripsView() {
           <div className="draft-box stack">
             {draft.engine === "image-fallback" && <p className="notice warn small">{t("engineImageHint")}</p>}
             <div className="grid-2">
-              <label className="field">{t("bookingKind")}
-                <select value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value as "transit" | "stay" })}>
-                  <option value="transit">{t("kindTransit")}</option>
-                  <option value="stay">{t("kindStay")}</option>
-                </select>
-              </label>
+              <div className="field"><span>{t("bookingKind")}</span>
+                <Select ariaLabel={t("bookingKind")} value={draft.kind} onChange={(v) => setDraft({ ...draft, kind: v as "transit" | "stay" })} options={[
+                  { value: "transit", label: t("kindTransit") },
+                  { value: "stay", label: t("kindStay") },
+                ]} />
+              </div>
               <label className="field">{t("bookingCode")}
                 <input value={draft.badge} onChange={(e) => setDraft({ ...draft, badge: e.target.value })} />
               </label>
@@ -243,16 +243,12 @@ export function TripsView() {
             </div>
             {draft.kind === "transit" && (
               <div className="grid-2">
-                <label className="field">{t("originTz")}
-                  <select value={draft.origin_tz || "Asia/Shanghai"} onChange={(e) => setDraft({ ...draft, origin_tz: e.target.value })}>
-                    {state.timezones.catalog.map((c) => <option key={c.tz} value={c.tz}>{c.city} · {c.tz}</option>)}
-                  </select>
-                </label>
-                <label className="field">{t("destTz")}
-                  <select value={draft.dest_tz || trip.timezone} onChange={(e) => setDraft({ ...draft, dest_tz: e.target.value })}>
-                    {state.timezones.catalog.map((c) => <option key={c.tz} value={c.tz}>{c.city} · {c.tz}</option>)}
-                  </select>
-                </label>
+                <div className="field"><span>{t("originTz")}</span>
+                  <Select ariaLabel={t("originTz")} value={draft.origin_tz || "Asia/Shanghai"} onChange={(v) => setDraft({ ...draft, origin_tz: v })} options={state.timezones.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz}` }))} />
+                </div>
+                <div className="field"><span>{t("destTz")}</span>
+                  <Select ariaLabel={t("destTz")} value={draft.dest_tz || trip.timezone} onChange={(v) => setDraft({ ...draft, dest_tz: v })} options={state.timezones.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz}` }))} />
+                </div>
               </div>
             )}
             <div className="grid-2">

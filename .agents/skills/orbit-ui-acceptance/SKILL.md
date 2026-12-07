@@ -12,7 +12,7 @@ Modeled after `Prism`'s `prism-release-readiness` standard, this skill ensures *
 
 > [!IMPORTANT]
 > **Why `scrollWidth <= innerWidth` alone is NOT enough**:
-> Because `body` uses `overflow-x: hidden`, horizontal clipping of flex children (e.g. a `.toolbar` pushing `1-click reflow` off the right edge) can be hidden from `scrollWidth`. Every browser acceptance pass **MUST verify real `locator.boundingBox()` bounds** (`x >= 0` and `x + width <= viewportWidth + 1`, plus `child.right <= card.right + 1`).
+> Because `body` uses `overflow-x: hidden`, horizontal clipping of flex children (e.g. a `.toolbar` pushing `1-click reflow` off the right edge) can be hidden from `scrollWidth`. And a flex-wrap container with `.grow { flex: 1 1 0% }` can crush headings into a 68px vertical column (`Prism / V2 核 / 心`) without overflowing `viewportWidth` at all. Every browser acceptance pass **MUST enforce all 4 Geometric & Optical Gates below via real `locator.boundingBox()` measurements + direct screenshot inspection**.
 
 ---
 
@@ -31,6 +31,7 @@ npm run build --prefix web
 2. Zero bare `grid-template-columns: 1fr` / `repeat(N, 1fr)` tracks (must use `minmax(0, 1fr)`).
 3. Lockstep `HOUR_PX` alignment between `ScheduleView.tsx` and `prism-design.css`.
 4. Zero missing `zh` / `en` keys in `web/src/i18n/dictionary.ts`.
+5. Single-line `.badge`/`.chip` (`white-space: nowrap`), anti-crushing `flex-basis >= 200px` on `.proj-head > .grow, .trip-head > .grow`, and zero raw `<select>` elements in `web/src/components/*.tsx` (all dropdowns must use `<Select>` from `ui.tsx`).
 
 ---
 
@@ -45,11 +46,11 @@ Delegate to the `browser` subagent (`Model: "flash"`, native Playwright locators
 
 ---
 
-## Step 3: Visual Sign-Off & Zero-Defect Bar
+## Step 3: 4 Mandatory Geometric & Optical Gates + Visual Sign-Off
 
-- Inspect `latest_screenshot` (from `BROWSER_HOST_FACTS`) with `read_file` before committing.
-- Require:
-  - `0` elements clipping outside viewport (`x < 0` or `x + width > viewportWidth + 1`);
-  - `0` controls overflowing parent `.card` / `.modal` / `.copilot-shell`;
-  - `0` JS console errors and `0` unexpected HTTP `>= 400` responses;
-  - Clean `git status -sb` on `dev` after commit (never commit to `main`).
+Inspect `latest_screenshot` (from `BROWSER_HOST_FACTS`) with `read_file` before committing (at minimum `#work` and `#agents -> 时区与通知` / `#schedule` at narrow `430×860` / `390×844` viewports), and require:
+1. **Gate 1 — Zero Viewport & Card Overflow**: `0` elements clipping outside viewport (`x < 0` or `x + width > viewportWidth + 1`) and `0` controls overflowing parent `.card` / `.modal` / `.copilot-shell`.
+2. **Gate 2 — Zero Text-Column Crushing (`Anti-Vertical-Noodle Gate`)**: Every visible `h1, h2, h3, p` and non-empty `.grow` content block inside `.card` must have `width >= 140px` (and `.proj-head > .grow` / `.trip-head > .grow` `width >= 220px`).
+3. **Gate 3 — Single-Line Pill & Badge Integrity**: Every `.badge` (`height <= 28px`), `.chip` (`height <= 34px`), and `.btn` (`height <= 42px`) stays single-line.
+4. **Gate 4 — Dropdown (`<Select>`) Centering & Anchored Popover Gate**: Inside every `.select-btn`, `.select-label` and `.select-chev` vertical midpoints match `.select-btn` midpoint within `<= 1.5px`; inside `#schedule` `.tz-card.tz-select`, `.tz-dot`, `.select-btn`, and time `.tnum` share the same horizontal centerline (`<= 1.5px`); opened `.select-menu` anchors below the trigger (`top ≈ trigger.bottom + 6`) strictly within viewport bounds.
+5. **Runtime & Git Cleanliness**: `0` JS console errors, `0` unexpected HTTP `>= 400` responses, and clean `git status -sb` on `dev` after commit (never commit to `main`).

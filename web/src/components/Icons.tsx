@@ -44,3 +44,4 @@ export const CloseIcon = ({ size }: P) => <Svg size={size}><path d="M6 6l12 12M1
 export const CloudIcon = ({ size }: P) => <Svg size={size}><path d="M7 18h10.5a3.5 3.5 0 00.5-6.95A5.5 5.5 0 007.3 9.2 3.8 3.8 0 007 18z" /></Svg>;
 export const RadarIcon = ({ size }: P) => <Svg size={size}><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="4.2" /><path d="M12 12l5.8-5.8" /></Svg>;
 export const ExternalIcon = ({ size }: P) => <Svg size={size}><path d="M14 5h5v5M19 5l-9 9M18 13v5a1.5 1.5 0 01-1.5 1.5h-10A1.5 1.5 0 015 18V7.5A1.5 1.5 0 016.5 6H11" /></Svg>;
+export const ChevronDownIcon = ({ size }: P) => <Svg size={size}><path d="M6.5 9.5L12 15l5.5-5.5" /></Svg>;

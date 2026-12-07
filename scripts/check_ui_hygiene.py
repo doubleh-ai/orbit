@@ -59,6 +59,18 @@ def run_checks() -> list[str]:
     if missing:
         errors.append(f"missing i18n keys: {missing}")
 
+    # 5. Anti-crushing flex-basis, single-line pill, and unified <Select> invariants
+    for sel in (r"\.badge\s*\{[^}]*\}", r"\.chip\s*\{[^}]*\}"):
+        m = re.search(sel, css)
+        if not m or "white-space: nowrap" not in m.group(0):
+            errors.append(f"missing 'white-space: nowrap' in {sel} of prism-design.css")
+    m_head = re.search(r"\.proj-head\s*>\s*\.grow,\s*\.trip-head\s*>\s*\.grow\s*\{[^}]*flex:\s*1\s+1\s+(\d+)px", css)
+    if not m_head or int(m_head.group(1)) < 200:
+        errors.append("missing non-zero flex-basis (>=200px) on '.proj-head > .grow, .trip-head > .grow'")
+    for path in sorted((WEB_SRC / "components").glob("*.tsx")):
+        if "<select" in path.read_text(encoding="utf-8"):
+            errors.append(f"raw <select> found in {path.relative_to(ROOT)} (use <Select> from ui.tsx)")
+
     return errors
 
 

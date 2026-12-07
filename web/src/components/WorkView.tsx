@@ -3,7 +3,7 @@ import { api, ApiError } from "../api";
 import { useApp } from "../ctx";
 import { shortDate } from "../time";
 import type { Task } from "../types";
-import { Empty, Modal, TzDot } from "../ui";
+import { Empty, Modal, Select, TzDot } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { ArrowRightIcon, FlagIcon, LockIcon, PaperclipIcon, PlusIcon, UsersIcon } from "./Icons";
 
@@ -136,7 +136,10 @@ export function WorkView() {
           <p className="muted">{t("inviteHint")}</p>
           <form className="stack" onSubmit={(e) => { e.preventDefault(); void sendInvite(e.currentTarget); }}>
             <input name="username" placeholder={t("inviteUser")} required minLength={3} maxLength={32} autoFocus />
-            <select name="role" defaultValue="editor"><option value="editor">{t("role_editor")}</option><option value="viewer">{t("role_viewer")}</option></select>
+            <Select name="role" ariaLabel={t("inviteTitle")} defaultValue="editor" options={[
+              { value: "editor", label: t("role_editor") },
+              { value: "viewer", label: t("role_viewer") },
+            ]} />
             <div className="row-gap end"><button type="button" className="btn" onClick={() => setInvite(false)}>{t("cancel")}</button><button className="btn primary">{t("sendInvite")}</button></div>
           </form>
         </Modal>

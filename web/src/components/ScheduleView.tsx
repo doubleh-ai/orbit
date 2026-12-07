@@ -3,7 +3,7 @@ import { api } from "../api";
 import { useApp } from "../ctx";
 import { convert, toMinutes } from "../time";
 import type { Block, Overlap } from "../types";
-import { Empty, TzDot } from "../ui";
+import { Empty, Select, TzDot } from "../ui";
 import { MascotAvatar } from "./MascotAvatar";
 import { PlusIcon, RefreshIcon } from "./Icons";
 
@@ -72,13 +72,17 @@ export function ScheduleView() {
         <div className="tz-pair">
           <span className="tz-card"><TzDot state={tz.home.state} /><strong>{tz.home.city}</strong><span className="tnum">{tz.home.local_time}</span><small>{tz.home.offset}</small></span>
           <span className="tz-arrow">+</span>
-          <label className="tz-card tz-select" title={tz.secondary.tz}>
+          <div className="tz-card tz-select" title={tz.secondary.tz}>
             <TzDot state={tz.secondary.state} />
-            <select aria-label={t("secondaryZone")} value={tz.secondary.tz} onChange={(e) => setSecondary(e.target.value)}>
-              {tz.catalog.filter((c) => c.tz !== tz.home.tz).map((c) => <option key={c.tz} value={c.tz}>{c.city} · {c.offset}</option>)}
-            </select>
+            <Select
+              variant="inline"
+              ariaLabel={t("secondaryZone")}
+              value={tz.secondary.tz}
+              onChange={setSecondary}
+              options={tz.catalog.filter((c) => c.tz !== tz.home.tz).map((c) => ({ value: c.tz, label: `${c.city} · ${c.offset}` }))}
+            />
             <span className="tnum">{tz.secondary.local_time}</span>
-          </label>
+          </div>
         </div>
         <div className="grow" />
         <div className="legend">

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import type { Agent } from "../types";
-import { Seg } from "../ui";
+import { Seg, Select } from "../ui";
 import { MascotAvatar } from "./MascotAvatar";
 import { CopyIcon } from "./Icons";
 
@@ -91,12 +91,12 @@ export function AgentsView() {
         <div className="grid-2">
           <section className="card pad stack">
             <h3>{t("zonesTitle")}</h3>
-            <label className="field">{t("homeZone")}
-              <select value={tz.home.tz} onChange={(e) => setHome(e.target.value)}>{tz.catalog.map((c) => <option key={c.tz} value={c.tz}>{c.city} · {c.tz} · {c.offset}</option>)}</select>
-            </label>
-            <label className="field">{t("secondaryZone")}
-              <select value={tz.secondary.tz} onChange={(e) => setSecondary(e.target.value)}>{tz.catalog.map((c) => <option key={c.tz} value={c.tz}>{c.city} · {c.tz} · {c.offset}</option>)}</select>
-            </label>
+            <div className="field"><span>{t("homeZone")}</span>
+              <Select ariaLabel={t("homeZone")} value={tz.home.tz} onChange={setHome} options={tz.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz} · ${c.offset}` }))} />
+            </div>
+            <div className="field"><span>{t("secondaryZone")}</span>
+              <Select ariaLabel={t("secondaryZone")} value={tz.secondary.tz} onChange={setSecondary} options={tz.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz} · ${c.offset}` }))} />
+            </div>
             <p className="muted small">{t("quietHint", { range: state.user.quiet_hours })}</p>
             <div className="field">{t("icsTitle")}
               <div className="copy-row"><code>{icsUrl}</code><button type="button" className="btn sm" onClick={copy}><CopyIcon size={14} /> {t("copy")}</button></div>

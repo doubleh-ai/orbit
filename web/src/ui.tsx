@@ -1,5 +1,181 @@
-import type { ReactNode } from "react";
-import { CloseIcon } from "./components/Icons";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { CheckIcon, ChevronDownIcon, CloseIcon } from "./components/Icons";
+
+export interface SelectOption {
+  value: string;
+  label: string;
+}
+
+export function Select({
+  value,
+  defaultValue,
+  options,
+  onChange,
+  name,
+  ariaLabel,
+  variant = "default",
+}: {
+  value?: string;
+  defaultValue?: string;
+  options: SelectOption[];
+  onChange?: (value: string) => void;
+  name?: string;
+  ariaLabel?: string;
+  variant?: "default" | "inline";
+}) {
+  const [inner, setInner] = useState(defaultValue ?? options[0]?.value ?? "");
+  const [open, setOpen] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const cur = value !== undefined ? value : inner;
+  const currentIdx = Math.max(0, options.findIndex((o) => o.value === cur));
+  const current = options[currentIdx] ?? options[0];
+
+  function positionMenu() {
+    const el = btnRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const minW = variant === "inline" ? 210 : rect.width;
+    const width = Math.min(Math.max(rect.width, minW), vw - 24);
+    const left = Math.min(Math.max(12, rect.left), vw - width - 12);
+    const spaceBelow = vh - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const maxHeight = Math.min(264, Math.max(120, (openUp ? spaceAbove : spaceBelow) - 8));
+    setMenuStyle(
+      openUp
+        ? { left, bottom: vh - rect.top + 6, width, maxHeight }
+        : { left, top: rect.bottom + 6, width, maxHeight },
+    );
+  }
+
+  function openMenu() {
+    setActiveIdx(currentIdx);
+    positionMenu();
+    setOpen(true);
+  }
+
+  function pick(nextVal: string) {
+    if (value === undefined) setInner(nextVal);
+    onChange?.(nextVal);
+    setOpen(false);
+    btnRef.current?.focus();
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    positionMenu();
+    const onPointer = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (btnRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKey = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setOpen(false);
+        btnRef.current?.focus();
+      }
+    };
+    const onResize = () => setOpen(false);
+    const onScroll = (ev: Event) => {
+      if (menuRef.current?.contains(ev.target as Node)) return;
+      setOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointer, true);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointer, true);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open, variant]);
+
+  useEffect(() => {
+    if (!open || !menuRef.current) return;
+    const el = menuRef.current.querySelector<HTMLElement>(`[data-idx="${activeIdx}"]`);
+    el?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIdx]);
+
+  function onBtnKeyDown(e: KeyboardEvent<HTMLButtonElement>) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!open) openMenu();
+      else setActiveIdx((i) => Math.min(options.length - 1, i + 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) openMenu();
+      else setActiveIdx((i) => Math.max(0, i - 1));
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (!open) openMenu();
+      else if (options[activeIdx]) pick(options[activeIdx].value);
+    } else if (e.key === "Tab" && open) {
+      setOpen(false);
+    }
+  }
+
+  return (
+    <>
+      {name && <input type="hidden" name={name} value={current?.value ?? ""} />}
+      <button
+        ref={btnRef}
+        type="button"
+        className={variant === "inline" ? "select-btn inline" : "select-btn"}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        onClick={() => (open ? setOpen(false) : openMenu())}
+        onKeyDown={onBtnKeyDown}
+      >
+        <span className="select-label">{current?.label ?? ""}</span>
+        <span className="select-chev"><ChevronDownIcon size={14} /></span>
+      </button>
+      {open && createPortal(
+        <div
+          ref={menuRef}
+          role="listbox"
+          className="select-menu"
+          style={menuStyle}
+          aria-label={ariaLabel}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {options.map((o, idx) => (
+            <button
+              key={o.value}
+              type="button"
+              role="option"
+              data-idx={idx}
+              className="select-opt"
+              aria-selected={o.value === cur}
+              data-active={idx === activeIdx}
+              onMouseEnter={() => setActiveIdx(idx)}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                pick(o.value);
+              }}
+            >
+              <span>{o.label}</span>
+              {o.value === cur && <CheckIcon size={14} />}
+            </button>
+          ))}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+}
 
 export function Seg<T extends string>({ value, options, onChange, label }: {
   value: T; options: { id: T; label: string }[]; onChange: (id: T) => void; label?: string;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import type { Bi, Cabin, Message } from "../types";
-import { Seg } from "../ui";
+import { Seg, Select } from "../ui";
 import { MascotAvatar } from "./MascotAvatar";
 import { ArrowRightIcon, CheckIcon, CloseIcon, UndoIcon } from "./Icons";
 
@@ -80,9 +80,12 @@ export function CopilotDock({ open, onClose, mode, setMode }: Props) {
           { id: "router", label: t("modeRouter") }, { id: "direct", label: t("modeDirect") }, { id: "roundtable", label: t("modeRound") },
         ]} />
         {mode === "direct" && (
-          <select aria-label={t("target")} value={target} onChange={(e) => setTarget(e.target.value)}>
-            {state.agents.map((a) => <option key={a.slug} value={a.slug}>{a.name} · {b(a.role)}</option>)}
-          </select>
+          <Select
+            ariaLabel={t("target")}
+            value={target}
+            onChange={setTarget}
+            options={state.agents.map((a) => ({ value: a.slug, label: `${a.name} · ${b(a.role)}` }))}
+          />
         )}
       </div>
       <div className="dock-body">
