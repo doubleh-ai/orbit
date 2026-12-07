@@ -4,8 +4,8 @@
   "description": "Personal Living OS for work, global schedule, travel, life routines, and five AI companions.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f6f7f2",
-  "theme_color": "#265c43",
+  "background_color": "#faf8f3",
+  "theme_color": "#2f7a62",
   "icons": [
     {
       "src": "/favicon.svg",

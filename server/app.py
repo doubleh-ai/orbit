@@ -378,7 +378,7 @@ class PrismBridgeReq(Body):
 class AgentPatch(Body):
     autonomy_gear: str | None = Field(default=None, pattern="^(shadow|copilot|autopilot)$")
     animal_id: str | None = None
-    avatar_style: str | None = Field(default=None, pattern="^(matte|print|planar)$")
+    avatar_style: str | None = Field(default=None, pattern="^(cel|matte|print|planar)$")
 
     @field_validator("animal_id")
     @classmethod

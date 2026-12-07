@@ -231,10 +231,13 @@ def test_five_mascot_seats_and_switching(app, owner):
     seats = {a["slug"]: a for a in st["agents"]}
     assert {s: a["animal_id"] for s, a in seats.items()} == {
         "navi": "aby", "tempo": "bluegold", "forge": "cheetahcub", "roam": "bengal", "scout": "devon"}
-    assert len(st["mascots"]["animals"]) == 17 and len(st["mascots"]["styles"]) == 3
+    assert all(a["avatar_style"] == "cel" for a in seats.values())
+    assert len(st["mascots"]["animals"]) == 18 and len(st["mascots"]["styles"]) == 4
     roam = seats["roam"]
+    r_iggy = owner.patch(f"/api/agents/{roam['id']}", {"animal_id": "iggy", "avatar_style": "cel"})
+    assert r_iggy.status_code == 200 and r_iggy.json()["avatar_url"] == "/companions/cutouts/medallion/bust_cel_iggy.webp"
     r = owner.patch(f"/api/agents/{roam['id']}", {"animal_id": "snowleopard", "avatar_style": "planar"})
-    assert r.status_code == 200 and r.json()["avatar_url"] == "/avatars/cats/bust_planar_snowleopard.png"
+    assert r.status_code == 200 and r.json()["avatar_url"] == "/companions/cutouts/medallion/bust_planar_snowleopard.webp"
     assert owner.patch(f"/api/agents/{roam['id']}", {"animal_id": "dragon"}).status_code == 422
     assert owner.patch(f"/api/agents/{roam['id']}", {"avatar_style": "neon"}).status_code == 422
     assert owner.patch(f"/api/agents/{roam['id']}", {}).status_code == 422

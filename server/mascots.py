@@ -1,4 +1,4 @@
-"""Mascot catalog shared with Prism Studio (17 animals x 3 art styles)."""
+"""Mascot catalog powered by doubleh-companions (18 animals x 4 art styles, defaulting to cel)."""
 
 ANIMALS = {
     "aby": ("阿比西尼亚猫", "Abyssinian"),
@@ -18,16 +18,19 @@ ANIMALS = {
     "cheetah": ("猎豹", "Cheetah"),
     "cheetahcub": ("小猎豹", "Cheetah Cub"),
     "dachshund": ("长毛腊肠", "Long-haired Dachshund"),
+    "iggy": ("小灵缇", "Italian Greyhound"),
 }
 AVATAR_STYLES = {
+    "cel": ("灵动国漫", "Cel companion"),
     "matte": ("哑光微雕", "Matte miniature"),
     "print": ("专色版画", "Spot-color print"),
     "planar": ("几何切面", "Planar facets"),
 }
 
 
-def avatar_url(animal_id: str, style: str) -> str:
-    return f"/avatars/cats/bust_{style}_{animal_id}.png"
+def avatar_url(animal_id: str, style: str = "cel") -> str:
+    effective = "cel" if (style == "cel" or animal_id == "iggy") else style
+    return f"/companions/cutouts/medallion/bust_{effective}_{animal_id}.webp"
 
 
 def catalog() -> dict:

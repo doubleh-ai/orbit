@@ -41,7 +41,7 @@ export default function App() {
   const [boot, setBoot] = useState<"loading" | "login" | "ready">("loading");
   const [state, setState] = useState<AppState | null>(null);
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
-  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("orbit.theme") as Theme) || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("orbit.theme") as Theme) || "light");
   const [cabin, setCabin] = useState<Cabin>(readCabin);
   const [scheduleDate, setScheduleDateState] = useState<string>("");
   const [dockOpen, setDockOpen] = useState(false);

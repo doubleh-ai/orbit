@@ -163,7 +163,7 @@ CREATE TABLE IF NOT EXISTS personal_agents (
   slug TEXT NOT NULL,
   name TEXT NOT NULL,
   animal_id TEXT NOT NULL DEFAULT 'aby',
-  avatar_style TEXT NOT NULL DEFAULT 'matte' CHECK(avatar_style IN ('matte','print','planar')),
+  avatar_style TEXT NOT NULL DEFAULT 'cel' CHECK(avatar_style IN ('cel','matte','print','planar')),
   role_zh TEXT NOT NULL,
   role_en TEXT NOT NULL,
   charter_zh TEXT NOT NULL DEFAULT '',
@@ -420,6 +420,34 @@ def _allow_unassigned_tasks(db) -> None:
         raise RuntimeError("Task project constraint migration failed its integrity checks")
 
 
+def _allow_cel_avatar_style(db) -> None:
+    """Expand personal_agents.avatar_style CHECK constraint in place to include 'cel' as default."""
+    row = db.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name='personal_agents'").fetchone()
+    if not row:
+        return
+    schema = row[0]
+    new_check = "avatar_style TEXT NOT NULL DEFAULT 'cel' CHECK(avatar_style IN ('cel','matte','print','planar'))"
+    old_check = "avatar_style TEXT NOT NULL DEFAULT 'matte' CHECK(avatar_style IN ('matte','print','planar'))"
+    if new_check in schema:
+        return
+    if schema.count(old_check) != 1:
+        return
+
+    version = db.execute("PRAGMA schema_version").fetchone()[0]
+    db.execute("PRAGMA writable_schema=ON")
+    try:
+        db.execute(
+            "UPDATE sqlite_schema SET sql=? WHERE type='table' AND name='personal_agents'",
+            (schema.replace(old_check, new_check),),
+        )
+        db.execute(f"PRAGMA schema_version={version + 1}")
+    finally:
+        db.execute("PRAGMA writable_schema=RESET")
+        db.execute("PRAGMA writable_schema=OFF")
+    if db.execute("PRAGMA integrity_check('personal_agents')").fetchone()[0] != "ok":
+        raise RuntimeError("personal_agents avatar_style constraint migration failed integrity check")
+
+
 def init_db() -> None:
     with get_db() as db:
         db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
@@ -434,6 +462,12 @@ def init_db() -> None:
         _ensure_column(db, "autopilot_runs", "duty_key", "TEXT NOT NULL DEFAULT ''")
         db.execute("CREATE INDEX IF NOT EXISTS autopilot_runs_user_duty ON autopilot_runs(user_id, duty_key)")
         _allow_unassigned_tasks(db)
+        _allow_cel_avatar_style(db)
+        if not db.execute("SELECT 1 FROM system_settings WHERE key='companions_cel_default_v1'").fetchone():
+            db.execute("UPDATE personal_agents SET avatar_style='cel' WHERE avatar_style='matte'")
+            db.execute(
+                "INSERT INTO system_settings(key,value,updated_at) VALUES('companions_cel_default_v1','1',strftime('%s','now'))"
+            )
         _ensure_column(db, "tasks", "notes_md", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "tasks", "estimate_min", "INTEGER NOT NULL DEFAULT 30")
         _ensure_column(db, "tasks", "owner_id", "INTEGER REFERENCES users(id) ON DELETE CASCADE")

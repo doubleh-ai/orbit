@@ -1,18 +1,31 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Eye, EyeOff } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, Sparkles } from "lucide-react";
 import { api, ApiError, setCsrf } from "../api";
 import type { Locale, Theme, UserInfo } from "../types";
+import type { CompanionPose } from "../vendor/dh-companion/types";
 import { LoginAmbientCanvas } from "./LoginAmbientCanvas";
-import { MascotAvatar } from "./MascotAvatar";
+import { companionThumbUrl, MascotAvatar } from "./MascotAvatar";
 import { OrbitMark } from "./Icons";
 import "../styles/login.css";
 
-const CREW: [string, string][] = [
-  ["Navi", "aby"],
-  ["Tempo", "bluegold"],
-  ["Forge", "cheetahcub"],
-  ["Roam", "bengal"],
-  ["Scout", "devon"],
+interface CastMember {
+  name: string;
+  animal: string;
+}
+
+const CAST: CastMember[] = [
+  { name: "Navi", animal: "aby" },
+  { name: "Tempo", animal: "bluegold" },
+  { name: "Forge", animal: "cheetahcub" },
+  { name: "Roam", animal: "bengal" },
+  { name: "Scout", animal: "devon" },
+  { name: "Iggy", animal: "iggy" },
+];
+
+const POSES: { id: Exclude<CompanionPose, "auto">; key: string }[] = [
+  { id: "sit", key: "poseSit" },
+  { id: "work", key: "poseWork" },
+  { id: "rest", key: "poseRest" },
 ];
 
 interface Props {
@@ -34,7 +47,10 @@ export function LoginView({ t, locale, theme, toggleLang, toggleTheme, onAuthed 
   const [regMode, setRegMode] = useState<"open" | "invite_only" | "closed" | "bootstrap">("open");
   const [bootstrap, setBootstrap] = useState(false);
   const [showPwd, setShowPwd] = useState(false);
-  const [activeCrew, setActiveCrew] = useState<string | null>(null);
+  const [heroIdx, setHeroIdx] = useState(0);
+  const [pose, setPose] = useState<Exclude<CompanionPose, "auto">>("sit");
+  const [celebrating, setCelebrating] = useState(false);
+  const celebrateTimer = useRef<number>(0);
   const pwdRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -49,7 +65,14 @@ export function LoginView({ t, locale, theme, toggleLang, toggleTheme, onAuthed 
         else if (rm === "closed") setMode("login");
       })
       .catch(() => undefined);
+    return () => window.clearTimeout(celebrateTimer.current);
   }, []);
+
+  function triggerPet() {
+    window.clearTimeout(celebrateTimer.current);
+    setCelebrating(true);
+    celebrateTimer.current = window.setTimeout(() => setCelebrating(false), 1550);
+  }
 
   function togglePasswordVisibility() {
     const input = pwdRef.current;
@@ -128,7 +151,8 @@ export function LoginView({ t, locale, theme, toggleLang, toggleTheme, onAuthed 
     }
   }
 
-  const crewCaption = activeCrew ? `${activeCrew} · ${t(`crewRole_${activeCrew}`)}` : t("crewStandby");
+  const hero = CAST[heroIdx];
+  const heroStatus = celebrating ? "celebrate" : pose === "work" ? "working" : pose === "rest" ? "resting" : "idle";
 
   return (
     <div className="login-shell">
@@ -136,8 +160,10 @@ export function LoginView({ t, locale, theme, toggleLang, toggleTheme, onAuthed 
 
       <header className="login-topbar">
         <div className="login-topbar-brand">
-          <OrbitMark size={22} />
-          <span className="login-topbar-word">Orbit</span>
+          <span className="login-topbar-logo" aria-hidden="true">
+            <OrbitMark size={22} />
+          </span>
+          <span className="login-topbar-word">doubleh Orbit</span>
           <em className="login-topbar-badge">{t("loginBadge")}</em>
         </div>
         <div className="login-topbar-controls">
@@ -162,165 +188,219 @@ export function LoginView({ t, locale, theme, toggleLang, toggleTheme, onAuthed 
           <div className="login-pill-seg" role="group" aria-label={t("theme")}>
             <button
               type="button"
-              className={theme === "dark" ? "is-active" : ""}
-              aria-pressed={theme === "dark"}
-              onClick={() => { if (theme !== "dark") toggleTheme(); }}
-            >
-              {t("themeDark")}
-            </button>
-            <button
-              type="button"
               className={theme === "light" ? "is-active" : ""}
               aria-pressed={theme === "light"}
               onClick={() => { if (theme !== "light") toggleTheme(); }}
             >
               {t("themeLight")}
             </button>
+            <button
+              type="button"
+              className={theme === "dark" ? "is-active" : ""}
+              aria-pressed={theme === "dark"}
+              onClick={() => { if (theme !== "dark") toggleTheme(); }}
+            >
+              {t("themeDark")}
+            </button>
           </div>
         </div>
       </header>
 
       <main className="login-stage-main">
-        <section className="login-card">
-          <div className="login-card-head">
-            <span className="login-mark" aria-hidden="true">
-              <OrbitMark size={25} />
-            </span>
-            <div className="login-card-titles">
-              <h1>doubleh Orbit</h1>
-              <p className="login-subtitle">{t("tagline")}</p>
+        <div className="login-stage-card">
+          <section className="login-playground" aria-label={t("crewStandby")}>
+            <div className="login-speech" aria-live="polite">
+              <div className="login-speech-head">
+                <i className="login-crew-dot" aria-hidden="true" />
+                <strong>{hero.name}</strong>
+                <span>{t(`crewRole_${hero.name}`)}</span>
+              </div>
+              <p>{t(`crewGreet_${hero.name}`)}</p>
             </div>
-          </div>
 
-          <div className="login-crew-bar" onMouseLeave={() => setActiveCrew(null)}>
-            <div className="login-crew-avatars">
-              {CREW.map(([name, asset]) => (
+            <button
+              type="button"
+              className="login-pet-stage"
+              data-celebrate={celebrating}
+              onClick={triggerPet}
+              aria-label={`${hero.name} · ${t("posePet")}`}
+            >
+              <span className="login-pet-halo" aria-hidden="true" />
+              <MascotAvatar
+                animal={hero.animal}
+                artStyle="cel"
+                variant="full"
+                pose={pose}
+                shape="floating"
+                status={heroStatus}
+                ring={false}
+                size={184}
+                name={hero.name}
+              />
+              <span className="login-pet-shadow" aria-hidden="true" />
+            </button>
+
+            <div className="login-pose-bar" role="group" aria-label={t("crewPetHint")}>
+              {POSES.map((p) => (
                 <button
-                  key={name}
+                  key={p.id}
                   type="button"
-                  className="login-crew-btn"
-                  data-active={activeCrew === name}
-                  aria-label={`${name} · ${t(`crewRole_${name}`)}`}
-                  onMouseEnter={() => setActiveCrew(name)}
-                  onFocus={() => setActiveCrew(name)}
-                  onBlur={() => setActiveCrew((cur) => (cur === name ? null : cur))}
+                  className={pose === p.id ? "login-pose-btn is-on" : "login-pose-btn"}
+                  aria-pressed={pose === p.id}
+                  onClick={() => setPose(p.id)}
                 >
-                  <MascotAvatar url={`/avatars/cats/bust_matte_${asset}.png`} name={name} size={32} ring={false} />
+                  {t(p.key)}
+                </button>
+              ))}
+              <button type="button" className="login-pose-btn is-pet" onClick={triggerPet}>
+                <Sparkles size={13} aria-hidden="true" />
+                <span>{t("posePet")}</span>
+              </button>
+            </div>
+
+            <div className="login-cast" role="tablist" aria-label={t("crewStandby")}>
+              {CAST.map((member, idx) => (
+                <button
+                  key={member.animal}
+                  type="button"
+                  role="tab"
+                  aria-selected={heroIdx === idx}
+                  className="login-cast-btn"
+                  data-active={heroIdx === idx}
+                  title={`${member.name} · ${t(`crewRole_${member.name}`)}`}
+                  onClick={() => setHeroIdx(idx)}
+                >
+                  <img
+                    src={companionThumbUrl(member.animal, "cel")}
+                    alt={member.name}
+                    width={42}
+                    height={42}
+                    draggable={false}
+                  />
+                  <span>{member.name}</span>
                 </button>
               ))}
             </div>
-            <span className="login-crew-caption">
-              <i className="login-crew-dot" aria-hidden="true" />
-              <span>{crewCaption}</span>
-            </span>
-          </div>
+          </section>
 
-          {bootstrap && <div className="login-notice">{t("bootstrapClaimHint")}</div>}
-
-          <form
-            className="login-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submit(e.currentTarget);
-            }}
-          >
-            <label className="login-field">
-              <span>{t("username")}</span>
-              <input
-                name="username"
-                placeholder={t("usernamePh")}
-                autoComplete="username"
-                required
-                minLength={3}
-                maxLength={32}
-                autoFocus
-              />
-            </label>
-
-            {mode === "register" && (
-              <label className="login-field">
-                <span>{t("displayName")}</span>
-                <input name="display" placeholder={t("displayNamePh")} maxLength={40} />
-              </label>
-            )}
-
-            {mode === "register" && regMode === "invite_only" && (
-              <label className="login-field">
-                <span>{t("inviteCode")}</span>
-                <input
-                  name="invite_code"
-                  value={invite}
-                  onChange={(e) => setInvite(e.target.value)}
-                  placeholder={t("inviteCodePh")}
-                  required
-                  maxLength={64}
-                />
-              </label>
-            )}
-
-            <label className="login-field">
-              <span>{t("password")}</span>
-              <div className="login-password">
-                <input
-                  ref={pwdRef}
-                  name="password"
-                  type={showPwd ? "text" : "password"}
-                  placeholder={t("passwordPh")}
-                  autoComplete={mode === "login" ? "current-password" : "new-password"}
-                  required
-                  minLength={8}
-                  maxLength={128}
-                />
-                <button
-                  type="button"
-                  className="login-password-toggle"
-                  aria-label={showPwd ? t("hidePassword") : t("showPassword")}
-                  aria-pressed={showPwd}
-                  onClick={togglePasswordVisibility}
-                >
-                  {showPwd ? <EyeOff size={18} /> : <Eye size={18} />}
-                </button>
+          <section className="login-form-pane">
+            <div className="login-card-head">
+              <span className="login-mark" aria-hidden="true">
+                <OrbitMark size={26} />
+              </span>
+              <div className="login-card-titles">
+                <h1>{mode === "login" ? t("loginWelcomeTitle") : t("loginRegisterTitle")}</h1>
+                <p className="login-subtitle">{t("tagline")}</p>
               </div>
-            </label>
-
-            {error && (
-              <div className="login-notice warn" role="alert">
-                {error}
-              </div>
-            )}
-
-            <button type="submit" className="login-submit" disabled={busy}>
-              <span>{busy ? t("verifyingAuth") : mode === "login" ? t("signIn") : t("createAccount")}</span>
-              {!busy && (
-                <span className="login-submit-arr" aria-hidden="true">
-                  <ArrowRight size={15} />
-                </span>
-              )}
-            </button>
-          </form>
-
-          {(regMode !== "closed" || demo) && (
-            <div className="login-alt">
-              {regMode !== "closed" && (
-                <button
-                  type="button"
-                  className="login-mode-link"
-                  onClick={() => {
-                    setMode(mode === "login" ? "register" : "login");
-                    setError("");
-                  }}
-                >
-                  {mode === "login" ? t("toRegister") : t("toLogin")}
-                </button>
-              )}
-              {demo && (
-                <button type="button" className="login-demo-btn" onClick={enterDemo} disabled={busy}>
-                  {t("demoEnter")}
-                </button>
-              )}
             </div>
-          )}
-        </section>
+
+            {bootstrap && <div className="login-notice">{t("bootstrapClaimHint")}</div>}
+
+            <form
+              className="login-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submit(e.currentTarget);
+              }}
+            >
+              <label className="login-field">
+                <span>{t("username")}</span>
+                <input
+                  name="username"
+                  placeholder={t("usernamePh")}
+                  autoComplete="username"
+                  required
+                  minLength={3}
+                  maxLength={32}
+                  autoFocus
+                />
+              </label>
+
+              {mode === "register" && (
+                <label className="login-field">
+                  <span>{t("displayName")}</span>
+                  <input name="display" placeholder={t("displayNamePh")} maxLength={40} />
+                </label>
+              )}
+
+              {mode === "register" && regMode === "invite_only" && (
+                <label className="login-field">
+                  <span>{t("inviteCode")}</span>
+                  <input
+                    name="invite_code"
+                    value={invite}
+                    onChange={(e) => setInvite(e.target.value)}
+                    placeholder={t("inviteCodePh")}
+                    required
+                    maxLength={64}
+                  />
+                </label>
+              )}
+
+              <label className="login-field">
+                <span>{t("password")}</span>
+                <div className="login-password">
+                  <input
+                    ref={pwdRef}
+                    name="password"
+                    type={showPwd ? "text" : "password"}
+                    placeholder={t("passwordPh")}
+                    autoComplete={mode === "login" ? "current-password" : "new-password"}
+                    required
+                    minLength={8}
+                    maxLength={128}
+                  />
+                  <button
+                    type="button"
+                    className="login-password-toggle"
+                    aria-label={showPwd ? t("hidePassword") : t("showPassword")}
+                    aria-pressed={showPwd}
+                    onClick={togglePasswordVisibility}
+                  >
+                    {showPwd ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+              </label>
+
+              {error && (
+                <div className="login-notice warn" role="alert">
+                  {error}
+                </div>
+              )}
+
+              <button type="submit" className="login-submit" disabled={busy}>
+                <span>{busy ? t("verifyingAuth") : mode === "login" ? t("signIn") : t("createAccount")}</span>
+                {!busy && (
+                  <span className="login-submit-arr" aria-hidden="true">
+                    <ArrowRight size={15} />
+                  </span>
+                )}
+              </button>
+            </form>
+
+            {(regMode !== "closed" || demo) && (
+              <div className="login-alt">
+                {regMode !== "closed" && (
+                  <button
+                    type="button"
+                    className="login-mode-link"
+                    onClick={() => {
+                      setMode(mode === "login" ? "register" : "login");
+                      setError("");
+                    }}
+                  >
+                    {mode === "login" ? t("toRegister") : t("toLogin")}
+                  </button>
+                )}
+                {demo && (
+                  <button type="button" className="login-demo-btn" onClick={enterDemo} disabled={busy}>
+                    {t("demoEnter")}
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
       </main>
     </div>
   );

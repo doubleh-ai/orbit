@@ -4,7 +4,7 @@ import { api } from "../api";
 import { useApp } from "../ctx";
 import type { Agent } from "../types";
 import { Seg, Select } from "../ui";
-import { MascotAvatar } from "./MascotAvatar";
+import { companionThumbUrl, MascotAvatar } from "./MascotAvatar";
 import { ChevronDownIcon, CopyIcon } from "./Icons";
 import { MemoryDuty } from "./MemoryDuty";
 
@@ -18,7 +18,16 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
   return (
     <article className="card seat">
       <header>
-        <MascotAvatar url={agent.avatar_url} name={agent.name} size={68} status="idle" />
+        <MascotAvatar
+          url={agent.avatar_url}
+          animal={agent.animal_id}
+          artStyle={agent.avatar_style as "cel" | "matte" | "print" | "planar"}
+          variant={agent.avatar_style === "cel" ? "full" : "bust"}
+          pose="sit"
+          name={agent.name}
+          size={82}
+          status="idle"
+        />
         <div className="grow seat-meta">
           <div className="row-gap wrap">
             <h3>{agent.name}</h3>
@@ -48,7 +57,7 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
               {state.mascots.animals.map((a) => (
                 <button type="button" key={a.id} role="option" aria-selected={agent.animal_id === a.id} title={b(a.name)} className="animal" data-on={agent.animal_id === a.id}
                   onClick={() => patch({ animal_id: a.id })}>
-                  <img src={`/avatars/cats/bust_${agent.avatar_style}_${a.id}.png`} alt={b(a.name)} width={40} height={40} loading="lazy" />
+                  <img src={companionThumbUrl(a.id, agent.avatar_style)} alt={b(a.name)} width={40} height={40} loading="lazy" />
                 </button>
               ))}
             </div>

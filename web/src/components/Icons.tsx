@@ -8,10 +8,11 @@ const Svg = ({ children, size = 20 }: { children: ReactNode; size?: number }) =>
 type P = { size?: number };
 
 export const OrbitMark = ({ size = 26 }: P) => (
-  <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
-    <circle cx="12" cy="12" r="3.1" fill="currentColor" />
-    <ellipse cx="12" cy="12" rx="9.6" ry="4.3" transform="rotate(-28 12 12)" />
-    <circle cx="19.4" cy="7.4" r="1.2" fill="currentColor" stroke="none" />
+  <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M7.3 9.4L6.3 5.5c-.2-.8.6-1.3 1.3-.9l2.6 1.6a5.7 5.7 0 0 1 3.6 0l2.6-1.6c.7-.4 1.5.1 1.3.9l-1 3.9a5.6 5.6 0 1 1-9.4 0Z" fill="currentColor" fillOpacity="0.16" />
+    <path d="M9.6 12.1c.4-.5 1-.5 1.4 0M13 12.1c.4-.5 1-.5 1.4 0" strokeWidth="1.5" />
+    <path d="M4.2 14.8c-1.5-.3-2.3-1-2.1-1.9.3-1.5 4.7-2 9.9-1.1 5.2.9 9.2 2.9 8.9 4.4-.2.9-1.4 1.4-3.3 1.5" transform="rotate(-18 12 13)" />
+    <path d="M19.6 3.1l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6Z" fill="currentColor" stroke="none" />
   </svg>
 );
 export const TriageIcon = ({ size }: P) => <Svg size={size}><path d="M4 13l2.2-7.2A2 2 0 018.1 4.4h7.8a2 2 0 011.9 1.4L20 13" /><path d="M4 13v5a2 2 0 002 2h12a2 2 0 002-2v-5h-4.5l-1 2.5h-5L8.5 13z" /></Svg>;
