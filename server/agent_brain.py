@@ -9,7 +9,10 @@ from uuid import uuid4
 
 from . import timezones
 
-AGENT_ALIASES = {"orbit": "navi", "atlas": "tempo", "forge": "forge", "voyager": "roam", "hearth": "scout"}
+AGENT_ALIASES = {
+    "orbit": "navi", "atlas": "tempo", "forge": "forge",
+    "voyager": "roam", "pace": "iggy", "iggy": "iggy", "hearth": "scout",
+}
 AGENT_KEYS = frozenset((*AGENT_ALIASES, *AGENT_ALIASES.values()))
 MEMORY_CATEGORIES = ("preference", "schedule_rule", "fact", "style")
 MAX_PLAN_ACTIONS = 8

@@ -14,12 +14,12 @@ interface CastMember {
 }
 
 const CAST: CastMember[] = [
-  { name: "Navi", animal: "aby" },
+  { name: "Navi", animal: "devon" },
   { name: "Tempo", animal: "bluegold" },
   { name: "Forge", animal: "cheetahcub" },
   { name: "Roam", animal: "bengal" },
-  { name: "Scout", animal: "devon" },
   { name: "Iggy", animal: "iggy" },
+  { name: "Scout", animal: "aby" },
 ];
 
 const POSES: { id: Exclude<CompanionPose, "auto">; key: string }[] = [

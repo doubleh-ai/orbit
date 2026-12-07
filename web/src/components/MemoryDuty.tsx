@@ -6,7 +6,7 @@ import type { AutopilotRun, CompanionMemory, MemoryCategory } from "../types";
 import { Empty, Select } from "../ui";
 
 const CATEGORIES: MemoryCategory[] = ["preference", "schedule_rule", "fact", "style"];
-const AGENT_SLUGS: Record<string, string> = { orbit: "navi", atlas: "tempo", voyager: "roam", hearth: "scout" };
+const AGENT_SLUGS: Record<string, string> = { orbit: "navi", atlas: "tempo", voyager: "roam", pace: "iggy", hearth: "scout" };
 
 export function MemoryDuty() {
   const { state, locale, t, run, toast } = useApp();

@@ -177,7 +177,7 @@ input.plain:focus-visible { outline: none; }
 .metric-val.tnum { font-family: var(--mono); font-size: 17.5px; }
 .metric-val small { font-family: var(--font); font-size: 12px; color: var(--text3); font-weight: 500; }
 .kpi-ic { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: var(--accent-bg); color: var(--accent); flex: none; }
-.crew-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.crew-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .crew-chip { display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg2); text-align: left; transition: border-color 0.14s, background 0.14s, transform 0.18s var(--spring); min-width: 0; }
 .crew-chip:hover { border-color: var(--border2); background: var(--surface); transform: translateY(-1px); }
 .crew-meta { display: grid; gap: 1px; min-width: 0; flex: 1; line-height: 1.25; }

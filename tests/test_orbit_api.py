@@ -230,7 +230,9 @@ def test_five_mascot_seats_and_switching(app, owner):
     st = owner.get("/api/state").json()
     seats = {a["slug"]: a for a in st["agents"]}
     assert {s: a["animal_id"] for s, a in seats.items()} == {
-        "navi": "aby", "tempo": "bluegold", "forge": "cheetahcub", "roam": "bengal", "scout": "devon"}
+        "navi": "devon", "tempo": "bluegold", "forge": "cheetahcub",
+        "roam": "bengal", "iggy": "iggy", "scout": "aby",
+    }
     assert all(a["avatar_style"] == "cel" for a in seats.values())
     assert len(st["mascots"]["animals"]) == 18 and len(st["mascots"]["styles"]) == 4
     roam = seats["roam"]
@@ -316,6 +318,10 @@ def test_chat_routes_by_cabin_and_applies_trip_items(owner):
     assert forge["speaker"] == "forge"
     round_table = owner.post("/api/chat/send", {"message": "Plan the trip", "cabin": "trips", "mode": "roundtable"}).json()["messages"]
     assert {m["speaker"] for m in round_table[-3:]} == {"navi", "tempo", "roam"}
+    life_reply = owner.post("/api/chat/send", {"message": "Keep up my morning run habit", "cabin": "life"}).json()["messages"][-1]
+    assert life_reply["speaker"] == "iggy"
+    life_rt = owner.post("/api/chat/send", {"message": "Balance habits and rest", "cabin": "life", "mode": "roundtable"}).json()["messages"]
+    assert {m["speaker"] for m in life_rt[-3:]} == {"navi", "tempo", "iggy"}
 
 
 def test_meeting_proposal_approval_adds_meeting_block(owner):

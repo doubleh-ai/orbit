@@ -29,8 +29,8 @@ from .security import new_token, throttled, token_hash, verify_password
 
 ROLES_WRITE = ("owner", "editor")
 _revision = {"n": 0}
-LEAD = {"triage": "navi", "schedule": "tempo", "work": "forge", "trips": "roam", "life": "roam", "agents": "navi"}
-AGENT_NAMES = {"navi": "Navi", "tempo": "Tempo", "forge": "Forge", "roam": "Roam", "scout": "Scout"}
+LEAD = {"triage": "navi", "schedule": "tempo", "work": "forge", "trips": "roam", "life": "iggy", "agents": "navi"}
+AGENT_NAMES = {"navi": "Navi", "tempo": "Tempo", "forge": "Forge", "roam": "Roam", "iggy": "Iggy", "scout": "Scout"}
 PEER_ZONES = {
     "alex": "Europe/London", "lin": "Asia/Tokyo", "伦敦": "Europe/London", "london": "Europe/London",
     "东京": "Asia/Tokyo", "tokyo": "Asia/Tokyo", "纽约": "America/New_York", "new york": "America/New_York",
@@ -2552,7 +2552,7 @@ def chat_send(body: ChatSend, ctx=Depends(auth)):
                  f"{radar['city']['en']} 5-day forecast ({w0['min_c']}–{w0['max_c']}°C, {w0['label']['en']}). Audit: {tips_en}. Full details are in Trips → Travel Radar.")
         elif body.mode == "roundtable":
             snap = llm.workspace_context_snapshot(db, uid, user, today.isoformat())
-            third = "roam" if body.cabin in ("trips", "life") else "forge"
+            third = "roam" if body.cabin == "trips" else ("iggy" if body.cabin == "life" else "forge")
             rt_action = llm.build_multistep_manifest(db, uid, pid, domain, text, today.isoformat()) if (pid is not None and llm._is_multistep_prompt(text)) else action
             _say(db, uid, pid, "roundtable", "navi",
                  f"综合当前 {snap['open_hi_tasks']} 项高优任务与今日剩余 {snap['remaining']}h 容量，建议先锁定最小可交付版本。",
@@ -2564,8 +2564,13 @@ def chat_send(body: ChatSend, ctx=Depends(auth)):
                  f"Capacity is {snap['planned']:.1f}/{snap['limit']:.1f}h today. {slot_en}")
             if third == "roam":
                 _say(db, uid, pid, "roundtable", "roam",
-                     "已同步核对出行时区与生活证照效期，建议起降日留出倒时差缓冲。",
-                     "Cross-checked trip timezone and Life Vault documents; keep a jet-lag buffer on transit days.", rt_action,
+                     "已同步核对出行时区与航班衔接，建议起降日留出倒时差缓冲。",
+                     "Cross-checked trip timezone and flight connections; keep a jet-lag buffer on transit days.", rt_action,
+                     observe_as=observe_as, lang=lang)
+            elif third == "iggy":
+                _say(db, uid, pid, "roundtable", "iggy",
+                     "已核对今日专注节律、14 天习惯连续打卡与证照效期，记得留出晚间收工复盘。",
+                     "Checked today's focus rhythm, 14-day habit streaks, and Life Vault expiry; keep 10 minutes for evening shutdown.", rt_action,
                      observe_as=observe_as, lang=lang)
             else:
                 _say(db, uid, pid, "roundtable", "forge",

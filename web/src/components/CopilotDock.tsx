@@ -7,7 +7,7 @@ import { Seg, Select } from "../ui";
 import { MascotAvatar } from "./MascotAvatar";
 import { ArrowRightIcon, CheckIcon, CloseIcon, UndoIcon } from "./Icons";
 
-export const LEAD: Record<Cabin, string> = { triage: "navi", schedule: "tempo", work: "forge", trips: "roam", life: "roam", agents: "navi" };
+export const LEAD: Record<Cabin, string> = { triage: "navi", schedule: "tempo", work: "forge", trips: "roam", life: "iggy", agents: "navi" };
 
 const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
   triage: [
@@ -28,7 +28,7 @@ const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
     { title: { zh: "天气与动线排雷", en: "Weather & itinerary audit" }, body: { zh: "Scout 检查降温与店休风险", en: "Scout checks weather & pacing" }, prompt: { zh: "查一下京都这几天天气和行程动线有没有坑", en: "Check Kyoto weather and audit our itinerary" } },
   ],
   life: [
-    { title: { zh: "安排一次体检", en: "Book a health check" }, body: { zh: "进入生活清单", en: "Added to your life list" }, prompt: { zh: "本月安排一次全身体检", en: "Book a full health check this month" } },
+    { title: { zh: "开启专注冲刺与打卡", en: "Focus sprint & habit check" }, body: { zh: "Iggy 陪跑今日节律与习惯", en: "Iggy coaches focus & streaks" }, prompt: { zh: "帮我看看今天还有哪些习惯没打卡，顺便安排一段专注时间", en: "Check today's remaining habits and suggest a focus block" } },
     { title: { zh: "整理证照效期", en: "Review document expiry" }, body: { zh: "提前提醒续期", en: "Renewal reminders ahead" }, prompt: { zh: "检查护照与签证的有效期", en: "Check passport and visa expiry" } },
   ],
   agents: [

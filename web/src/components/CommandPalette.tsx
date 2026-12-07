@@ -56,8 +56,8 @@ export function CommandPalette({ onClose, onReflow }: { onClose: () => void; onR
       }
     }
 
-    // 3. "@navi/@tempo/@forge/@roam/@scout <prompt>" -> dispatch directly to companion
-    const atm = raw.match(/^@(navi|tempo|forge|roam|scout)\s+(.+)$/i);
+    // 3. "@navi/@tempo/@forge/@roam/@iggy/@scout <prompt>" -> dispatch directly to companion
+    const atm = raw.match(/^@(navi|tempo|forge|roam|iggy|scout)\s+(.+)$/i);
     if (atm) {
       const slug = atm[1].toLowerCase();
       const prompt = atm[2].trim();

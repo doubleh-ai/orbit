@@ -13,7 +13,7 @@ from .timezones import convert_hhmm, today_in
 
 # slug, name, animal, role_zh, role_en, gear, primary, fallback, connectors, cost, budget, charter_zh, charter_en
 AGENTS = [
-    ("navi", "Navi", "aby", "总管秘书", "Chief of Staff", "copilot", "deepseek-v4-flash", "minimax-m4",
+    ("navi", "Navi", "devon", "总管秘书", "Chief of Staff", "copilot", "deepseek-v4-flash", "minimax-m4",
      ["Calendar", "Router", "Briefings"], 0.04, 15,
      "全局入口：把想法拆成待确认的行动卡，主持圆桌。", "Single entry point: turns ideas into confirmable action cards and hosts the roundtable."),
     ("tempo", "Tempo", "bluegold", "日程与时区官", "Time & Timezone Steward", "copilot", "deepseek-v4-flash", "minimax-m4",
@@ -22,10 +22,13 @@ AGENTS = [
     ("forge", "Forge", "cheetahcub", "项目与研发官", "Work & Dev Architect", "copilot", "deepseek-v4-flash", "gemini-flash",
      ["GitHub", "Prism MCP", "Codex"], 0.07, 10,
      "专管工作舱：推进看板、追踪里程碑、同步 GitHub 与 Prism。", "Owns the Work area: board, milestones, GitHub and Prism sync."),
-    ("roam", "Roam", "bengal", "出行与生活管家", "Voyage & Life Concierge", "copilot", "gemini-flash", "deepseek-v4-flash",
+    ("roam", "Roam", "bengal", "出行与差旅管家", "Voyage & Trip Concierge", "copilot", "gemini-flash", "deepseek-v4-flash",
      ["Itinerary", "Packing", "Travel Shield"], 0.05, 10,
-     "专管出行舱与生活舱：行程排线、双时区票务、打包清单与日常事务。", "Owns Trips and Life: itineraries, dual-timezone tickets, packing and routines."),
-    ("scout", "Scout", "devon", "深度调研与攻略官", "Deep Research & Intel", "shadow", "gemini-flash", "gpt-mini",
+     "专管出行舱：行程排线、双时区票务、天气打包清单与分享通行证。", "Owns Trips: itineraries, dual-timezone tickets, smart packing and shareable trip passes."),
+    ("iggy", "Iggy", "iggy", "节律与习惯陪跑官", "Rhythm & Habit Coach", "copilot", "deepseek-v4-flash", "minimax-m4",
+     ["Focus HUD", "14d Habits", "Daily Rituals"], 0.03, 10,
+     "专管生活舱：守护专注计时 HUD、14 天习惯连续打卡、早晚仪式与证照随笔。", "Owns Life: Focus Timer HUD, 14-day habit streaks, daily rituals, vault and journal."),
+    ("scout", "Scout", "aby", "深度调研与攻略官", "Deep Research & Intel", "shadow", "gemini-flash", "gpt-mini",
      ["Web", "Docs"], 0.11, 15,
      "只提供调研建议：技术方案、签证交通、餐厅避雷，结论附到卡片。", "Suggests research only: tech options, visas, transit, dining; attaches findings to cards."),
 ]
@@ -278,7 +281,7 @@ def agent_duty(db, uid: int, day: str) -> None:
         ("12:00", "12:15", "项目进度巡检", "Project progress check", "forge"),
         ("14:00", "14:20", "GitHub 与 Prism 同步", "GitHub & Prism sync", "forge"),
         ("16:00", "16:30", "跨时区重叠窗核对", "Timezone overlap check", "tempo"),
-        ("20:00", "20:20", "出行与生活清单巡检", "Trip & life checklist review", "roam"),
+        ("20:00", "20:20", "习惯打卡与生活巡检", "Habit streak & life review", "iggy"),
         ("21:30", "22:00", "晚间复盘归档", "Daily review & archive", "navi"),
     ]:
         add_block(db, uid, day, start, end, zh, en, "agent", "agent_duty", agent=slug)
@@ -296,7 +299,7 @@ def seed_starter(db, uid: int, home_tz: str = "Asia/Shanghai") -> None:
     add_task(db, pid, "让 Navi 帮我拆解一个想法", "Ask Navi to break down an idea", "backlog", "P2", "agent", "navi", 1)
     life = add_project(db, uid, "life-rhythm", "生活与日常", "Life & Routine", "常青事务与周期目标。",
                        "Evergreen routines and goals.", "", domain="life", tz=home_tz)
-    add_task(db, life, "安排一次年度体检", "Book an annual health check", "backlog", "P2", "agent", "roam", 1)
+    add_task(db, life, "安排一次年度体检", "Book an annual health check", "backlog", "P2", "agent", "iggy", 1)
     agent_duty(db, uid, today)
     add_triage(db, uid, "briefing", "navi", "welcome", "欢迎使用 Orbit：这是你的私有空间。",
                "Welcome to Orbit: this is your private space.", pid=pid)
@@ -358,7 +361,7 @@ def seed_demo(db) -> int:
     life = add_project(db, owner, "life-rhythm", "身心与常青日常", "Wellness & Life Rhythm", "常青事务与周期目标（仅自己可见）。",
                        "Evergreen routines and goals (private).", "", domain="life")
     add_task(db, life, "每周三次力量训练", "Strength training three times a week", "in_progress", "P1", "human", "avery", 1)
-    add_task(db, life, "年度全身体检预约", "Book the annual health check", "backlog", "P2", "agent", "roam", 1)
+    add_task(db, life, "年度全身体检预约", "Book the annual health check", "backlog", "P2", "agent", "iggy", 1)
     add_task(db, life, "家庭药箱与证照效期巡检", "Review medicine cabinet and document expiry", "backlog", "P2", "human", "avery", 1)
     add_task(db, life, "阅读：本月一本书", "Reading: one book this month", "done", "P2", "human", "avery", 1)
 

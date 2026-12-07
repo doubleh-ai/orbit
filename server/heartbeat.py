@@ -122,6 +122,7 @@ _DEFAULT_SIGNALS = (_task_signal, _vault_signal, _conflict_signal)
 _SIGNALS_BY_AGENT = {
     "tempo": (_conflict_signal, _task_signal, _vault_signal),
     "roam": (_vault_signal, _task_signal, _conflict_signal),
+    "iggy": (_vault_signal, _task_signal, _conflict_signal),
     "scout": (_vault_signal, _conflict_signal, _task_signal),
 }
 

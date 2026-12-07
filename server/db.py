@@ -468,6 +468,33 @@ def init_db() -> None:
             db.execute(
                 "INSERT INTO system_settings(key,value,updated_at) VALUES('companions_cel_default_v1','1',strftime('%s','now'))"
             )
+        if not db.execute("SELECT 1 FROM system_settings WHERE key='companions_six_seats_v1'").fetchone():
+            db.execute("UPDATE personal_agents SET animal_id='devon' WHERE slug='navi' AND animal_id='aby'")
+            db.execute("UPDATE personal_agents SET animal_id='aby' WHERE slug='scout' AND animal_id='devon'")
+            db.execute(
+                "UPDATE personal_agents SET role_zh='出行与差旅管家', role_en='Voyage & Trip Concierge',"
+                " charter_zh='专管出行舱：行程排线、双时区票务、天气打包清单与分享通行证。',"
+                " charter_en='Owns Trips: itineraries, dual-timezone tickets, smart packing and shareable trip passes.'"
+                " WHERE slug='roam'"
+            )
+            for (uid,) in db.execute("SELECT id FROM users").fetchall():
+                db.execute(
+                    "INSERT OR IGNORE INTO personal_agents("
+                    "user_id,slug,name,animal_id,avatar_style,role_zh,role_en,charter_zh,charter_en,"
+                    "autonomy_gear,primary_model,fallback_model,connectors_json,today_cost_cny,monthly_budget_cny)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        uid, "iggy", "Iggy", "iggy", "cel",
+                        "节律与习惯陪跑官", "Rhythm & Habit Coach",
+                        "专管生活舱：守护专注计时 HUD、14 天习惯连续打卡、早晚仪式与证照随笔。",
+                        "Owns Life: Focus Timer HUD, 14-day habit streaks, daily rituals, vault and journal.",
+                        "copilot", "deepseek-v4-flash", "minimax-m4",
+                        '["Focus HUD","14d Habits","Daily Rituals"]', 0.0, 10.0,
+                    ),
+                )
+            db.execute(
+                "INSERT INTO system_settings(key,value,updated_at) VALUES('companions_six_seats_v1','1',strftime('%s','now'))"
+            )
         _ensure_column(db, "tasks", "notes_md", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "tasks", "estimate_min", "INTEGER NOT NULL DEFAULT 30")
         _ensure_column(db, "tasks", "owner_id", "INTEGER REFERENCES users(id) ON DELETE CASCADE")

@@ -55,7 +55,7 @@ Available action formats (use one actual value wherever options are shown):
 {"type":"move_block","block_id":123,"date":"YYYY-MM-DD","start_time":"HH:MM","end_time":"HH:MM"}
 {"type":"create_trip_item","trip_id":123,"title":"...","kind":"flight|hotel|activity"}
 {"type":"create_vault_item","title":"...","category":"document|warranty|subscription","expires_on":"YYYY-MM-DD"}
-{"type":"save_memory","agent_key":"orbit|atlas|forge|voyager|hearth","category":"preference|schedule_rule|fact|style","content":"..."}
+{"type":"save_memory","agent_key":"navi|tempo|forge|roam|iggy|scout|orbit|atlas|voyager|hearth","category":"preference|schedule_rule|fact|style","content":"..."}
 {"type":"manifest","cards":[...allowed actions...]}
 Outer format: {"reply":"...","actions":[]}.
 """
