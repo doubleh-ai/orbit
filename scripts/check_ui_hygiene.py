@@ -1,0 +1,76 @@
+"""Static UI hygiene, i18n completeness, and CSS layout invariant checker for Orbit."""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB_SRC = ROOT / "web" / "src"
+EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50\u2B55]")
+UNSAFE_FR_RE = re.compile(r"grid-template-columns\s*:\s*(?:1fr\b|repeat\(\s*\d+\s*,\s*1fr\s*\))")
+
+
+def run_checks() -> list[str]:
+    errors: list[str] = []
+
+    # 1. Zero colorful Unicode emojis & zero legacy banned terms
+    for path in sorted(WEB_SRC.rglob("*")):
+        if path.suffix not in {".ts", ".tsx", ".css"}:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if EMOJI_RE.search(text):
+            errors.append(f"emoji found in {path.relative_to(ROOT)}")
+        if path.suffix in {".ts", ".tsx"} and "幕僚" in text:
+            errors.append(f"banned term '幕僚' found in {path.relative_to(ROOT)}")
+
+    # 2. CSS Grid safety: disallow bare `1fr` tracks (must use `minmax(0, 1fr)`)
+    css_path = WEB_SRC / "styles" / "prism-design.css"
+    css = css_path.read_text(encoding="utf-8")
+    for idx, line in enumerate(css.splitlines(), 1):
+        if UNSAFE_FR_RE.search(line):
+            errors.append(f"unsafe bare 1fr grid track in prism-design.css:{idx}: {line.strip()[:100]}")
+
+    # 3. Timeline HOUR_PX lockstep between ScheduleView.tsx and prism-design.css
+    sched = (WEB_SRC / "components" / "ScheduleView.tsx").read_text(encoding="utf-8")
+    m_ts = re.search(r"const\s+HOUR_PX\s*=\s*(\d+)\s*;", sched)
+    m_css = re.search(r"\.tl-tracks\s*\{[^}]*transparent\s+(\d+)px\)", css)
+    if not m_ts or not m_css or m_ts.group(1) != m_css.group(1):
+        errors.append(
+            f"timeline HOUR_PX mismatch: ScheduleView={m_ts.group(1) if m_ts else None} vs CSS={m_css.group(1) if m_css else None}"
+        )
+
+    # 4. i18n completeness: every static t("key") call resolves in dictionary.ts
+    dict_text = (WEB_SRC / "i18n" / "dictionary.ts").read_text(encoding="utf-8")
+    defined = set(re.findall(r"^\s+([A-Za-z_0-9]+):\s*\{\s*zh:", dict_text, re.M))
+    used: set[str] = set()
+    for path in WEB_SRC.rglob("*.tsx"):
+        src = path.read_text(encoding="utf-8")
+        used |= set(re.findall(r'\bt\("([A-Za-z_0-9]+)"', src))
+        used |= set(re.findall(r'key:\s*"([A-Za-z_0-9]+)"', src))
+    for g in ("global", "areas", "crew"):
+        used.add(f"group_{g}")
+    for g in ("shadow", "copilot", "autopilot"):
+        used.add(f"gear_{g}")
+    for r in ("owner", "editor", "viewer"):
+        used.add(f"role_{r}")
+    missing = sorted(used - defined)
+    if missing:
+        errors.append(f"missing i18n keys: {missing}")
+
+    return errors
+
+
+def main() -> int:
+    errs = run_checks()
+    if errs:
+        for e in errs:
+            print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    print("ORBIT_UI_HYGIENE_OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

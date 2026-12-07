@@ -9,7 +9,7 @@ import { PlusIcon, RefreshIcon } from "./Icons";
 
 const FIRST = 7;
 const LAST = 23;
-const HOUR_PX = 46;
+const HOUR_PX = 52;
 const px = (minutes: number) => ((minutes - FIRST * 60) / 60) * HOUR_PX;
 
 function Band({ w, kind, label }: { w: Overlap; kind: "team" | "second"; label: string }) {
@@ -34,19 +34,22 @@ export function ScheduleView() {
 
   const renderBlock = (s: Block) => {
     const top = px(toMinutes(s.start));
-    const height = Math.max(px(toMinutes(s.end)) - top, 22);
+    const height = Math.max(px(toMinutes(s.end)) - top, 24);
+    const compact = height < 38;
     const agent = agentBy[s.agent];
     return (
-      <div key={s.id} className="blk" data-kind={s.kind} data-conflict={s.conflict} style={{ top, height }}>
-        {agent && height >= 30 && <MascotAvatar url={agent.avatar_url} name={agent.name} size={18} ring={false} />}
+      <div key={s.id} className="blk" data-kind={s.kind} data-conflict={s.conflict} data-compact={compact} title={`${b(s.title)} (${s.start}–${s.end})`} style={{ top, height }}>
+        {agent && !compact && <MascotAvatar url={agent.avatar_url} name={agent.name} size={18} ring={false} />}
         <div className="blk-t">
           <strong>{b(s.title)}</strong>
-          <small className="tnum">
-            {s.start}–{s.end}
-            {s.kind === "external_cal" && ` · ${t("external")}`}
-            {s.kind === "meeting" && ` · ${t("meeting")}`}
-            {s.conflict && ` · ${t("conflict")}`}
-          </small>
+          {!compact && (
+            <small className="tnum">
+              {s.start}–{s.end}
+              {s.kind === "external_cal" && ` · ${t("external")}`}
+              {s.kind === "meeting" && ` · ${t("meeting")}`}
+              {s.conflict && ` · ${t("conflict")}`}
+            </small>
+          )}
         </div>
       </div>
     );
@@ -69,10 +72,10 @@ export function ScheduleView() {
         <div className="tz-pair">
           <span className="tz-card"><TzDot state={tz.home.state} /><strong>{tz.home.city}</strong><span className="tnum">{tz.home.local_time}</span><small>{tz.home.offset}</small></span>
           <span className="tz-arrow">+</span>
-          <label className="tz-card tz-select">
+          <label className="tz-card tz-select" title={tz.secondary.tz}>
             <TzDot state={tz.secondary.state} />
             <select aria-label={t("secondaryZone")} value={tz.secondary.tz} onChange={(e) => setSecondary(e.target.value)}>
-              {tz.catalog.filter((c) => c.tz !== tz.home.tz).map((c) => <option key={c.tz} value={c.tz}>{c.city} · {c.tz.split("/").pop()?.replace("_", " ")} · {c.offset}</option>)}
+              {tz.catalog.filter((c) => c.tz !== tz.home.tz).map((c) => <option key={c.tz} value={c.tz}>{c.city} · {c.offset}</option>)}
             </select>
             <span className="tnum">{tz.secondary.local_time}</span>
           </label>
@@ -82,10 +85,12 @@ export function ScheduleView() {
           <span><i data-kind="team" /> {t("overlapTeam")}</span>
           <span><i data-kind="second" /> {t("overlapWith", { city: tz.secondary.city })}</span>
         </div>
-        <button type="button" className="btn" onClick={() => setAdding(!adding)}><PlusIcon size={16} /> {t("addBlock")}</button>
-        <button type="button" className="btn primary" onClick={() => run(() => api("/api/schedule/reflow", "POST"))}>
-          <RefreshIcon size={16} /> {t("reflow")}
-        </button>
+        <div className="row-gap wrap">
+          <button type="button" className="btn" onClick={() => setAdding(!adding)}><PlusIcon size={16} /> {t("addBlock")}</button>
+          <button type="button" className="btn primary" onClick={() => run(() => api("/api/schedule/reflow", "POST"))}>
+            <RefreshIcon size={16} /> {t("reflow")}
+          </button>
+        </div>
       </section>
 
       {conflicts > 0 && <div className="notice warn">{t("conflictsN", { n: conflicts })} <button type="button" className="link" onClick={() => openDock("direct")}>{t("askTempo")}</button></div>}

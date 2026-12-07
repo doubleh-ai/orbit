@@ -29,7 +29,7 @@ const readCabin = (): Cabin => {
   const h = window.location.hash.replace("#", "");
   return isCabin(h) ? h : "triage";
 };
-const DESKTOP = "(min-width: 901px)";
+const DESKTOP = "(min-width: 1081px)";
 
 export default function App() {
   const [boot, setBoot] = useState<"loading" | "login" | "ready">("loading");

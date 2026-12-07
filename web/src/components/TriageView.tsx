@@ -90,7 +90,7 @@ export function TriageView() {
                 </header>
                 <h4>{b(i.title)}</h4>
                 <ul className="bullets">{i.bullets[locale].map((line) => <li key={line}>{line}</li>)}</ul>
-                <div className="row-gap">
+                <div className="row-gap wrap">
                   <button type="button" className="btn primary" onClick={() => decide(i.id, "approve")}>
                     {i.kind === "milestone_approval" ? t("approve") : t("approveSlot")}
                   </button>
@@ -126,7 +126,7 @@ export function TriageView() {
           {pulses.map((p) => <span key={p.id} className="tnum badge">×{p.repeat}</span>)}
         </button>
         {pulseOpen && (
-          <div className="card pad">
+          <div className="card pad stack">
             <p className="muted">{t("pulseHint")}</p>
             <div className="chips">
               {state.channels.map((c) => <span key={c.id} className="chip" data-on={c.enabled}>{c.label}</span>)}

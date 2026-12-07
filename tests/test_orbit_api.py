@@ -376,3 +376,12 @@ def test_no_legacy_muliao_copy_in_frontend():
         if path.suffix in {".ts", ".tsx"} and "幕僚" in path.read_text(encoding="utf-8"):
             offenders.append(str(path))
     assert not offenders, offenders
+
+
+def test_ui_hygiene_and_css_invariants():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("check_ui_hygiene", ROOT / "scripts" / "check_ui_hygiene.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.run_checks() == []
