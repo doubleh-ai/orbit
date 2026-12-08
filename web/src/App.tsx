@@ -5,6 +5,7 @@ import { CompanionPerch } from "./components/CompanionPerch";
 import { CopilotDock, LEAD } from "./components/CopilotDock";
 import { DailyRitualModal } from "./components/DailyRitualModal";
 import { GuestMeetView } from "./components/GuestMeetView";
+import { GuestPortalView } from "./components/GuestPortalView";
 import { GuestTripView } from "./components/GuestTripView";
 import { AgentsIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
 import { LifeView } from "./components/LifeView";
@@ -39,6 +40,7 @@ export default function App() {
   const query = useMemo(() => new URLSearchParams(window.location.search), []);
   const meetToken = query.get("meet");
   const tripToken = query.get("trip");
+  const portalToken = query.get("portal");
   const [boot, setBoot] = useState<"loading" | "login" | "ready">("loading");
   const [state, setState] = useState<AppState | null>(null);
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
@@ -151,11 +153,11 @@ export default function App() {
   }, [reload]);
 
   useEffect(() => {
-    if (tripToken !== null || meetToken) return;
+    if (tripToken !== null || meetToken || portalToken !== null) return;
     api<{ user: UserInfo; csrf: string }>("/api/me")
       .then((me) => enter(me.user, me.csrf))
       .catch(() => setBoot("login"));
-  }, [enter, meetToken, tripToken]);
+  }, [enter, meetToken, tripToken, portalToken]);
 
   useEffect(() => {
     if (boot !== "ready") return;
@@ -263,6 +265,9 @@ export default function App() {
     return () => window.removeEventListener("paste", onPaste);
   }, [boot, state]);
 
+  if (portalToken !== null) {
+    return <GuestPortalView token={portalToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
+  }
   if (tripToken !== null) {
     return <GuestTripView token={tripToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
   }

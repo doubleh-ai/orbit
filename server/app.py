@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from . import agent_brain, config, heartbeat, llm, mascots, notify, ops, schedule, seed, timezones, travel
 from .db import get_db, init_db
-from .security import new_token, throttled, token_hash, verify_password
+from .security import hash_password, new_token, throttled, token_hash, verify_password
 
 ROLES_WRITE = ("owner", "editor")
 _revision = {"n": 0}
@@ -300,6 +300,49 @@ class GuestBookReq(Body):
     @classmethod
     def check_guest_tz(cls, value):
         return _tz(value)
+
+
+class DelegationSettingsPatch(Body):
+    link_enabled: bool | None = None
+    allow_view_schedule: bool | None = None
+    schedule_detail_tier: Literal["free_busy", "full"] | None = None
+    include_trips: bool | None = None
+    allow_propose: bool | None = None
+    passcode: str | None = Field(default=None, max_length=64)
+    clear_passcode: bool = False
+
+
+class DelegationGrantPut(Body):
+    allow_view_schedule: bool = True
+    schedule_detail_tier: Literal["free_busy", "full"] = "free_busy"
+    include_trips: bool = False
+    allow_propose: bool = True
+
+
+class DelegationProposalReq(Body):
+    kind: Literal["task", "schedule"] = "schedule"
+    title: str = Field(min_length=1, max_length=120)
+    proposer_name: str = Field(default="", max_length=40)
+    note: str = Field(default="", max_length=240)
+    date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    start: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
+    end: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
+    proposer_tz: str = Field(default="")
+    priority: Literal["P0", "P1", "P2"] = "P1"
+    due_date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    estimate_min: int = Field(default=30, ge=15, le=480)
+
+    @field_validator("date", "due_date")
+    @classmethod
+    def check_dates(cls, value):
+        return _optional_day(value)
+
+    @field_validator("proposer_tz")
+    @classmethod
+    def check_proposer_tz(cls, value):
+        if value:
+            return _tz(value)
+        return value
 
 
 class TripExpenseCreate(Body):
@@ -673,6 +716,17 @@ def export_my_data(ctx=Depends(auth)):
         snapshot = {"profile": dict(user)}
         for key, query in queries.items():
             snapshot[key] = [dict(row) for row in db.execute(f"SELECT * FROM ({query}) ORDER BY id", {"uid": uid})]
+        settings_row = db.execute("SELECT * FROM user_delegation_settings WHERE user_id=?", (uid,)).fetchone()
+        snapshot["delegation_settings"] = _delegation_settings_dict(settings_row) if settings_row else None
+        snapshot["delegation_grants"] = [
+            dict(row) for row in db.execute(
+                "SELECT g.allow_view_schedule,g.schedule_detail_tier,g.include_trips,g.allow_propose,g.created_at,g.updated_at,"
+                "u.username AS grantee_username,u.display_name AS grantee_display_name "
+                "FROM user_delegation_grants g JOIN users u ON u.id=g.grantee_user_id "
+                "WHERE g.host_user_id=? ORDER BY u.username",
+                (uid,),
+            )
+        ]
         snapshot["exported_at"] = schedule.utc_stamp(datetime.now(UTC))
     return JSONResponse(snapshot, headers={
         "Content-Disposition": f'attachment; filename="orbit-export-{_today(user)}.json"', "Cache-Control": "no-store",
@@ -888,6 +942,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
         autopilot_runs = heartbeat.list_autopilot_runs(db, uid)
         habits = _habits(db, uid, ref_today)
         journal_entries = _journal_entries(db, uid, limit=30)
+        delegation = _delegation_state(db, uid, now_utc)
     peers = [m["timezone"]["tz"] for m in team.values()]
     shield = None
     for p in projects:
@@ -912,7 +967,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
             "travel_shield": shield, "mascots": mascots.catalog(),
             "triage": triage, "agents": agents, "channels": channels, "messages": messages, "revision": _revision["n"],
             "memories": memories, "autopilot_runs": autopilot_runs, "focus_summary": focus_summary,
-            "habits": habits, "journal_entries": journal_entries}
+            "habits": habits, "journal_entries": journal_entries, "delegation": delegation}
 
 
 # ---- projects ----
@@ -1548,6 +1603,33 @@ def decide(item_id: int, body: Decision, ctx=Depends(auth)):
                 seed.add_block(db, uid, day, payload["start"], payload["end"], payload["title_zh"], payload["title_en"],
                                "human", payload.get("block_kind", "focus"), source=item["source_agent"], task_id=task_id)
                 schedule.recompute_conflicts(db, uid, day)
+            elif item["kind"] == "delegated_schedule":
+                day = payload.get("date", today)
+                seed.add_block(
+                    db, uid, day, payload["start"], payload["end"],
+                    payload["title_zh"], payload["title_en"],
+                    "human", payload.get("block_kind", "meeting"),
+                    source=f"delegated:{payload.get('proposer', 'peer')}",
+                )
+                schedule.recompute_conflicts(db, uid, day)
+            elif item["kind"] == "delegated_task":
+                now_ts = int(time.time())
+                title = payload.get("title") or item["title_zh"]
+                priority = payload.get("priority", "P1")
+                if priority not in ("P0", "P1", "P2"):
+                    priority = "P1"
+                estimate_min = int(payload.get("estimate_min") or 30)
+                appetite = max(1, min(6, round(estimate_min / 45)))
+                due_date = payload.get("due_date") or ""
+                proposer = payload.get("proposer") or ""
+                note = payload.get("note") or ""
+                notes_md = f"From {proposer}: {note}".strip(": ") if (proposer or note) else ""
+                db.execute(
+                    "INSERT INTO tasks(project_id,owner_id,title_zh,title_en,status,priority,assignee_kind,assignee,"
+                    "appetite_blocks,estimate_min,due_date,notes_md,created_at,updated_at) "
+                    "VALUES(NULL,?,?,?,'backlog',?,'human',?,?,?,?,?,?,?)",
+                    (uid, title, title, priority, ctx["user"]["username"], appetite, estimate_min, due_date, notes_md, now_ts, now_ts),
+                )
             elif item["kind"] == "milestone_approval":
                 _need_task(db, payload["task_id"], uid, write=True)
                 db.execute("UPDATE tasks SET due_date=?, updated_at=? WHERE id=?",
@@ -1840,6 +1922,353 @@ def public_meet_book(token: str, body: GuestBookReq):
         )
     bump()
     return JSONResponse({"ok": True}, status_code=201, headers=PUBLIC_LINK_HEADERS)
+
+
+# ---- schedule sharing & confirmed delegation ----
+def _delegation_settings_dict(row) -> dict:
+    return {
+        "link_enabled": bool(row["link_enabled"]),
+        "link_token": row["link_token"],
+        "link_path": f"/?portal={row['link_token']}",
+        "has_passcode": bool(row["passcode_hash"]),
+        "allow_view_schedule": bool(row["allow_view_schedule"]),
+        "schedule_detail_tier": row["schedule_detail_tier"],
+        "include_trips": bool(row["include_trips"]),
+        "allow_propose": bool(row["allow_propose"]),
+    }
+
+
+def _ensure_delegation_settings(db, uid: int):
+    row = db.execute("SELECT * FROM user_delegation_settings WHERE user_id=?", (uid,)).fetchone()
+    if row is not None:
+        return row
+    token = secrets.token_urlsafe(16)
+    now_ts = int(time.time())
+    db.execute(
+        "INSERT INTO user_delegation_settings("
+        "user_id,link_enabled,link_token,passcode_hash,allow_view_schedule,schedule_detail_tier,include_trips,allow_propose,updated_at)"
+        " VALUES(?,0,?,'',1,'free_busy',0,1,?)",
+        (uid, token, now_ts),
+    )
+    return db.execute("SELECT * FROM user_delegation_settings WHERE user_id=?", (uid,)).fetchone()
+
+
+def _delegation_state(db, uid: int, now_utc: datetime) -> dict:
+    settings_row = _ensure_delegation_settings(db, uid)
+    grants = [
+        {
+            "username": r["username"],
+            "display_name": r["display_name"],
+            "timezone": timezones.tz_snapshot(r["home_timezone"], now_utc),
+            "allow_view_schedule": bool(r["allow_view_schedule"]),
+            "schedule_detail_tier": r["schedule_detail_tier"],
+            "include_trips": bool(r["include_trips"]),
+            "allow_propose": bool(r["allow_propose"]),
+        }
+        for r in db.execute(
+            "SELECT g.*, u.username, u.display_name, u.home_timezone FROM user_delegation_grants g "
+            "JOIN users u ON u.id=g.grantee_user_id WHERE g.host_user_id=? AND u.is_active=1 ORDER BY u.display_name, u.id",
+            (uid,),
+        ).fetchall()
+    ]
+    shared_with_me = [
+        {
+            "username": r["username"],
+            "display_name": r["display_name"],
+            "timezone": timezones.tz_snapshot(r["home_timezone"], now_utc),
+            "allow_view_schedule": bool(r["allow_view_schedule"]),
+            "schedule_detail_tier": r["schedule_detail_tier"],
+            "include_trips": bool(r["include_trips"]),
+            "allow_propose": bool(r["allow_propose"]),
+        }
+        for r in db.execute(
+            "SELECT g.*, u.username, u.display_name, u.home_timezone FROM user_delegation_grants g "
+            "JOIN users u ON u.id=g.host_user_id WHERE g.grantee_user_id=? AND u.is_active=1 "
+            "AND (g.allow_view_schedule=1 OR g.allow_propose=1) ORDER BY u.display_name, u.id",
+            (uid,),
+        ).fetchall()
+    ]
+    directory = [
+        {
+            "username": r["username"],
+            "display_name": r["display_name"],
+            "timezone": timezones.tz_snapshot(r["home_timezone"], now_utc),
+        }
+        for r in db.execute(
+            "SELECT username, display_name, home_timezone FROM users WHERE is_active=1 AND id!=? ORDER BY display_name, id LIMIT 50",
+            (uid,),
+        ).fetchall()
+    ]
+    return {
+        "settings": _delegation_settings_dict(settings_row),
+        "grants": grants,
+        "shared_with_me": shared_with_me,
+        "directory": directory,
+    }
+
+
+def _create_delegated_triage(db, host_user, proposer_label: str, body: DelegationProposalReq) -> int:
+    host_uid = host_user["id"]
+    host_tz = host_user["home_timezone"]
+    hc = timezones.city_code(host_tz)
+    if body.kind == "schedule":
+        if not body.date or not body.start or not body.end:
+            raise HTTPException(422, "date, start and end are required for schedule proposals")
+        if schedule.minutes(body.end) <= schedule.minutes(body.start):
+            raise HTTPException(422, "end must be after start")
+        src_tz = body.proposer_tz if (body.proposer_tz and timezones.valid_tz(body.proposer_tz)) else host_tz
+        src_day = date.fromisoformat(body.date)
+        s_h, s_m = (int(v) for v in body.start.split(":"))
+        e_h, e_m = (int(v) for v in body.end.split(":"))
+        dt_start = datetime(src_day.year, src_day.month, src_day.day, s_h, s_m, tzinfo=ZoneInfo(src_tz)).astimezone(ZoneInfo(host_tz))
+        dt_end = datetime(src_day.year, src_day.month, src_day.day, e_h, e_m, tzinfo=ZoneInfo(src_tz)).astimezone(ZoneInfo(host_tz))
+        host_date = dt_start.date().isoformat()
+        host_start = dt_start.strftime("%H:%M")
+        host_end = dt_end.strftime("%H:%M") if dt_end.date() == dt_start.date() else "23:45"
+        if schedule.minutes(host_end) <= schedule.minutes(host_start):
+            host_end = schedule.clock(min(schedule.minutes(host_start) + 45, 23 * 60 + 45))
+        free = schedule.is_slot_free(db, host_uid, host_date, host_start, host_end)
+        conflict_zh = "冲突检测：该时段当前空闲，可直接排入" if free else "冲突预警：与现有日程或屏蔽时段重叠，接受后可一键重排"
+        conflict_en = "Conflict check: slot is free" if free else "Conflict warning: overlaps existing block; can reflow after accepting"
+        src_city = timezones.city_code(src_tz)
+        tz_hint_zh = f" · 对方时间 {body.start}–{body.end} {src_city}" if src_tz != host_tz else ""
+        tz_hint_en = f" · Peer {body.start}–{body.end} {src_city}" if src_tz != host_tz else ""
+        bullets_zh = [f"时段：{host_date} {host_start}–{host_end} {hc}{tz_hint_zh}", conflict_zh]
+        bullets_en = [f"Slot: {host_date} {host_start}–{host_end} {hc}{tz_hint_en}", conflict_en]
+        if body.note:
+            bullets_zh.append(f"说明：{body.note}")
+            bullets_en.append(f"Note: {body.note}")
+        return seed.add_triage(
+            db, host_uid, "action", "tempo", "delegated_schedule",
+            f"{proposer_label} 提议安排「{body.title}」（{host_date} {host_start} {hc}）",
+            f"{proposer_label} proposed “{body.title}” ({host_date} {host_start} {hc})",
+            bullets_zh, bullets_en,
+            payload={
+                "date": host_date, "start": host_start, "end": host_end, "block_kind": "meeting",
+                "title_zh": f"{body.title}（{proposer_label}）", "title_en": f"{body.title} ({proposer_label})",
+                "proposer": proposer_label, "note": body.note,
+            },
+        )
+    # Delegated task proposal
+    due_zh = f" · 期望截止 {body.due_date}" if body.due_date else ""
+    due_en = f" · Due {body.due_date}" if body.due_date else ""
+    bullets_zh = [f"优先级：{body.priority} · 预计 {body.estimate_min} 分钟{due_zh}", "接受后将加入你的待办任务池，排期由你自主安排"]
+    bullets_en = [f"Priority: {body.priority} · Est. {body.estimate_min} min{due_en}", "Accepting adds this to your task backlog for you to schedule"]
+    if body.note:
+        bullets_zh.append(f"说明：{body.note}")
+        bullets_en.append(f"Note: {body.note}")
+    return seed.add_triage(
+        db, host_uid, "action", "navi", "delegated_task",
+        f"{proposer_label} 委派了待办：「{body.title}」",
+        f"{proposer_label} assigned a task: “{body.title}”",
+        bullets_zh, bullets_en,
+        payload={
+            "title": body.title, "priority": body.priority, "due_date": body.due_date,
+            "estimate_min": body.estimate_min, "note": body.note, "proposer": proposer_label,
+        },
+    )
+
+
+@app.patch("/api/delegation/settings")
+def update_delegation_settings(body: DelegationSettingsPatch, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        cur = _ensure_delegation_settings(db, uid)
+        link_enabled = int(body.link_enabled) if body.link_enabled is not None else cur["link_enabled"]
+        allow_view = int(body.allow_view_schedule) if body.allow_view_schedule is not None else cur["allow_view_schedule"]
+        tier = body.schedule_detail_tier if body.schedule_detail_tier is not None else cur["schedule_detail_tier"]
+        include_trips = int(body.include_trips) if body.include_trips is not None else cur["include_trips"]
+        allow_propose = int(body.allow_propose) if body.allow_propose is not None else cur["allow_propose"]
+        passcode_hash = cur["passcode_hash"]
+        if body.clear_passcode:
+            passcode_hash = ""
+        elif body.passcode is not None and body.passcode != "":
+            if len(body.passcode) < 4:
+                raise HTTPException(422, "passcode must be at least 4 characters")
+            passcode_hash = hash_password(body.passcode)
+        db.execute(
+            "UPDATE user_delegation_settings SET link_enabled=?, passcode_hash=?, allow_view_schedule=?, "
+            "schedule_detail_tier=?, include_trips=?, allow_propose=?, updated_at=? WHERE user_id=?",
+            (link_enabled, passcode_hash, allow_view, tier, include_trips, allow_propose, int(time.time()), uid),
+        )
+        updated = db.execute("SELECT * FROM user_delegation_settings WHERE user_id=?", (uid,)).fetchone()
+    bump()
+    return _delegation_settings_dict(updated)
+
+
+@app.post("/api/delegation/settings/rotate-token")
+def rotate_delegation_token(ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        _ensure_delegation_settings(db, uid)
+        db.execute(
+            "UPDATE user_delegation_settings SET link_token=?, updated_at=? WHERE user_id=?",
+            (secrets.token_urlsafe(16), int(time.time()), uid),
+        )
+        updated = db.execute("SELECT * FROM user_delegation_settings WHERE user_id=?", (uid,)).fetchone()
+    bump()
+    return _delegation_settings_dict(updated)
+
+
+@app.put("/api/delegation/grants/{username}")
+def upsert_delegation_grant(username: str, body: DelegationGrantPut, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    if not body.allow_view_schedule and not body.allow_propose:
+        raise HTTPException(422, "enable at least one permission")
+    with get_db() as db:
+        peer = db.execute("SELECT id, username, display_name FROM users WHERE username=? AND is_active=1", (username,)).fetchone()
+        if not peer or peer["id"] == uid:
+            raise HTTPException(404, "user not found")
+        now_ts = int(time.time())
+        db.execute(
+            "INSERT INTO user_delegation_grants("
+            "host_user_id,grantee_user_id,allow_view_schedule,schedule_detail_tier,include_trips,allow_propose,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(host_user_id, grantee_user_id) DO UPDATE SET "
+            "allow_view_schedule=excluded.allow_view_schedule, schedule_detail_tier=excluded.schedule_detail_tier, "
+            "include_trips=excluded.include_trips, allow_propose=excluded.allow_propose, updated_at=excluded.updated_at",
+            (uid, peer["id"], int(body.allow_view_schedule), body.schedule_detail_tier,
+             int(body.include_trips), int(body.allow_propose), now_ts, now_ts),
+        )
+    bump()
+    return {"ok": True, "username": peer["username"]}
+
+
+@app.delete("/api/delegation/grants/{username}")
+def revoke_delegation_grant(username: str, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        peer = db.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone()
+        if peer:
+            db.execute("DELETE FROM user_delegation_grants WHERE host_user_id=? AND grantee_user_id=?", (uid, peer["id"]))
+    bump()
+    return {"ok": True}
+
+
+@app.get("/api/delegation/peers/{username}/schedule")
+def peer_shared_schedule(username: str, start_date: str | None = None, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    viewer_tz = ctx["user"]["home_timezone"]
+    with get_db() as db:
+        row = db.execute(
+            "SELECT g.*, u.id AS host_id, u.username, u.display_name, u.home_timezone "
+            "FROM user_delegation_grants g JOIN users u ON u.id=g.host_user_id "
+            "WHERE u.username=? AND g.grantee_user_id=? AND u.is_active=1",
+            (username, uid),
+        ).fetchone()
+        if not row or (not row["allow_view_schedule"] and not row["allow_propose"]):
+            raise HTTPException(403, "access not granted")
+        host_user = {"id": row["host_id"], "username": row["username"], "display_name": row["display_name"], "home_timezone": row["home_timezone"]}
+        if start_date:
+            try:
+                day_start = date.fromisoformat(start_date)
+            except ValueError as exc:
+                raise HTTPException(422, "invalid start_date") from exc
+        else:
+            day_start = schedule.monday(date.fromisoformat(timezones.today_in(host_user["home_timezone"])))
+        return schedule.shared_schedule_view(
+            db, host_user, day_start, viewer_tz,
+            allow_view_schedule=bool(row["allow_view_schedule"]),
+            detail_tier=row["schedule_detail_tier"],
+            include_trips=bool(row["include_trips"]),
+            allow_propose=bool(row["allow_propose"]),
+        )
+
+
+@app.post("/api/delegation/peers/{username}/propose", status_code=201)
+def peer_propose_item(username: str, body: DelegationProposalReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    proposer_label = ctx["user"]["display_name"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT g.allow_propose, u.id AS host_id, u.username, u.display_name, u.home_timezone "
+            "FROM user_delegation_grants g JOIN users u ON u.id=g.host_user_id "
+            "WHERE u.username=? AND g.grantee_user_id=? AND u.is_active=1",
+            (username, uid),
+        ).fetchone()
+        if not row or not row["allow_propose"]:
+            raise HTTPException(403, "propose permission not granted")
+        host_user = {"id": row["host_id"], "username": row["username"], "display_name": row["display_name"], "home_timezone": row["home_timezone"]}
+        if body.kind == "schedule" and not body.proposer_tz:
+            body = body.model_copy(update={"proposer_tz": ctx["user"]["home_timezone"]})
+        tid = _create_delegated_triage(db, host_user, proposer_label, body)
+    bump()
+    return {"ok": True, "triage_id": tid}
+
+
+def _public_portal_row(db, token: str):
+    row = db.execute(
+        "SELECT s.*, u.id AS host_id, u.username, u.display_name, u.home_timezone "
+        "FROM user_delegation_settings s JOIN users u ON u.id=s.user_id "
+        "WHERE s.link_token=? AND s.link_enabled=1 AND u.is_active=1",
+        (token,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(404, "portal not found", headers=PUBLIC_LINK_HEADERS)
+    return row
+
+
+@app.get("/api/public/portal/{token}")
+def public_portal_view(token: str, request: Request, start_date: str | None = None, guest_tz: str | None = None):
+    with get_db() as db:
+        row = _public_portal_row(db, token)
+        if row["passcode_hash"]:
+            supplied = (request.headers.get("x-orbit-portal-code") or "").strip()
+            if not supplied:
+                return JSONResponse({"locked": True, "host_name": row["display_name"]}, headers=PUBLIC_LINK_HEADERS)
+            if not verify_password(supplied, row["passcode_hash"]):
+                if throttled(f"portal-pin:{token}", limit=8, window=60):
+                    raise HTTPException(429, "too many attempts", headers=PUBLIC_LINK_HEADERS)
+                raise HTTPException(401, "invalid passcode", headers=PUBLIC_LINK_HEADERS)
+        host_user = {"id": row["host_id"], "username": row["username"], "display_name": row["display_name"], "home_timezone": row["home_timezone"]}
+        gtz = guest_tz if (guest_tz and timezones.valid_tz(guest_tz)) else host_user["home_timezone"]
+        if start_date:
+            try:
+                day_start = date.fromisoformat(start_date)
+            except ValueError as exc:
+                raise HTTPException(422, "invalid start_date", headers=PUBLIC_LINK_HEADERS) from exc
+        else:
+            day_start = schedule.monday(date.fromisoformat(timezones.today_in(host_user["home_timezone"])))
+        now_utc = datetime.now(UTC)
+        payload = schedule.shared_schedule_view(
+            db, host_user, day_start, gtz,
+            allow_view_schedule=bool(row["allow_view_schedule"]),
+            detail_tier=row["schedule_detail_tier"],
+            include_trips=bool(row["include_trips"]),
+            allow_propose=bool(row["allow_propose"]),
+            now_utc=now_utc,
+        )
+        payload["locked"] = False
+        payload["catalog"] = [
+            {"tz": z, "city": timezones.city_code(z), "offset": timezones.offset_label(z, now_utc)}
+            for z in dict.fromkeys([*timezones.COMMON_TIMEZONES, gtz])
+        ]
+    return JSONResponse(payload, headers=PUBLIC_LINK_HEADERS)
+
+
+@app.post("/api/public/portal/{token}/propose", status_code=201)
+def public_portal_propose(token: str, body: DelegationProposalReq, request: Request):
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = _public_portal_row(db, token)
+        if row["passcode_hash"]:
+            supplied = (request.headers.get("x-orbit-portal-code") or "").strip()
+            if not supplied or not verify_password(supplied, row["passcode_hash"]):
+                if throttled(f"portal-pin:{token}", limit=8, window=60):
+                    raise HTTPException(429, "too many attempts", headers=PUBLIC_LINK_HEADERS)
+                raise HTTPException(401, "invalid passcode", headers=PUBLIC_LINK_HEADERS)
+        if not row["allow_propose"]:
+            raise HTTPException(403, "proposals disabled", headers=PUBLIC_LINK_HEADERS)
+        if throttled(f"portal-propose:{token}", limit=12, window=60):
+            raise HTTPException(429, "too many attempts", headers=PUBLIC_LINK_HEADERS)
+        proposer = body.proposer_name.strip()
+        if not proposer:
+            raise HTTPException(422, "proposer_name is required", headers=PUBLIC_LINK_HEADERS)
+        host_user = {"id": row["host_id"], "username": row["username"], "display_name": row["display_name"], "home_timezone": row["home_timezone"]}
+        tid = _create_delegated_triage(db, host_user, proposer, body)
+    bump()
+    return JSONResponse({"ok": True, "triage_id": tid}, status_code=201, headers=PUBLIC_LINK_HEADERS)
 
 
 # ---- life vault & daily rituals ----

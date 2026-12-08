@@ -9,11 +9,16 @@ export const setCsrf = (value: string) => {
   csrf = value;
 };
 
-export async function api<T = unknown>(path: string, method = "GET", body?: unknown): Promise<T> {
+export async function api<T = unknown>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<T> {
   const response = await fetch(path, {
     method,
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", "X-Orbit-CSRF": csrf },
+    headers: { "Content-Type": "application/json", "X-Orbit-CSRF": csrf, ...(extraHeaders ?? {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {

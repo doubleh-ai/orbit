@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight, Play, Timer } from "lucide-react";
+import { ChevronLeft, ChevronRight, Play, ShieldCheck, Timer, Users } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { convert, toMinutes } from "../time";
 import type { Block, Overlap, ScheduleWeek } from "../types";
 import { Empty, Seg, Select, TzDot } from "../ui";
+import { DelegationAccessDrawer, PeerSchedulesDrawer } from "./DelegationDrawers";
 import { FocusTimerModal, type FocusTarget } from "./FocusTimerModal";
 import { MascotAvatar } from "./MascotAvatar";
 import { ClockIcon, CloseIcon, CopyIcon, ExternalIcon, GlobeIcon, PlusIcon, RefreshIcon, TripIcon } from "./Icons";
@@ -111,7 +112,7 @@ export function ScheduleView() {
   const [weekStart, setWeekStart] = useState("");
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
   const [adding, setAdding] = useState(false);
-  const [drawer, setDrawer] = useState<"none" | "pool" | "scrubber" | "ics">("none");
+  const [drawer, setDrawer] = useState<"none" | "pool" | "scrubber" | "ics" | "access" | "peers">("none");
   const [scrubSlot, setScrubSlot] = useState(34); // 17:00
   const [icsUrl, setIcsUrl] = useState("");
   const [dragTaskId, setDragTaskId] = useState<number | null>(null);
@@ -124,7 +125,8 @@ export function ScheduleView() {
   const agentBy = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
   const scheduledTaskIds = new Set(state.schedule.map((s) => s.task_id).filter(Boolean));
   const poolTasks = state.tasks.filter((tk) => (tk.status === "backlog" || tk.status === "in_progress") && !scheduledTaskIds.has(tk.id)).slice(0, 10);
-  const toggleDrawer = (next: "pool" | "scrubber" | "ics") => setDrawer((cur) => (cur === next ? "none" : next));
+  const sharedPeerCount = state.delegation?.shared_with_me.length ?? 0;
+  const toggleDrawer = (next: "pool" | "scrubber" | "ics" | "access" | "peers") => setDrawer((cur) => (cur === next ? "none" : next));
 
   function switchView(next: typeof view) {
     if (next === "week" && view !== "week") setWeekStart(mondayOf(viewDate));
@@ -310,18 +312,29 @@ export function ScheduleView() {
             </div>
           </div>
         </div>
-        {view === "day" && (
-          <div className="row-gap wrap schedule-tools">
-            <button type="button" className="chip pick" data-on={drawer === "pool"} onClick={() => toggleDrawer("pool")}><ClockIcon size={13} /> {t("taskPool")} ({poolTasks.length})</button>
-            <button type="button" className="chip pick" data-on={drawer === "scrubber"} onClick={() => toggleDrawer("scrubber")}><GlobeIcon size={13} /> {t("worldScrubber")}</button>
-            <button type="button" className="chip pick" data-on={drawer === "ics"} onClick={() => toggleDrawer("ics")}>{t("icsImport")}</button>
-            <button type="button" className="btn sm" onClick={() => setAdding(!adding)}><PlusIcon size={14} /> {t("addBlock")}</button>
-            <button type="button" className="btn sm primary" onClick={() => run(() => api("/api/schedule/reflow", "POST"))}>
-              <RefreshIcon size={14} /> {t("reflow")}
-            </button>
-          </div>
-        )}
+        <div className="row-gap wrap schedule-tools">
+          <button type="button" className="chip pick" data-on={drawer === "access"} onClick={() => toggleDrawer("access")}>
+            <ShieldCheck size={13} strokeWidth={1.65} /> {t("delegationAccessBtn")}
+          </button>
+          <button type="button" className="chip pick" data-on={drawer === "peers"} onClick={() => toggleDrawer("peers")}>
+            <Users size={13} strokeWidth={1.65} /> {t("delegationPeersBtn")}{sharedPeerCount > 0 ? ` (${sharedPeerCount})` : ""}
+          </button>
+          {view === "day" && (
+            <>
+              <button type="button" className="chip pick" data-on={drawer === "pool"} onClick={() => toggleDrawer("pool")}><ClockIcon size={13} /> {t("taskPool")} ({poolTasks.length})</button>
+              <button type="button" className="chip pick" data-on={drawer === "scrubber"} onClick={() => toggleDrawer("scrubber")}><GlobeIcon size={13} /> {t("worldScrubber")}</button>
+              <button type="button" className="chip pick" data-on={drawer === "ics"} onClick={() => toggleDrawer("ics")}>{t("icsImport")}</button>
+              <button type="button" className="btn sm" onClick={() => setAdding(!adding)}><PlusIcon size={14} /> {t("addBlock")}</button>
+              <button type="button" className="btn sm primary" onClick={() => run(() => api("/api/schedule/reflow", "POST"))}>
+                <RefreshIcon size={14} /> {t("reflow")}
+              </button>
+            </>
+          )}
+        </div>
       </section>
+
+      {drawer === "access" && <DelegationAccessDrawer />}
+      {drawer === "peers" && <PeerSchedulesDrawer />}
 
       {view === "day" && state.tz_jump && (
         <div className="notice">

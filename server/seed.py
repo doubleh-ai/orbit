@@ -400,5 +400,16 @@ def seed_demo(db) -> int:
     add_triage(db, owner, "briefing", "scout", "deliverable", "调研交付：日历同步方案对比（5 页），已附到任务卡。",
                "Research delivered: calendar sync options (5 pp), attached to the task card.", pid=launch)
     add_triage(db, owner, "pulse", "tempo", "routine_check", "例行巡检", "Routine check", repeat=14)
+    # Seed a realistic teammate delegation grant from Alex -> owner so Shared Schedules works out of the box.
+    now_ts = _now()
+    alex_day = today_in("Europe/London")
+    add_block(db, alex, alex_day, "10:00", "11:30", "伦敦架构评审", "London architecture review", "human", "focus")
+    add_block(db, alex, alex_day, "14:00", "15:00", "欧洲客户同步", "EU partner sync", "human", "meeting")
+    db.execute(
+        "INSERT OR IGNORE INTO user_delegation_grants("
+        "host_user_id,grantee_user_id,allow_view_schedule,schedule_detail_tier,include_trips,allow_propose,created_at,updated_at)"
+        " VALUES(?,?,1,'free_busy',1,1,?,?)",
+        (alex, owner, now_ts, now_ts),
+    )
     ensure_phase2_demo(db, owner)
     return owner

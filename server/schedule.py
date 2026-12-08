@@ -331,3 +331,168 @@ def day_timezone_jump(db, user_id: int, day: str) -> dict | None:
                 "dest_offset": timezones.offset_label(r["dest_tz"]),
             }
     return None
+
+
+def _merge_windows(windows: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(windows):
+        if end <= start:
+            continue
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def shared_schedule_view(
+    db,
+    host_user,
+    start_day: date,
+    viewer_tz: str,
+    allow_view_schedule: bool,
+    detail_tier: str,
+    include_trips: bool,
+    allow_propose: bool,
+    now_utc: datetime | None = None,
+) -> dict:
+    """Build a privacy-redacted 7-day schedule + optional trip whereabouts payload."""
+    now = now_utc or datetime.now(UTC)
+    host_uid = host_user["id"]
+    host_tz = host_user["home_timezone"]
+    vtz = viewer_tz if timezones.valid_tz(viewer_tz) else host_tz
+    host_today = timezones.today_in(host_tz, now)
+    days: list[dict] = []
+    trips: list[dict] = []
+
+    if allow_view_schedule:
+        day_objs = [start_day + timedelta(days=i) for i in range(7)]
+        start_iso, end_iso = day_objs[0].isoformat(), day_objs[-1].isoformat()
+        raw_blocks = db.execute(
+            "SELECT * FROM schedule_blocks WHERE user_id=? AND track='human' AND date BETWEEN ? AND ? ORDER BY date,start_time,id",
+            (host_uid, start_iso, end_iso),
+        ).fetchall()
+        by_day: dict[str, list] = {d.isoformat(): [] for d in day_objs}
+        for row in raw_blocks:
+            if row["date"] in by_day:
+                by_day[row["date"]].append(row)
+
+        for day_obj in day_objs:
+            day_iso = day_obj.isoformat()
+            blocks_out: list[dict] = []
+            if detail_tier == "free_busy":
+                raw_win = [(minutes(r["start_time"]), minutes(r["end_time"])) for r in by_day[day_iso]]
+                raw_win += memory_blocked_windows(db, host_uid, day_iso)
+                for idx, (s_min, e_min) in enumerate(_merge_windows(raw_win)):
+                    s_str, e_str = clock(s_min), clock(min(e_min, 23 * 60 + 59))
+                    vs, delta = timezones.convert_hhmm(s_str, host_tz, vtz, day_obj)
+                    ve, _ = timezones.convert_hhmm(e_str, host_tz, vtz, day_obj)
+                    blocks_out.append({
+                        "id": f"busy-{day_iso}-{idx}",
+                        "date": day_iso,
+                        "start": s_str,
+                        "end": e_str,
+                        "viewer_start": vs,
+                        "viewer_end": ve,
+                        "day_delta": delta,
+                        "kind": "busy",
+                        "title": {"zh": "忙碌时段", "en": "Busy"},
+                    })
+            else:
+                for r in by_day[day_iso]:
+                    vs, delta = timezones.convert_hhmm(r["start_time"], host_tz, vtz, day_obj)
+                    ve, _ = timezones.convert_hhmm(r["end_time"], host_tz, vtz, day_obj)
+                    blocks_out.append({
+                        "id": str(r["id"]),
+                        "date": day_iso,
+                        "start": r["start_time"],
+                        "end": r["end_time"],
+                        "viewer_start": vs,
+                        "viewer_end": ve,
+                        "day_delta": delta,
+                        "kind": r["kind"],
+                        "title": {"zh": r["title_zh"], "en": r["title_en"]},
+                    })
+
+            free_raw = find_free_slots(db, host_uid, day_iso, duration_min=60)[:6]
+            free_out = []
+            for sl in free_raw:
+                vs, delta = timezones.convert_hhmm(sl["start"], host_tz, vtz, day_obj)
+                ve, _ = timezones.convert_hhmm(sl["end"], host_tz, vtz, day_obj)
+                free_out.append({
+                    "start": sl["start"],
+                    "end": sl["end"],
+                    "viewer_start": vs,
+                    "viewer_end": ve,
+                    "day_delta": delta,
+                })
+
+            days.append({
+                "date": day_iso,
+                "weekday": day_obj.weekday(),
+                "total_busy_min": _covered_minutes(blocks_out),
+                "blocks": blocks_out,
+                "free_slots": free_out,
+            })
+
+        if include_trips:
+            trip_rows = db.execute(
+                "SELECT DISTINCT p.* FROM projects p "
+                "LEFT JOIN project_members m ON m.project_id=p.id "
+                "WHERE p.domain='trip' AND (p.owner_id=? OR m.user_id=?) AND p.end_date>=? "
+                "ORDER BY p.start_date, p.id LIMIT 3",
+                (host_uid, host_uid, host_today),
+            ).fetchall()
+            for tr in trip_rows:
+                t_tz = tr["timezone"] if timezones.valid_tz(tr["timezone"]) else host_tz
+                entry = {
+                    "id": tr["id"],
+                    "destination": {"zh": tr["destination_zh"] or tr["name_zh"], "en": tr["destination_en"] or tr["name_en"]},
+                    "timezone": t_tz,
+                    "city": timezones.city_code(t_tz),
+                    "offset": timezones.offset_label(t_tz, now),
+                    "start_date": tr["start_date"],
+                    "end_date": tr["end_date"],
+                    "active": bool(tr["start_date"] and tr["start_date"] <= host_today <= tr["end_date"]),
+                    "items": [],
+                }
+                if detail_tier == "full":
+                    entry["title"] = {"zh": tr["name_zh"], "en": tr["name_en"]}
+                    start_d = date.fromisoformat(tr["start_date"]) if tr["start_date"] else None
+                    it_rows = db.execute(
+                        "SELECT * FROM trip_items WHERE project_id=? AND kind IN ('transit','stay','activity') "
+                        "AND packing_category='' ORDER BY day_index, start_time, id LIMIT 12",
+                        (tr["id"],),
+                    ).fetchall()
+                    entry["items"] = [
+                        {
+                            "day": it["day_index"],
+                            "date": (start_d + timedelta(days=max(it["day_index"] - 1, 0))).isoformat() if start_d else "",
+                            "kind": it["kind"],
+                            "badge": it["code_badge"],
+                            "start": it["start_time"],
+                            "end": it["end_time"],
+                            "title": {"zh": it["title_zh"], "en": it["title_en"]},
+                        }
+                        for it in it_rows
+                    ]
+                trips.append(entry)
+
+    return {
+        "host": {
+            "username": host_user["username"],
+            "display_name": host_user["display_name"],
+            "timezone": timezones.tz_snapshot(host_tz, now),
+        },
+        "viewer_tz": vtz,
+        "viewer_city": timezones.city_code(vtz),
+        "permissions": {
+            "allow_view_schedule": bool(allow_view_schedule),
+            "schedule_detail_tier": detail_tier,
+            "include_trips": bool(include_trips),
+            "allow_propose": bool(allow_propose),
+        },
+        "start_date": start_day.isoformat(),
+        "days": days,
+        "trips": trips,
+    }

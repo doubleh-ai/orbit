@@ -365,6 +365,30 @@ CREATE TABLE IF NOT EXISTS ops_audit_logs (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ops_audit_logs_created ON ops_audit_logs(created_at DESC);
+CREATE TABLE IF NOT EXISTS user_delegation_settings (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  link_enabled INTEGER NOT NULL DEFAULT 0 CHECK(link_enabled IN (0,1)),
+  link_token TEXT NOT NULL UNIQUE,
+  passcode_hash TEXT NOT NULL DEFAULT '',
+  allow_view_schedule INTEGER NOT NULL DEFAULT 1 CHECK(allow_view_schedule IN (0,1)),
+  schedule_detail_tier TEXT NOT NULL DEFAULT 'free_busy' CHECK(schedule_detail_tier IN ('free_busy','full')),
+  include_trips INTEGER NOT NULL DEFAULT 0 CHECK(include_trips IN (0,1)),
+  allow_propose INTEGER NOT NULL DEFAULT 1 CHECK(allow_propose IN (0,1)),
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_delegation_grants (
+  host_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  grantee_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  allow_view_schedule INTEGER NOT NULL DEFAULT 1 CHECK(allow_view_schedule IN (0,1)),
+  schedule_detail_tier TEXT NOT NULL DEFAULT 'free_busy' CHECK(schedule_detail_tier IN ('free_busy','full')),
+  include_trips INTEGER NOT NULL DEFAULT 0 CHECK(include_trips IN (0,1)),
+  allow_propose INTEGER NOT NULL DEFAULT 1 CHECK(allow_propose IN (0,1)),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (host_user_id, grantee_user_id),
+  CHECK (host_user_id != grantee_user_id)
+);
+CREATE INDEX IF NOT EXISTS delegation_grants_grantee ON user_delegation_grants(grantee_user_id);
 """
 
 

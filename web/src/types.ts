@@ -134,6 +134,99 @@ export interface Shield {
   project_id: number; name: Bi; destination: Bi; timezone: string; start_date: string; end_date: string;
   active: boolean; days_until: number;
 }
+export interface DelegationSettings {
+  link_enabled: boolean;
+  link_token: string;
+  link_path: string;
+  has_passcode: boolean;
+  allow_view_schedule: boolean;
+  schedule_detail_tier: "free_busy" | "full";
+  include_trips: boolean;
+  allow_propose: boolean;
+}
+export interface DelegationGrant {
+  username: string;
+  display_name: string;
+  timezone: TzSnap;
+  allow_view_schedule: boolean;
+  schedule_detail_tier: "free_busy" | "full";
+  include_trips: boolean;
+  allow_propose: boolean;
+}
+export interface PeerDirectoryEntry {
+  username: string;
+  display_name: string;
+  timezone: TzSnap;
+}
+export interface DelegationState {
+  settings: DelegationSettings;
+  grants: DelegationGrant[];
+  shared_with_me: DelegationGrant[];
+  directory: PeerDirectoryEntry[];
+}
+export interface SharedScheduleBlock {
+  id: string;
+  date: string;
+  start: string;
+  end: string;
+  viewer_start: string;
+  viewer_end: string;
+  day_delta: number;
+  kind: string;
+  title: Bi;
+}
+export interface SharedFreeSlot {
+  start: string;
+  end: string;
+  viewer_start: string;
+  viewer_end: string;
+  day_delta: number;
+}
+export interface SharedDay {
+  date: string;
+  weekday: number;
+  total_busy_min: number;
+  blocks: SharedScheduleBlock[];
+  free_slots: SharedFreeSlot[];
+}
+export interface SharedTripItem {
+  day: number;
+  date: string;
+  kind: string;
+  badge: string;
+  start: string;
+  end: string;
+  title: Bi;
+}
+export interface SharedTrip {
+  id: number;
+  title?: Bi;
+  destination: Bi;
+  timezone: string;
+  city: string;
+  offset: string;
+  start_date: string;
+  end_date: string;
+  active: boolean;
+  items: SharedTripItem[];
+}
+export interface SharedScheduleData {
+  locked?: boolean;
+  host_name?: string;
+  host: { username: string; display_name: string; timezone: TzSnap };
+  viewer_tz: string;
+  viewer_city: string;
+  permissions: {
+    allow_view_schedule: boolean;
+    schedule_detail_tier: "free_busy" | "full";
+    include_trips: boolean;
+    allow_propose: boolean;
+  };
+  start_date: string;
+  days: SharedDay[];
+  trips: SharedTrip[];
+  catalog?: { tz: string; city: string; offset: string }[];
+}
 export interface OrbitState {
   user: UserInfo; today: string; schedule_date: string; projects: Project[]; tasks: Task[]; trip_items: TripItem[];
   trip_expenses: Record<number, ExpenseSummary>; schedule: Block[]; tz_jump: TzJump | null; free_slots: Overlap[];
@@ -151,5 +244,6 @@ export interface OrbitState {
   mascots: { animals: { id: string; name: Bi }[]; styles: { id: string; name: Bi }[] };
   triage: TriageItem[]; agents: Agent[]; channels: Channel[]; messages: Message[]; revision: number;
   memories: CompanionMemory[]; autopilot_runs: AutopilotRun[];
+  delegation: DelegationState;
 }
 export type AppState = OrbitState;
