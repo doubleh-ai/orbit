@@ -331,3 +331,37 @@ def test_stream_rechecks_access_before_binding_or_metering(owner, monkeypatch):
     assert after["messages"] == before["messages"] and after["llm_ledger"] == before["llm_ledger"]
     with db.get_db() as conn:
         assert conn.execute("SELECT message_id FROM chat_attachments WHERE id=?", (attachment["id"],)).fetchone()[0] is None
+
+
+def test_frontier_gpt6_display_name_vision_and_param_adaptation(owner, monkeypatch):
+    with db.get_db() as conn:
+        ops.set_setting(conn, "llm_model", "GPT-6.2 Sol")
+        cfg = ops.get_llm_config(conn)
+    assert cfg["model"] == "gpt-6.2-sol" and cfg["vision_capable"] is True
+
+    calls = _gateway(monkeypatch, {"reply": "Vision ready.", "actions": []})
+    result = _send(owner, "支持图片吗？")
+    assert result["engine"]["mode"] == "live_gateway"
+    assert result["engine"]["model"] == "gpt-6.2-sol"
+    assert result["engine"]["vision_capable"] is True
+    assert "支持看图" in result["messages"][-1]["content"]["zh"]
+    (first_call,) = calls
+    assert first_call["payload"]["model"] == "gpt-6.2-sol"
+    assert first_call["payload"]["max_completion_tokens"] >= 4096
+    assert "max_tokens" not in first_call["payload"] and "temperature" not in first_call["payload"]
+
+    with db.get_db() as conn:
+        ops.set_setting(conn, "llm_model", "custom-reasoning-v1")
+    adapt_calls = _gateway(
+        monkeypatch,
+        (400, "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."),
+        (400, "Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported."),
+        {"reply": "Adapted cleanly.", "actions": []},
+    )
+    adapted = _send(owner, "今天有哪些待拍板？")
+    assert adapted["engine"]["mode"] == "live_gateway"
+    assert adapted["messages"][-1]["content"]["zh"] == "Adapted cleanly."
+    assert len(adapt_calls) == 3
+    assert "max_tokens" in adapt_calls[0]["payload"] and "temperature" in adapt_calls[0]["payload"]
+    assert "max_completion_tokens" in adapt_calls[1]["payload"] and "temperature" in adapt_calls[1]["payload"]
+    assert "max_completion_tokens" in adapt_calls[2]["payload"] and "temperature" not in adapt_calls[2]["payload"]

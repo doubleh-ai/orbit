@@ -24,6 +24,7 @@ TEXT_TIMEOUT_SEC = 25.0
 VISION_TIMEOUT_SEC = 40.0
 _MAX_RESPONSE_BYTES = 256 * 1024
 _RETRYABLE_HTTP = {429, 500, 502, 503, 504}
+_COMPLETION_TOKENS_MODEL = re.compile(r"^(?:.*/)?(?:gpt-[5-9]|o[1-9])(?:$|[.:_-])", re.IGNORECASE)
 
 
 class EngineMeta(TypedDict):
@@ -166,7 +167,9 @@ class _GatewayFailure(Exception):
 def _http_failure(code: int, detail: str) -> _GatewayFailure:
     if code in (401, 403):
         return _GatewayFailure("auth_failed")
-    if code == 404 or (code == 400 and re.search(r"model.*(?:not found|does not exist|unknown|invalid)", detail)):
+    if code == 404 or (
+        code == 400 and re.search(r"(?:invalid|unknown)\s+model\b|model.*(?:not found|does not exist|unknown|invalid)", detail)
+    ):
         return _GatewayFailure("model_not_found")
     if code == 400 and re.search(r"(?:vision|image).*(?:not support|unsupported)|(?:not support|unsupported).*(?:vision|image)", detail):
         return _GatewayFailure("vision_unsupported")
@@ -185,14 +188,17 @@ def _request_completion(cfg: dict, model: str, system: str, request_data: str,
             {"role": "system", "content": system},
             {"role": "user", "content": user_content},
         ],
-        "max_tokens": max_tokens,
-        "temperature": 0.2,
     }
+    if _COMPLETION_TOKENS_MODEL.search(model):
+        payload["max_completion_tokens"] = max(max_tokens, 4096)
+    else:
+        payload["max_tokens"] = max_tokens
+        payload["temperature"] = 0.2
     if json_object and not attachments:
         payload["response_format"] = {"type": "json_object"}
     target = f"{cfg['base_url']}/chat/completions"
     timeout = VISION_TIMEOUT_SEC if attachments else TEXT_TIMEOUT_SEC
-    while True:
+    for _ in range(4):
         try:
             req = urllib.request.Request(
                 target, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -212,10 +218,33 @@ def _request_completion(cfg: dict, model: str, system: str, request_data: str,
             except (OSError, HTTPClientError):
                 pass
             detail = detail.lower()
-            if (exc.code == 400 and "response_format" in payload and "response_format" in detail
-                    and re.search(r"not support|unsupported|unknown|unrecognized|not allowed|not available|extra inputs", detail)):
-                del payload["response_format"]
-                continue
+            if exc.code == 400:
+                if (
+                    "response_format" in payload and "response_format" in detail
+                    and re.search(r"not support|unsupported|unknown|unrecognized|not allowed|not available|extra inputs", detail)
+                ):
+                    del payload["response_format"]
+                    continue
+                if (
+                    "max_tokens" in payload and ("max_completion_tokens" in detail or "max_tokens" in detail)
+                    and re.search(r"not support|unsupported|max_completion_tokens", detail)
+                ):
+                    payload.pop("max_tokens", None)
+                    payload["max_completion_tokens"] = max(max_tokens, 4096)
+                    continue
+                if (
+                    "max_completion_tokens" in payload and "max_completion_tokens" in detail
+                    and re.search(r"not support|unsupported|unknown|unrecognized|extra inputs", detail)
+                ):
+                    payload.pop("max_completion_tokens", None)
+                    payload["max_tokens"] = max_tokens
+                    continue
+                if (
+                    "temperature" in payload and "temperature" in detail
+                    and re.search(r"not support|unsupported|only the default", detail)
+                ):
+                    del payload["temperature"]
+                    continue
             raise _http_failure(exc.code, detail) from exc
         except TimeoutError as exc:
             raise _GatewayFailure("timeout", retryable=True) from exc
@@ -226,6 +255,8 @@ def _request_completion(cfg: dict, model: str, system: str, request_data: str,
             raise _GatewayFailure("malformed_json") from exc
         except (OSError, HTTPClientError) as exc:
             raise _GatewayFailure("upstream_error") from exc
+    else:
+        raise _GatewayFailure("upstream_error")
     content = ""
     try:
         raw = data["choices"][0]["message"]["content"]

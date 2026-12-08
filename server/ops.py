@@ -58,10 +58,21 @@ _LLM_PROVIDERS_BY_HOST = {
 }
 _LOGICAL_SEAT_MODELS = {"deepseek-v4-flash", "minimax-m4", "gemini-flash", "gpt-mini"}
 _VISION_MODEL = re.compile(
-    r"gemini-|gpt-4o|gpt-4\.1|gpt-5|(?:^|[/.:_-])o[134](?:$|[.:_-])|"
+    r"gemini-|gpt-4o|gpt-4\.1|gpt-[5-9]|(?:^|[/.:_-])o[1-9](?:$|[.:_-])|"
     r"claude-[34]|qwen-vl|qwen2\.5-vl|pixtral|(?:^|[/.:_-])vl(?:$|[.:_-])|vision",
     re.IGNORECASE,
 )
+_DISPLAY_MODEL_PREFIX = re.compile(
+    r"^(?:gpt|o[1-9]|gemini|claude|deepseek|qwen|minimax)[\s._-]",
+    re.IGNORECASE,
+)
+
+
+def normalize_model_id(value: str) -> str:
+    cleaned = (value or "").strip()
+    if cleaned and re.search(r"\s", cleaned) and _DISPLAY_MODEL_PREFIX.match(cleaned):
+        return re.sub(r"[\s_]+", "-", cleaned).lower()
+    return cleaned
 
 
 class _NoGatewayRedirect(urllib.request.HTTPRedirectHandler):
@@ -203,7 +214,7 @@ def _native_gateway_provider(base_url: str) -> str | None:
 
 
 def resolve_model_for_provider(provider: str, base_url: str, configured_model: str, seat_model: str) -> str:
-    model = configured_model.strip() or seat_model.strip()
+    model = normalize_model_id(configured_model) or normalize_model_id(seat_model)
     if model and model.casefold() not in _LOGICAL_SEAT_MODELS:
         return model
     native = _native_gateway_provider(base_url) if base_url else provider.lower()
@@ -252,7 +263,7 @@ def get_llm_config(db=None) -> dict:
     elif base_provider == "gemini" and "/openai" not in base_url:
         base_url = _LLM_NATIVE_GATEWAYS["gemini"]["base_url"]
     provider = provider or resolved_provider or _LLM_DEFAULT_PROVIDER
-    model = (db_model or os.environ.get("ORBIT_LLM_MODEL", "")).strip()
+    model = normalize_model_id(db_model or os.environ.get("ORBIT_LLM_MODEL", ""))
     if not model and resolved_provider in _LLM_NATIVE_GATEWAYS:
         model = _LLM_NATIVE_GATEWAYS[resolved_provider]["model"]
     env_proxy = (
@@ -273,8 +284,8 @@ def get_llm_config(db=None) -> dict:
         "provider": provider,
         "base_url": base_url,
         "model": model,
-        "fallback_model": fallback_model.strip(),
-        "vision_model": vision_model.strip(),
+        "fallback_model": normalize_model_id(fallback_model),
+        "vision_model": normalize_model_id(vision_model),
         "api_key": api_key,
         "proxy_url": db_proxy.strip(),
         "effective_proxy": effective_proxy,
@@ -480,6 +491,8 @@ def _update_ops_settings(body: OpsSettingsPatch | OpsLlmPatch | OpsRegistrationP
         for key, value in updates.items():
             if key in ("llm_api_key", "llm_proxy_url") and value in ("", "__CLEAR__"):
                 delete_setting(db, key)
+            elif key in ("llm_model", "llm_fallback_model", "llm_vision_model"):
+                set_setting(db, key, normalize_model_id(str(value)))
             else:
                 set_setting(db, key, f"{value:.2f}" if key == "global_monthly_budget_cny" else str(value))
         if updates:

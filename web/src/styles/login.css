@@ -9,10 +9,18 @@
   flex-direction: column;
   background: #faf8f3;
   color: var(--text);
+  --login-pose-bg: rgba(255, 255, 255, 0.82);
+  --login-pose-border: rgba(47, 122, 98, 0.16);
+  --login-cast-bg: rgba(255, 255, 255, 0.56);
+  --login-cast-hover-border: rgba(47, 122, 98, 0.3);
 }
 
 html.dark .login-shell {
   background: #131b18;
+  --login-pose-bg: rgba(20, 29, 25, 0.78);
+  --login-pose-border: rgba(138, 198, 166, 0.2);
+  --login-cast-bg: rgba(18, 26, 22, 0.62);
+  --login-cast-hover-border: rgba(138, 198, 166, 0.34);
 }
 
 .login-ambient-stage {
@@ -351,18 +359,13 @@ html.dark .login-pet-shadow {
   height: 29px;
   padding: 0 11px;
   border-radius: 999px;
-  border: 1px solid rgba(47, 122, 98, 0.16);
-  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid var(--login-pose-border);
+  background: var(--login-pose-bg);
   color: var(--text2);
   font-size: 12px;
   font-weight: 560;
   white-space: nowrap;
   transition: transform 0.16s var(--spring), background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
-}
-
-html.dark .login-pose-btn {
-  background: rgba(20, 29, 25, 0.78);
-  border-color: rgba(138, 198, 166, 0.2);
 }
 
 .login-pose-btn:hover {
@@ -376,6 +379,12 @@ html.dark .login-pose-btn {
   border-color: var(--accent);
   color: var(--accent-ink);
   font-weight: 620;
+}
+
+.login-pose-btn.is-on:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--accent-ink);
 }
 
 .login-pose-btn.is-pet {
@@ -404,16 +413,12 @@ html.dark .login-pose-btn.is-pet {
   padding: 6px 2px 5px;
   border-radius: 14px;
   border: 1.5px solid transparent;
-  background: rgba(255, 255, 255, 0.56);
+  background: var(--login-cast-bg);
   color: var(--text2);
   font-size: 11px;
   font-weight: 560;
   transition: transform 0.2s var(--spring), border-color 0.16s ease, background-color 0.16s ease;
   min-width: 0;
-}
-
-html.dark .login-cast-btn {
-  background: rgba(18, 26, 22, 0.62);
 }
 
 .login-cast-btn img {
@@ -434,7 +439,7 @@ html.dark .login-cast-btn {
 
 .login-cast-btn:hover {
   transform: translateY(-2px);
-  border-color: rgba(47, 122, 98, 0.3);
+  border-color: var(--login-cast-hover-border);
 }
 
 .login-cast-btn[data-active="true"] {
