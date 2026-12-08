@@ -1,0 +1,342 @@
+/* doubleh Orbit — Bottom-Right Full-Body Living Companion Perch */
+
+.companion-perch {
+  position: fixed;
+  right: 22px;
+  bottom: 16px;
+  z-index: 45;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+  max-width: calc(100vw - 28px);
+  transition: opacity 0.22s ease, transform 0.28s var(--spring), visibility 0s linear 0s;
+}
+
+.companion-perch[data-hidden="true"] {
+  opacity: 0;
+  transform: translateY(18px) scale(0.92);
+  visibility: hidden;
+  transition: opacity 0.18s ease, transform 0.22s ease, visibility 0s linear 0.2s;
+}
+
+.perch-card {
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  max-width: 248px;
+  margin-bottom: 14px;
+  padding: 10px 13px;
+  border-radius: 18px 18px 6px 18px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1.5px solid rgba(47, 122, 98, 0.16);
+  -webkit-backdrop-filter: saturate(170%) blur(16px);
+  backdrop-filter: saturate(170%) blur(16px);
+  box-shadow:
+    0 12px 30px rgba(31, 46, 37, 0.1),
+    0 2px 6px rgba(31, 46, 37, 0.04);
+  transition: transform 0.2s var(--spring), border-color 0.16s ease, box-shadow 0.2s ease;
+}
+
+html.dark .perch-card {
+  background: rgba(24, 34, 30, 0.88);
+  border-color: rgba(138, 198, 166, 0.22);
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+.perch-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+}
+
+.perch-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.perch-head strong {
+  color: var(--text);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.perch-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: #34b37c;
+  box-shadow: 0 0 0 3px rgba(52, 179, 124, 0.18);
+  flex: none;
+}
+
+.perch-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+.perch-badge {
+  font-style: normal;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+.perch-acts {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.perch-mini-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text3);
+  display: inline-grid;
+  place-items: center;
+  transition: background-color 0.14s ease, color 0.14s ease, transform 0.16s var(--spring);
+}
+
+.perch-mini-btn:hover {
+  background: var(--bg2);
+  color: var(--text);
+  transform: scale(1.08);
+}
+
+.perch-mini-btn.is-pat {
+  color: #b57a12;
+  background: rgba(253, 243, 223, 0.85);
+}
+
+html.dark .perch-mini-btn.is-pat {
+  color: #f0c67a;
+  background: rgba(229, 181, 103, 0.16);
+}
+
+.perch-whisper {
+  border: 0;
+  background: none;
+  padding: 0;
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.42;
+  color: var(--text2);
+  cursor: pointer;
+}
+
+.perch-whisper:hover {
+  color: var(--accent);
+}
+
+.perch-figure-wrap {
+  position: relative;
+  pointer-events: auto;
+  display: grid;
+  place-items: center;
+}
+
+.perch-expand-btn {
+  position: absolute;
+  top: -2px;
+  left: -4px;
+  z-index: 4;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border2);
+  background: var(--surface);
+  color: var(--text2);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 3px 10px rgba(18, 32, 24, 0.12);
+  transition: transform 0.16s var(--spring), color 0.14s ease, border-color 0.14s ease;
+}
+
+.perch-expand-btn:hover {
+  transform: scale(1.1);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.perch-stage {
+  position: relative;
+  width: 118px;
+  height: 118px;
+  padding: 0;
+  border: 0;
+  background: none;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 0.24s var(--spring);
+  animation: perchEnter 0.42s var(--spring) both;
+}
+
+.companion-perch[data-compact="true"] .perch-stage {
+  width: 72px;
+  height: 72px;
+}
+
+.perch-stage:hover {
+  transform: translateY(-4px) scale(1.04);
+}
+
+.perch-stage:active {
+  transform: translateY(-1px) scale(0.98);
+}
+
+.perch-stage[data-celebrate="true"] {
+  animation: perchHop 0.58s var(--spring);
+}
+
+@keyframes perchEnter {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes perchHop {
+  0%, 100% { transform: translateY(0) scale(1); }
+  42% { transform: translateY(-11px) scale(1.07); }
+}
+
+.perch-halo {
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 248, 232, 0.86) 0%, rgba(226, 244, 233, 0.45) 56%, transparent 74%);
+  pointer-events: none;
+  transition: transform 0.24s ease, opacity 0.24s ease;
+}
+
+html.dark .perch-halo {
+  background: radial-gradient(circle, rgba(138, 198, 166, 0.22) 0%, rgba(235, 190, 110, 0.08) 54%, transparent 74%);
+}
+
+.perch-stage:hover .perch-halo {
+  transform: scale(1.08);
+}
+
+.perch-shadow {
+  position: absolute;
+  bottom: 4px;
+  width: 72%;
+  height: 12px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(46, 38, 34, 0.18) 0%, transparent 72%);
+  pointer-events: none;
+}
+
+html.dark .perch-shadow {
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.46) 0%, transparent 72%);
+}
+
+.perch-float-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #ffffff;
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2px 6px rgba(180, 35, 24, 0.35);
+}
+
+@media (max-width: 900px) {
+  .companion-perch {
+    right: 12px;
+    bottom: calc(74px + env(safe-area-inset-bottom));
+    gap: 6px;
+  }
+
+  .perch-stage {
+    width: 82px;
+    height: 82px;
+  }
+
+  .perch-stage .mascot-host {
+    width: 78px !important;
+    height: 78px !important;
+  }
+
+  .perch-stage dh-companion {
+    --dh-size: 78px;
+  }
+
+  .companion-perch[data-compact="true"] .perch-stage {
+    width: 62px;
+    height: 62px;
+  }
+
+  .companion-perch[data-compact="true"] .perch-stage .mascot-host {
+    width: 58px !important;
+    height: 58px !important;
+  }
+
+  .companion-perch[data-compact="true"] .perch-stage dh-companion {
+    --dh-size: 58px;
+  }
+
+  .perch-card {
+    max-width: 210px;
+    margin-bottom: 8px;
+    padding: 8px 11px;
+  }
+}
+
+@media (max-width: 480px) {
+  .perch-whisper {
+    display: none;
+  }
+
+  .perch-card {
+    padding: 6px 10px;
+    border-radius: 999px;
+    margin-bottom: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .perch-stage,
+  .companion-perch {
+    animation: none;
+    transition: none;
+  }
+}

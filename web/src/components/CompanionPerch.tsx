@@ -1,0 +1,163 @@
+import { useEffect, useRef, useState } from "react";
+import { Maximize2, Minimize2, Sparkles } from "lucide-react";
+import type { Agent, Cabin } from "../types";
+import type { ArtStyle } from "../vendor/dh-companion/types";
+import { MascotAvatar } from "./MascotAvatar";
+import "../styles/companion-perch.css";
+
+interface Props {
+  agent: Agent;
+  cabin: Cabin;
+  pending: number;
+  isQuiet: boolean;
+  dockOpen: boolean;
+  onOpenDock: () => void;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}
+
+export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, onOpenDock, t }: Props) {
+  const [celebrating, setCelebrating] = useState(false);
+  const [patted, setPatted] = useState(false);
+  const [compact, setCompact] = useState(() => {
+    try {
+      return localStorage.getItem("orbit.perch.compact") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const prevPending = useRef(pending);
+  const celebrateTimer = useRef<number>(0);
+  const patTimer = useRef<number>(0);
+
+  useEffect(() => {
+    if (prevPending.current > 0 && pending === 0) {
+      window.clearTimeout(celebrateTimer.current);
+      setCelebrating(true);
+      celebrateTimer.current = window.setTimeout(() => setCelebrating(false), 1550);
+    }
+    prevPending.current = pending;
+  }, [pending]);
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(celebrateTimer.current);
+      window.clearTimeout(patTimer.current);
+    };
+  }, []);
+
+  function triggerPat() {
+    window.clearTimeout(celebrateTimer.current);
+    window.clearTimeout(patTimer.current);
+    setCelebrating(true);
+    setPatted(true);
+    celebrateTimer.current = window.setTimeout(() => setCelebrating(false), 1550);
+    patTimer.current = window.setTimeout(() => setPatted(false), 2600);
+  }
+
+  function toggleCompact() {
+    setCompact((cur) => {
+      const next = !cur;
+      try {
+        localStorage.setItem("orbit.perch.compact", next ? "1" : "0");
+      } catch {
+        /* ignore storage error */
+      }
+      return next;
+    });
+  }
+
+  const whisper = patted
+    ? t("perchPatted", { name: agent.name })
+    : cabin === "triage"
+      ? pending > 0
+        ? t("perchWhisper_triage_pending", { n: pending })
+        : t("perchWhisper_triage_clear")
+      : t(`perchWhisper_${cabin}`);
+
+  const pose = celebrating ? "sit" : isQuiet ? "rest" : "sit";
+  const status = celebrating ? "celebrate" : isQuiet ? "resting" : "idle";
+  const artStyle = (agent.avatar_style || "cel") as ArtStyle;
+
+  return (
+    <div
+      className="companion-perch"
+      data-hidden={dockOpen}
+      data-compact={compact}
+      aria-hidden={dockOpen}
+    >
+      {!compact && (
+        <div className="perch-card">
+          <div className="perch-head">
+            <span className="perch-dot" aria-hidden="true" />
+            <strong>{agent.name}</strong>
+            <span className="perch-tag">{t("agentDock")}</span>
+            {pending > 0 && <i className="perch-badge tnum">{pending}</i>}
+            <div className="perch-acts">
+              <button
+                type="button"
+                className="perch-mini-btn is-pat"
+                onClick={triggerPat}
+                title={t("perchPat")}
+                aria-label={t("perchPat")}
+              >
+                <Sparkles size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="perch-mini-btn"
+                onClick={toggleCompact}
+                title={t("perchMinimize")}
+                aria-label={t("perchMinimize")}
+              >
+                <Minimize2 size={12} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+          <button type="button" className="perch-whisper" onClick={onOpenDock}>
+            {whisper}
+          </button>
+        </div>
+      )}
+
+      <div className="perch-figure-wrap">
+        {compact && (
+          <button
+            type="button"
+            className="perch-expand-btn"
+            onClick={toggleCompact}
+            title={t("perchExpand")}
+            aria-label={t("perchExpand")}
+          >
+            <Maximize2 size={12} aria-hidden="true" />
+          </button>
+        )}
+        <button
+          type="button"
+          className="perch-stage"
+          data-celebrate={celebrating}
+          onClick={onOpenDock}
+          title={`${agent.name} · ${t("perchOpenDock")}`}
+          aria-label={`${agent.name} · ${t("perchOpenDock")}`}
+          tabIndex={dockOpen ? -1 : 0}
+        >
+          <span className="perch-halo" aria-hidden="true" />
+          <MascotAvatar
+            key={`${agent.slug}-${agent.animal_id}-${artStyle}`}
+            animal={agent.animal_id}
+            artStyle={artStyle}
+            variant="full"
+            pose={pose}
+            shape="floating"
+            engine="rig"
+            status={status}
+            ring={false}
+            size={compact ? 68 : 114}
+            name={agent.name}
+          />
+          <span className="perch-shadow" aria-hidden="true" />
+          {compact && pending > 0 && <i className="perch-float-dot tnum">{pending}</i>}
+        </button>
+      </div>
+    </div>
+  );
+}

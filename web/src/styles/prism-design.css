@@ -95,7 +95,7 @@ html.dark .rail { background: linear-gradient(180deg, #14171c 0%, #111318 100%);
 .agent-pill[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .lang span { opacity: 0.48; } .lang span[data-on="true"] { opacity: 1; color: var(--accent); font-weight: 700; } .lang i { font-style: normal; opacity: 0.35; margin: 0 2px; }
 .icon-btn.mobile-signout { display: none; }
-.main { position: relative; padding: 24px 28px 56px; max-width: 1180px; width: 100%; margin: 0 auto; container: main-area / inline-size; min-width: 0; }
+.main { position: relative; padding: 24px 28px 124px; max-width: 1180px; width: 100%; margin: 0 auto; container: main-area / inline-size; min-width: 0; }
 .bottom-dock { display: none; }
 
 /* ---------- primitives ---------- */
@@ -464,7 +464,7 @@ html:not(.dark) .memory-duty { --memory-paper: #faf9f6; --memory-row: #f3f1ec; }
   .rail { display: none; }
   .icon-btn.mobile-signout { display: inline-grid; }
   .topbar { padding: 0 12px; gap: 5px; height: 52px; overflow: hidden; }
-  .main { padding: 16px 14px calc(88px + env(safe-area-inset-bottom)); }
+  .main { padding: 16px 14px calc(152px + env(safe-area-inset-bottom)); }
   .bottom-dock { position: fixed; z-index: 50; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); background: var(--glass); -webkit-backdrop-filter: saturate(165%) blur(16px); backdrop-filter: saturate(165%) blur(16px); border-top: 1px solid var(--border); }
   .bottom-dock button { position: relative; display: grid; justify-items: center; gap: 2px; padding: 6px 0; border: 0; background: none; color: var(--text3); font-size: 10px; min-width: 0; } .bottom-dock button span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .bottom-dock button[aria-current="page"] { color: var(--accent); font-weight: 600; } .bottom-dock .dot { right: 14%; }
   .copilot-shell, .app[data-dock="split"] .copilot-shell { left: 0; width: 100%; border-left: 0; box-shadow: none; }

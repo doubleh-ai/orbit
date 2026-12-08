@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, setCsrf } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
+import { CompanionPerch } from "./components/CompanionPerch";
 import { CopilotDock, LEAD } from "./components/CopilotDock";
 import { DailyRitualModal } from "./components/DailyRitualModal";
 import { GuestMeetView } from "./components/GuestMeetView";
 import { GuestTripView } from "./components/GuestTripView";
-import { AgentsIcon, ChatIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
+import { AgentsIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
 import { LifeView } from "./components/LifeView";
 import { LoginView } from "./components/LoginView";
-import { MascotAvatar, Monogram } from "./components/MascotAvatar";
+import { Monogram } from "./components/MascotAvatar";
 import { ScheduleView } from "./components/ScheduleView";
 import { TriageView } from "./components/TriageView";
 import { TripsView } from "./components/TripsView";
@@ -141,6 +142,11 @@ export default function App() {
     userId.current = user.id;
     setLocale(user.locale);
     setTheme(user.theme);
+    if (window.location.search.includes("invite=")) {
+      const clean = new URL(window.location.href);
+      clean.searchParams.delete("invite");
+      window.history.replaceState({}, "", `${clean.pathname}${clean.search}${clean.hash}`);
+    }
     void reload().then(() => { if (userId.current === user.id) setBoot("ready"); });
   }, [reload]);
 
@@ -270,6 +276,7 @@ export default function App() {
 
   const ctx: Ctx = { locale, t, b, state, reload, run, go, cabin, scheduleDate: scheduleDate || state.schedule_date || state.today, setScheduleDate, openDock, openRitual: setRitual, setSecondary, setHome, toast, toggleLang, toggleTheme, dockMode, offline };
   const lead = state.agents.find((a) => a.slug === LEAD[cabin]) ?? state.agents[0];
+  const perchAgent = dockMode === "direct" ? (state.agents.find((a) => a.slug === dockTarget) ?? lead) : lead;
   const pending = state.triage.filter((i) => i.tier === "action").length;
   const group = NAV.find((n) => n.id === cabin)!.group;
   const tz = state.timezones;
@@ -330,17 +337,24 @@ export default function App() {
             </button>
             <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>{theme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}</button>
             <button type="button" className="icon-btn mobile-signout" onClick={logout} aria-label={t("signOut")} title={`${state.user.display_name} · ${t("signOut")}`}><LogoutIcon size={16} /></button>
-            <span className="topbar-sep" aria-hidden="true" />
-            <button type="button" className="agent-pill" aria-label={t("agentDock")} aria-pressed={dockOpen} onClick={() => setDockOpen(!dockOpen)}>
-              {lead ? <MascotAvatar url={lead.avatar_url} name={lead.name} size={24} ring={false} /> : <ChatIcon size={16} />}
-              <span>{t("agentDock")}</span>
-            </button>
           </header>
           <main className="main" id="main"><View /></main>
         </div>
 
         <CopilotDock open={dockOpen} onClose={() => setDockOpen(false)} mode={dockMode} setMode={setDockMode} target={dockTarget} setTarget={setDockTarget} />
       </div>
+
+      {perchAgent && (
+        <CompanionPerch
+          agent={perchAgent}
+          cabin={cabin}
+          pending={pending}
+          isQuiet={tz.home.state === "quiet"}
+          dockOpen={dockOpen}
+          onOpenDock={() => setDockOpen(true)}
+          t={t}
+        />
+      )}
 
       <nav className="bottom-dock" aria-label={t("navMain")}>
         {NAV.map((n) => (

@@ -123,7 +123,20 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
   return (
     <aside className="copilot-shell" data-state={open ? "open" : "closed"} aria-label={t("agentDock")} aria-hidden={!open}>
       <header className="dock-hd">
-        {lead && <MascotAvatar url={lead.avatar_url} name={lead.name} size={38} status={busy ? "working" : "idle"} />}
+        {lead && (
+          <MascotAvatar
+            url={lead.avatar_url}
+            animal={lead.animal_id}
+            artStyle={lead.avatar_style as "cel" | "matte" | "print" | "planar"}
+            variant="full"
+            pose={busy ? "work" : "sit"}
+            shape="floating"
+            name={lead.name}
+            size={46}
+            ring={false}
+            status={busy ? "working" : "idle"}
+          />
+        )}
         <div className="grow"><strong>{lead?.name}</strong><small>{lead ? b(lead.role) : ""}</small></div>
         <button type="button" className="icon-btn" onClick={onClose} aria-label={t("close")}><CloseIcon size={18} /></button>
       </header>
