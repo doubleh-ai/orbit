@@ -1,0 +1,261 @@
+import type { Bi, Cabin } from "./types";
+
+export const CURRENT_VERSION = "v0.5.0";
+export const SEEN_RELEASE_KEY = "orbit.seen_release";
+
+export type ReleaseVisualId =
+  | "flight_schedule"
+  | "flight_corridor"
+  | "editorial_chat"
+  | "release_center"
+  | "virtual_cursor"
+  | "multi_flight_import"
+  | "companions_cast"
+  | "delegation_portal";
+
+export interface ReleaseFeature {
+  id: string;
+  tag: Bi;
+  title: Bi;
+  summary: Bi;
+  points: { zh: string[]; en: string[] };
+  visual: ReleaseVisualId;
+  animated: boolean;
+  jumpCabin?: Cabin;
+}
+
+export interface ReleaseEntry {
+  version: string;
+  date: string;
+  headline: Bi;
+  intro: Bi;
+  features: ReleaseFeature[];
+}
+
+export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.5.0",
+    date: "2026-12-08",
+    headline: {
+      zh: "航旅日程贯通 · 航线走廊地图 · 全新丝滑交流舱",
+      en: "Flights on Schedule, Flight Corridor Map & Editorial Copilot",
+    },
+    intro: {
+      zh: "出行舱录入的航班现已自动同步到周/日日程与跨城航线图，交流舱也完成了轻盈化重构，并新增常驻版本号与图文更新中心。",
+      en: "Recorded trip flights now project directly onto your Day & Week schedules and corridor map, alongside a redesigned Copilot stream and visual release center.",
+    },
+    features: [
+      {
+        id: "flight-schedule",
+        tag: { zh: "日程与时区", en: "Schedule & TZ" },
+        title: { zh: "航班与行程自动映射周 / 日日程", en: "Automatic Trip & Flight Schedule Projection" },
+        summary: {
+          zh: "在出行舱录入的航班与定时活动会自动换算到你的家乡时区，直接出现在周视图与日视图时间轴上。",
+          en: "Timed flights and itinerary stops convert cleanly into your home timezone across both Week Matrix and Day Timeline.",
+        },
+        points: {
+          zh: [
+            "跨时区起降自动换算（如东京 13:55–15:50 映射为上海 12:55–14:50），并保留当地时间角标",
+            "自动计入每日忙碌时长、空闲槽位与冲突检测，避免飞行途中被误排会议",
+            "出行期间每日顶部显示可点击的行程条（如 日本札幌 · D1/D2），一键直达出行舱",
+          ],
+          en: [
+            "Converts cross-timezone departures & arrivals into your home timezone with local-time hints",
+            "Counts flight windows toward busy minutes, free-slot discovery, and conflict detection",
+            "Shows clickable trip day banners (e.g. Sapporo · D1/D2) across every day of your trip",
+          ],
+        },
+        visual: "flight_schedule",
+        animated: true,
+        jumpCabin: "schedule",
+      },
+      {
+        id: "flight-corridor",
+        tag: { zh: "出行舱", en: "Trips" },
+        title: { zh: "跨城航线走廊动线地图", en: "Multi-City Flight Corridor Route Map" },
+        summary: {
+          zh: "即使行程中只录入了多段航班，动线地图也能自动绘制跨城弧线航路，不再出现空白画布。",
+          en: "Even transit-only itineraries now render curved flight arcs with distances, durations, and airport cards.",
+        },
+        points: {
+          zh: [
+            "自动识别常见机场与城市坐标（如杭州 HGH、大阪 KIX、札幌 CTS、东京 NRT），以贝塞尔弧线绘制航路",
+            "全部天数视图自动去重同城机场坐标，按天筛选可单独查看去程或返程航段",
+            "包含酒店/景点时自动支持「城市动线 / 航线走廊」双视角切换，并新增札幌地标出示卡",
+          ],
+          en: [
+            "Plots recognized airports with curved Bezier arcs, flight badges, distances, and durations",
+            "Deduplicates shared hubs on All Days while keeping Day-by-Day outbound & return views crisp",
+            "Supports City Route / Flight Corridor toggle when local stops exist, plus Sapporo driver cards",
+          ],
+        },
+        visual: "flight_corridor",
+        animated: true,
+        jumpCabin: "trips",
+      },
+      {
+        id: "editorial-chat",
+        tag: { zh: "交流舱", en: "Copilot Dock" },
+        title: { zh: "全新编辑流对话 UI 与一体化确认卡", en: "Editorial Chat Stream & Unified Plan Card" },
+        summary: {
+          zh: "告别多层嵌套边框与生硬纯文本块，把回执、清单与确认按钮整合为一张轻盈顺手的卡片。",
+          en: "Replaces nested bordered widgets with an airy editorial stream, rich text formatting, and one unified change card.",
+        },
+        points: {
+          zh: [
+            "一体化变更卡 `.orbit-plan-card` 整合步骤预览、领域图标、确认写入、定位查看、回放与撤回",
+            "新增轻量富文本渲染：自动美化要点列表、加粗重点、航班号胶囊与等宽时间段",
+            "修复「继续？」「可以帮我录入吗？」等追问被误判为只读问答的问题，底部升级自适应圆角输入胶囊",
+          ],
+          en: [
+            "Merges receipts, action badges, and step manifests into one tactile confirmation card",
+            "Formats bullet lists, bold callouts, flight code pills, and tabular timestamps automatically",
+            "Preserves actions on polite follow-ups ('Continue?', 'Can you import this?') with an auto-growing composer",
+          ],
+        },
+        visual: "editorial_chat",
+        animated: true,
+        jumpCabin: "triage",
+      },
+      {
+        id: "release-center",
+        tag: { zh: "版本中心", en: "Release Center" },
+        title: { zh: "界面常驻版本号与可视化更新日志", en: "Persistent Version Badge & Visual Changelog" },
+        summary: {
+          zh: "侧边栏、顶栏、登录页与 ⌘K 指令面板均可随时查看当前版本号与构建号，新版发布自动弹出图文说明。",
+          en: "Always see your live semantic version & build hash, with an automatic What's New visual showcase on every upgrade.",
+        },
+        points: {
+          zh: [
+            "侧边栏与移动端顶栏常驻版本徽章（v0.5.0），未读新版自动点亮提示圆点",
+            "每次上线新版本后首次打开自动弹出图文/动效更新日志，随时可回看历史版本",
+            "支持在每项更新卡片内一键「前往体验」，直接跳转到对应功能舱",
+          ],
+          en: [
+            "Persistent version pill in the sidebar, topbar, login screen, and Command Palette",
+            "Automatically highlights detailed feature points with motion previews whenever Orbit updates",
+            "Includes one-click 'Try it' shortcuts straight to each upgraded cabin",
+          ],
+        },
+        visual: "release_center",
+        animated: false,
+      },
+    ],
+  },
+  {
+    version: "v0.4.0",
+    date: "2026-12-08",
+    headline: {
+      zh: "毫秒级流式秒回 · Prism 虚拟鼠标演示 · 一键建程入舱",
+      en: "Instant Streaming Replies, Guided Virtual Cursor & 1-Click Trip Import",
+    },
+    intro: {
+      zh: "借鉴 Prism 交互标准，全面升级交流舱发送响应速度、跨舱虚拟指针演示以及从截图一键创建完整多航段行程的能力。",
+      en: "Upgrades Copilot responsiveness to 0ms optimistic sends, adds a Prism-inspired guided virtual pointer, and supports atomic multi-flight trip creation.",
+    },
+    features: [
+      {
+        id: "virtual-cursor",
+        tag: { zh: "协同动效", en: "Guided UX" },
+        title: { zh: "0ms 乐观上屏流式对话 & 虚拟鼠标跟随", en: "0ms Streaming Chat & Guided Virtual Cursor" },
+        summary: {
+          zh: "回车瞬间上屏并开启 60fps 渐进打字机流式输出，支持「演示 / 极速」双模式跨舱自动点击引导。",
+          en: "Messages appear immediately with 60fps typewriter streaming and optional guided virtual mouse walkthroughs.",
+        },
+        points: {
+          zh: [
+            "后端 SSE 增量解码 JSON 回复字段，搭配中止生成按钮与实时进度光带",
+            "演示模式下虚拟指针平滑移动并触发双环点击水波纹，检测到手动滚轮或点击立即暂停礼让",
+          ],
+          en: [
+            "Incremental SSE JSON reply streaming with instant Stop control and top shimmer bar",
+            "Smooth virtual cursor with double-ring click ripples that pauses immediately on manual input",
+          ],
+        },
+        visual: "virtual_cursor",
+        animated: true,
+        jumpCabin: "triage",
+      },
+      {
+        id: "multi-flight-import",
+        tag: { zh: "智能入舱", en: "Smart Ingest" },
+        title: { zh: "订单截图直读与多航段一键建程", en: "Screenshot Vision & Atomic Multi-Flight Import" },
+        summary: {
+          zh: "粘贴航班截图后无需手动先建旅行，伙伴直接组装「新建行程 + 多段航班」整包草稿一键写入。",
+          en: "Upload a flight screenshot and confirm one atomic bundle that creates the trip and every cross-timezone flight leg.",
+        },
+        points: {
+          zh: [
+            "新增 `create_trip` 动作与 `trip_id: new` 跨步骤自动绑定，支持完整日期与起降时区字段",
+            "整包写入支持一键原子撤回，误操作可干净回滚",
+          ],
+          en: [
+            "Atomic `create_trip` + `trip_id: new` chaining preserves dates, badges, and origin/destination timezones",
+            "Full one-click undo cleanly reverses the entire imported trip bundle",
+          ],
+        },
+        visual: "multi_flight_import",
+        animated: true,
+        jumpCabin: "trips",
+      },
+    ],
+  },
+  {
+    version: "v0.3.0",
+    date: "2026-12-07",
+    headline: {
+      zh: "六席全身动态萌宠伙伴 · 双轨日程共享门户",
+      en: "Six Animated Companions & Dual-Track Schedule Sharing Portal",
+    },
+    intro: {
+      zh: "确立 Orbit 轻松温暖的六席伙伴形象与右下角灵动伴飞体验，同时上线免登录口令保护的外部日程门户。",
+      en: "Introduces Orbit's six full-body animated companions and privacy-tiered schedule sharing & task delegation.",
+    },
+    features: [
+      {
+        id: "companions-cast",
+        tag: { zh: "六席伙伴", en: "Companions" },
+        title: { zh: "六席全身动态立绘与右下角灵动栖息", en: "Full-Body Animated Companions & Corner Perch" },
+        summary: {
+          zh: "总管德文 Navi、蓝金 Tempo、小猎豹 Forge、豹猫 Roam、小灵缇 Iggy 与阿比 Scout 全员焕新。",
+          en: "Devon Navi, Bluegold Tempo, Cheetah Forge, Bengal Roam, Iggy, and Aby Scout with live sit/walk/nap poses.",
+        },
+        points: {
+          zh: [
+            "登录舞台支持切换 6 位伙伴与乖巧坐姿 / 元气迈步 / 打盹猫团 / 摸摸头互动",
+            "工作台右下角常驻动态栖息角，随时根据当前舱室低语提示并一键唤起交流舱",
+          ],
+          en: [
+            "Interactive login playground with pose switching and pat reactions across all 6 companions",
+            "Ambient bottom-right perch whispers cabin-aware cues and opens the Copilot dock in one tap",
+          ],
+        },
+        visual: "companions_cast",
+        animated: true,
+        jumpCabin: "agents",
+      },
+      {
+        id: "delegation-portal",
+        tag: { zh: "隐私协同", en: "Delegation" },
+        title: { zh: "双轨日程共享门户与受控委派", en: "Dual-Track Schedule Portal & Controlled Delegation" },
+        summary: {
+          zh: "支持按「仅闲忙 / 完整详情」档位安全分享你的日程，外部访客或成员的排期提议均须分诊台确认。",
+          en: "Share free/busy or full availability via passcode-protected portal links; all proposals land in Triage for approval.",
+        },
+        points: {
+          zh: [
+            "服务端硬脱敏：闲忙模式下绝不泄露日程标题与私密行李清单",
+            "支持一键重置门户链接、口令保护以及同实例成员独立授权",
+          ],
+          en: [
+            "Server-side redaction guarantees private titles and packing checklists never leak in free/busy mode",
+            "Supports instant link rotation, optional passcode lock, and per-member workspace grants",
+          ],
+        },
+        visual: "delegation_portal",
+        animated: false,
+        jumpCabin: "schedule",
+      },
+    ],
+  },
+];

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Eye, EyeOff, Sparkles } from "lucide-react";
 import { api, ApiError, setCsrf } from "../api";
+import { CURRENT_VERSION } from "../releases";
 import type { Locale, Theme, UserInfo } from "../types";
 import type { CompanionPose } from "../vendor/dh-companion/types";
 import { LoginAmbientCanvas } from "./LoginAmbientCanvas";
 import { companionThumbUrl, MascotAvatar } from "./MascotAvatar";
+import { ReleaseNotesModal } from "./ReleaseNotesModal";
 import { OrbitMark } from "./Icons";
 import "../styles/login.css";
 
@@ -47,6 +49,8 @@ export function LoginView({ t, locale, theme, toggleLang, toggleTheme, onAuthed 
   const [regMode, setRegMode] = useState<"open" | "invite_only" | "closed" | "bootstrap">("open");
   const [bootstrap, setBootstrap] = useState(false);
   const [showPwd, setShowPwd] = useState(false);
+  const [buildRev, setBuildRev] = useState("");
+  const [releasesOpen, setReleasesOpen] = useState(false);
   const [heroIdx, setHeroIdx] = useState(0);
   const [pose, setPose] = useState<Exclude<CompanionPose, "auto">>("sit");
   const [celebrating, setCelebrating] = useState(false);
@@ -54,9 +58,10 @@ export function LoginView({ t, locale, theme, toggleLang, toggleTheme, onAuthed 
   const pwdRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    api<{ demo: boolean; registration_mode?: "open" | "invite_only" | "closed" | "bootstrap"; bootstrap?: boolean }>("/api/health")
+    api<{ demo: boolean; registration_mode?: "open" | "invite_only" | "closed" | "bootstrap"; bootstrap?: boolean; version?: string }>("/api/health")
       .then((h) => {
         setDemo(Boolean(h.demo));
+        if (h.version) setBuildRev(h.version);
         const rm = h.registration_mode || "open";
         setRegMode(rm);
         const boot = Boolean(h.bootstrap);
@@ -401,7 +406,24 @@ export function LoginView({ t, locale, theme, toggleLang, toggleTheme, onAuthed 
             )}
           </section>
         </div>
+        <button
+          type="button"
+          className="login-version-bar"
+          onClick={() => setReleasesOpen(true)}
+          aria-label={t("whatsNewOpen", { v: CURRENT_VERSION })}
+        >
+          <Sparkles size={13} strokeWidth={1.75} aria-hidden="true" />
+          <span className="tnum">Orbit {CURRENT_VERSION}{buildRev && buildRev !== "dev" ? ` · ${buildRev}` : ""}</span>
+          <span>· {t("whatsNewBtn")}</span>
+        </button>
       </main>
+      <ReleaseNotesModal
+        open={releasesOpen}
+        onClose={() => setReleasesOpen(false)}
+        locale={locale}
+        t={t}
+        buildRev={buildRev}
+      />
     </div>
   );
 }

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { useApp } from "../ctx";
+import { CURRENT_VERSION } from "../releases";
 import { clockIn } from "../time";
 import type { Cabin } from "../types";
 import { SearchIcon } from "./Icons";
 
-export function CommandPalette({ onClose, onReflow }: { onClose: () => void; onReflow: () => void }) {
+export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose: () => void; onReflow: () => void; onOpenReleases: () => void }) {
   const { state, t, go, toggleLang, toggleTheme, openDock, openRitual, setSecondary, run, toast } = useApp();
   const [q, setQ] = useState("");
   const ref = useRef<HTMLInputElement>(null);
@@ -87,8 +88,9 @@ export function CommandPalette({ onClose, onReflow }: { onClose: () => void; onR
       { id: "reflow", label: t("reflow"), keywords: "reflow 重排 conflict", run: onReflow },
       { id: "lang", label: t("cmdLang"), keywords: "language 语言 中文 english", run: toggleLang },
       { id: "theme", label: t("cmdTheme"), keywords: "theme dark light 主题 深色", run: toggleTheme },
+      { id: "whatsNew", label: t("cmdWhatsNew", { v: CURRENT_VERSION }), keywords: "version release changelog whats new 版本 更新 日志 新功能", run: onOpenReleases },
     ];
-  }, [t, go, openDock, openRitual, onReflow, toggleLang, toggleTheme, run, toast]);
+  }, [t, go, openDock, openRitual, onReflow, onOpenReleases, toggleLang, toggleTheme, run, toast]);
 
   const needle = q.trim().toLowerCase();
   const shown = [

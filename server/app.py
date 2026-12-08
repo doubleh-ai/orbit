@@ -967,7 +967,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                       "start_date": p["start_date"], "end_date": p["end_date"], "active": p["start_date"] <= today,
                       "days_until": max((start - ref_today).days, 0)}
             break
-    return {"user": _public_user(user), "today": today, "schedule_date": view_date, "projects": projects, "tasks": tasks,
+    return {"user": _public_user(user), "today": today, "schedule_date": view_date, "version": ops.app_version(), "projects": projects, "tasks": tasks,
             "trip_items": trip_items, "trip_expenses": expense_summaries, "schedule": blocks, "tz_jump": tz_jump,
             "free_slots": free_slots, "booking_links": booking_links, "ics_subscriptions": ics_subs,
             "life_vault": vault_items, "llm_gateway": gw_status, "llm_ledger": ledger, "notification_logs": notif_logs,

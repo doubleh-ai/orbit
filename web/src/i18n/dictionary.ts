@@ -793,6 +793,18 @@ const D: Record<string, Entry> = {
   portalLoading: { zh: "正在加载共享门户…", en: "Loading shared portal…" },
   portalDone: { zh: "已送达 {name} 的分诊台，待对方确认接受后生效。", en: "Delivered to {name}'s Triage inbox. It takes effect once approved." },
   portalSendAnother: { zh: "继续安排另一项", en: "Send another proposal" },
+  whatsNewTitle: { zh: "版本与更新日志", en: "What's New in Orbit" },
+  whatsNewSub: { zh: "每次版本更新的功能细节与可视化演示", en: "Detailed feature highlights and visual previews for each release" },
+  whatsNewOpen: { zh: "查看 {v} 更新日志", en: "View {v} release notes" },
+  whatsNewBtn: { zh: "更新日志", en: "What's new" },
+  whatsNewNew: { zh: "新版", en: "NEW" },
+  whatsNewLatest: { zh: "当前", en: "Latest" },
+  whatsNewMotion: { zh: "动效预览", en: "MOTION" },
+  whatsNewStatic: { zh: "示意图", en: "PREVIEW" },
+  whatsNewTry: { zh: "前往体验", en: "Try it" },
+  whatsNewGotIt: { zh: "我知道了，开始体验", en: "Got it, let's go" },
+  whatsNewBuild: { zh: "Orbit {v} · 构建 {rev}", en: "Orbit {v} · Build {rev}" },
+  cmdWhatsNew: { zh: "查看版本与更新日志（{v}）", en: "What's New & Release Notes ({v})" },
 };
 
 export function makeT(locale: Locale) {

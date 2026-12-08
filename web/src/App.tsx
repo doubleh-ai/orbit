@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Sparkles } from "lucide-react";
 import { api, ApiError, setCsrf } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { CompanionPerch } from "./components/CompanionPerch";
@@ -12,6 +13,7 @@ import { LifeView } from "./components/LifeView";
 import { LoginView } from "./components/LoginView";
 import { Monogram } from "./components/MascotAvatar";
 import { OrbitActionBusProvider, OrbitFollowBar, useActionBus } from "./components/OrbitActionBus";
+import { ReleaseNotesModal } from "./components/ReleaseNotesModal";
 import { ScheduleView } from "./components/ScheduleView";
 import { TriageView } from "./components/TriageView";
 import { TripsView } from "./components/TripsView";
@@ -19,6 +21,7 @@ import { WorkView } from "./components/WorkView";
 import { AgentsView } from "./components/AgentsView";
 import { AppContext, type Ctx } from "./ctx";
 import { makeT } from "./i18n/dictionary";
+import { CURRENT_VERSION, SEEN_RELEASE_KEY } from "./releases";
 import type { AppState, Bi, BookingDraft, Cabin, Locale, Theme, UserInfo } from "./types";
 import { Modal, TzDot } from "./ui";
 
@@ -55,6 +58,10 @@ export default function App() {
   const [pasteDraft, setPasteDraft] = useState<{ tripId: number; draft: BookingDraft } | null>(null);
   const [offline, setOffline] = useState(false);
   const [palette, setPalette] = useState(false);
+  const [releasesOpen, setReleasesOpen] = useState(false);
+  const [seenRelease, setSeenRelease] = useState<string>(() => {
+    try { return localStorage.getItem(SEEN_RELEASE_KEY) || ""; } catch { return ""; }
+  });
   const [toastMsg, setToastMsg] = useState("");
   const [desktop, setDesktop] = useState(() => window.matchMedia(DESKTOP).matches);
   const suspended = useRef(false);
@@ -82,6 +89,27 @@ export default function App() {
     setToastMsg(m);
     window.setTimeout(() => setToastMsg((cur) => (cur === m ? "" : cur)), 2400);
   }, []);
+
+  const hasUnreadRelease = seenRelease !== CURRENT_VERSION;
+  const markReleaseSeen = useCallback(() => {
+    setSeenRelease(CURRENT_VERSION);
+    try { localStorage.setItem(SEEN_RELEASE_KEY, CURRENT_VERSION); } catch { /* ignore */ }
+  }, []);
+  const openReleases = useCallback(() => {
+    setReleasesOpen(true);
+    markReleaseSeen();
+  }, [markReleaseSeen]);
+  const closeReleases = useCallback(() => {
+    setReleasesOpen(false);
+    markReleaseSeen();
+  }, [markReleaseSeen]);
+
+  useEffect(() => {
+    if (boot !== "ready" || !state) return;
+    if (seenRelease !== CURRENT_VERSION && !navigator.webdriver) {
+      setReleasesOpen(true);
+    }
+  }, [boot, state, seenRelease]);
 
   const clearSession = useCallback(() => {
     userId.current = null;
@@ -312,6 +340,18 @@ export default function App() {
                 </div>
               ))}
             </div>
+            <button
+              type="button"
+              className="rail-version-btn"
+              onClick={openReleases}
+              title={t("whatsNewOpen", { v: CURRENT_VERSION })}
+              aria-label={t("whatsNewOpen", { v: CURRENT_VERSION })}
+            >
+              <Sparkles size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span className="rail-version-num tnum">{CURRENT_VERSION}</span>
+              <span className="rail-version-lbl">{t("whatsNewBtn")}</span>
+              {hasUnreadRelease && <span className="rail-version-new">{t("whatsNewNew")}</span>}
+            </button>
             <div className="rail-foot">
               <Monogram name={state.user.display_name} size={28} />
               <div className="rail-user">
@@ -327,6 +367,16 @@ export default function App() {
               <div className="page-title">
                 <span>{t(`group_${group}`)}</span>
                 <h1>{t(NAV.find((n) => n.id === cabin)!.key)}</h1>
+                <button
+                  type="button"
+                  className="top-version-pill"
+                  onClick={openReleases}
+                  title={t("whatsNewOpen", { v: CURRENT_VERSION })}
+                  aria-label={t("whatsNewOpen", { v: CURRENT_VERSION })}
+                >
+                  {hasUnreadRelease && <i className="top-version-dot" aria-hidden="true" />}
+                  <span className="tnum">{CURRENT_VERSION}</span>
+                </button>
               </div>
               <span className="topbar-sep" aria-hidden="true" />
               <div className="clocks" aria-label={t("clocks")}>
@@ -372,7 +422,21 @@ export default function App() {
             </button>
           ))}
         </nav>
-        {palette && <CommandPalette onClose={() => setPalette(false)} onReflow={() => void run(() => api("/api/schedule/reflow", "POST"))} />}
+        {palette && (
+          <CommandPalette
+            onClose={() => setPalette(false)}
+            onReflow={() => void run(() => api("/api/schedule/reflow", "POST"))}
+            onOpenReleases={openReleases}
+          />
+        )}
+        <ReleaseNotesModal
+          open={releasesOpen}
+          onClose={closeReleases}
+          locale={locale}
+          t={t}
+          buildRev={state.version}
+          onJumpCabin={go}
+        />
         {ritual && <DailyRitualModal initialMode={ritual} onClose={() => setRitual(null)} />}
         {pasteDraft && (
           <Modal title={t("pasteDetectedTitle")} closeLabel={t("close")} onClose={() => setPasteDraft(null)}>

@@ -274,7 +274,7 @@ export interface SharedScheduleData {
   catalog?: { tz: string; city: string; offset: string }[];
 }
 export interface OrbitState {
-  user: UserInfo; today: string; schedule_date: string; projects: Project[]; tasks: Task[]; trip_items: TripItem[];
+  user: UserInfo; today: string; schedule_date: string; version?: string; projects: Project[]; tasks: Task[]; trip_items: TripItem[];
   trip_expenses: Record<number, ExpenseSummary>; schedule: Block[]; tz_jump: TzJump | null; free_slots: Overlap[];
   focus_summary?: FocusSummary;
   booking_links: BookingLink[]; ics_subscriptions: IcsSub[]; life_vault: VaultItem[];
