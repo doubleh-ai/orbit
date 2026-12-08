@@ -10,7 +10,7 @@ import urllib.request
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from http.client import HTTPException as HTTPClientError
-from typing import Literal, TypedDict
+from typing import Callable, Literal, TypedDict
 
 from . import agent_brain, ops, schedule, travel
 
@@ -102,6 +102,7 @@ Available action formats (use one actual value wherever options are shown):
 {"type":"create_vault_item","title":"...","category":"document|warranty|subscription","expires_on":"YYYY-MM-DD"}
 {"type":"save_memory","agent_key":"navi|tempo|forge|roam|iggy|scout|orbit|atlas|voyager|hearth","category":"preference|schedule_rule|fact|style","content":"..."}
 {"type":"manifest","cards":[...allowed actions...]}
+When the user asks to open or jump to a cabin or ritual, you may also include optional "navigate_to":"triage|schedule|work|trips|life|agents" or "open_ritual":"kickoff|shutdown".
 Outer format: {"reply":"...","actions":[]}.
 """
 _VISION_PRIVACY = (
@@ -176,8 +177,70 @@ def _http_failure(code: int, detail: str) -> _GatewayFailure:
     return _GatewayFailure("rate_limited" if code == 429 else "upstream_error", retryable=code in _RETRYABLE_HTTP)
 
 
+_REPLY_KEY_RE = re.compile(r'"(?:reply|conclusion)"\s*:\s*"')
+_JSON_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_ALLOWED_CABINS = {"triage", "schedule", "work", "trips", "life", "agents"}
+_ALLOWED_RITUALS = {"kickoff", "shutdown"}
+
+
+class _ProgressiveReplyDecoder:
+    """Incrementally extracts the decoded JSON `reply` string while an LLM streams JSON."""
+
+    def __init__(self) -> None:
+        self._emitted = 0
+        self._done = False
+
+    def feed(self, raw: str) -> str:
+        if self._done or not raw:
+            return ""
+        cleaned = re.sub(r"<think\b[^>]*>.*?</think\s*>", "", raw, flags=re.IGNORECASE | re.DOTALL)
+        if re.search(r"<think\b[^>]*>(?:(?!</think\s*>).)*$", cleaned, flags=re.IGNORECASE | re.DOTALL):
+            return ""
+        match = _REPLY_KEY_RE.search(cleaned)
+        if not match:
+            return ""
+        idx = match.end()
+        out: list[str] = []
+        n = len(cleaned)
+        while idx < n:
+            ch = cleaned[idx]
+            if ch == '"':
+                self._done = True
+                break
+            if ch == "\\":
+                if idx + 1 >= n:
+                    break
+                nxt = cleaned[idx + 1]
+                if nxt in _JSON_ESCAPES:
+                    out.append(_JSON_ESCAPES[nxt])
+                    idx += 2
+                    continue
+                if nxt == "u":
+                    if idx + 6 > n:
+                        break
+                    hex_part = cleaned[idx + 2:idx + 6]
+                    try:
+                        out.append(chr(int(hex_part, 16)))
+                    except ValueError:
+                        out.append("\\u" + hex_part)
+                    idx += 6
+                    continue
+                out.append(nxt)
+                idx += 2
+                continue
+            out.append(ch)
+            idx += 1
+        decoded = _SECRET_TEXT.sub("[redacted]", "".join(out))
+        if len(decoded) <= self._emitted:
+            return ""
+        chunk = decoded[self._emitted:]
+        self._emitted = len(decoded)
+        return chunk
+
+
 def _request_completion(cfg: dict, model: str, system: str, request_data: str,
-                        max_tokens: int, *, attachments=None, json_object=False) -> tuple[str, dict]:
+                        max_tokens: int, *, attachments=None, json_object=False,
+                        on_delta: Callable[[str], None] | None = None) -> tuple[str, dict]:
     user_content = request_data
     if attachments:
         user_content = [{"type": "text", "text": request_data}]
@@ -196,8 +259,12 @@ def _request_completion(cfg: dict, model: str, system: str, request_data: str,
         payload["temperature"] = 0.2
     if json_object and not attachments:
         payload["response_format"] = {"type": "json_object"}
+    if on_delta is not None:
+        payload["stream"] = True
     target = f"{cfg['base_url']}/chat/completions"
     timeout = VISION_TIMEOUT_SEC if attachments else TEXT_TIMEOUT_SEC
+    content = ""
+    usage: dict = {}
     for _ in range(4):
         try:
             req = urllib.request.Request(
@@ -206,8 +273,63 @@ def _request_completion(cfg: dict, model: str, system: str, request_data: str,
                          "User-Agent": "Orbit-LivingOS/1.0"}, method="POST",
             )
             with ops.build_llm_opener(target, cfg["effective_proxy"]).open(req, timeout=timeout) as resp:
-                raw_response = resp.read(_MAX_RESPONSE_BYTES)
-            data = json.loads(raw_response, parse_constant=_reject_constant)
+                if on_delta is None or not hasattr(resp, "readline"):
+                    raw_response = resp.read(_MAX_RESPONSE_BYTES)
+                    data = json.loads(raw_response, parse_constant=_reject_constant)
+                    try:
+                        raw_msg = data["choices"][0]["message"]["content"]
+                        if isinstance(raw_msg, str):
+                            content = raw_msg
+                    except (TypeError, KeyError, IndexError):
+                        content = ""
+                    raw_usage = data.get("usage") if isinstance(data, dict) else None
+                    usage = raw_usage if isinstance(raw_usage, dict) else {}
+                else:
+                    first_line = resp.readline(_MAX_RESPONSE_BYTES)
+                    if first_line.lstrip().startswith(b"{"):
+                        rest = resp.read(max(0, _MAX_RESPONSE_BYTES - len(first_line)))
+                        data = json.loads(first_line + rest, parse_constant=_reject_constant)
+                        try:
+                            raw_msg = data["choices"][0]["message"]["content"]
+                            if isinstance(raw_msg, str):
+                                content = raw_msg
+                        except (TypeError, KeyError, IndexError):
+                            content = ""
+                        raw_usage = data.get("usage") if isinstance(data, dict) else None
+                        usage = raw_usage if isinstance(raw_usage, dict) else {}
+                    else:
+                        decoder = _ProgressiveReplyDecoder()
+                        parts: list[str] = []
+                        total_bytes = len(first_line)
+                        line = first_line
+                        while line:
+                            text_line = line.decode("utf-8", errors="ignore").strip()
+                            if text_line.startswith("data:"):
+                                frame = text_line[5:].strip()
+                                if frame == "[DONE]":
+                                    break
+                                if frame:
+                                    try:
+                                        chunk_obj = json.loads(frame, parse_constant=_reject_constant)
+                                    except ValueError:
+                                        chunk_obj = None
+                                    if isinstance(chunk_obj, dict):
+                                        if isinstance(chunk_obj.get("usage"), dict):
+                                            usage = chunk_obj["usage"]
+                                        choices = chunk_obj.get("choices")
+                                        if isinstance(choices, list) and choices:
+                                            delta_obj = choices[0].get("delta") if isinstance(choices[0], dict) else None
+                                            piece = delta_obj.get("content") if isinstance(delta_obj, dict) else None
+                                            if isinstance(piece, str) and piece:
+                                                parts.append(piece)
+                                                emitted = decoder.feed("".join(parts))
+                                                if emitted:
+                                                    on_delta(emitted)
+                            if total_bytes >= _MAX_RESPONSE_BYTES:
+                                break
+                            line = resp.readline(_MAX_RESPONSE_BYTES - total_bytes)
+                            total_bytes += len(line)
+                        content = "".join(parts)
             break
         except urllib.error.HTTPError as exc:
             detail = str(exc.reason)
@@ -219,6 +341,12 @@ def _request_completion(cfg: dict, model: str, system: str, request_data: str,
                 pass
             detail = detail.lower()
             if exc.code == 400:
+                if (
+                    "stream" in payload and "stream" in detail
+                    and re.search(r"not support|unsupported|unknown|unrecognized|not allowed", detail)
+                ):
+                    del payload["stream"]
+                    continue
                 if (
                     "response_format" in payload and "response_format" in detail
                     and re.search(r"not support|unsupported|unknown|unrecognized|not allowed|not available|extra inputs", detail)
@@ -257,15 +385,6 @@ def _request_completion(cfg: dict, model: str, system: str, request_data: str,
             raise _GatewayFailure("upstream_error") from exc
     else:
         raise _GatewayFailure("upstream_error")
-    content = ""
-    try:
-        raw = data["choices"][0]["message"]["content"]
-        if isinstance(raw, str):
-            content = raw
-    except (TypeError, KeyError, IndexError):
-        pass
-    usage = data.get("usage") if isinstance(data, dict) else None
-    usage = usage if isinstance(usage, dict) else {}
     return content, {
         "model": model,
         "prompt_tokens": _wire_tokens(usage, "prompt_tokens", max(48, (len(request_data) + len(system)) // 2)),
@@ -305,6 +424,10 @@ def normalize_plan_payload(obj: dict) -> dict | None:
     for key, limit in (("bullets", 4), ("citations", 5)):
         if isinstance(obj.get(key), list):
             plan[key] = [_clean_reply(item, 180) for item in obj[key] if isinstance(item, str) and item.strip()][:limit]
+    if isinstance(obj.get("navigate_to"), str) and obj["navigate_to"].strip().lower() in _ALLOWED_CABINS:
+        plan["navigate_to"] = obj["navigate_to"].strip().lower()
+    if isinstance(obj.get("open_ritual"), str) and obj["open_ritual"].strip().lower() in _ALLOWED_RITUALS:
+        plan["open_ritual"] = obj["open_ritual"].strip().lower()
     return plan
 
 
@@ -326,7 +449,8 @@ def vision_safe_actions(actions: list) -> list:
 
 
 def _chat_completion(cfg: dict, model: str, system: str, request_data: str,
-                     attachments, max_tokens: int) -> tuple[str, dict] | None:
+                     attachments, max_tokens: int, *,
+                     on_delta: Callable[[str], None] | None = None) -> tuple[str, dict] | None:
     provider, base_url = cfg["provider"], cfg["base_url"]
     explicit_vision_model = bool(attachments and cfg["vision_model"])
     if explicit_vision_model:
@@ -342,7 +466,8 @@ def _chat_completion(cfg: dict, model: str, system: str, request_data: str,
     for candidate in candidates:
         try:
             response = _request_completion(
-                cfg, candidate, system, request_data, max_tokens, attachments=attachments, json_object=True,
+                cfg, candidate, system, request_data, max_tokens,
+                attachments=attachments, json_object=True, on_delta=on_delta,
             )
         except _GatewayFailure as exc:
             _diagnostic.set(_engine("gateway_error", cfg, candidate, exc.reason))
@@ -355,7 +480,8 @@ def _chat_completion(cfg: dict, model: str, system: str, request_data: str,
 
 
 def try_live_plan(db, user_id: int, agent, prompt: str, lang: str, project_id: int | None,
-                  history=None, attachments=None, mode="router", cabin="triage") -> dict | None:
+                  history=None, attachments=None, mode="router", cabin="triage", *,
+                  on_delta: Callable[[str], None] | None = None) -> dict | None:
     """Use the saved gateway while under both FinOps caps and return plan plus metering data."""
     config = _live_config(db, user_id, agent)
     if config is None:
@@ -373,7 +499,7 @@ def try_live_plan(db, user_id: int, agent, prompt: str, lang: str, project_id: i
         "language": lang, "workspace": context, "request": prompt, "history": history or {},
         "mode": mode, "cabin": cabin, "seat": slug,
     }, ensure_ascii=False)
-    result = _chat_completion(*config, system, request_data, attachments, 1500)
+    result = _chat_completion(*config, system, request_data, attachments, 1500, on_delta=on_delta)
     if result is None:
         return None
     content, usage = result

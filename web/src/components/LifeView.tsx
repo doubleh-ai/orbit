@@ -162,7 +162,7 @@ function Vault() {
       {state.life_vault.length === 0 ? <Empty>{t("lifeVaultEmpty")}</Empty> : (
         <div className="life-list stack">
           {state.life_vault.map((v) => (
-            <article key={v.id} className="life-entry stack">
+            <article key={v.id} data-vault-id={v.id} className="life-entry stack">
               <div className="toolbar">
                 <span className="badge">{v.kind === "document" ? t("vaultKindDoc") : v.kind === "subscription" ? t("vaultKindSub") : t("vaultKindRoutine")}</span>
                 <span className={`badge tnum ${v.status === "ok" ? "shield" : "pin"}`}>

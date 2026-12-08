@@ -129,12 +129,28 @@ export interface ChatEngineMeta {
   mode: ChatEngineMode; provider: string; label: Bi;
   model?: string; vision_capable?: boolean; reason?: string;
 }
+export interface OrbitUiIntent {
+  protocol: "orbit.ui_intent.v1";
+  action_id: string;
+  change_kind: "navigate" | "write";
+  cabin: Cabin;
+  target_kind?: "cabin" | "task" | "block" | "trip_item" | "vault" | "memory" | "ritual" | "week";
+  target_id?: string | number;
+  date?: string;
+  label: Bi;
+}
 export interface Message {
   id: number; mode: "router" | "direct" | "roundtable"; sender: "user" | "agent"; speaker: string;
   speaker_name: Bi; content: Bi; action: ChatAction | null; action_state: "" | "applied" | "undone";
   action_results?: ChatActionResult[];
   attachments?: ChatAttachment[];
-  meta?: { engine?: ChatEngineMeta; reply_kind?: string; citations?: string[]; bullets?: string[] };
+  meta?: {
+    engine?: ChatEngineMeta;
+    reply_kind?: string;
+    citations?: string[];
+    bullets?: string[];
+    ui_intents?: OrbitUiIntent[];
+  };
 }
 export interface ChatStreamDone {
   type: "done"; messages: Message[]; action_results: ChatActionResult[]; engine: ChatEngineMeta;

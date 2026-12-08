@@ -11,6 +11,7 @@ import { AgentsIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, Se
 import { LifeView } from "./components/LifeView";
 import { LoginView } from "./components/LoginView";
 import { Monogram } from "./components/MascotAvatar";
+import { OrbitActionBusProvider, OrbitFollowBar, useActionBus } from "./components/OrbitActionBus";
 import { ScheduleView } from "./components/ScheduleView";
 import { TriageView } from "./components/TriageView";
 import { TripsView } from "./components/TripsView";
@@ -290,108 +291,120 @@ export default function App() {
 
   return (
     <AppContext.Provider value={ctx}>
-      <div className="app" data-dock={dockOpen && desktop ? "split" : "closed"}>
-        <nav className="rail" aria-label={t("navMain")}>
-          <button type="button" className="rail-brand" onClick={() => go("triage")} aria-label="Orbit">
-            <span className="rail-logo"><OrbitMark size={20} /></span>
-            <span className="rail-word"><strong>Orbit</strong><small>DOUBLEH · OS</small></span>
-          </button>
-          <div className="rail-nav">
-            {(["global", "areas", "crew"] as const).map((g) => (
-              <div key={g} className="rail-group">
-                <span className="rail-label">{t(`group_${g}`)}</span>
-                {NAV.filter((n) => n.group === g).map((n) => (
-                  <button type="button" key={n.id} className="rail-btn" aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)} title={t(n.key)}>
-                    <n.icon size={17} />
-                    <span className="rail-text">{t(n.key)}</span>
-                    {n.id === "triage" && pending > 0 && <i className="rail-count tnum">{pending}</i>}
-                  </button>
-                ))}
-              </div>
-            ))}
-          </div>
-          <div className="rail-foot">
-            <Monogram name={state.user.display_name} size={28} />
-            <div className="rail-user">
-              <strong>{state.user.display_name}</strong>
-              <small className="tnum">{tz.home.city} · {tz.home.offset}</small>
-            </div>
-            <button type="button" className="icon-btn" onClick={logout} aria-label={t("signOut")} title={t("signOut")}><LogoutIcon size={16} /></button>
-          </div>
-        </nav>
-
-        <div className="col-main">
-          <header className="topbar">
-            <div className="page-title">
-              <span>{t(`group_${group}`)}</span>
-              <h1>{t(NAV.find((n) => n.id === cabin)!.key)}</h1>
-            </div>
-            <span className="topbar-sep" aria-hidden="true" />
-            <div className="clocks" aria-label={t("clocks")}>
-              <span className="clock-capsule" title={`${tz.home.city} · ${tz.home.offset}`}>
-                <span className="clock-seg"><TzDot state={tz.home.state} /><b>{tz.home.city}</b><span className="tnum">{tz.home.local_time}</span></span>
-                <span className="clock-seg sec"><TzDot state={tz.secondary.state} /><b>{tz.secondary.city}</b><span className="tnum">{tz.secondary.local_time}</span></span>
-              </span>
-              {shield && <button type="button" className="clock-shield" onClick={() => go("trips")}>{shield.active ? t("shieldActive") : t("shieldIn", { n: shield.days_until })}</button>}
-              {offline && <span className="badge pin">{t("offlineBadge")}</span>}
-            </div>
-            <div className="grow" />
-            <button type="button" className="top-pill cmd-btn" onClick={() => setPalette(true)} aria-label={t("cmdk")}><SearchIcon size={14} /><span>{t("cmdkShort")}</span></button>
-            <button type="button" className="top-pill lang" onClick={toggleLang} title="Alt+L" aria-label={t("language")}>
-              <span data-on={locale === "zh"}>中</span><i>/</i><span data-on={locale === "en"}>EN</span>
+      <OrbitActionBusProvider>
+        <div className="app" data-dock={dockOpen && desktop ? "split" : "closed"}>
+          <nav className="rail" aria-label={t("navMain")}>
+            <button type="button" className="rail-brand" onClick={() => go("triage")} aria-label="Orbit">
+              <span className="rail-logo"><OrbitMark size={20} /></span>
+              <span className="rail-word"><strong>Orbit</strong><small>DOUBLEH · OS</small></span>
             </button>
-            <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>{theme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}</button>
-            <button type="button" className="icon-btn mobile-signout" onClick={logout} aria-label={t("signOut")} title={`${state.user.display_name} · ${t("signOut")}`}><LogoutIcon size={16} /></button>
-          </header>
-          <main className="main" id="main"><div key={cabin} className="cabin-stage"><View /></div></main>
+            <div className="rail-nav">
+              {(["global", "areas", "crew"] as const).map((g) => (
+                <div key={g} className="rail-group">
+                  <span className="rail-label">{t(`group_${g}`)}</span>
+                  {NAV.filter((n) => n.group === g).map((n) => (
+                    <button type="button" key={n.id} data-cabin={n.id} className="rail-btn" aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)} title={t(n.key)}>
+                      <n.icon size={17} />
+                      <span className="rail-text">{t(n.key)}</span>
+                      {n.id === "triage" && pending > 0 && <i className="rail-count tnum">{pending}</i>}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+            <div className="rail-foot">
+              <Monogram name={state.user.display_name} size={28} />
+              <div className="rail-user">
+                <strong>{state.user.display_name}</strong>
+                <small className="tnum">{tz.home.city} · {tz.home.offset}</small>
+              </div>
+              <button type="button" className="icon-btn" onClick={logout} aria-label={t("signOut")} title={t("signOut")}><LogoutIcon size={16} /></button>
+            </div>
+          </nav>
+
+          <div className="col-main">
+            <header className="topbar">
+              <div className="page-title">
+                <span>{t(`group_${group}`)}</span>
+                <h1>{t(NAV.find((n) => n.id === cabin)!.key)}</h1>
+              </div>
+              <span className="topbar-sep" aria-hidden="true" />
+              <div className="clocks" aria-label={t("clocks")}>
+                <span className="clock-capsule" title={`${tz.home.city} · ${tz.home.offset}`}>
+                  <span className="clock-seg"><TzDot state={tz.home.state} /><b>{tz.home.city}</b><span className="tnum">{tz.home.local_time}</span></span>
+                  <span className="clock-seg sec"><TzDot state={tz.secondary.state} /><b>{tz.secondary.city}</b><span className="tnum">{tz.secondary.local_time}</span></span>
+                </span>
+                {shield && <button type="button" className="clock-shield" onClick={() => go("trips")}>{shield.active ? t("shieldActive") : t("shieldIn", { n: shield.days_until })}</button>}
+                {offline && <span className="badge pin">{t("offlineBadge")}</span>}
+              </div>
+              <div className="grow" />
+              <button type="button" className="top-pill cmd-btn" onClick={() => setPalette(true)} aria-label={t("cmdk")}><SearchIcon size={14} /><span>{t("cmdkShort")}</span></button>
+              <button type="button" className="top-pill lang" onClick={toggleLang} title="Alt+L" aria-label={t("language")}>
+                <span data-on={locale === "zh"}>中</span><i>/</i><span data-on={locale === "en"}>EN</span>
+              </button>
+              <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>{theme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}</button>
+              <button type="button" className="icon-btn mobile-signout" onClick={logout} aria-label={t("signOut")} title={`${state.user.display_name} · ${t("signOut")}`}><LogoutIcon size={16} /></button>
+            </header>
+            <OrbitFollowBar />
+            <OrbitMainStage cabin={cabin} View={View} />
+          </div>
+
+          <CopilotDock open={dockOpen} onClose={() => setDockOpen(false)} mode={dockMode} setMode={setDockMode} target={dockTarget} setTarget={setDockTarget} />
         </div>
 
-        <CopilotDock open={dockOpen} onClose={() => setDockOpen(false)} mode={dockMode} setMode={setDockMode} target={dockTarget} setTarget={setDockTarget} />
-      </div>
+        {perchAgent && (
+          <CompanionPerch
+            agent={perchAgent}
+            cabin={cabin}
+            pending={pending}
+            isQuiet={tz.home.state === "quiet"}
+            dockOpen={dockOpen}
+            onOpenDock={() => setDockOpen(true)}
+            t={t}
+          />
+        )}
 
-      {perchAgent && (
-        <CompanionPerch
-          agent={perchAgent}
-          cabin={cabin}
-          pending={pending}
-          isQuiet={tz.home.state === "quiet"}
-          dockOpen={dockOpen}
-          onOpenDock={() => setDockOpen(true)}
-          t={t}
-        />
-      )}
-
-      <nav className="bottom-dock" aria-label={t("navMain")}>
-        {NAV.map((n) => (
-          <button type="button" key={n.id} aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)}>
-            <n.icon size={22} /><span>{t(n.key)}</span>
-            {n.id === "triage" && pending > 0 && <i className="dot tnum">{pending}</i>}
-          </button>
-        ))}
-      </nav>
-      {palette && <CommandPalette onClose={() => setPalette(false)} onReflow={() => void run(() => api("/api/schedule/reflow", "POST"))} />}
-      {ritual && <DailyRitualModal initialMode={ritual} onClose={() => setRitual(null)} />}
-      {pasteDraft && (
-        <Modal title={t("pasteDetectedTitle")} closeLabel={t("close")} onClose={() => setPasteDraft(null)}>
-          <div className="stack">
-            <strong>{pasteDraft.draft.badge} · {locale === "en" ? pasteDraft.draft.title_en : pasteDraft.draft.title_zh}</strong>
-            <p className="muted small tnum">{pasteDraft.draft.start_time}–{pasteDraft.draft.end_time} · {locale === "en" ? pasteDraft.draft.meta_en : pasteDraft.draft.meta_zh}</p>
-            <div className="row-gap end">
-              <button type="button" className="btn" onClick={() => setPasteDraft(null)}>{t("cancel")}</button>
-              <button type="button" className="btn primary" onClick={async () => {
-                const d = pasteDraft.draft;
-                const ok = await run(() => api(`/api/trips/${pasteDraft.tripId}/ingest/commit`, "POST", {
-                  kind: d.kind, day_index: d.day_index, badge: d.badge, title_zh: d.title_zh, title_en: d.title_en || d.title_zh,
-                  start_time: d.start_time, end_time: d.end_time, origin_tz: d.origin_tz, dest_tz: d.dest_tz, day_offset: d.day_offset,
-                  meta_zh: d.meta_zh, meta_en: d.meta_en || d.meta_zh,
-                }));
-                if (ok) { toast(t("bookingAdded")); setPasteDraft(null); go("trips"); }
-              }}>{t("commitBooking")}</button>
+        <nav className="bottom-dock" aria-label={t("navMain")}>
+          {NAV.map((n) => (
+            <button type="button" key={n.id} data-cabin={n.id} aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)}>
+              <n.icon size={22} /><span>{t(n.key)}</span>
+              {n.id === "triage" && pending > 0 && <i className="dot tnum">{pending}</i>}
+            </button>
+          ))}
+        </nav>
+        {palette && <CommandPalette onClose={() => setPalette(false)} onReflow={() => void run(() => api("/api/schedule/reflow", "POST"))} />}
+        {ritual && <DailyRitualModal initialMode={ritual} onClose={() => setRitual(null)} />}
+        {pasteDraft && (
+          <Modal title={t("pasteDetectedTitle")} closeLabel={t("close")} onClose={() => setPasteDraft(null)}>
+            <div className="stack">
+              <strong>{pasteDraft.draft.badge} · {locale === "en" ? pasteDraft.draft.title_en : pasteDraft.draft.title_zh}</strong>
+              <p className="muted small tnum">{pasteDraft.draft.start_time}–{pasteDraft.draft.end_time} · {locale === "en" ? pasteDraft.draft.meta_en : pasteDraft.draft.meta_zh}</p>
+              <div className="row-gap end">
+                <button type="button" className="btn" onClick={() => setPasteDraft(null)}>{t("cancel")}</button>
+                <button type="button" className="btn primary" onClick={async () => {
+                  const d = pasteDraft.draft;
+                  const ok = await run(() => api(`/api/trips/${pasteDraft.tripId}/ingest/commit`, "POST", {
+                    kind: d.kind, day_index: d.day_index, badge: d.badge, title_zh: d.title_zh, title_en: d.title_en || d.title_zh,
+                    start_time: d.start_time, end_time: d.end_time, origin_tz: d.origin_tz, dest_tz: d.dest_tz, day_offset: d.day_offset,
+                    meta_zh: d.meta_zh, meta_en: d.meta_en || d.meta_zh,
+                  }));
+                  if (ok) { toast(t("bookingAdded")); setPasteDraft(null); go("trips"); }
+                }}>{t("commitBooking")}</button>
+              </div>
             </div>
-          </div>
-        </Modal>
-      )}
-      {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+          </Modal>
+        )}
+        {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+      </OrbitActionBusProvider>
     </AppContext.Provider>
+  );
+}
+
+function OrbitMainStage({ cabin, View }: { cabin: Cabin; View: () => JSX.Element }) {
+  const { isControlling } = useActionBus();
+  return (
+    <main className={`main${isControlling ? " is-agent-controlling" : ""}`} id="main">
+      <div key={cabin} className="cabin-stage"><View /></div>
+    </main>
   );
 }

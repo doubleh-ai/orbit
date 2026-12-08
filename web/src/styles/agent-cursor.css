@@ -1,0 +1,442 @@
+/* doubleh Orbit — Prism-Inspired Guided Virtual Mouse, Follow Bar, Streaming Bar & Action Receipts */
+
+.main.is-agent-controlling::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 42;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 44%, transparent);
+  transition: opacity 220ms ease;
+}
+
+/* ---------- Floating Follow Bar inside .col-main ---------- */
+.copilot-follow-bar {
+  position: sticky;
+  top: 64px;
+  z-index: 55;
+  margin: 10px auto -4px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: max-content;
+  max-width: calc(100% - 28px);
+  padding: 6px 10px 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--border));
+  border-radius: 12px;
+  background: var(--surface-glass);
+  -webkit-backdrop-filter: saturate(160%) blur(14px);
+  backdrop-filter: saturate(160%) blur(14px);
+  box-shadow: 0 8px 26px rgba(18, 32, 24, 0.12);
+  color: var(--text);
+  font-size: 12px;
+  transition: opacity 180ms ease, transform 180ms var(--ease-out);
+}
+
+.copilot-follow-bar.is-fading {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.copilot-follow-status {
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 560;
+}
+
+.copilot-follow-dot,
+.agent-virtual-cursor__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.copilot-follow-bar.is-controlling .copilot-follow-dot {
+  animation: orbitControlDot 1.5s ease-out infinite;
+}
+
+@keyframes orbitControlDot {
+  from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 48%, transparent); }
+  70%, to { box-shadow: 0 0 0 6px transparent; }
+}
+
+.copilot-follow-bar button {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 620;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.copilot-follow-bar button:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+/* ---------- Full-Viewport Virtual Cursor Stage ---------- */
+.agent-cursor-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 940;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.agent-virtual-cursor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  color: var(--accent);
+  transform: translate3d(var(--cursor-x, -120px), var(--cursor-y, -120px), 0);
+  transition: transform var(--cursor-move-ms, 760ms) cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+  will-change: transform;
+  filter: drop-shadow(0 4px 12px rgba(16, 24, 20, 0.26));
+}
+
+.agent-virtual-cursor.is-entering {
+  animation: orbitCursorEnter var(--cursor-enter-ms, 240ms) ease-out backwards;
+}
+
+@keyframes orbitCursorEnter {
+  from { opacity: 0; }
+}
+
+.agent-virtual-cursor__arrow {
+  transform-origin: 5px 4px;
+  transition: transform 120ms ease;
+}
+
+.agent-virtual-cursor.is-clicking .agent-virtual-cursor__arrow {
+  transform: scale(0.84);
+}
+
+.agent-virtual-cursor__badge {
+  position: absolute;
+  top: var(--cursor-badge-y, 10px);
+  left: calc(100% + 6px);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: var(--cursor-badge-max-width, 260px);
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+}
+
+.agent-virtual-cursor__badge span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.agent-virtual-cursor.is-flipped-x .agent-virtual-cursor__badge {
+  left: auto;
+  right: calc(100% + 6px);
+}
+
+.agent-click-ripple,
+.agent-click-ripple::after {
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  animation: orbitClickRipple 560ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.agent-click-ripple {
+  position: fixed;
+  box-sizing: border-box;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.agent-click-ripple::after {
+  position: absolute;
+  content: "";
+  inset: -2px;
+  animation-duration: 480ms;
+  animation-delay: 80ms;
+  animation-fill-mode: both;
+}
+
+@keyframes orbitClickRipple {
+  from { transform: scale(0.35); opacity: 0.9; }
+  to { transform: scale(1.55); opacity: 0; }
+}
+
+.agent-step-target {
+  outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.agent-focus-pulse {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 10px;
+  animation: orbitFocusPulse 1.4s ease-out;
+}
+
+@keyframes orbitFocusPulse {
+  0%, 35% { outline-color: var(--accent); }
+  100% { outline-color: transparent; }
+}
+
+/* ---------- CopilotDock Streaming Bar, Exec Toggle & Receipts ---------- */
+.dock-stream-bar {
+  position: relative;
+  height: 2px;
+  width: 100%;
+  flex: none;
+  overflow: hidden;
+  background: transparent;
+}
+
+.dock-stream-bar[data-active="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.dock-stream-bar[data-active="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  background: linear-gradient(90deg, transparent 0%, var(--accent) 50%, transparent 100%);
+  animation: orbitStreamBar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes orbitStreamBar {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(260%); }
+}
+
+.dock-exec-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.dock-exec-pills {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+}
+
+.dock-exec-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 11.5px;
+  font-weight: 540;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.dock-exec-btn[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 620;
+  box-shadow: 0 1px 2px rgba(18, 32, 24, 0.1);
+}
+
+.dock-exec-hint {
+  flex: 1 1 120px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msg-stream-caret {
+  display: inline-block;
+  width: 2px;
+  height: 13px;
+  margin-inline-start: 2px;
+  vertical-align: -2px;
+  border-radius: 1px;
+  background: var(--accent);
+  animation: orbitCaretBlink 0.9s steps(2, start) infinite;
+}
+
+@keyframes orbitCaretBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.dock-stop-btn {
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--border2));
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-weight: 620;
+}
+
+.dock-stop-btn:hover {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 18%, var(--surface));
+}
+
+.orbit-receipts {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.orbit-receipts-hd {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  min-width: 0;
+}
+
+.orbit-receipts-hd strong {
+  color: var(--text);
+  font-weight: 640;
+}
+
+.orbit-receipts-meta {
+  color: var(--text3);
+  font-size: 11px;
+}
+
+.orbit-receipt-replay {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border2);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+.orbit-receipt-replay:hover {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.orbit-receipt-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.orbit-receipt-step {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text3);
+  flex: none;
+}
+
+.orbit-receipt-title {
+  flex: 1 1 110px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 560;
+  color: var(--text);
+}
+
+.orbit-receipt-locate {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+.orbit-receipt-locate:hover {
+  background: var(--accent-bg);
+}
+
+@media (max-width: 900px) {
+  .copilot-follow-bar,
+  .agent-cursor-stage,
+  .orbit-receipt-replay,
+  .dock-exec-bar {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copilot-follow-bar,
+  .main.is-agent-controlling::after,
+  .agent-virtual-cursor__arrow {
+    transition: none;
+  }
+
+  .agent-focus-pulse,
+  .agent-virtual-cursor.is-entering,
+  .agent-click-ripple,
+  .copilot-follow-bar.is-controlling .copilot-follow-dot,
+  .dock-stream-bar[data-active="true"]::after,
+  .msg-stream-caret {
+    animation: none;
+  }
+
+  .agent-click-ripple::after {
+    display: none;
+  }
+}

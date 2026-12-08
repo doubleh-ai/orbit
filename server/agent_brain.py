@@ -496,6 +496,178 @@ def is_read_only_question(text: str) -> bool:
     ))
 
 
+CABIN_LABELS: dict[str, dict[str, str]] = {
+    "triage": {"zh": "分诊台", "en": "Triage"},
+    "schedule": {"zh": "日程与时区", "en": "Schedule & TZ"},
+    "work": {"zh": "工作舱", "en": "Work"},
+    "trips": {"zh": "出行舱", "en": "Trips"},
+    "life": {"zh": "生活舱", "en": "Life"},
+    "agents": {"zh": "六席伙伴", "en": "Six Companions"},
+}
+_NAV_VERB_RE = re.compile(
+    r"^(?:请|帮我|带我|给我|我想|麻烦)?\s*(?:打开|切到|切换(?:到|至)?|跳到|跳转(?:到|至)?|进入|去|回到|看看|看一下|看下|查看|展示|显示)|"
+    r"^(?:please\s+)?(?:open|go\s+to|switch\s+to|jump\s+to|show|take\s+me\s+to|navigate\s+to)\b",
+    re.IGNORECASE,
+)
+_NAV_CREATE_BLOCKER_RE = re.compile(
+    r"(?:新建|创建|添加|加入|安排|约|提醒|拆解|起草|记住|\b(?:create|add|new|schedule|book|remind|remember)\b)",
+    re.IGNORECASE,
+)
+
+
+def make_cabin_intent(cabin: str, *, ritual: str = "") -> dict:
+    if ritual in ("kickoff", "shutdown"):
+        label = (
+            {"zh": "打开「晨间开舱」", "en": "Open Morning Kickoff"}
+            if ritual == "kickoff"
+            else {"zh": "打开「晚间收工」", "en": "Open Evening Shutdown"}
+        )
+        return {
+            "protocol": "orbit.ui_intent.v1",
+            "action_id": "ritual.open",
+            "change_kind": "navigate",
+            "cabin": "triage",
+            "target_kind": "ritual",
+            "target_id": ritual,
+            "label": label,
+        }
+    target_cabin = cabin if cabin in CABIN_LABELS else "triage"
+    lbl = CABIN_LABELS[target_cabin]
+    return {
+        "protocol": "orbit.ui_intent.v1",
+        "action_id": "cabin.navigate",
+        "change_kind": "navigate",
+        "cabin": target_cabin,
+        "target_kind": "cabin",
+        "target_id": target_cabin,
+        "label": {"zh": f"切换至「{lbl['zh']}」", "en": f"Switch to {lbl['en']}"},
+    }
+
+
+def detect_navigation_intent(text: str) -> dict | None:
+    cleaned = chat_instruction(text).strip()
+    if not cleaned or len(cleaned) > 72 or is_read_only_question(cleaned):
+        return None
+    if _NAV_CREATE_BLOCKER_RE.search(cleaned):
+        return None
+    if not _NAV_VERB_RE.search(cleaned):
+        return None
+    if re.search(r"晨间开舱|早间开舱|\bmorning\s+kickoff\b|\bkickoff\b", cleaned, re.IGNORECASE):
+        return make_cabin_intent("triage", ritual="kickoff")
+    if re.search(r"晚间收工|晚间关舱|\bevening\s+shutdown\b|\bshutdown\b", cleaned, re.IGNORECASE):
+        return make_cabin_intent("triage", ritual="shutdown")
+    for cabin, pattern in (
+        ("schedule", r"日程|时区|周视图|周矩阵|\b(?:schedule|calendar|timezone|week\s+view)\b"),
+        ("work", r"工作舱|看板|任务板|\b(?:work\s+cabin|work\s+board|kanban|work)\b"),
+        ("trips", r"出行舱|行程舱|差旅|\b(?:trips?|itinerary|travel)\b"),
+        ("life", r"生活舱|生活金库|习惯打卡|\b(?:life\s+cabin|life\s+vault|habits?|life)\b"),
+        ("agents", r"六席伙伴|伙伴舱|记忆与值守|\b(?:companions?|agents?|memory|duty)\b"),
+        ("triage", r"分诊台|首页|总览|\b(?:triage|home|inbox)\b"),
+    ):
+        if re.search(pattern, cleaned, re.IGNORECASE):
+            return make_cabin_intent(cabin)
+    return None
+
+
+def intents_for_action_refs(refs: list[dict], steps: list[dict] | None = None) -> list[dict]:
+    intents: list[dict] = []
+    step_list = steps or []
+    for idx, ref in enumerate(refs):
+        table = ref.get("table", "")
+        title = ""
+        if idx < len(step_list) and isinstance(step_list[idx], dict):
+            title = str(step_list[idx].get("title") or step_list[idx].get("title_zh") or "").strip()[:36]
+        if table == "tasks":
+            intents.append({
+                "protocol": "orbit.ui_intent.v1",
+                "action_id": "work.focus_task",
+                "change_kind": "write",
+                "cabin": "work",
+                "target_kind": "task",
+                "target_id": ref.get("id"),
+                "label": {
+                    "zh": f"定位至任务「{title}」" if title else "定位至工作舱任务",
+                    "en": f"Focus task “{title}”" if title else "Focus task in Work",
+                },
+            })
+        elif table == "schedule_blocks":
+            intents.append({
+                "protocol": "orbit.ui_intent.v1",
+                "action_id": "schedule.focus_block",
+                "change_kind": "write",
+                "cabin": "schedule",
+                "target_kind": "block",
+                "target_id": ref.get("id"),
+                "date": ref.get("new_date", ""),
+                "label": {
+                    "zh": f"定位至日程「{title}」" if title else "定位至日程块",
+                    "en": f"Focus schedule block “{title}”" if title else "Focus schedule block",
+                },
+            })
+        elif table == "trip_items":
+            intents.append({
+                "protocol": "orbit.ui_intent.v1",
+                "action_id": "trips.focus_item",
+                "change_kind": "write",
+                "cabin": "trips",
+                "target_kind": "trip_item",
+                "target_id": ref.get("id"),
+                "label": {
+                    "zh": f"定位至行程「{title}」" if title else "定位至出行行程",
+                    "en": f"Focus trip stop “{title}”" if title else "Focus trip item",
+                },
+            })
+        elif table == "life_vault":
+            intents.append({
+                "protocol": "orbit.ui_intent.v1",
+                "action_id": "life.focus_vault",
+                "change_kind": "write",
+                "cabin": "life",
+                "target_kind": "vault",
+                "target_id": ref.get("id"),
+                "label": {
+                    "zh": f"定位至生活金库「{title}」" if title else "定位至生活金库",
+                    "en": f"Focus Life Vault “{title}”" if title else "Focus Life Vault item",
+                },
+            })
+    return intents
+
+
+def intents_for_results(results: list[dict]) -> list[dict]:
+    mapping = {
+        "create_task": ("work", "task", "work.focus_task", "定位至任务", "Focus task"),
+        "update_task": ("work", "task", "work.focus_task", "定位至任务", "Focus task"),
+        "create_block": ("schedule", "block", "schedule.focus_block", "定位至日程", "Focus block"),
+        "move_block": ("schedule", "block", "schedule.focus_block", "定位至日程", "Focus block"),
+        "create_trip_item": ("trips", "trip_item", "trips.focus_item", "定位至行程", "Focus trip item"),
+        "create_booking": ("trips", "trip_item", "trips.focus_item", "定位至票务", "Focus booking"),
+        "create_vault_item": ("life", "vault", "life.focus_vault", "定位至生活金库", "Focus vault item"),
+        "save_memory": ("agents", "memory", "agents.focus_memory", "定位至伙伴记忆", "Focus memory"),
+    }
+    intents: list[dict] = []
+    for item in results:
+        if item.get("status") != "applied":
+            continue
+        spec = mapping.get(item.get("type", ""))
+        if not spec:
+            continue
+        cabin, target_kind, action_id, zh_prefix, en_prefix = spec
+        title = str(item.get("title") or "").strip()[:36]
+        intents.append({
+            "protocol": "orbit.ui_intent.v1",
+            "action_id": action_id,
+            "change_kind": "write",
+            "cabin": cabin,
+            "target_kind": target_kind,
+            "target_id": item.get("id"),
+            "label": {
+                "zh": f"{zh_prefix}「{title}」" if title else zh_prefix,
+                "en": f"{en_prefix} “{title}”" if title else en_prefix,
+            },
+        })
+    return intents
+
+
 def classify_local_intent(text: str, cabin: str, mode: str, *, has_attachments=False) -> str:
     text = chat_instruction(text)
     if explicit_chat_action(text, "navi"):
@@ -504,6 +676,8 @@ def classify_local_intent(text: str, cabin: str, mode: str, *, has_attachments=F
         return "tool"
     if has_attachments:
         return "image"
+    if detect_navigation_intent(text):
+        return "navigate"
     greeting = "".join(ch if not unicodedata.category(ch).startswith("P") else " " for ch in text)
     if _GREETING.fullmatch(" ".join(greeting.split())):
         return "greeting"

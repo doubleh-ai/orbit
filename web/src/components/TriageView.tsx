@@ -34,8 +34,8 @@ export function TriageView() {
           <p className="muted">{longDate(state.today, locale)} · {t("pendingN", { n: actions.length })}</p>
         </div>
         <div className="row-gap wrap">
-          <button type="button" className="btn sm" onClick={() => openRitual("kickoff")}>{t("morningKickoff")}</button>
-          <button type="button" className="btn ghost sm" onClick={() => openRitual("shutdown")}>{t("eveningShutdown")}</button>
+          <button type="button" className="btn sm" data-ritual="kickoff" onClick={() => openRitual("kickoff")}>{t("morningKickoff")}</button>
+          <button type="button" className="btn ghost sm" data-ritual="shutdown" onClick={() => openRitual("shutdown")}>{t("eveningShutdown")}</button>
         </div>
       </section>
 

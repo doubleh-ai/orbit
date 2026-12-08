@@ -193,7 +193,7 @@ export function WorkView() {
                 const subtaskDone = k.subtasks_done ?? 0;
                 const writable = canWrite(k);
                 return (
-                  <article key={k.id} className="task work-task" draggable={writable} onClick={() => setTaskId(k.id)} onDragStart={() => setDrag(k.id)} onDragEnd={() => { setDrag(null); setOver(null); }}>
+                  <article key={k.id} data-task-id={k.id} className="task work-task" draggable={writable} onClick={() => setTaskId(k.id)} onDragStart={() => setDrag(k.id)} onDragEnd={() => { setDrag(null); setOver(null); }}>
                     <div className="task-top">
                       <span className="badge tnum" data-prio={k.priority}>{k.priority}</span>
                       {k.is_milestone && <span className="badge pin"><FlagIcon size={11} /></span>}

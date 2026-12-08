@@ -10,8 +10,10 @@ import io
 import json
 import logging
 import os
+import queue
 import re
 import secrets
+import threading
 import time
 import unicodedata
 import urllib.request
@@ -2938,6 +2940,7 @@ class _ChatReply:
     project_id: int | None = None
     citations: list[str] | None = None
     bullets: list[str] | None = None
+    ui_intents: list[dict] | None = None
 
 
 def _chat_attachments(db, uid: int, ids: list[str]) -> list[dict]:
@@ -3108,6 +3111,16 @@ def _local_chat_replies(db, user, body, turn, intent, engine) -> list[_ChatReply
             turn.lead, "图片已收到。当前引擎无法读取图片内容。你可以贴上关键文字，或配置可看图的模型后重试。",
             "I received the image. The current engine cannot read it. Paste the relevant text or try with a vision-enabled model.",
         )]
+    if intent == "navigate":
+        nav = agent_brain.detect_navigation_intent(turn.text)
+        if nav:
+            return [_ChatReply(
+                turn.lead,
+                f"好的，正在为你{nav['label']['zh']}。",
+                f"Sure — {nav['label']['en']}.",
+                "chat",
+                ui_intents=[nav],
+            )]
     if intent == "greeting":
         pulse = _grounded_reply(db, user, body, turn, turn.lead)
         persona = agent_brain.SEAT_PERSONAS[turn.lead]
@@ -3156,7 +3169,7 @@ def _gateway_replies(live, body, turn, intent) -> tuple[list[_ChatReply], list]:
     if not drafts:
         return [], []
     actions = live.get("actions", []) if body.mode == "roundtable" else drafts[0]["actions"]
-    if intent in ("greeting", "capability", "grounded_qa") or agent_brain.is_read_only_question(turn.text):
+    if intent in ("greeting", "capability", "grounded_qa", "navigate") or agent_brain.is_read_only_question(turn.text):
         actions = []
     if len(drafts) == 1 and drafts[0].get("reply_kind") in ("chat", "grounded_qa"):
         actions = []
@@ -3176,13 +3189,14 @@ def _gateway_replies(live, body, turn, intent) -> tuple[list[_ChatReply], list]:
     return replies, candidates
 
 
-def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn) -> tuple[dict, int]:
+def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None) -> tuple[dict, int]:
     uid, lang = user["id"], user["locale"]
     pid, lead, text = turn.project_id, turn.lead, turn.text
     explicit = agent_brain.explicit_chat_action(text, lead)
     if explicit and turn.attachments:
         explicit = llm.vision_safe_actions([explicit])[0]
     intent = agent_brain.classify_local_intent(text, body.cabin, body.mode)
+    nav_intent = agent_brain.detect_navigation_intent(text) if intent == "navigate" else None
     image_urls = []
     for row in turn.attachments:
         try:
@@ -3196,6 +3210,10 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn) -> tuple[dict, int
         # Gateway and domain tools can both wait on external services. SQLite writes begin after they return.
         if body.mode == "roundtable":
             live = llm.try_live_roundtable(db, uid, turn.seats, text, lang, pid, turn.history, image_urls, body.cabin)
+        elif on_delta is not None:
+            live = llm.try_live_plan(
+                db, uid, agent, text, lang, pid, turn.history, image_urls, body.mode, body.cabin, on_delta=on_delta,
+            )
         else:
             live = llm.try_live_plan(db, uid, agent, text, lang, pid, turn.history, image_urls, body.mode, body.cabin)
         engine = llm.last_call_diagnostic()
@@ -3227,18 +3245,35 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn) -> tuple[dict, int
         current_agent = db.execute("SELECT autonomy_gear FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
         gear = current_agent["autonomy_gear"] if current_agent else "copilot"
         final = replies[-1]
+        final_intents = list(final.ui_intents or [])
+        if nav_intent and not final_intents:
+            final_intents.append(nav_intent)
+        if live and isinstance(live.get("plan"), dict):
+            plan_obj = live["plan"]
+            if plan_obj.get("open_ritual") and not final_intents:
+                final_intents.append(agent_brain.make_cabin_intent("triage", ritual=plan_obj["open_ritual"]))
+            elif plan_obj.get("navigate_to") and not final_intents:
+                final_intents.append(agent_brain.make_cabin_intent(plan_obj["navigate_to"]))
         if explicit or candidates:
             result = agent_brain.run_chat_plan(db, uid, lead, gear, lang, pid, candidates, explicit)
             final.action = result
             final.kind = "proposal"
             final.zh, final.en = _structured_chat_reply({"reply": final.zh}, explicit, result["results"])
+            final_intents.extend(agent_brain.intents_for_results(result["results"]))
+        if final_intents:
+            final.ui_intents = final_intents
         for reply in replies:
+            meta = {
+                "engine": engine, "reply_kind": reply.kind,
+                "citations": reply.citations or [], "bullets": reply.bullets or [],
+            }
+            if reply.ui_intents:
+                meta["ui_intents"] = reply.ui_intents
             _say(
                 db, uid, reply.project_id if reply.project_id is not None else pid, body.mode, reply.speaker,
                 reply.zh, reply.en, reply.action, lang=lang,
                 observe_as=lead if gear == "shadow" and (reply.action or {}).get("kind") != "structured_plan" else None,
-                meta={"engine": engine, "reply_kind": reply.kind, "citations": reply.citations or [],
-                      "bullets": reply.bullets or []},
+                meta=meta,
             )
         meter_seat = turn.seats[0] if body.mode == "roundtable" else final.speaker
         if live:
@@ -3271,15 +3306,49 @@ def chat_stream(body: ChatSend, ctx: Annotated[dict, Depends(auth)]):
         yield _chat_event("routed", seat=turn.lead, seats=turn.seats)
         yield _chat_event("grounded", history_turns=len(turn.history["recent_turns"]))
         yield _chat_event("seat_thinking", seats=turn.seats)
-        try:
-            response, user_message_id = _finish_chat(body, user, turn)
-        except HTTPException as exc:
-            yield _chat_event("error", status=exc.status_code, detail=exc.detail)
-            return
-        except Exception:
-            logger.exception("Could not complete chat stream")
-            yield _chat_event("error", status=500, detail="chat could not be completed")
-            return
+        events_q: queue.Queue[tuple[str, object]] = queue.Queue()
+        emitted_parts: list[str] = []
+
+        def push_delta(chunk: str) -> None:
+            if chunk:
+                emitted_parts.append(chunk)
+                events_q.put(("delta", chunk))
+
+        def worker() -> None:
+            try:
+                cb = None if body.mode == "roundtable" else push_delta
+                res = _finish_chat(body, user, turn, on_delta=cb)
+                events_q.put(("ok", res))
+            except HTTPException as exc:
+                events_q.put(("http_err", exc))
+            except Exception:
+                logger.exception("Could not complete chat stream")
+                events_q.put(("err", None))
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+        response = None
+        user_message_id = 0
+        while True:
+            try:
+                kind, payload = events_q.get(timeout=12.0)
+            except queue.Empty:
+                yield ": keepalive\n\n"
+                continue
+            if kind == "delta":
+                yield _chat_event("delta", seat=turn.lead, text=str(payload))
+            elif kind == "ok":
+                response, user_message_id = payload  # type: ignore[misc]
+                break
+            elif kind == "http_err":
+                exc = payload  # type: ignore[assignment]
+                yield _chat_event("error", status=exc.status_code, detail=exc.detail)
+                return
+            else:
+                yield _chat_event("error", status=500, detail="chat could not be completed")
+                return
+        t.join(timeout=1.0)
+        emitted_text = "".join(emitted_parts)
         for message in response["messages"]:
             if message["id"] <= user_message_id or message["sender"] != "agent":
                 continue
@@ -3287,8 +3356,13 @@ def chat_stream(body: ChatSend, ctx: Annotated[dict, Depends(auth)]):
                 yield _chat_event("seat_message", seat=message["speaker"], message=message)
             else:
                 reply = message["content"][user["locale"]]
-                for offset in range(0, len(reply), 72):
-                    yield _chat_event("delta", seat=message["speaker"], text=reply[offset:offset + 72])
+                if not emitted_text:
+                    for offset in range(0, len(reply), 24):
+                        yield _chat_event("delta", seat=message["speaker"], text=reply[offset:offset + 24])
+                elif reply.startswith(emitted_text) and len(reply) > len(emitted_text):
+                    tail = reply[len(emitted_text):]
+                    for offset in range(0, len(tail), 24):
+                        yield _chat_event("delta", seat=message["speaker"], text=tail[offset:offset + 24])
         yield _chat_event("done", **response)
 
     return StreamingResponse(stream(), media_type="text/event-stream",
@@ -3366,6 +3440,7 @@ def chat_action(message_id: int, body: Decision, ctx=Depends(auth)):
     if body.action not in ("approve", "dismiss"):
         raise HTTPException(422, "use approve (apply) or dismiss (undo)")
     results = []
+    ui_intents: list[dict] = []
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         m = db.execute("SELECT * FROM agent_messages WHERE id=? AND user_id=?", (message_id, uid)).fetchone()
@@ -3375,15 +3450,20 @@ def chat_action(message_id: int, body: Decision, ctx=Depends(auth)):
         kind = action["kind"]
         if kind == "structured_plan":
             state_name, results = _decide_structured_plan(db, uid, m, action, body.action)
+            if body.action == "approve":
+                ui_intents = agent_brain.intents_for_results(results)
         elif body.action == "approve":
             if m["action_state"] == "applied":
                 raise HTTPException(409, "already applied")
             if kind == "manifest":
-                refs = [_apply_single_step(db, uid, m["speaker_slug"], step) for step in action.get("steps", [])]
+                steps = action.get("steps", [])
+                refs = [_apply_single_step(db, uid, m["speaker_slug"], step) for step in steps]
+                ui_intents = agent_brain.intents_for_action_refs(refs, steps)
             else:
                 if kind == "create_block":
                     action.setdefault("block_kind", "meeting")
                 refs = [_apply_single_step(db, uid, m["speaker_slug"], action)]
+                ui_intents = agent_brain.intents_for_action_refs(refs, [action])
             first_id = refs[0]["id"] if refs else None
             db.execute("UPDATE agent_messages SET action_state='applied', applied_task_id=?, applied_refs_json=? WHERE id=? AND user_id=?",
                        (first_id, json.dumps(refs), message_id, uid))
@@ -3406,8 +3486,13 @@ def chat_action(message_id: int, body: Decision, ctx=Depends(auth)):
             db.execute("UPDATE agent_messages SET action_state='undone', applied_task_id=NULL, applied_refs_json='[]' "
                        "WHERE id=? AND user_id=?", (message_id, uid))
             state_name = "undone"
+        if ui_intents:
+            cur_meta = json.loads(m["meta_json"] or "{}")
+            cur_meta["ui_intents"] = ui_intents
+            db.execute("UPDATE agent_messages SET meta_json=? WHERE id=? AND user_id=?",
+                       (json.dumps(cur_meta, ensure_ascii=False), message_id, uid))
     bump()
-    return {"action_state": state_name, "action_results": results}
+    return {"action_state": state_name, "action_results": results, "ui_intents": ui_intents}
 
 
 # ---- live sync ----

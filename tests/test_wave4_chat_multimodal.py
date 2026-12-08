@@ -365,3 +365,49 @@ def test_frontier_gpt6_display_name_vision_and_param_adaptation(owner, monkeypat
     assert "max_tokens" in adapt_calls[0]["payload"] and "temperature" in adapt_calls[0]["payload"]
     assert "max_completion_tokens" in adapt_calls[1]["payload"] and "temperature" in adapt_calls[1]["payload"]
     assert "max_completion_tokens" in adapt_calls[2]["payload"] and "temperature" not in adapt_calls[2]["payload"]
+
+
+def test_progressive_sse_upstream_streaming_and_ui_intents(owner, monkeypatch):
+    # 1. Verify upstream SSE incremental delta streaming decodes JSON reply tokens live
+    sse_frames = (
+        'data: {"choices":[{"delta":{"content":"{\\"reply\\":\\"你好，"}}]}\n\n'
+        'data: {"choices":[{"delta":{"content":"马上带你去"}}]}\n\n'
+        'data: {"choices":[{"delta":{"content":"日程舱。\\",\\"actions\\":[],\\"navigate_to\\":\\"schedule\\"}"}}]}\n\n'
+        'data: [DONE]\n\n'
+    ).encode("utf-8")
+
+    class SseGateway:
+        def open(self, request, *, timeout):
+            payload = json.loads(request.data)
+            assert payload.get("stream") is True
+            return io.BytesIO(sse_frames)
+
+    monkeypatch.setenv("ORBIT_LLM_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("ORBIT_LLM_API_KEY", "fixture-gateway-key")
+    monkeypatch.setattr(ops, "build_llm_opener", lambda *_: SseGateway())
+
+    events = _sse(owner.post("/api/chat/stream", {"message": "帮我看看日程"}))
+    deltas = [ev["text"] for ev in events if ev["type"] == "delta"]
+    assert len(deltas) >= 3
+    assert "".join(deltas) == "你好，马上带你去日程舱。"
+    done = events[-1]
+    assert done["type"] == "done"
+    intents = done["messages"][-1]["meta"]["ui_intents"]
+    assert intents and intents[0]["protocol"] == "orbit.ui_intent.v1" and intents[0]["cabin"] == "schedule"
+
+    # 2. Verify local navigation intent creates zero tasks and returns ritual/cabin ui_intents
+    monkeypatch.delenv("ORBIT_LLM_API_KEY", raising=False)
+    before_tasks = _result(owner.get("/api/state"))["tasks"]
+    nav_res = _send(owner, "打开晨间开舱")
+    assert _result(owner.get("/api/state"))["tasks"] == before_tasks
+    nav_intents = nav_res["messages"][-1]["meta"]["ui_intents"]
+    assert nav_intents[0]["action_id"] == "ritual.open" and nav_intents[0]["target_id"] == "kickoff"
+
+    # 3. Verify approving a proposed task returns a work/task ui_intent for the virtual mouse
+    prop_res = _send(owner, "整理季度复盘文档", cabin="work")
+    prop_msg = prop_res["messages"][-1]
+    assert prop_msg["action"] is not None
+    approved = _result(owner.post(f"/api/chat/messages/{prop_msg['id']}/action", {"action": "approve"}))
+    assert approved["action_state"] == "applied"
+    assert approved["ui_intents"] and approved["ui_intents"][0]["cabin"] == "work"
+    assert approved["ui_intents"][0]["target_kind"] == "task"

@@ -80,7 +80,7 @@ function WeekMatrix({ start, onDay, onBlock }: {
               <ul className="week-blocks">
                 {day.blocks.map((block) => (
                   <li key={block.id}>
-                    <button type="button" className="week-block" data-kind={block.kind} title={t("startFocus")} onClick={() => onBlock(block)}>
+                    <button type="button" className="week-block" data-block-id={block.id} data-kind={block.kind} title={t("startFocus")} onClick={() => onBlock(block)}>
                       <span className="tnum">{block.start}–{block.end}</span>
                       <strong>{b(block.title)}</strong>
                     </button>
@@ -188,7 +188,7 @@ export function ScheduleView() {
     const compact = height < 38;
     const agent = agentBy[s.agent];
     return (
-      <div key={s.id} className="blk" data-kind={s.kind} data-conflict={s.conflict} data-compact={compact} title={`${b(s.title)} (${s.start}–${s.end})`} style={{ top, height }}>
+      <div key={s.id} className="blk" data-block-id={s.id} data-kind={s.kind} data-conflict={s.conflict} data-compact={compact} title={`${b(s.title)} (${s.start}–${s.end})`} style={{ top, height }}>
         {agent && !compact && <MascotAvatar url={agent.avatar_url} name={agent.name} size={18} ring={false} />}
         <div className="blk-t">
           <strong>{b(s.title)}</strong>

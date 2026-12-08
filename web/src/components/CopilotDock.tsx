@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ImagePlus, TriangleAlert } from "lucide-react";
+import { ArrowUpRight, Check, ImagePlus, MousePointer2, Play, Square, TriangleAlert, Zap } from "lucide-react";
 import { ApiError, api, apiStream } from "../api";
 import { useApp } from "../ctx";
-import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, ChatStreamPacket, ManifestStep, Message } from "../types";
+import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, ChatStreamPacket, ManifestStep, Message, OrbitUiIntent } from "../types";
 import { Seg, Select } from "../ui";
 import { MascotAvatar } from "./MascotAvatar";
+import { useActionBus } from "./OrbitActionBus";
 import { ArrowRightIcon, CheckIcon, CloseIcon, UndoIcon } from "./Icons";
 
 export const LEAD: Record<Cabin, string> = { triage: "navi", schedule: "tempo", work: "forge", trips: "roam", life: "iggy", agents: "navi" };
@@ -101,7 +102,8 @@ function ActionResults({ message }: { message: Message }) {
 }
 
 export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }: Props) {
-  const { state, t, b, locale, cabin, run, reload } = useApp();
+  const { state, t, b, locale, cabin, run, reload, toast } = useApp();
+  const actionBus = useActionBus();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
@@ -110,16 +112,24 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<ChatAttachment | null>(null);
   const [delivered, setDelivered] = useState<Message[]>([]);
+  const [optimisticUser, setOptimisticUser] = useState<{ id: number; text: string; attachments: ChatAttachment[] } | null>(null);
+  const [appliedIntents, setAppliedIntents] = useState<Record<number, OrbitUiIntent[]>>({});
   const [lastEngine, setLastEngine] = useState<ChatEngineMeta | null>(null);
   const [stage, setStage] = useState("seat_thinking");
   const [routedSeat, setRoutedSeat] = useState("");
   const [thinkingSeats, setThinkingSeats] = useState<string[]>([]);
-  const [delta, setDelta] = useState("");
+  const [shownDelta, setShownDelta] = useState("");
   const [seatMessages, setSeatMessages] = useState<Message[]>([]);
   const [deciding, setDeciding] = useState<number | null>(null);
   const [flash, setFlash] = useState<{ id: number; state: string } | null>(null);
   const sending = useRef(false);
   const uploadActive = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const rawDeltaRef = useRef("");
+  const shownLenRef = useRef(0);
+  const twFrameRef = useRef<number | null>(null);
+  const userScrolledUp = useRef(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const previewRef = useRef<HTMLDialogElement>(null);
   const dockRef = useRef<HTMLElement>(null);
@@ -136,9 +146,46 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
   const engineDetail = engine.reason ? t(`chatReason_${engine.reason}`) : engineText;
   const disabled = busy || uploading;
 
+  const scrollToEnd = (force = false) => {
+    if (!force && userScrolledUp.current) return;
+    endRef.current?.scrollIntoView({ block: "end", behavior: force ? "instant" : "auto" });
+  };
+
   useEffect(() => {
-    if (open) endRef.current?.scrollIntoView({ block: "end" });
-  }, [latestId, open, stage, delta, seatMessages.length]);
+    if (open) scrollToEnd(false);
+  }, [latestId, open, stage, shownDelta, seatMessages.length, optimisticUser?.id]);
+
+  const stopTypewriter = () => {
+    if (twFrameRef.current !== null) {
+      window.cancelAnimationFrame(twFrameRef.current);
+      twFrameRef.current = null;
+    }
+  };
+
+  const startTypewriter = () => {
+    if (twFrameRef.current !== null) return;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const tick = () => {
+      const full = rawDeltaRef.current;
+      if (shownLenRef.current < full.length) {
+        const backlog = full.length - shownLenRef.current;
+        const step = reduced ? backlog : backlog > 40 ? Math.ceil(backlog / 6) : 3;
+        shownLenRef.current = Math.min(full.length, shownLenRef.current + step);
+        setShownDelta(full.slice(0, shownLenRef.current));
+      }
+      if (sending.current || shownLenRef.current < rawDeltaRef.current.length) {
+        twFrameRef.current = window.requestAnimationFrame(tick);
+      } else {
+        twFrameRef.current = null;
+      }
+    };
+    twFrameRef.current = window.requestAnimationFrame(tick);
+  };
+
+  useEffect(() => () => {
+    stopTypewriter();
+    abortRef.current?.abort();
+  }, []);
 
   useEffect(() => {
     if (dockRef.current) dockRef.current.inert = !open;
@@ -196,34 +243,64 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     }
   }
 
+  function stopStream() {
+    abortRef.current?.abort();
+  }
+
   async function send(message: string) {
     const body = message.trim();
     if (sending.current || uploadActive.current || (!body && !attachments.length)) return;
+    const draftAttachments = [...attachments];
     sending.current = true;
     setBusy(true);
     setError("");
-    setDelta("");
+    rawDeltaRef.current = "";
+    shownLenRef.current = 0;
+    setShownDelta("");
     setSeatMessages([]);
     setStage("routed");
+    setText("");
+    setAttachments([]);
+    setOptimisticUser({ id: -Date.now(), text: body, attachments: draftAttachments });
+    userScrolledUp.current = false;
+    window.requestAnimationFrame(() => scrollToEnd(true));
+    const controller = new AbortController();
+    abortRef.current = controller;
+    startTypewriter();
     try {
       const result = await apiStream("/api/chat/stream", {
-        message: body, mode, cabin, target, attachment_ids: attachments.map((image) => image.id),
-      }, onPacket);
+        message: body, mode, cabin, target, attachment_ids: draftAttachments.map((image) => image.id),
+      }, onPacket, controller.signal);
+      stopTypewriter();
       setLastEngine(result.engine);
       setDelivered(result.messages);
-      setText((current) => current.trim() === body ? "" : current);
-      setAttachments([]);
+      setOptimisticUser(null);
+      const newest = result.messages[result.messages.length - 1];
+      const intents = newest?.meta?.ui_intents;
+      if (intents?.length) {
+        const speakerAgent = state.agents.find((a) => a.slug === newest.speaker);
+        actionBus.enqueue(intents, { speaker: speakerAgent?.name || b(newest.speaker_name), onBeforeMobileJump: onClose });
+      }
       void reload();
     } catch (issue) {
-      setText((current) => current || message);
-      if (issue instanceof ApiError && issue.status === 409 && attachments.length) {
-        setError("chatAttachmentUsed");
-      } else if (issue instanceof ApiError && issue.status === 404 && attachments.length) {
-        setError("chatAttachmentMissing");
+      stopTypewriter();
+      setOptimisticUser(null);
+      if (issue instanceof DOMException && issue.name === "AbortError") {
+        toast(t("chatStopped"));
+        void reload();
       } else {
-        setError("chatSendFailed");
+        setText((current) => current || message);
+        setAttachments((current) => current.length ? current : draftAttachments);
+        if (issue instanceof ApiError && issue.status === 409 && draftAttachments.length) {
+          setError("chatAttachmentUsed");
+        } else if (issue instanceof ApiError && issue.status === 404 && draftAttachments.length) {
+          setError("chatAttachmentMissing");
+        } else {
+          setError("chatSendFailed");
+        }
       }
     } finally {
+      abortRef.current = null;
       sending.current = false;
       setBusy(false);
       setRoutedSeat("");
@@ -247,7 +324,8 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         break;
       case "delta":
         setRoutedSeat(packet.seat);
-        setDelta((current) => current + packet.text);
+        rawDeltaRef.current += packet.text;
+        startTypewriter();
         break;
       case "seat_message":
         setSeatMessages((current) => [...current, packet.message]);
@@ -259,11 +337,16 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     if (deciding !== null) return;
     setDeciding(m.id);
     try {
-      const result = await run(() => api<{ action_state: string }>(
+      const result = await run(() => api<{ action_state: string; ui_intents?: OrbitUiIntent[] }>(
         `/api/chat/messages/${m.id}/action`, "POST", { action },
       ));
       if (result?.action_state === "applied" || result?.action_state === "undone") {
         setFlash({ id: m.id, state: result.action_state });
+      }
+      if (action === "approve" && result?.ui_intents?.length) {
+        setAppliedIntents((prev) => ({ ...prev, [m.id]: result.ui_intents! }));
+        const speakerAgent = state.agents.find((a) => a.slug === m.speaker);
+        actionBus.enqueue(result.ui_intents, { speaker: speakerAgent?.name || b(m.speaker_name), onBeforeMobileJump: onClose });
       }
     } finally {
       setDeciding(null);
@@ -332,6 +415,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         </div>
         <button ref={closeRef} type="button" className="icon-btn" onClick={onClose} aria-label={t("close")}><CloseIcon size={18} /></button>
       </header>
+      <div className="dock-stream-bar" data-active={busy} aria-hidden="true" />
       <div className="dock-modes">
         <Seg value={mode} label={t("agentDock")} onChange={(value) => { if (!busy) setMode(value); }} options={[
           { id: "router", label: t("modeRouter") }, { id: "direct", label: t("modeDirect") }, { id: "roundtable", label: t("modeRound") },
@@ -344,9 +428,44 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
             options={state.agents.map((a) => ({ value: a.slug, label: `${a.name} · ${b(a.role)}` }))}
           />
         )}
+        <div className="dock-exec-bar">
+          <div className="dock-exec-pills" role="group" aria-label={t("receiptHeading")}>
+            <button
+              type="button"
+              className="dock-exec-btn"
+              aria-pressed={actionBus.execMode === "guided"}
+              title={t("execGuidedHint")}
+              onClick={() => actionBus.setExecMode("guided")}
+            >
+              <MousePointer2 size={12} strokeWidth={1.65} aria-hidden="true" />
+              <span>{t("execGuided")}</span>
+            </button>
+            <button
+              type="button"
+              className="dock-exec-btn"
+              aria-pressed={actionBus.execMode === "fast"}
+              title={t("execFastHint")}
+              onClick={() => actionBus.setExecMode("fast")}
+            >
+              <Zap size={12} strokeWidth={1.65} aria-hidden="true" />
+              <span>{t("execFast")}</span>
+            </button>
+          </div>
+          <span className="dock-exec-hint">
+            {actionBus.execMode === "guided" ? t("execGuidedHint") : t("execFastHint")}
+          </span>
+        </div>
       </div>
-      <div className="dock-body">
-        {messages.length === 0 && (
+      <div
+        ref={bodyRef}
+        className="dock-body"
+        onScroll={() => {
+          const el = bodyRef.current;
+          if (!el) return;
+          userScrolledUp.current = el.scrollHeight - el.scrollTop - el.clientHeight > 80;
+        }}
+      >
+        {messages.length === 0 && !optimisticUser && (
           <div className="starters">
             <p className="muted">{t("dockIntro", { name: lead?.name ?? "" })}</p>
             {STARTERS[cabin].map((s) => (
@@ -390,6 +509,44 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                   </p>
                 )}
                 <ActionResults message={m} />
+                {(() => {
+                  const receipts = m.meta?.ui_intents?.length ? m.meta.ui_intents : appliedIntents[m.id];
+                  if (!receipts?.length) return null;
+                  const speakerLabel = agent?.name || b(m.speaker_name);
+                  return (
+                    <section className="orbit-receipts" aria-label={t("receiptHeading")}>
+                      <div className="orbit-receipts-hd">
+                        <strong>{t("receiptHeading")}</strong>
+                        <span className="orbit-receipts-meta">{t("receiptMeta", { n: receipts.length })}</span>
+                        <button
+                          type="button"
+                          className="orbit-receipt-replay"
+                          onClick={() => actionBus.enqueue(receipts, { speaker: speakerLabel, force: true, mode: "guided" })}
+                        >
+                          <Play size={11} strokeWidth={1.8} aria-hidden="true" />
+                          <span>{t("receiptReplay")}</span>
+                        </button>
+                      </div>
+                      {receipts.map((intent, idx) => (
+                        <div key={`${intent.action_id}-${idx}`} className="orbit-receipt-row">
+                          <span className="orbit-receipt-step">{String(idx + 1).padStart(2, "0")}</span>
+                          <span className={`badge${intent.change_kind === "write" ? " shield" : ""}`}>
+                            {intent.change_kind === "write" ? t("receiptKindWrite") : t("receiptKindNav")}
+                          </span>
+                          <span className="orbit-receipt-title">{b(intent.label)}</span>
+                          <button
+                            type="button"
+                            className="orbit-receipt-locate"
+                            onClick={() => actionBus.enqueue([intent], { speaker: speakerLabel, force: true, onBeforeMobileJump: onClose })}
+                          >
+                            <span>{window.innerWidth <= 900 ? t("receiptLocateMobile") : t("receiptLocate")}</span>
+                            <ArrowUpRight size={13} strokeWidth={1.7} aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+                    </section>
+                  );
+                })()}
                 {m.action && (
                   <div className="action-card">
                     {flash?.id === m.id && flash.state === m.action_state && (
@@ -429,19 +586,41 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
             </div>
           );
         })}
+        {optimisticUser && (
+          <div className="msg user">
+            {optimisticUser.text && <p>{optimisticUser.text}</p>}
+            {!!optimisticUser.attachments.length && (
+              <div className="msg-images">
+                {optimisticUser.attachments.map((image) => (
+                  <AttachmentThumb key={image.id} image={image} onOpen={() => setPreview(image)} />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {busy && (
           <>
-            <div className="dock-thinking" role="status">
-              {lead && (
-                <span className="dock-thinking-avatar">
-                  <MascotAvatar url={lead.avatar_url} name={lead.name} size={28} ring={false} status="working" />
-                </span>
-              )}
-              <span>{t(`chatStage_${stage}`, {
-                name: thinkingSeats.map((slug) => state.agents.find((agent) => agent.slug === slug)?.name || slug).join(" · ") || lead?.name || "",
-              })}</span>
-            </div>
-            {delta && <div className="msg agent"><div className="msg-copy"><p>{delta}</p></div></div>}
+            {!shownDelta && seatMessages.length === 0 && (
+              <div className="dock-thinking" role="status">
+                {lead && (
+                  <span className="dock-thinking-avatar">
+                    <MascotAvatar url={lead.avatar_url} name={lead.name} size={28} ring={false} status="working" />
+                  </span>
+                )}
+                <span>{t(`chatStage_${stage}`, {
+                  name: thinkingSeats.map((slug) => state.agents.find((agent) => agent.slug === slug)?.name || slug).join(" · ") || lead?.name || "",
+                })}</span>
+              </div>
+            )}
+            {shownDelta && (
+              <div className="msg agent">
+                {lead && <MascotAvatar url={lead.avatar_url} name={lead.name} size={28} ring={false} status="working" />}
+                <div className="msg-copy">
+                  <small className="muted">{lead?.name}</small>
+                  <p>{shownDelta}<span className="msg-stream-caret" aria-hidden="true" /></p>
+                </div>
+              </div>
+            )}
             {seatMessages.map((message) => (
               <div className="msg agent" key={message.id}>
                 <div className="msg-copy"><small className="muted">{b(message.speaker_name)}</small><p>{b(message.content)}</p></div>
@@ -451,7 +630,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         )}
         <div ref={endRef} />
       </div>
-      <form className="dock-composer" onSubmit={(event) => { event.preventDefault(); void send(text); }}
+      <form className="dock-composer" onSubmit={(event) => { event.preventDefault(); if (busy) stopStream(); else void send(text); }}
         onPaste={(event) => {
           const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
           if (!files.length) return;
@@ -473,11 +652,11 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           </ul>
         )}
         <textarea value={text} rows={2} onChange={(event) => setText(event.target.value)} placeholder={t("chatPh")}
-          maxLength={2000} aria-label={t("chatPh")} readOnly={busy} enterKeyHint="send"
+          maxLength={2000} aria-label={t("chatPh")} enterKeyHint="send"
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault();
-              void send(text);
+              if (!busy) void send(text);
             }
           }} />
         {error && <p className="chat-error" role="alert">{t(error)}</p>}
@@ -494,7 +673,14 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           </button>
           {uploading && <span className="muted small" role="status">{t("chatUploading")}</span>}
           {dragging && <span className="muted small">{t("chatDropImages")}</span>}
-          <button type="submit" className="btn primary" disabled={disabled || (!text.trim() && !attachments.length)}>{t("send")}</button>
+          {busy ? (
+            <button type="button" className="btn dock-stop-btn" onClick={stopStream}>
+              <Square size={12} strokeWidth={1.8} fill="currentColor" aria-hidden="true" />
+              <span>{t("stopGen")}</span>
+            </button>
+          ) : (
+            <button type="submit" className="btn primary" disabled={uploading || (!text.trim() && !attachments.length)}>{t("send")}</button>
+          )}
         </div>
       </form>
       <dialog ref={previewRef} className="chat-preview" aria-label={t("chatImagePreview")} onClose={() => setPreview(null)}

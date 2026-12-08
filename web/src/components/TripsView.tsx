@@ -677,7 +677,7 @@ export function TripsView() {
               <header><strong>{t("dayN", { n })}</strong><small className="tnum">{shortDate(dayDate(n), locale)}</small></header>
               <ol>
                 {items.filter((i) => i.day === n && i.kind !== "checklist").map((i) => (
-                  <li key={i.id} data-kind={i.kind}>
+                  <li key={i.id} data-trip-item-id={i.id} data-kind={i.kind}>
                     <span className="tnum when">{i.start || "—"}</span>
                     <span className="grow"><strong>{b(i.title)}</strong>{(i.meta.zh || i.meta.en) && <small className="muted"> · {b(i.meta)}</small>}</span>
                     {i.home_hint && <small className="tnum hint">{i.home_hint.time} {i.home_hint.city}{i.home_hint.day_delta !== 0 && ` ${i.home_hint.day_delta > 0 ? "+" : ""}${i.home_hint.day_delta}d`}</small>}
