@@ -343,7 +343,7 @@ export default function App() {
             <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>{theme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}</button>
             <button type="button" className="icon-btn mobile-signout" onClick={logout} aria-label={t("signOut")} title={`${state.user.display_name} · ${t("signOut")}`}><LogoutIcon size={16} /></button>
           </header>
-          <main className="main" id="main"><View /></main>
+          <main className="main" id="main"><div key={cabin} className="cabin-stage"><View /></div></main>
         </div>
 
         <CopilotDock open={dockOpen} onClose={() => setDockOpen(false)} mode={dockMode} setMode={setDockMode} target={dockTarget} setTarget={setDockTarget} />

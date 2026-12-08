@@ -1,7 +1,10 @@
 """Orbit API: auth, areas (work / trips / life), triage, schedule, timezones, agents, chat, ICS, SSE."""
 
 import asyncio
+import base64
+import binascii
 import csv
+import hashlib
 import hmac
 import io
 import json
@@ -13,6 +16,7 @@ import time
 import unicodedata
 import urllib.request
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -31,13 +35,6 @@ ROLES_WRITE = ("owner", "editor")
 _revision = {"n": 0}
 LEAD = {"triage": "navi", "schedule": "tempo", "work": "forge", "trips": "roam", "life": "iggy", "agents": "navi"}
 AGENT_NAMES = {"navi": "Navi", "tempo": "Tempo", "forge": "Forge", "roam": "Roam", "iggy": "Iggy", "scout": "Scout"}
-PEER_ZONES = {
-    "alex": "Europe/London", "lin": "Asia/Tokyo", "伦敦": "Europe/London", "london": "Europe/London",
-    "东京": "Asia/Tokyo", "tokyo": "Asia/Tokyo", "纽约": "America/New_York", "new york": "America/New_York",
-    "美西": "America/Los_Angeles", "旧金山": "America/Los_Angeles", "san francisco": "America/Los_Angeles",
-    "柏林": "Europe/Berlin", "berlin": "Europe/Berlin", "悉尼": "Australia/Sydney", "sydney": "Australia/Sydney",
-    "新加坡": "Asia/Singapore", "singapore": "Asia/Singapore",
-}
 DATE_RE = r"^\d{4}-\d{2}-\d{2}$"
 TIME_RE = r"^([01]\d|2[0-3]):[0-5]\d$"
 MEMORY_CATEGORY_RE = r"^(preference|schedule_rule|fact|style)$"
@@ -457,11 +454,20 @@ class ChannelPatch(Body):
 
 
 class ChatSend(Body):
-    message: str = Field(min_length=1, max_length=2000)
+    message: str = Field(default="", max_length=2000)
     mode: str = Field(default="router", pattern="^(router|direct|roundtable)$")
     cabin: str = Field(default="triage", pattern="^(triage|schedule|work|trips|life|agents)$")
     project_id: int | None = None
     target: str = Field(default="scout", pattern=f"^({'|'.join(sorted(agent_brain.AGENT_KEYS))})$")
+    attachment_ids: list[str] = Field(default_factory=list, max_length=agent_brain.MAX_ATTACHMENTS_PER_MESSAGE)
+
+
+class AttachmentUpload(Body):
+    model_config = ConfigDict(str_strip_whitespace=False)
+
+    filename: str = Field(max_length=255)
+    mime_type: str = Field(max_length=40)
+    data_base64: str
 
 
 # ---------- auth plumbing ----------
@@ -533,6 +539,11 @@ def _heartbeat_pass() -> bool:
             changed = bool(runs) or changed
         except Exception:
             logger.exception("Could not complete a user's scheduled duty check")
+    try:
+        with get_db() as db:
+            changed = bool(agent_brain.prune_chat_attachments(db)) or changed
+    except Exception:
+        logger.exception("Could not prune expired chat attachments")
     return changed
 
 
@@ -2272,26 +2283,6 @@ def public_portal_propose(token: str, body: DelegationProposalReq, request: Requ
 
 
 # ---- life vault & daily rituals ----
-def _habit_streak(completed: list[date], today: date, weekdays: bool) -> tuple[int, int]:
-    def previous_day(day: date) -> date:
-        day -= timedelta(days=1)
-        if weekdays:
-            day -= timedelta(days=max(0, day.weekday() - 4))
-        return day
-
-    previous = None
-    current = longest = 0
-    for day in completed:
-        if weekdays and day.weekday() >= 5:
-            continue
-        current = current + 1 if previous is not None and previous == previous_day(day) else 1
-        longest = max(longest, current)
-        previous = day
-    if previous is None or previous < previous_day(today):
-        current = 0
-    return current, longest
-
-
 def _habits(db, uid: int, today: date, habit_id: str | None = None) -> list[dict]:
     scope = "user_id=:uid"
     params = {"uid": uid, "today": today.isoformat(), "first": (today - timedelta(days=13)).isoformat()}
@@ -2316,7 +2307,7 @@ def _habits(db, uid: int, today: date, habit_id: str | None = None) -> list[dict
         if log_day >= params["first"]:
             habits[hid]["logs"].append(dict(row))
     for hid, habit in habits.items():
-        habit["current_streak"], habit["longest_streak"] = _habit_streak(
+        habit["current_streak"], habit["longest_streak"] = agent_brain.habit_streak(
             completed[hid], today, habit["cadence"] == "weekdays",
         )
     return list(habits.values())
@@ -2799,6 +2790,72 @@ def test_morning_briefing(ctx=Depends(auth)):
 
 
 # ---- companion chat ----
+def _attachment_row(row) -> dict:
+    return {
+        "id": row["id"], "url": f"/api/chat/attachments/{row['id']}",
+        "mime_type": row["mime_type"], "filename": row["original_name"],
+        "byte_size": row["byte_size"], "width": row["width"], "height": row["height"],
+    }
+
+
+@app.post("/api/chat/attachments", status_code=201)
+def upload_chat_attachment(body: AttachmentUpload, ctx: Annotated[dict, Depends(auth)]):
+    uid = ctx["user"]["id"]
+    if throttled(f"chat_upload:{uid}", limit=20, window=60):
+        raise HTTPException(429, "too many image uploads", headers={"Retry-After": "60"})
+    if len(body.data_base64) > 4 * ((agent_brain.MAX_ATTACHMENT_BYTES + 2) // 3):
+        raise HTTPException(422, "image exceeds 4 MiB")
+    mime = body.mime_type.strip().lower()
+    try:
+        raw = base64.b64decode(body.data_base64, validate=True)
+        ext, width, height = agent_brain.verify_image_bytes(raw, mime)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(422, "invalid image data, format, or dimensions") from exc
+    att_id = uuid4().hex
+    basename = re.split(r"[/\\]", body.filename)[-1]
+    original_name = "".join(ch for ch in basename if ch.isprintable()).strip()
+    digest = hashlib.sha256(raw).hexdigest()
+    agent_brain.write_chat_attachment(uid, att_id, ext, raw)
+    try:
+        with get_db() as db:
+            row = db.execute(
+                "INSERT INTO chat_attachments(id,user_id,mime_type,ext,original_name,byte_size,width,height,sha256,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING *",
+                (att_id, uid, mime, ext, original_name, len(raw), width, height, digest, int(time.time())),
+            ).fetchone()
+    except Exception:
+        agent_brain.remove_chat_attachment(uid, att_id, ext)
+        raise
+    try:
+        with get_db() as db:
+            agent_brain.prune_chat_attachments(db, uid)
+    except Exception:
+        logger.exception("Could not prune chat attachments after upload")
+    return _attachment_row(row)
+
+
+@app.get("/api/chat/attachments/{att_id}")
+def get_chat_attachment(att_id: str, ctx: Annotated[dict, Depends(auth)]):
+    if not re.fullmatch(agent_brain.ATTACHMENT_ID_RE, att_id):
+        raise HTTPException(404, "attachment not found")
+    with get_db() as db:
+        row = db.execute(
+            "SELECT * FROM chat_attachments WHERE id=? AND user_id=? AND purged_at IS NULL",
+            (att_id, ctx["user"]["id"]),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "attachment not found")
+    try:
+        raw = agent_brain.read_chat_attachment(row)
+    except OSError as exc:
+        raise HTTPException(404, "attachment not found") from exc
+    return Response(raw, media_type=row["mime_type"], headers={
+        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'",
+        "Content-Disposition": f'inline; filename="orbit-{att_id[:8]}.{row["ext"]}"',
+        "Cache-Control": "private, no-store",
+    })
+
+
 def _message_row(m) -> dict:
     action = json.loads(m["action_json"]) if m["action_json"] else None
     results = []
@@ -2815,10 +2872,11 @@ def _message_row(m) -> dict:
     return {"id": m["id"], "mode": m["mode"], "sender": m["sender_kind"], "speaker": m["speaker_slug"],
             "speaker_name": {"zh": m["speaker_zh"], "en": m["speaker_en"]},
             "content": {"zh": m["content_zh"], "en": m["content_en"]},
-            "action": action, "action_state": m["action_state"], "action_results": results}
+            "action": action, "action_state": m["action_state"], "action_results": results,
+            "attachments": json.loads(m["attachments_json"]), "meta": json.loads(m["meta_json"])}
 
 
-def _say(db, uid, pid, mode, slug, zh, en, action=None, *, observe_as=None, lang="zh") -> None:
+def _say(db, uid, pid, mode, slug, zh, en, action=None, *, observe_as=None, lang="zh", meta=None) -> None:
     if action and observe_as:
         steps = action["steps"] if action["kind"] == "manifest" else [action]
         agent_brain.record_chat_observations(db, uid, observe_as, lang, steps)
@@ -2828,25 +2886,11 @@ def _say(db, uid, pid, mode, slug, zh, en, action=None, *, observe_as=None, lang
         zh, en = "已在观察模式下记录建议。", "Logged the proposals in Shadow mode."
     name = AGENT_NAMES[slug]
     db.execute(
-        "INSERT INTO agent_messages(user_id,project_id,mode,sender_kind,speaker_slug,speaker_zh,speaker_en,content_zh,content_en,action_json,created_at)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        (uid, pid, mode, "agent", slug, name, name, zh, en, json.dumps(action, ensure_ascii=False) if action else "", int(time.time())))
-
-
-def _parse_time(text: str) -> str | None:
-    m = re.search(r"(\d{1,2}):(\d{2})\s*(am|pm)?", text, re.I)
-    if m:
-        hour, minute, ap = int(m[1]), int(m[2]), (m[3] or "").lower()
-    else:
-        m = re.search(r"(\d{1,2})\s*(am|pm|点)", text, re.I)
-        if not m:
-            return None
-        hour, minute, ap = int(m[1]), 0, m[2].lower()
-    if ap == "pm" and hour < 12:
-        hour += 12
-    if ap == "am" and hour == 12:
-        hour = 0
-    return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else None
+        "INSERT INTO agent_messages(user_id,project_id,mode,sender_kind,speaker_slug,speaker_zh,speaker_en,content_zh,content_en,"
+        "action_json,meta_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (uid, pid, mode, "agent", slug, name, name, zh, en, json.dumps(action, ensure_ascii=False) if action else "",
+         json.dumps(meta or {}, ensure_ascii=False), int(time.time())),
+    )
 
 
 def _pick_project(db, uid: int, domain: str):
@@ -2873,162 +2917,382 @@ def _structured_chat_reply(plan: dict | None, explicit: dict | None, results: li
     return plan["reply"], plan["reply"]
 
 
-@app.post("/api/chat/send")
-def chat_send(body: ChatSend, ctx=Depends(auth)):
-    uid, user = ctx["user"]["id"], ctx["user"]
-    home = user["home_timezone"]
-    today = date.fromisoformat(_today(user))
-    lead = agent_brain.AGENT_ALIASES.get(body.target, body.target) if body.mode == "direct" else LEAD[body.cabin]
-    lang = user["locale"]
-    text = body.message.strip()
-    explicit = agent_brain.explicit_chat_action(text, lead)
+@dataclass
+class _ChatTurn:
+    project_id: int | None
+    domain: str
+    lead: str
+    text: str
+    seats: tuple[str, ...]
+    history: dict
+    attachments: list[dict]
+
+
+@dataclass
+class _ChatReply:
+    speaker: str
+    zh: str
+    en: str
+    kind: str = "chat"
+    action: dict | None = None
+    project_id: int | None = None
+    citations: list[str] | None = None
+    bullets: list[str] | None = None
+
+
+def _chat_attachments(db, uid: int, ids: list[str]) -> list[dict]:
+    rows = []
+    for att_id in ids:
+        if not re.fullmatch(agent_brain.ATTACHMENT_ID_RE, att_id):
+            raise HTTPException(404, "attachment not found")
+        row = db.execute(
+            "SELECT * FROM chat_attachments WHERE id=? AND user_id=? AND purged_at IS NULL", (att_id, uid),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "attachment not found")
+        rows.append(dict(row))
+    if len(set(ids)) != len(ids):
+        raise HTTPException(422, "duplicate attachment")
+    if any(row["message_id"] is not None for row in rows):
+        raise HTTPException(409, "attachment already sent")
+    if sum(row["byte_size"] for row in rows) > agent_brain.MAX_TOTAL_ATTACHMENT_BYTES:
+        raise HTTPException(422, "images exceed 8 MiB in total")
+    return rows
+
+
+def _prepare_chat(body: ChatSend, user: dict) -> _ChatTurn:
+    uid = user["id"]
+    if not body.message.strip() and not body.attachment_ids:
+        raise HTTPException(422, "a message or an image is required")
+    lead = agent_brain.resolve_chat_routing(body.message, body.mode, body.target, body.cabin, LEAD)
+    text = agent_brain.chat_instruction(body.message)
+    seats = (lead,)
+    if body.mode == "roundtable":
+        third = {"trips": "roam", "life": "iggy", "work": "forge"}.get(body.cabin)
+        if third is None:
+            if re.search(r"出行|差旅|行程|\b(?:trip|travel|itinerary)\b", text, re.IGNORECASE):
+                third = "roam"
+            elif re.search(r"习惯|打卡|\b(?:habits?|streak)\b", text, re.IGNORECASE):
+                third = "iggy"
+            else:
+                third = "forge"
+        seats = ("navi", "tempo", third)
     with get_db() as db:
+        attachments = _chat_attachments(db, uid, body.attachment_ids)
         pid = body.project_id
         if pid is None:
             pid = _pick_project(db, uid, {"trips": "trip", "life": "life"}.get(body.cabin, "work"))
         domain = "work"
         if pid is not None:
             _need_role(db, pid, uid, write=True)
-            domain = db.execute("SELECT domain FROM projects WHERE id=?", (pid,)).fetchone()["domain"]
-        agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
-        # The gateway call happens before the first SQLite write so its network latency never holds the write lock.
-        live = llm.try_live_plan(db, uid, agent, text, lang, pid)
-        db.execute("BEGIN IMMEDIATE")
-        if pid is not None:
-            _need_role(db, pid, uid, write=True)
-        db.execute(
-            "INSERT INTO agent_messages(user_id,project_id,mode,sender_kind,speaker_zh,speaker_en,content_zh,content_en,created_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?)", (uid, pid, body.mode, "user", "你", "You", body.message, body.message, int(time.time())))
-        agent = db.execute("SELECT autonomy_gear FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
-        gear = agent["autonomy_gear"] if agent else "copilot"
-        observe_as = lead if gear == "shadow" else None
-        plan = live["plan"] if live else None
-        structured = plan is not None or explicit is not None
-        if live:
-            llm.record_usage(db, uid, lead, live["model"], body.mode, live["prompt_tokens"], live["completion_tokens"], text)
-        lowered = text.lower()
-        action = None
-        if pid is not None:
-            action = ({"kind": "create_trip_item", "title": text[:120], "project_id": pid} if domain == "trip"
-                      else {"kind": "create_task", "title": text[:120], "project_id": pid})
-        peer = next((z for key, z in PEER_ZONES.items() if key in lowered), None)
-        peer_time = _parse_time(lowered)
-        trip_pid = pid if domain == "trip" else _pick_project(db, uid, "trip")
-        has_flight_code = bool(re.search(r"\b([A-Z]{2}\d{2,4}|[GD]\d{2,4})\b", text.upper()))
-        is_booking_paste = bool(trip_pid and ((has_flight_code and (_parse_time(lowered) or "→" in text or "->" in text)) or re.search(r"确认单|确认号|预订确认|booking confirmed", lowered)))
-        is_flight_query = bool(trip_pid and re.search(r"查.*(航班|机票)|搜.*(航班|机票)|返程航班|flights?\s+from|search.*flights?", lowered) and not is_booking_paste)
-        is_radar_query = bool(trip_pid and re.search(r"天气|动线|排雷|店休|weather|radar|audit.*itinerary", lowered))
+            project = db.execute("SELECT domain FROM projects WHERE id=?", (pid,)).fetchone()
+            if project is None:
+                raise HTTPException(404, "project not found")
+            domain = project["domain"]
+        history = agent_brain.build_chat_history_window(db, uid, body.mode, lead, user["locale"])
+    return _ChatTurn(pid, domain, lead, text, seats, history, attachments)
 
-        if structured:
-            candidates = agent_brain.plan_actions(plan["actions"]) if plan else []
-            result = agent_brain.run_chat_plan(db, uid, lead, gear, lang, pid, candidates, explicit)
-            zh, en = _structured_chat_reply(plan, explicit, result["results"])
-            _say(db, uid, pid, body.mode, lead, zh, en, result)
-            if not live:
-                llm.record_local_reply(db, uid, lead, body.mode, text)
-        elif peer and peer_time and not is_booking_paste:
-            home_time, delta = timezones.convert_hhmm(peer_time, peer, home, today)
-            minutes = min(schedule.minutes(home_time) + 45, 23 * 60 + 59)
-            end = schedule.clock(minutes)
-            block_date = (today + timedelta(days=delta)).isoformat()
-            action = {"kind": "create_block", "title": text[:120], "start": home_time, "end": end, "date": block_date,
-                      "peer_time": peer_time, "peer_tz": peer}
-            _say(db, uid, pid, body.mode, "tempo",
-                 f"按对方当地 {peer_time}（{peer}）换算，对应你这边 {home_time}（{'同一天' if delta == 0 else f'{delta:+d} 天'}），"
-                 f"已起草一个 45 分钟会议块，确认后写入日程。",
-                 f"{peer_time} in {peer} is {home_time} for you ({'same day' if delta == 0 else f'{delta:+d} day'}). "
-                 f"I drafted a 45-minute meeting block; it lands on your schedule once you confirm.", action, observe_as=observe_as, lang=lang)
-        elif is_booking_paste and trip_pid is not None:
-            proj = db.execute("SELECT timezone, start_date, end_date FROM projects WHERE id=?", (trip_pid,)).fetchone()
-            tdays = max(1, (date.fromisoformat(proj["end_date"]) - date.fromisoformat(proj["start_date"])).days + 1) if proj["start_date"] and proj["end_date"] else 5
-            draft = travel.parse_booking(text, "", "", proj["timezone"], proj["start_date"], tdays)
-            action = {**draft, "kind": "create_booking", "kind_item": draft["kind"], "project_id": trip_pid, "title": draft["title_zh"]}
-            _say(db, uid, trip_pid, body.mode, "roam",
-                 f"已识别为{'航旅交通' if draft['kind'] == 'transit' else '住宿'}订单：{draft['badge']} · {draft['title_zh']}（{draft['start_time']}–{draft['end_time']}），确认后直接写入出行舱。",
-                 f"Parsed as a {draft['kind']} booking: {draft['badge']} · {draft['title_en']} ({draft['start_time']}–{draft['end_time']}). Confirm to add it to Trips.",
-                 action, observe_as=observe_as, lang=lang)
-        elif is_flight_query and trip_pid is not None:
-            proj = db.execute("SELECT start_date, end_date FROM projects WHERE id=?", (trip_pid,)).fetchone()
-            airports = travel._extract_ordered_airports(text)
-            orig = airports[0][0] if len(airports) >= 1 else "KIX"
-            dest = airports[1][0] if len(airports) >= 2 else "PVG"
-            if orig == dest:
-                dest = "PVG" if orig != "PVG" else "KIX"
-            res = travel.search_flights(orig, dest, proj["end_date"] or proj["start_date"] or _today(user))
-            top = res["flights"][1] if len(res["flights"]) > 1 else res["flights"][0]
-            tdays = max(1, (date.fromisoformat(proj["end_date"]) - date.fromisoformat(proj["start_date"])).days + 1) if proj["start_date"] and proj["end_date"] else 5
-            lines_zh = "；".join(f"{f['badge']} {f['start_time']}→{f['end_time']}（{f['carrier']['zh']} ¥{f['price_cny']}起）" for f in res["flights"][:3])
-            lines_en = "; ".join(f"{f['badge']} {f['start_time']}→{f['end_time']} ({f['carrier']['en']} CNY {f['price_cny']}+)" for f in res["flights"][:3])
-            action = {
-                "kind": "create_booking", "project_id": trip_pid, "title": top["title_zh"], "kind_item": "transit",
-                "day_index": tdays, "badge": top["badge"], "title_zh": top["title_zh"], "title_en": top["title_en"],
-                "start_time": top["start_time"], "end_time": top["end_time"], "origin_tz": top["origin_tz"],
-                "dest_tz": top["dest_tz"], "day_offset": top["day_offset"], "meta_zh": top["meta_zh"], "meta_en": top["meta_en"],
-            }
-            _say(db, uid, trip_pid, body.mode, "roam",
-                 f"为你查到 {orig} → {dest}（{res['date']}）参考直飞：{lines_zh}。已将 {top['badge']} 整理为待确认登机牌草稿，你也可以在出行舱雷达里一键跳转 Google Flights / 携程核价下单。",
-                 f"Direct options for {orig} → {dest} ({res['date']}): {lines_en}. I drafted {top['badge']} below, or open Travel Radar in Trips for live Google Flights / Trip.com links.",
-                 action, observe_as=observe_as, lang=lang)
-        elif is_radar_query and trip_pid is not None:
-            proj = dict(db.execute("SELECT * FROM projects WHERE id=?", (trip_pid,)).fetchone())
-            items = [dict(r) for r in db.execute("SELECT * FROM trip_items WHERE project_id=?", (trip_pid,)).fetchall()]
-            radar = travel.trip_radar(proj, items)
-            w0 = radar["weather"][0]
-            tips_zh = " ".join(a["title"]["zh"] for a in radar["alerts"][:2])
-            tips_en = " ".join(a["title"]["en"] for a in radar["alerts"][:2])
-            _say(db, uid, trip_pid, body.mode, "scout",
-                 f"{radar['city']['zh']}未来 5 日预报（{w0['min_c']}–{w0['max_c']}°C，{w0['label']['zh']}）。巡检发现：{tips_zh}。详情已同步到出行舱的「出行雷达」卡片。",
-                 f"{radar['city']['en']} 5-day forecast ({w0['min_c']}–{w0['max_c']}°C, {w0['label']['en']}). Audit: {tips_en}. Full details are in Trips → Travel Radar.")
-        elif body.mode == "roundtable":
-            snap = llm.workspace_context_snapshot(db, uid, user, today.isoformat())
-            third = "roam" if body.cabin == "trips" else ("iggy" if body.cabin == "life" else "forge")
-            rt_action = llm.build_multistep_manifest(db, uid, pid, domain, text, today.isoformat()) if (pid is not None and llm._is_multistep_prompt(text)) else action
-            _say(db, uid, pid, "roundtable", "navi",
-                 f"综合当前 {snap['open_hi_tasks']} 项高优任务与今日剩余 {snap['remaining']}h 容量，建议先锁定最小可交付版本。",
-                 f"With {snap['open_hi_tasks']} high-priority tasks open and {snap['remaining']}h remaining today, ship the smallest deliverable first.")
-            slot_zh = f"最近可用专注窗为 {snap['next_slot']}。" if snap["next_slot"] else "今天已无可用的 60 分钟专注时段。"
-            slot_en = f"The earliest free 60-minute slot is {snap['next_slot']}." if snap["next_slot"] else "No 60-minute focus slots remain today."
-            _say(db, uid, pid, "roundtable", "tempo",
-                 f"今日已排 {snap['planned']:.1f}/{snap['limit']:.1f}h。{slot_zh}",
-                 f"Capacity is {snap['planned']:.1f}/{snap['limit']:.1f}h today. {slot_en}")
-            if third == "roam":
-                _say(db, uid, pid, "roundtable", "roam",
-                     "已同步核对出行时区与航班衔接，建议起降日留出倒时差缓冲。",
-                     "Cross-checked trip timezone and flight connections; keep a jet-lag buffer on transit days.", rt_action,
-                     observe_as=observe_as, lang=lang)
-            elif third == "iggy":
-                _say(db, uid, pid, "roundtable", "iggy",
-                     "已核对今日专注节律、14 天习惯连续打卡与证照效期，记得留出晚间收工复盘。",
-                     "Checked today's focus rhythm, 14-day habit streaks, and Life Vault expiry; keep 10 minutes for evening shutdown.", rt_action,
-                     observe_as=observe_as, lang=lang)
-            else:
-                _say(db, uid, pid, "roundtable", "forge",
-                     "研发路径可行：已按依赖顺序起草行动卡，确认后一次性落库。",
-                     "Engineering scope looks solid: drafted the action plan below for one-click confirmation.", rt_action,
-                     observe_as=observe_as, lang=lang)
-            llm.record_local_reply(db, uid, "navi", "roundtable", text)
-            llm.record_local_reply(db, uid, "tempo", "roundtable", text)
-            llm.record_local_reply(db, uid, third, "roundtable", text)
-        elif pid is not None and llm._is_multistep_prompt(text):
-            manifest = llm.build_multistep_manifest(db, uid, pid, domain, text, today.isoformat())
-            zh_msg = f"已为你拆解为 {len(manifest['steps'])} 步变更清单，确认后可一次执行或撤销。"
-            en_msg = f"I drafted a {len(manifest['steps'])}-step Change Manifest. You can apply or undo it in one step."
-            _say(db, uid, pid, body.mode, lead, zh_msg, en_msg, manifest, observe_as=observe_as, lang=lang)
-            llm.record_local_reply(db, uid, lead, body.mode, text)
+
+def _local_chat_tool(db, user: dict, turn: _ChatTurn) -> _ChatReply | None:
+    text, uid = turn.text, user["id"]
+    today = date.fromisoformat(_today(user))
+    tool = agent_brain.chat_tool(text)
+    if tool == "timezone":
+        peer, peer_time = agent_brain.chat_peer_time(text)
+        home_time, delta = timezones.convert_hhmm(peer_time, peer, user["home_timezone"], today)
+        block_date = (today + timedelta(days=delta)).isoformat()
+        zh = f"{peer} 的 {peer_time} 对应你这边 {block_date} {home_time}。"
+        en = f"{peer_time} in {peer} is {home_time} for you on {block_date}."
+        minutes = schedule.minutes(home_time)
+        if agent_brain.is_read_only_question(text) or minutes >= 23 * 60 + 59:
+            return _ChatReply("tempo", zh, en, "grounded_qa", citations=[f"{peer} → {user['home_timezone']}"])
+        end = schedule.clock(min(minutes + 45, 23 * 60 + 59))
+        action = {"kind": "create_block", "title": text[:120], "start": home_time, "end": end, "date": block_date,
+                  "peer_time": peer_time, "peer_tz": peer}
+        return _ChatReply("tempo", zh + " 已起草会议块，确认后写入日程。",
+                          en + " Confirm the draft to add it to your schedule.", "proposal", action)
+    if tool == "manifest" and turn.project_id is not None and not agent_brain.is_read_only_question(text):
+        manifest = llm.build_multistep_manifest(db, uid, turn.project_id, turn.domain, text, today.isoformat())
+        count = len(manifest["steps"])
+        return _ChatReply(turn.lead, f"已拆解为 {count} 步变更清单，确认后可一次执行或撤销。",
+                          f"I drafted a {count}-step Change Manifest you can apply or undo in one step.",
+                          "proposal", manifest)
+    if tool not in ("booking", "flights", "radar"):
+        return None
+
+    trip_id = turn.project_id if turn.domain == "trip" else _pick_project(db, uid, "trip")
+    if trip_id is None:
+        return None
+    row = db.execute("SELECT * FROM projects WHERE id=?", (trip_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "project not found")
+    project = dict(row)
+    start, end = project["start_date"], project["end_date"]
+    days = max(1, (date.fromisoformat(end) - date.fromisoformat(start)).days + 1) if start and end else 5
+    if tool == "booking":
+        draft = travel.parse_booking(text, "", "", project["timezone"], start, days, use_gateway=False)
+        action = {**draft, "kind": "create_booking", "kind_item": draft["kind"], "project_id": trip_id, "title": draft["title_zh"]}
+        return _ChatReply(
+            "roam", f"识别到订单 {draft['badge']} · {draft['title_zh']}（{draft['start_time']}–{draft['end_time']}）。确认后写入出行舱。",
+            f"Parsed booking {draft['badge']} · {draft['title_en']} ({draft['start_time']}–{draft['end_time']}). Confirm to add it to Trips.",
+            "proposal", action, trip_id,
+        )
+    if tool == "flights":
+        airports = travel._extract_ordered_airports(text)
+        origin = airports[0][0] if airports else "KIX"
+        destination = airports[1][0] if len(airports) >= 2 else "PVG"
+        if origin == destination:
+            destination = "PVG" if origin != "PVG" else "KIX"
+        result = travel.search_flights(origin, destination, end or start or today.isoformat())
+        flights = result["flights"][:3]
+        top = flights[1] if len(flights) > 1 else flights[0]
+        action = {
+            **{key: top[key] for key in ("badge", "title_zh", "title_en", "start_time", "end_time",
+                                        "origin_tz", "dest_tz", "day_offset", "meta_zh", "meta_en")},
+            "kind": "create_booking", "project_id": trip_id, "title": top["title_zh"], "kind_item": "transit", "day_index": days,
+        }
+        zh = "；".join(f"{flight['badge']} {flight['start_time']}→{flight['end_time']}（¥{flight['price_cny']}起）" for flight in flights)
+        en = ", ".join(f"{flight['badge']} {flight['start_time']}→{flight['end_time']} (CNY {flight['price_cny']}+)" for flight in flights)
+        return _ChatReply(
+            "roam", f"{origin} → {destination}（{result['date']}）参考班次：{zh}。可到出行雷达核价。",
+            f"Reference flights for {origin} → {destination} ({result['date']}): {en}. Check live fares in Travel Radar.",
+            "proposal", action, trip_id,
+        )
+    items = [dict(row) for row in db.execute("SELECT * FROM trip_items WHERE project_id=?", (trip_id,))]
+    radar = travel.trip_radar(project, items)
+    weather = radar["weather"][0]
+    tips_zh = " ".join(alert["title"]["zh"] for alert in radar["alerts"][:2])
+    tips_en = " ".join(alert["title"]["en"] for alert in radar["alerts"][:2])
+    estimate = radar["weather_source"] != "open-meteo"
+    zh = "天气参考" if estimate else "天气预报"
+    en = "weather estimate" if estimate else "weather forecast"
+    return _ChatReply(
+        "scout", f"{radar['city']['zh']}{zh}（{weather['min_c']}–{weather['max_c']}°C，{weather['label']['zh']}）。{tips_zh}",
+        f"{radar['city']['en']} {en} ({weather['min_c']}–{weather['max_c']}°C, {weather['label']['en']}). {tips_en}",
+        "grounded_qa", project_id=trip_id, citations=[f"Travel Radar #{trip_id}"],
+    )
+
+
+def _grounded_reply(db, user, body, turn, seat, *, scope="") -> _ChatReply:
+    brief = agent_brain.build_grounded_briefing(db, user, turn.text, body.cabin, seat, scope=scope)
+    return _ChatReply(seat, brief["zh"], brief["en"], brief["reply_kind"], citations=brief["citations"][user["locale"]])
+
+
+def _capability_reply(lead: str, engine: llm.EngineMeta) -> _ChatReply:
+    if engine["mode"] == "live_gateway":
+        model = engine["model"] or engine["provider"]
+        if engine["vision_capable"]:
+            status_zh, status_en = f"当前网关 {model} 支持看图。", f"The current gateway ({model}) can read images."
         else:
-            _say(db, uid, pid, body.mode, lead, "已整理成一张待确认的草稿，确认后才会生效。",
-                 "I turned that into a draft awaiting your confirmation.", action, observe_as=observe_as, lang=lang)
-            llm.record_local_reply(db, uid, lead, body.mode, text)
-        if not structured and peer and peer_time and not is_booking_paste:
-            llm.record_local_reply(db, uid, "tempo", body.mode, text)
-        elif not structured and (is_booking_paste or is_flight_query):
-            llm.record_local_reply(db, uid, "roam", body.mode, text)
-        elif not structured and is_radar_query:
-            llm.record_local_reply(db, uid, "scout", body.mode, text)
+            status_zh, status_en = f"当前模型 {model} 只能处理文字。", f"The current model ({model}) handles text only."
+    elif engine["mode"] == "circuit_open":
+        status_zh, status_en = "当前预算已达上限，由本地引擎处理文字。", "The budget cap is active. The local planner handles text."
+    elif engine["mode"] == "gateway_error":
+        status_zh, status_en = "当前网关无法处理这条请求，由本地引擎处理文字。", "The gateway could not handle this request. The local planner handles text."
+    else:
+        status_zh, status_en = "当前使用本地引擎，配置视觉模型网关后可看图。", "The local planner is active. Image reading requires a vision-enabled gateway."
+    persona = agent_brain.SEAT_PERSONAS[lead]
+    return _ChatReply(
+        lead,
+        f"我是 {AGENT_NAMES[lead]}。{persona['zh']} 每条消息可附 3 张 PNG、JPEG 或 WebP 图片，单张最多 4 MB，合计 8 MB。{status_zh}",
+        f"I’m {AGENT_NAMES[lead]}. {persona['en']} Attach up to three PNG, JPEG or WebP images, 4 MB each and 8 MB total. {status_en}",
+    )
+
+
+def _local_chat_replies(db, user, body, turn, intent, engine) -> list[_ChatReply]:
+    tool_reply = _local_chat_tool(db, user, turn) if intent == "tool" else None
+    if tool_reply and body.mode != "roundtable":
+        return [tool_reply]
+    if turn.attachments:
+        return [_ChatReply(
+            turn.lead, "图片已收到。当前引擎无法读取图片内容。你可以贴上关键文字，或配置可看图的模型后重试。",
+            "I received the image. The current engine cannot read it. Paste the relevant text or try with a vision-enabled model.",
+        )]
+    if intent == "greeting":
+        pulse = _grounded_reply(db, user, body, turn, turn.lead)
+        persona = agent_brain.SEAT_PERSONAS[turn.lead]
+        name = AGENT_NAMES[turn.lead]
+        return [_ChatReply(turn.lead, f"你好，我是 {name}。{persona['zh']} {pulse.zh.split('。', 1)[0]}。",
+                           f"Hi, I’m {name}. {persona['en']} {pulse.en.split('. ', 1)[0].rstrip('.')}.")]
+    if intent == "capability":
+        return [_capability_reply(turn.lead, engine)]
+    if intent == "clarify" and body.mode != "roundtable":
+        return [_ChatReply(turn.lead, "我在。你想了解工作区的情况，还是有具体事项需要我起草？",
+                           "I’m here. Would you like an update on your workspace, or is there something specific to draft?")]
+
+    action = None
+    if tool_reply:
+        action = tool_reply.action
+    elif intent == "proposal" and turn.project_id is not None and turn.lead != "scout":
+        action = {"kind": "create_trip_item" if turn.domain == "trip" else "create_task",
+                  "title": turn.text[:120], "project_id": turn.project_id}
+    if body.mode == "roundtable":
+        navi_scope = "work" if turn.seats[-1] == "roam" and re.search(r"发布|研发|\b(?:launch|release)\b", turn.text, re.IGNORECASE) else "triage"
+        scopes = (navi_scope, "schedule", {"forge": "work", "roam": "trips", "iggy": "life"}[turn.seats[-1]])
+        replies = [_grounded_reply(db, user, body, turn, seat, scope=scope)
+                   for seat, scope in zip(turn.seats, scopes, strict=True)]
+        final = replies[-1]
+        if tool_reply:
+            final.zh += " " + tool_reply.zh
+            final.en += " " + tool_reply.en
+        if action and not agent_brain.is_read_only_question(turn.text):
+            final.kind, final.action = "proposal", action
+            final.project_id = tool_reply.project_id if tool_reply else None
+            final.zh += " 行动草稿可在下方确认。"
+            final.en += " You can confirm the draft below."
+        return replies
+    if action:
+        return [_ChatReply(turn.lead, "已整理成一张待确认的草稿。", "I drafted that for your confirmation.", "proposal", action)]
+    if intent == "proposal" and turn.project_id is None:
+        return [_ChatReply(turn.lead, "请先选一个可编辑项目，再起草这项操作。",
+                           "Choose an editable project to draft that change.")]
+    return [_grounded_reply(db, user, body, turn, turn.lead)]
+
+
+def _gateway_replies(live, body, turn, intent) -> tuple[list[_ChatReply], list]:
+    if not live:
+        return [], []
+    drafts = live.get("turns", []) if body.mode == "roundtable" else [live["plan"]] if live.get("plan") else []
+    if not drafts:
+        return [], []
+    actions = live.get("actions", []) if body.mode == "roundtable" else drafts[0]["actions"]
+    if intent in ("greeting", "capability", "grounded_qa") or agent_brain.is_read_only_question(turn.text):
+        actions = []
+    if len(drafts) == 1 and drafts[0].get("reply_kind") in ("chat", "grounded_qa"):
+        actions = []
+    if turn.lead == "scout" and intent not in ("explicit", "proposal", "tool"):
+        actions = []
+    candidates = agent_brain.plan_actions(actions)
+    if turn.attachments:
+        candidates = llm.vision_safe_actions(candidates)
+    replies = [
+        _ChatReply(
+            plan.get("seat", turn.lead), plan["reply"], plan["reply"],
+            plan.get("reply_kind", "grounded_qa" if intent == "grounded_qa" else "chat"),
+            citations=plan.get("citations"), bullets=plan.get("bullets"),
+        )
+        for plan in drafts
+    ]
+    return replies, candidates
+
+
+def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn) -> tuple[dict, int]:
+    uid, lang = user["id"], user["locale"]
+    pid, lead, text = turn.project_id, turn.lead, turn.text
+    explicit = agent_brain.explicit_chat_action(text, lead)
+    if explicit and turn.attachments:
+        explicit = llm.vision_safe_actions([explicit])[0]
+    intent = agent_brain.classify_local_intent(text, body.cabin, body.mode)
+    image_urls = []
+    for row in turn.attachments:
+        try:
+            raw = agent_brain.read_chat_attachment(row)
+        except OSError as exc:
+            raise HTTPException(404, "attachment not found") from exc
+        image_urls.append(f"data:{row['mime_type']};base64,{base64.b64encode(raw).decode('ascii')}")
+    with get_db() as db:
+        agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
+        llm.reset_call_diagnostic()
+        # Gateway and domain tools can both wait on external services. SQLite writes begin after they return.
+        if body.mode == "roundtable":
+            live = llm.try_live_roundtable(db, uid, turn.seats, text, lang, pid, turn.history, image_urls, body.cabin)
+        else:
+            live = llm.try_live_plan(db, uid, agent, text, lang, pid, turn.history, image_urls, body.mode, body.cabin)
+        engine = llm.last_call_diagnostic()
+        replies, candidates = _gateway_replies(live, body, turn, intent)
+        if intent == "capability" and not turn.attachments:
+            replies = [_capability_reply(lead, engine)]
+        if not replies:
+            replies = [_ChatReply(lead, "", "")] if explicit else _local_chat_replies(
+                db, user, body, turn, agent_brain.classify_local_intent(text, body.cabin, body.mode,
+                                                                      has_attachments=bool(image_urls)), engine,
+            )
+
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("SELECT 1 FROM users WHERE id=? AND is_active=1", (uid,)).fetchone():
+            raise HTTPException(401, "session expired")
+        projects = {pid, *(reply.project_id for reply in replies)}
+        for project_id in projects - {None}:
+            _need_role(db, project_id, uid, write=True)
+        attached = _chat_attachments(db, uid, body.attachment_ids)
+        user_message_id = db.execute(
+            "INSERT INTO agent_messages(user_id,project_id,mode,sender_kind,speaker_slug,speaker_zh,speaker_en,"
+            "content_zh,content_en,attachments_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (uid, pid, body.mode, "user", lead, "你", "You", body.message, body.message,
+             json.dumps([_attachment_row(row) for row in attached], ensure_ascii=False), int(time.time())),
+        ).lastrowid
+        db.executemany("UPDATE chat_attachments SET message_id=? WHERE id=? AND user_id=?",
+                       [(user_message_id, row["id"], uid) for row in attached])
+
+        current_agent = db.execute("SELECT autonomy_gear FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
+        gear = current_agent["autonomy_gear"] if current_agent else "copilot"
+        final = replies[-1]
+        if explicit or candidates:
+            result = agent_brain.run_chat_plan(db, uid, lead, gear, lang, pid, candidates, explicit)
+            final.action = result
+            final.kind = "proposal"
+            final.zh, final.en = _structured_chat_reply({"reply": final.zh}, explicit, result["results"])
+        for reply in replies:
+            _say(
+                db, uid, reply.project_id if reply.project_id is not None else pid, body.mode, reply.speaker,
+                reply.zh, reply.en, reply.action, lang=lang,
+                observe_as=lead if gear == "shadow" and (reply.action or {}).get("kind") != "structured_plan" else None,
+                meta={"engine": engine, "reply_kind": reply.kind, "citations": reply.citations or [],
+                      "bullets": reply.bullets or []},
+            )
+        meter_seat = turn.seats[0] if body.mode == "roundtable" else final.speaker
+        if live:
+            llm.record_usage(db, uid, meter_seat, live["model"], body.mode, live["prompt_tokens"], live["completion_tokens"], text)
+        else:
+            llm.record_local_reply(db, uid, meter_seat, body.mode, text)
         rows = db.execute("SELECT * FROM agent_messages WHERE user_id=? ORDER BY id DESC LIMIT 60", (uid,)).fetchall()
     bump()
-    messages = [_message_row(m) for m in reversed(rows)]
-    return {"messages": messages, "action_results": messages[-1]["action_results"]}
+    messages = [_message_row(row) for row in reversed(rows)]
+    return {"messages": messages, "action_results": messages[-1]["action_results"], "engine": engine}, user_message_id
+
+
+@app.post("/api/chat/send")
+def chat_send(body: ChatSend, ctx: Annotated[dict, Depends(auth)]):
+    user = ctx["user"]
+    response, _ = _finish_chat(body, user, _prepare_chat(body, user))
+    return response
+
+
+def _chat_event(event: str, **data) -> str:
+    return f"data: {json.dumps({'type': event, **data}, ensure_ascii=False)}\n\n"
+
+
+@app.post("/api/chat/stream")
+def chat_stream(body: ChatSend, ctx: Annotated[dict, Depends(auth)]):
+    user = ctx["user"]
+    turn = _prepare_chat(body, user)
+
+    def stream():
+        yield _chat_event("routed", seat=turn.lead, seats=turn.seats)
+        yield _chat_event("grounded", history_turns=len(turn.history["recent_turns"]))
+        yield _chat_event("seat_thinking", seats=turn.seats)
+        try:
+            response, user_message_id = _finish_chat(body, user, turn)
+        except HTTPException as exc:
+            yield _chat_event("error", status=exc.status_code, detail=exc.detail)
+            return
+        except Exception:
+            logger.exception("Could not complete chat stream")
+            yield _chat_event("error", status=500, detail="chat could not be completed")
+            return
+        for message in response["messages"]:
+            if message["id"] <= user_message_id or message["sender"] != "agent":
+                continue
+            if body.mode == "roundtable":
+                yield _chat_event("seat_message", seat=message["speaker"], message=message)
+            else:
+                reply = message["content"][user["locale"]]
+                for offset in range(0, len(reply), 72):
+                    yield _chat_event("delta", seat=message["speaker"], text=reply[offset:offset + 72])
+        yield _chat_event("done", **response)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 def _apply_single_step(db, uid: int, speaker: str, step: dict) -> dict:
@@ -3182,6 +3446,6 @@ def spa(path: str, request: Request):
         return FileResponse(target)
     index = config.WEB_DIST / "index.html"
     if index.is_file():
-        headers = PUBLIC_LINK_HEADERS if "trip" in request.query_params or "meet" in request.query_params else None
+        headers = PUBLIC_LINK_HEADERS if any(k in request.query_params for k in ("trip", "meet", "portal")) else None
         return FileResponse(index, headers=headers)
     return JSONResponse({"detail": "frontend not built: run `npm run build` in web/"}, status_code=503)

@@ -100,7 +100,7 @@ export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, onOpe
                 title={t("perchPat")}
                 aria-label={t("perchPat")}
               >
-                <Sparkles size={13} aria-hidden="true" />
+                <Sparkles size={13} strokeWidth={1.65} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -109,7 +109,7 @@ export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, onOpe
                 title={t("perchMinimize")}
                 aria-label={t("perchMinimize")}
               >
-                <Minimize2 size={12} aria-hidden="true" />
+                <Minimize2 size={12} strokeWidth={1.65} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -128,13 +128,14 @@ export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, onOpe
             title={t("perchExpand")}
             aria-label={t("perchExpand")}
           >
-            <Maximize2 size={12} aria-hidden="true" />
+            <Maximize2 size={12} strokeWidth={1.65} aria-hidden="true" />
           </button>
         )}
         <button
           type="button"
           className="perch-stage"
           data-celebrate={celebrating}
+          data-awake={!isQuiet}
           onClick={onOpenDock}
           title={`${agent.name} · ${t("perchOpenDock")}`}
           aria-label={`${agent.name} · ${t("perchOpenDock")}`}

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Check } from "lucide-react";
-import { api } from "../api";
+import { Check, ImagePlus, TriangleAlert } from "lucide-react";
+import { ApiError, api, apiStream } from "../api";
 import { useApp } from "../ctx";
-import type { Bi, Cabin, ManifestStep, Message } from "../types";
+import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, ChatStreamPacket, ManifestStep, Message } from "../types";
 import { Seg, Select } from "../ui";
 import { MascotAvatar } from "./MascotAvatar";
 import { ArrowRightIcon, CheckIcon, CloseIcon, UndoIcon } from "./Icons";
@@ -42,6 +42,37 @@ interface Props {
   target: string; setTarget: (slug: string) => void;
 }
 
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+const IMAGE_LIMIT = 4 * 1024 * 1024;
+const TOTAL_IMAGE_LIMIT = 8 * 1024 * 1024;
+const MAX_IMAGES = 3;
+
+function fileData(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result.slice(reader.result.indexOf(",") + 1));
+      else reject(new Error("Image could not be read."));
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+function AttachmentThumb({ image, onOpen }: { image: ChatAttachment; onOpen: () => void }) {
+  const { t } = useApp();
+  const [unavailable, setUnavailable] = useState(false);
+  const name = image.filename || t("chatImage");
+  return (
+    <button type="button" className="chat-thumb" onClick={onOpen} disabled={unavailable}
+      aria-label={unavailable ? t("chatImageUnavailable") : t("chatOpenImage", { name })}>
+      {unavailable
+        ? <span>{t("chatImageUnavailable")}</span>
+        : <img src={image.url} alt="" loading="lazy" onError={() => setUnavailable(true)} />}
+    </button>
+  );
+}
+
 function ActionResults({ message }: { message: Message }) {
   const { t } = useApp();
   const counts = { saved: 0, applied: 0, queued: 0, observed: 0, skipped: 0, undone: 0 };
@@ -70,34 +101,170 @@ function ActionResults({ message }: { message: Message }) {
 }
 
 export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }: Props) {
-  const { state, t, b, locale, cabin, run } = useApp();
+  const { state, t, b, locale, cabin, run, reload } = useApp();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [error, setError] = useState("");
+  const [preview, setPreview] = useState<ChatAttachment | null>(null);
+  const [delivered, setDelivered] = useState<Message[]>([]);
+  const [lastEngine, setLastEngine] = useState<ChatEngineMeta | null>(null);
+  const [stage, setStage] = useState("seat_thinking");
+  const [routedSeat, setRoutedSeat] = useState("");
+  const [thinkingSeats, setThinkingSeats] = useState<string[]>([]);
+  const [delta, setDelta] = useState("");
+  const [seatMessages, setSeatMessages] = useState<Message[]>([]);
   const [deciding, setDeciding] = useState<number | null>(null);
+  const [flash, setFlash] = useState<{ id: number; state: string } | null>(null);
+  const sending = useRef(false);
+  const uploadActive = useRef(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const previewRef = useRef<HTMLDialogElement>(null);
+  const dockRef = useRef<HTMLElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
-  const lead = state.agents.find((a) => a.slug === (mode === "direct" ? target : LEAD[cabin])) ?? state.agents[0];
-  const messages = state.messages.filter((m) => m.mode === mode);
+  const leadSlug = routedSeat || (mode === "direct" ? target : LEAD[cabin]);
+  const lead = state.agents.find((a) => a.slug === leadSlug) ?? state.agents[0];
+  const persistedId = state.messages[state.messages.length - 1]?.id ?? 0;
+  const messages = [...state.messages, ...delivered.filter((message) => message.id > persistedId)]
+    .filter((message) => message.mode === mode);
   const latestId = messages[messages.length - 1]?.id;
+  const engine = lastEngine ?? state.llm_gateway;
+  const engineText = engine.mode === "live_gateway" && engine.model ? engine.model : b(engine.label);
+  const engineDetail = engine.reason ? t(`chatReason_${engine.reason}`) : engineText;
+  const disabled = busy || uploading;
 
-  useEffect(() => { if (open) endRef.current?.scrollIntoView({ block: "end" }); }, [latestId, open]);
+  useEffect(() => {
+    if (open) endRef.current?.scrollIntoView({ block: "end" });
+  }, [latestId, open, stage, delta, seatMessages.length]);
+
+  useEffect(() => {
+    if (dockRef.current) dockRef.current.inert = !open;
+    if (!open) return;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeRef.current?.focus({ preventScroll: true });
+    return () => previous?.focus({ preventScroll: true });
+  }, [open]);
+
+  useEffect(() => {
+    const dialog = previewRef.current;
+    if (open && preview && dialog && !dialog.open) dialog.showModal();
+    if ((!open || !preview) && dialog?.open) dialog.close();
+  }, [open, preview]);
+
+  useEffect(() => {
+    if (!open) return;
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape" && !event.defaultPrevented && !previewRef.current?.open) {
+        event.preventDefault();
+        onClose();
+      }
+    }
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [open, onClose]);
+
+  async function addImages(files: File[]) {
+    if (sending.current || uploadActive.current || !files.length) return;
+    uploadActive.current = true;
+    setUploading(true);
+    setError("");
+    let count = attachments.length;
+    let total = attachments.reduce((sum, image) => sum + image.byte_size, 0);
+    try {
+      for (const file of files) {
+        if (count >= MAX_IMAGES) { setError("chatImageCount"); break; }
+        if (!IMAGE_TYPES.includes(file.type)) { setError("chatImageFormat"); continue; }
+        if (file.size > IMAGE_LIMIT || file.size === 0) { setError("chatImageSize"); continue; }
+        if (total + file.size > TOTAL_IMAGE_LIMIT) { setError("chatImageTotal"); continue; }
+        try {
+          const image = await api<ChatAttachment>("/api/chat/attachments", "POST", {
+            filename: file.name, mime_type: file.type, data_base64: await fileData(file),
+          });
+          setAttachments((current) => [...current, image]);
+          count++;
+          total += image.byte_size;
+        } catch (issue) {
+          setError(issue instanceof ApiError && issue.status === 422 ? "chatImageInvalid" : "chatUploadFailed");
+        }
+      }
+    } finally {
+      uploadActive.current = false;
+      setUploading(false);
+    }
+  }
 
   async function send(message: string) {
     const body = message.trim();
-    if (!body || busy) return;
+    if (sending.current || uploadActive.current || (!body && !attachments.length)) return;
+    sending.current = true;
     setBusy(true);
-    setText("");
+    setError("");
+    setDelta("");
+    setSeatMessages([]);
+    setStage("routed");
     try {
-      const sent = await run(() => api("/api/chat/send", "POST", { message: body, mode, cabin, target }));
-      if (!sent) setText((current) => current || message);
+      const result = await apiStream("/api/chat/stream", {
+        message: body, mode, cabin, target, attachment_ids: attachments.map((image) => image.id),
+      }, onPacket);
+      setLastEngine(result.engine);
+      setDelivered(result.messages);
+      setText((current) => current.trim() === body ? "" : current);
+      setAttachments([]);
+      void reload();
+    } catch (issue) {
+      setText((current) => current || message);
+      if (issue instanceof ApiError && issue.status === 409 && attachments.length) {
+        setError("chatAttachmentUsed");
+      } else if (issue instanceof ApiError && issue.status === 404 && attachments.length) {
+        setError("chatAttachmentMissing");
+      } else {
+        setError("chatSendFailed");
+      }
     } finally {
+      sending.current = false;
       setBusy(false);
+      setRoutedSeat("");
+      setThinkingSeats([]);
     }
   }
+
+  function onPacket(packet: ChatStreamPacket) {
+    switch (packet.type) {
+      case "routed":
+        setRoutedSeat(packet.seat);
+        setThinkingSeats(packet.seats);
+        setStage(packet.type);
+        break;
+      case "grounded":
+        setStage(packet.type);
+        break;
+      case "seat_thinking":
+        setThinkingSeats(packet.seats);
+        setStage(packet.type);
+        break;
+      case "delta":
+        setRoutedSeat(packet.seat);
+        setDelta((current) => current + packet.text);
+        break;
+      case "seat_message":
+        setSeatMessages((current) => [...current, packet.message]);
+        break;
+    }
+  }
+
   const decide = async (m: Message, action: "approve" | "dismiss") => {
     if (deciding !== null) return;
     setDeciding(m.id);
     try {
-      await run(() => api(`/api/chat/messages/${m.id}/action`, "POST", { action }));
+      const result = await run(() => api<{ action_state: string }>(
+        `/api/chat/messages/${m.id}/action`, "POST", { action },
+      ));
+      if (result?.action_state === "applied" || result?.action_state === "undone") {
+        setFlash({ id: m.id, state: result.action_state });
+      }
     } finally {
       setDeciding(null);
     }
@@ -121,7 +288,23 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
   };
 
   return (
-    <aside className="copilot-shell" data-state={open ? "open" : "closed"} aria-label={t("agentDock")} aria-hidden={!open}>
+    <aside ref={dockRef} className="copilot-shell" data-state={open ? "open" : "closed"}
+      data-dragging={dragging} aria-label={t("agentDock")} aria-hidden={!open}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = disabled ? "none" : "copy";
+        setDragging(!disabled);
+      }}
+      onDragLeave={(event) => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false);
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer.files.length) return;
+        event.preventDefault();
+        setDragging(false);
+        void addImages(Array.from(event.dataTransfer.files));
+      }}>
       <header className="dock-hd">
         {lead && (
           <MascotAvatar
@@ -137,18 +320,27 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
             status={busy ? "working" : "idle"}
           />
         )}
-        <div className="grow"><strong>{lead?.name}</strong><small>{lead ? b(lead.role) : ""}</small></div>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label={t("close")}><CloseIcon size={18} /></button>
+        <div className="grow dock-identity">
+          <strong>{lead?.name}</strong>
+          <span className="engine-pill" data-engine={engine.mode} title={engineDetail}
+            aria-label={engineDetail === engineText ? engineText : engineText + " · " + engineDetail}>
+            {engine.mode === "gateway_error"
+              ? <TriangleAlert size={13} strokeWidth={1.65} aria-hidden="true" />
+              : <span className="engine-dot" aria-hidden="true" />}
+            <span className="engine-text">{engineText}</span>
+          </span>
+        </div>
+        <button ref={closeRef} type="button" className="icon-btn" onClick={onClose} aria-label={t("close")}><CloseIcon size={18} /></button>
       </header>
       <div className="dock-modes">
-        <Seg value={mode} label={t("agentDock")} onChange={setMode} options={[
+        <Seg value={mode} label={t("agentDock")} onChange={(value) => { if (!busy) setMode(value); }} options={[
           { id: "router", label: t("modeRouter") }, { id: "direct", label: t("modeDirect") }, { id: "roundtable", label: t("modeRound") },
         ]} />
         {mode === "direct" && (
           <Select
             ariaLabel={t("target")}
             value={target}
-            onChange={setTarget}
+            onChange={(value) => { if (!busy) setTarget(value); }}
             options={state.agents.map((a) => ({ value: a.slug, label: `${a.name} · ${b(a.role)}` }))}
           />
         )}
@@ -158,7 +350,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           <div className="starters">
             <p className="muted">{t("dockIntro", { name: lead?.name ?? "" })}</p>
             {STARTERS[cabin].map((s) => (
-              <button type="button" key={s.title.en} className="starter" onClick={() => send(s.prompt[locale])}>
+              <button type="button" key={s.title.en} className="starter" disabled={disabled} onClick={() => void send(s.prompt[locale])}>
                 <span><strong>{s.title[locale]}</strong><small>{s.body[locale]}</small></span><ArrowRightIcon size={16} />
               </button>
             ))}
@@ -167,16 +359,42 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         {messages.map((m) => {
           const agent = state.agents.find((a) => a.slug === m.speaker);
           return m.sender === "user" ? (
-            <div key={m.id} className="msg user">{m.content[locale]}</div>
+            <div key={m.id} className="msg user">
+              {m.content[locale] && <p>{m.content[locale]}</p>}
+              {!!m.attachments?.length && (
+                <div className="msg-images">
+                  {m.attachments.map((image) => (
+                    <AttachmentThumb key={image.id} image={image} onOpen={() => setPreview(image)} />
+                  ))}
+                </div>
+              )}
+            </div>
           ) : (
             <div key={m.id} className="msg agent">
               {agent && <MascotAvatar url={agent.avatar_url} name={agent.name} size={28} ring={false} />}
-              <div>
-                <small className="muted">{agent?.name}</small>
+              <div className="msg-copy">
+                <small className="muted">{agent?.name || b(m.speaker_name)}</small>
                 <p>{b(m.content)}</p>
+                {!!m.meta?.bullets?.length && (
+                  <ul className="chat-bullets">{m.meta.bullets.map((bullet, index) => <li key={index}>{bullet}</li>)}</ul>
+                )}
+                {m.meta?.reply_kind === "grounded_qa" && !!m.meta.citations?.length && (
+                  <ul className="chat-citations" aria-label={t("chatSources")}>
+                    {m.meta.citations.map((source, index) => <li key={index}>{source}</li>)}
+                  </ul>
+                )}
+                {m.meta?.engine?.mode === "gateway_error" && (
+                  <p className="chat-fallback">
+                    <TriangleAlert size={13} strokeWidth={1.65} aria-hidden="true" />
+                    {t("chatFallback", { reason: t(`chatReason_${m.meta.engine.reason || "upstream_error"}`) })}
+                  </p>
+                )}
                 <ActionResults message={m} />
                 {m.action && (
                   <div className="action-card">
+                    {flash?.id === m.id && flash.state === m.action_state && (
+                      <span key={flash.state} className="action-sweep" aria-hidden="true" />
+                    )}
                     {m.action.kind === "manifest" && Array.isArray(m.action.steps) ? (
                       <div className="manifest-box">
                         <ol className="manifest-steps">
@@ -211,12 +429,88 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
             </div>
           );
         })}
+        {busy && (
+          <>
+            <div className="dock-thinking" role="status">
+              {lead && (
+                <span className="dock-thinking-avatar">
+                  <MascotAvatar url={lead.avatar_url} name={lead.name} size={28} ring={false} status="working" />
+                </span>
+              )}
+              <span>{t(`chatStage_${stage}`, {
+                name: thinkingSeats.map((slug) => state.agents.find((agent) => agent.slug === slug)?.name || slug).join(" · ") || lead?.name || "",
+              })}</span>
+            </div>
+            {delta && <div className="msg agent"><div className="msg-copy"><p>{delta}</p></div></div>}
+            {seatMessages.map((message) => (
+              <div className="msg agent" key={message.id}>
+                <div className="msg-copy"><small className="muted">{b(message.speaker_name)}</small><p>{b(message.content)}</p></div>
+              </div>
+            ))}
+          </>
+        )}
         <div ref={endRef} />
       </div>
-      <form className="dock-in" onSubmit={(e) => { e.preventDefault(); void send(text); }}>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder={t("chatPh")} maxLength={2000} aria-label={t("chatPh")} />
-        <button className="btn primary" disabled={busy || !text.trim()}>{t("send")}</button>
+      <form className="dock-composer" onSubmit={(event) => { event.preventDefault(); void send(text); }}
+        onPaste={(event) => {
+          const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
+          if (!files.length) return;
+          if (!event.clipboardData.getData("text/plain")) event.preventDefault();
+          void addImages(files);
+        }}>
+        {!!attachments.length && (
+          <ul className="dock-attachments">
+            {attachments.map((image) => (
+              <li key={image.id}>
+                <AttachmentThumb image={image} onOpen={() => setPreview(image)} />
+                <button type="button" className="chat-remove icon-btn" disabled={disabled}
+                  aria-label={t("chatRemoveImage", { name: image.filename || t("chatImage") })}
+                  onClick={() => { setAttachments((current) => current.filter((item) => item.id !== image.id)); setError(""); }}>
+                  <CloseIcon size={12} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <textarea value={text} rows={2} onChange={(event) => setText(event.target.value)} placeholder={t("chatPh")}
+          maxLength={2000} aria-label={t("chatPh")} readOnly={busy} enterKeyHint="send"
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+              event.preventDefault();
+              void send(text);
+            }
+          }} />
+        {error && <p className="chat-error" role="alert">{t(error)}</p>}
+        <div className="dock-composer-actions">
+          <input ref={fileRef} type="file" accept={IMAGE_TYPES.join(",")} hidden multiple
+            onChange={(event) => {
+              const files = Array.from(event.currentTarget.files ?? []);
+              event.currentTarget.value = "";
+              void addImages(files);
+            }} />
+          <button type="button" className="icon-btn" aria-label={t("chatAddImages")} title={t("chatAddImages")}
+            onClick={() => fileRef.current?.click()} disabled={disabled || attachments.length >= MAX_IMAGES}>
+            <ImagePlus size={19} strokeWidth={1.65} aria-hidden="true" />
+          </button>
+          {uploading && <span className="muted small" role="status">{t("chatUploading")}</span>}
+          {dragging && <span className="muted small">{t("chatDropImages")}</span>}
+          <button type="submit" className="btn primary" disabled={disabled || (!text.trim() && !attachments.length)}>{t("send")}</button>
+        </div>
       </form>
+      <dialog ref={previewRef} className="chat-preview" aria-label={t("chatImagePreview")} onClose={() => setPreview(null)}
+        onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
+        {preview && (
+          <div className="chat-preview-frame">
+            <div className="chat-preview-heading">
+              <strong>{preview.filename || t("chatImage")}</strong>
+              <button type="button" className="icon-btn" onClick={() => previewRef.current?.close()} aria-label={t("close")}>
+                <CloseIcon size={18} />
+              </button>
+            </div>
+            <img src={preview.url} alt={preview.filename || t("chatImage")} />
+          </div>
+        )}
+      </dialog>
     </aside>
   );
 }

@@ -193,25 +193,11 @@ html.dark .perch-mini-btn.is-pat {
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: transform 0.24s var(--spring);
-  animation: perchEnter 0.42s var(--spring) both;
 }
 
 .companion-perch[data-compact="true"] .perch-stage {
   width: 72px;
   height: 72px;
-}
-
-.perch-stage:hover {
-  transform: translateY(-4px) scale(1.04);
-}
-
-.perch-stage:active {
-  transform: translateY(-1px) scale(0.98);
-}
-
-.perch-stage[data-celebrate="true"] {
-  animation: perchHop 0.58s var(--spring);
 }
 
 @keyframes perchEnter {
@@ -234,17 +220,12 @@ html.dark .perch-mini-btn.is-pat {
   position: absolute;
   inset: 8px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 248, 232, 0.86) 0%, rgba(226, 244, 233, 0.45) 56%, transparent 74%);
+  background: radial-gradient(circle, var(--edge-light) 0%, var(--ambient-a) 53%, transparent 74%);
   pointer-events: none;
-  transition: transform 0.24s ease, opacity 0.24s ease;
 }
 
 html.dark .perch-halo {
   background: radial-gradient(circle, rgba(138, 198, 166, 0.22) 0%, rgba(235, 190, 110, 0.08) 54%, transparent 74%);
-}
-
-.perch-stage:hover .perch-halo {
-  transform: scale(1.08);
 }
 
 .perch-shadow {
@@ -333,10 +314,15 @@ html.dark .perch-shadow {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .perch-stage,
-  .companion-perch {
-    animation: none;
-    transition: none;
+@media (prefers-reduced-motion: no-preference) {
+  .perch-stage {
+    transition: translate var(--motion-base) var(--ease-out), scale 100ms var(--ease-spring);
+    animation: perchEnter 420ms var(--ease-spring) backwards;
+  }
+  .perch-stage[data-awake="true"] { translate: 0 -2px; }
+  .perch-stage[data-celebrate="true"] { animation: perchHop 580ms var(--ease-spring); }
+  .perch-stage:active { scale: 0.98; }
+  @media (hover: hover) and (pointer: fine) {
+    .perch-stage:hover { translate: 0 -4px; }
   }
 }

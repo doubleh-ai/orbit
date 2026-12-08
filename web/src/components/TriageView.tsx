@@ -4,7 +4,7 @@ import { useApp } from "../ctx";
 import { longDate, toMinutes } from "../time";
 import { Empty } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
-import { CheckIcon, ClockIcon, GlobeIcon, ShieldIcon, TriageIcon } from "./Icons";
+import { ClockIcon, GlobeIcon, ShieldIcon, TriageIcon } from "./Icons";
 
 export function TriageView() {
   const { state, t, b, locale, run, go, openDock, openRitual, toast } = useApp();
@@ -65,8 +65,10 @@ export function TriageView() {
           {state.agents.map((a) => {
             const working = state.schedule.some((s) => s.agent === a.slug && toMinutes(s.start) <= nowMin && nowMin < toMinutes(s.end));
             return (
-              <button type="button" key={a.id} className="crew-chip" onClick={() => openDock("direct", a.slug)}>
-                <MascotAvatar url={a.avatar_url} name={a.name} size={38} status={isQuiet ? "resting" : actions.length === 0 && a.slug === "navi" ? "celebrate" : working ? "working" : "idle"} />
+              <button type="button" key={a.id} className="crew-chip" data-agent={a.slug} onClick={() => openDock("direct", a.slug)}>
+                <span className="crew-avatar">
+                  <MascotAvatar url={a.avatar_url} name={a.name} size={38} status={isQuiet ? "resting" : actions.length === 0 && a.slug === "navi" ? "celebrate" : working ? "working" : "idle"} />
+                </span>
                 <span className="crew-meta">
                   <span className="crew-name"><strong>{a.name}</strong><em data-on={working}>{working ? t("statusWorking") : t(`gear_${a.gear}`)}</em></span>
                   <small>{b(a.role)}</small>
@@ -80,7 +82,16 @@ export function TriageView() {
       <section>
         <div className="sec-hd"><h3 className="warn">{t("actionReq")}</h3></div>
         <div className="grid-2 decision-grid">
-          {actions.length === 0 && <Empty><CheckIcon size={18} /> {t("inboxZero")}</Empty>}
+          {actions.length === 0 && (
+            <div className="decision-empty">
+              <svg width="36" height="36" viewBox="0 0 36 36" fill="none" stroke="currentColor" strokeWidth="1.65"
+                strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M8 16h6l2.5 3h3l2.5-3h6v9a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2zM8 16l4-7h12l4 7M15 23h6" />
+                <path d="M18 4v2m-7 0 1.5 1.5M25 6l-1.5 1.5" />
+              </svg>
+              <p>{t("inboxZero")}</p>
+            </div>
+          )}
           {actions.map((i) => {
             const agent = agents[i.agent];
             return (

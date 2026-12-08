@@ -299,9 +299,11 @@ def parse_booking(
     trip_tz: str = "Asia/Tokyo",
     trip_start: str = "",
     trip_days: int = 5,
+    *,
+    use_gateway: bool = True,
 ) -> dict:
     combined = f"{text or ''}\n{filename or ''}".strip()
-    llm = _try_gemini_booking(text, image_data_url, trip_tz)
+    llm = _try_gemini_booking(text, image_data_url, trip_tz) if use_gateway else None
     if llm:
         llm.setdefault("day_index", 1)
         return llm

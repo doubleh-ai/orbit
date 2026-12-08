@@ -1,10 +1,10 @@
 .work-view {
-  --work-paper: #faf9f6;
+  --work-paper: var(--surface-raised);
   --work-paper-muted: #f3f1ec;
 }
 
 html.dark .work-view {
-  --work-paper: var(--surface);
+  --work-paper: var(--surface-raised);
   --work-paper-muted: var(--bg2);
 }
 
@@ -59,7 +59,7 @@ html.dark .work-view {
   border-radius: 3px;
   overflow-wrap: anywhere;
 }
-.work-task:has(.work-task-title:focus-visible) { border-color: var(--accent); }
+.work-task:has(.work-task-title:focus-visible) { border-color: var(--edge-hover); }
 .work-task .task-foot .who { flex-wrap: wrap; overflow-wrap: anywhere; }
 .work-task .work-task-artifact { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
@@ -71,11 +71,10 @@ html.dark .work-view {
   gap: 0;
   padding: 0;
   border-radius: 14px 0 0 14px;
-  background: #faf9f6;
+  background: var(--surface-raised);
   overscroll-behavior: contain;
   animation: taskDrawerEnter 0.2s ease-out;
 }
-html.dark .modal.work-task-drawer { background: var(--surface); }
 @keyframes taskDrawerEnter {
   from { transform: translateX(18px); opacity: 0; }
   to { transform: none; opacity: 1; }

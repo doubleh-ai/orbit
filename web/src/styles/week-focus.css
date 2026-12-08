@@ -32,7 +32,10 @@
 }
 
 .week-matrix .week-day[data-today="true"] { border-color: var(--accent); }
-html:not(.dark) .week-matrix .week-day { background: #faf9f6; }
+.week-matrix .week-day {
+  background: var(--surface-glass);
+  box-shadow: inset 0 1px 0 var(--edge-light);
+}
 
 .week-day-head {
   display: flex;

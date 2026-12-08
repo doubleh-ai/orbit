@@ -120,11 +120,33 @@ export interface FlightSearchResult {
   date: string; source: string; flights: FlightOption[];
   links: { google_flights: string; trip_com: string };
 }
+export interface ChatAttachment {
+  id: string; url: string; mime_type: string; filename: string;
+  byte_size: number; width: number; height: number;
+}
+export type ChatEngineMode = "live_gateway" | "local_planner" | "circuit_open" | "gateway_error";
+export interface ChatEngineMeta {
+  mode: ChatEngineMode; provider: string; label: Bi;
+  model?: string; vision_capable?: boolean; reason?: string;
+}
 export interface Message {
   id: number; mode: "router" | "direct" | "roundtable"; sender: "user" | "agent"; speaker: string;
   speaker_name: Bi; content: Bi; action: ChatAction | null; action_state: "" | "applied" | "undone";
   action_results?: ChatActionResult[];
+  attachments?: ChatAttachment[];
+  meta?: { engine?: ChatEngineMeta; reply_kind?: string; citations?: string[]; bullets?: string[] };
 }
+export interface ChatStreamDone {
+  type: "done"; messages: Message[]; action_results: ChatActionResult[]; engine: ChatEngineMeta;
+}
+export type ChatStreamPacket =
+  | { type: "routed"; seat: string; seats: string[] }
+  | { type: "grounded"; history_turns: number }
+  | { type: "seat_thinking"; seats: string[] }
+  | { type: "delta"; seat: string; text: string }
+  | { type: "seat_message"; seat: string; message: Message }
+  | { type: "error"; status: number; detail: string }
+  | ChatStreamDone;
 export interface Overlap { start: string; end: string }
 export interface UserInfo {
   id: number; username: string; display_name: string; locale: Locale; theme: Theme; focus_dnd: boolean;
@@ -233,7 +255,7 @@ export interface OrbitState {
   focus_summary?: FocusSummary;
   booking_links: BookingLink[]; ics_subscriptions: IcsSub[]; life_vault: VaultItem[];
   habits: Habit[]; journal_entries: JournalEntry[];
-  llm_gateway: { mode: string; provider: string; label: Bi }; llm_ledger: LedgerEntry[]; notification_logs: NotifLog[];
+  llm_gateway: ChatEngineMeta; llm_ledger: LedgerEntry[]; notification_logs: NotifLog[];
   capacity: { planned: number; limit: number };
   timezones: {
     home: TzSnap; secondary: TzSnap; catalog: { tz: string; city: string; offset: string }[];

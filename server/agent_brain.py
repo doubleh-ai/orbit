@@ -1,21 +1,252 @@
 """Grounded companion plans and recurring scheduling preferences."""
 
+import hashlib
 import json
+import logging
+import os
 import re
+import stat
 import time
 import unicodedata
-from datetime import date, datetime, timezone
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
-from . import timezones
+from . import config, timezones
 
 AGENT_ALIASES = {
     "orbit": "navi", "atlas": "tempo", "forge": "forge",
     "voyager": "roam", "pace": "iggy", "iggy": "iggy", "hearth": "scout",
 }
 AGENT_KEYS = frozenset((*AGENT_ALIASES, *AGENT_ALIASES.values()))
+SEAT_PERSONAS = {
+    "navi": {"aliases": ("总管秘书", "总管", "德文"), "focus": ("triage", "tasks", "schedule"),
+             "zh": "我可以帮你梳理优先级和待拍板事项。", "en": "I can help sort priorities and approvals."},
+    "tempo": {"aliases": ("日程与时区官", "日程官", "时区官"), "focus": ("schedule", "memories", "trips"),
+              "zh": "我可以帮你找空档、对齐日程和时区。", "en": "I can help find open time and coordinate across time zones."},
+    "forge": {"aliases": ("项目与研发官", "研发官", "项目官", "研发"), "focus": ("tasks", "schedule", "triage"),
+              "zh": "我可以帮你推进项目、核对任务进度。", "en": "I can help move projects forward and check task progress."},
+    "roam": {"aliases": ("出行与差旅管家", "差旅管家", "出行管家", "差旅"), "focus": ("trips", "schedule", "vault"),
+             "zh": "我可以帮你核对行程和交通衔接。", "en": "I can help check itineraries and travel connections."},
+    "iggy": {"aliases": ("节律与习惯陪跑官", "习惯陪跑官", "节律教练", "习惯"), "focus": ("habits", "schedule", "vault"),
+             "zh": "我可以陪你安排专注时间和习惯打卡。", "en": "I can help make time for focus and habits."},
+    "scout": {"aliases": ("深度调研与攻略官", "调研官", "攻略官", "阿比"), "focus": ("trips", "vault", "tasks"),
+              "zh": "我可以帮你核实信息和排查风险。", "en": "I can help check information and flag risks."},
+}
+_SEAT_MENTIONS = {alias: slug for slug, seat in SEAT_PERSONAS.items() for alias in (slug, *seat["aliases"])}
+_MENTION = re.compile(
+    r"(?<![A-Za-z0-9_.+-])@(?:" + "|".join(
+        f"{re.escape(alias)}(?![A-Za-z0-9_-])" if alias.isascii() else re.escape(alias)
+        for alias in sorted(_SEAT_MENTIONS, key=len, reverse=True)
+    ) + ")", re.IGNORECASE,
+)
+_PEER_ZONES = {
+    "alex": "Europe/London", "lin": "Asia/Tokyo", "伦敦": "Europe/London", "london": "Europe/London",
+    "东京": "Asia/Tokyo", "tokyo": "Asia/Tokyo", "纽约": "America/New_York", "new york": "America/New_York",
+    "美西": "America/Los_Angeles", "旧金山": "America/Los_Angeles", "san francisco": "America/Los_Angeles",
+    "柏林": "Europe/Berlin", "悉尼": "Australia/Sydney", "sydney": "Australia/Sydney",
+    "新加坡": "Asia/Singapore", "singapore": "Asia/Singapore",
+}
+_BOOKING = re.compile(r"确认单|确认号|预订确认|booking confirmed", re.IGNORECASE)
+_FLIGHT_QUERY = re.compile(r"查.*(航班|机票)|搜.*(航班|机票)|返程航班|flights?\s+from|search.*flights?", re.IGNORECASE)
+_TRIP_AUDIT = re.compile(r"天气|动线|排雷|店休|\b(?:weather|radar)\b|audit.*itinerary", re.IGNORECASE)
+_MULTISTEP = re.compile(r"拆解|拆成|拆一下|多步|全套|整包|排期并|break\s*down|decompose|manifest|multi[- ]?step|checklist\s+and\s+schedule", re.IGNORECASE)
+_GREETING = re.compile(
+    r"(?:hi|hello|hey|good (?:morning|afternoon|evening)|thanks?(?: you)?|test(?:ing)?|ping|你好(?:呀|啊)?|您好|"
+    r"哈[啰喽]|嗨|在吗|谢谢(?:你)?|多谢|测试(?:一下)?|早上好|早安|晚安)", re.IGNORECASE,
+)
+_CAPABILITY = re.compile(
+    r"(?:支持|能看|能识别|能上传|能读|能发|可以看|可以发|会看|能不能看).{0,4}(?:图|照片)|"
+    r"(?:支持|什么|哪个|用的|用什么).{0,5}模型|怎么用|你是谁|你能做什么|有什么功能|"
+    r"\b(?:who are you|what can you do|how (?:do i|to) use|which model|what model|"
+    r"(?:see|read|analy[sz]e|support|upload|send|accept) (?:an? |the |my )?(?:images?|photos?|pictures?))\b",
+    re.IGNORECASE,
+)
+_INQUIRY = re.compile(
+    r"吗|哪些|几个|多少|能不能|可不可以|是否|有没有|卡住|待拍板|到期|习惯|状态|盘点|看看|检查|梳理|"
+    r"\b(?:what|how|where|which|when|who|why|can (?:we|you|i)|could (?:we|i)|status|"
+    r"pending|blocked|expiry|expir(?:ation|es?)|habits?|streaks?|show me)\b",
+    re.IGNORECASE,
+)
+_ACTION_REQUEST = re.compile(
+    r"^(?:(?:请|帮我|把|请你)\s*)?(?:修复|推进|新建|创建|添加|安排|计划|排期|提醒|更新|移动|删|整理成|完成|准备|拟定)|"
+    r"^(?:(?:please|help me)\s+)?(?:fix|plan|schedule|book|create|add|set up|send|draft|prepare|"
+    r"remind|update|move|finish|organize|review|balance|keep up|launch|ship)\b",
+    re.IGNORECASE,
+)
 MEMORY_CATEGORIES = ("preference", "schedule_rule", "fact", "style")
 MAX_PLAN_ACTIONS = 8
+ALLOWED_IMAGE_MIMES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
+MAX_TOTAL_ATTACHMENT_BYTES = 8 * 1024 * 1024
+MAX_ATTACHMENTS_PER_MESSAGE = 3
+MAX_IMAGE_DIMENSION = 8192
+MAX_IMAGE_PIXELS = 25_000_000
+ATTACHMENT_ID_RE = r"^[a-f0-9]{32}$"
+_ATTACHMENT_QUOTA = 100 * 1024 * 1024
+_ATTACHMENT_RETENTION = 30 * 86400
+_ORPHAN_RETENTION = 3600
+logger = logging.getLogger(__name__)
+
+
+def _png_dimensions(raw: bytes) -> tuple[int, int] | None:
+    if (len(raw) >= 33 and raw.startswith(b"\x89PNG\r\n\x1a\n")
+            and raw[8:16] == b"\0\0\0\rIHDR"):
+        return int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
+    return None
+
+
+def _jpeg_dimensions(raw: bytes) -> tuple[int, int] | None:
+    if not raw.startswith(b"\xff\xd8"):
+        return None
+    pos = 2
+    while pos < len(raw) and raw[pos] == 0xFF:
+        while pos < len(raw) and raw[pos] == 0xFF:
+            pos += 1
+        if pos + 2 >= len(raw):
+            break
+        marker = raw[pos]
+        pos += 1
+        if marker in (0, 0xD9, 0xDA):
+            break
+        if marker == 0x01 or 0xD0 <= marker <= 0xD7:
+            continue
+        size = int.from_bytes(raw[pos:pos + 2], "big")
+        if size < 2 or pos + size > len(raw):
+            break
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            if size >= 8 and size == 8 + 3 * raw[pos + 7] and raw[pos + 7]:
+                return int.from_bytes(raw[pos + 5:pos + 7], "big"), int.from_bytes(raw[pos + 3:pos + 5], "big")
+            break
+        pos += size
+    return None
+
+
+def _webp_dimensions(raw: bytes) -> tuple[int, int] | None:
+    if (len(raw) < 20 or raw[:4] != b"RIFF" or raw[8:12] != b"WEBP"
+            or int.from_bytes(raw[4:8], "little") + 8 != len(raw)):
+        return None
+    kind = raw[12:16]
+    size = int.from_bytes(raw[16:20], "little")
+    if 20 + size + size % 2 > len(raw):
+        return None
+    if kind == b"VP8X" and size == 10:
+        return 1 + int.from_bytes(raw[24:27], "little"), 1 + int.from_bytes(raw[27:30], "little")
+    if kind == b"VP8L" and size >= 5 and raw[20] == 0x2F:
+        bits = int.from_bytes(raw[21:25], "little")
+        if bits >> 29 == 0:
+            return 1 + (bits & 0x3FFF), 1 + ((bits >> 14) & 0x3FFF)
+    if kind == b"VP8 " and size >= 10 and not raw[20] & 1 and raw[23:26] == b"\x9d\x01\x2a":
+        return int.from_bytes(raw[26:28], "little") & 0x3FFF, int.from_bytes(raw[28:30], "little") & 0x3FFF
+    return None
+
+
+def verify_image_bytes(raw: bytes, declared_mime: str) -> tuple[str, int, int]:
+    parsers = {"image/png": _png_dimensions, "image/jpeg": _jpeg_dimensions, "image/webp": _webp_dimensions}
+    if declared_mime not in parsers or not 0 < len(raw) <= MAX_ATTACHMENT_BYTES:
+        raise ValueError("unsupported image type or file size")
+    size = parsers[declared_mime](raw)
+    if size is None:
+        raise ValueError("image header does not match its declared type")
+    width, height = size
+    if not (0 < width <= MAX_IMAGE_DIMENSION and 0 < height <= MAX_IMAGE_DIMENSION
+            and width * height <= MAX_IMAGE_PIXELS):
+        raise ValueError("image dimensions exceed the limit")
+    return ALLOWED_IMAGE_MIMES[declared_mime], width, height
+
+
+@contextmanager
+def _attachment_directory(uid: int, *, create: bool = False):
+    root = config.data_dir() / "chat_attachments"
+    if create:
+        root.mkdir(mode=0o700, exist_ok=True)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    root_fd = os.open(root, flags)
+    try:
+        name = str(uid)
+        if create:
+            try:
+                os.mkdir(name, mode=0o700, dir_fd=root_fd)
+            except FileExistsError:
+                pass
+        directory = os.open(name, flags, dir_fd=root_fd)
+        try:
+            yield directory
+        finally:
+            os.close(directory)
+    finally:
+        os.close(root_fd)
+
+
+def write_chat_attachment(uid: int, att_id: str, ext: str, raw: bytes) -> None:
+    name = f"{att_id}.{ext}"
+    with _attachment_directory(uid, create=True) as directory:
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as file:
+                file.write(raw)
+        except OSError:
+            os.unlink(name, dir_fd=directory)
+            raise
+
+
+def read_chat_attachment(row) -> bytes:
+    name = f"{row['id']}.{row['ext']}"
+    with _attachment_directory(row["user_id"]) as directory:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size != row["byte_size"] or info.st_size > MAX_ATTACHMENT_BYTES:
+                raise OSError("invalid image file")
+            raw = file.read(info.st_size + 1)
+    if len(raw) != info.st_size or hashlib.sha256(raw).hexdigest() != row["sha256"]:
+        raise OSError("invalid image checksum")
+    return raw
+
+
+def remove_chat_attachment(uid: int, att_id: str, ext: str) -> None:
+    try:
+        with _attachment_directory(uid) as directory:
+            os.unlink(f"{att_id}.{ext}", dir_fd=directory)
+    except FileNotFoundError:
+        pass
+
+
+def prune_chat_attachments(db, uid=None) -> int:
+    """Retain recent bound images within each account's disk allowance."""
+    now = int(time.time())
+    expired, orphaned = now - _ATTACHMENT_RETENTION, now - _ORPHAN_RETENTION
+    scope, params = (" AND user_id=?", (uid,)) if uid is not None else ("", ())
+    rows = db.execute(
+        "WITH active AS (SELECT id,user_id,ext,created_at,message_id FROM chat_attachments "
+        f"WHERE purged_at IS NULL{scope}), retained AS ("
+        "SELECT a.id, SUM(c.byte_size) OVER (PARTITION BY a.user_id ORDER BY a.created_at DESC,a.id DESC) AS bytes "
+        "FROM active a JOIN chat_attachments c ON c.id=a.id "
+        "WHERE a.created_at>=? AND (a.message_id IS NOT NULL OR a.created_at>=?)) "
+        "SELECT a.*, COALESCE(r.bytes,0)>? AS over_quota FROM active a LEFT JOIN retained r ON r.id=a.id "
+        "WHERE a.created_at<? OR (a.message_id IS NULL AND a.created_at<?) OR r.bytes>? "
+        "ORDER BY a.created_at,a.id LIMIT 128",
+        (*params, expired, orphaned, _ATTACHMENT_QUOTA, expired, orphaned, _ATTACHMENT_QUOTA),
+    ).fetchall()
+    if not rows:
+        return 0
+    db.execute("BEGIN IMMEDIATE")
+    count = 0
+    for row in rows:
+        changed = db.execute(
+            "UPDATE chat_attachments SET purged_at=? WHERE id=? AND purged_at IS NULL "
+            "AND (? OR created_at<? OR (message_id IS NULL AND created_at<?))",
+            (now, row["id"], row["over_quota"], expired, orphaned),
+        ).rowcount
+        if changed:
+            try:
+                remove_chat_attachment(row["user_id"], row["id"], row["ext"])
+            except OSError:
+                db.execute("UPDATE chat_attachments SET purged_at=NULL WHERE id=?", (row["id"],))
+                logger.warning("Could not remove expired chat attachment %s", row["id"])
+            else:
+                count += 1
+    return count
 
 _ZH_WEEKDAYS = {ch: idx for idx, ch in enumerate("一二三四五六日")}
 _ZH_WEEKDAYS["天"] = 6
@@ -115,18 +346,66 @@ def memory_rule_json(category: str, content: str) -> str:
     return json.dumps(parse_memory_rule(content)) if category in ("preference", "schedule_rule") else "{}"
 
 
-def build_user_context(db, user_id: int, lang: str) -> dict:
+def habit_streak(completed: list[date], today: date, weekdays: bool) -> tuple[int, int]:
+    def previous_day(day: date) -> date:
+        day -= timedelta(days=1)
+        if weekdays:
+            day -= timedelta(days=max(0, day.weekday() - 4))
+        return day
+
+    previous = None
+    current = longest = 0
+    for day in completed:
+        if weekdays and day.weekday() >= 5:
+            continue
+        current = current + 1 if previous is not None and previous == previous_day(day) else 1
+        longest = max(longest, current)
+        previous = day
+    if previous is None or previous < previous_day(today):
+        current = 0
+    return current, longest
+
+
+def _habit_context(db, user_id: int, today: str) -> dict:
+    logs = [dict(row) for row in db.execute(
+        "SELECT h.id,substr(h.title,1,65) AS title,l.log_date AS date,l.done "
+        "FROM habit_logs l JOIN habits h ON h.id=l.habit_id AND h.user_id=l.user_id "
+        "WHERE l.user_id=? AND h.active=1 AND l.log_date<=? ORDER BY l.log_date DESC,l.created_at DESC,l.id LIMIT 5",
+        (user_id, today),
+    )]
+    streaks = []
+    for habit in db.execute(
+        "SELECT h.id,substr(h.title,1,65) AS title,h.cadence FROM habits h WHERE h.user_id=? AND h.active=1 "
+        "ORDER BY EXISTS(SELECT 1 FROM habit_logs l WHERE l.habit_id=h.id AND l.log_date<=?) DESC,h.created_at DESC,h.id LIMIT 5",
+        (user_id, today),
+    ):
+        completed = [date.fromisoformat(row[0]) for row in db.execute(
+            "SELECT log_date FROM habit_logs WHERE habit_id=? AND user_id=? AND done=1 AND log_date<=? ORDER BY log_date",
+            (habit["id"], user_id, today),
+        )]
+        current, longest = habit_streak(completed, date.fromisoformat(today), habit["cadence"] == "weekdays")
+        streaks.append({"id": habit["id"], "title": habit["title"], "current": current, "longest": longest})
+    return {"recent_checkins": logs, "streaks": streaks}
+
+
+def _json_size(value) -> int:
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+
+def build_user_context(db, user_id: int, lang: str, seat: str = "", prompt: str = "") -> dict:
     """Limit both row count and user-controlled field sizes sent to the gateway."""
     user = db.execute("SELECT home_timezone FROM users WHERE id=?", (user_id,)).fetchone()
     tz = user["home_timezone"] if user else "UTC"
     today = timezones.today_in(tz)
+    query_date = _briefing_day(prompt, date.fromisoformat(today)).isoformat()
     suffix = "en" if lang == "en" else "zh"
 
     def rows(query, params):
         return [dict(row) for row in db.execute(query, params)]
 
-    return {
+    context = {
         "today": today,
+        "query_date": query_date,
         "timezone": tz,
         "memories": rows(
             "SELECT agent_key,category,substr(content,1,120) AS content,substr(rule_json,1,160) AS rule_json "
@@ -134,7 +413,7 @@ def build_user_context(db, user_id: int, lang: str) -> dict:
         ),
         "schedule": rows(
             f"SELECT id,substr(title_{suffix},1,80) AS title,start_time,end_time,kind,task_id FROM schedule_blocks "
-            "WHERE user_id=? AND date=? ORDER BY track DESC,start_time LIMIT 8", (user_id, today),
+            "WHERE user_id=? AND date=? ORDER BY track DESC,start_time LIMIT 8", (user_id, query_date),
         ),
         "tasks": rows(
             f"SELECT t.id,t.project_id,substr(t.title_{suffix},1,80) AS title,"
@@ -148,13 +427,334 @@ def build_user_context(db, user_id: int, lang: str) -> dict:
         "trips": rows(
             f"SELECT p.id,substr(p.name_{suffix},1,70) AS title,p.start_date,p.end_date,m.role "
             "FROM projects p JOIN project_members m ON m.project_id=p.id WHERE m.user_id=? AND p.domain='trip' "
-            "AND (p.end_date='' OR p.end_date>=?) ORDER BY p.start_date='',p.start_date,p.id LIMIT 4", (user_id, today),
+            "AND (p.end_date='' OR p.end_date>=?) ORDER BY p.start_date='',p.start_date,p.id LIMIT 4", (user_id, query_date),
         ),
         "vault": rows(
             f"SELECT id,substr(title_{suffix},1,70) AS title,kind,expiry_date FROM life_vault "
             "WHERE user_id=? ORDER BY expiry_date,id LIMIT 5", (user_id,),
         ),
+        "habits": _habit_context(db, user_id, today),
+        "triage_pending_count": db.execute(
+            "SELECT COUNT(*) FROM triage_items WHERE user_id=? AND status='pending' AND tier='action'", (user_id,),
+        ).fetchone()[0],
     }
+    sections = ["memories", "schedule", "vault", "trips", "tasks"]
+    focus = SEAT_PERSONAS.get(seat, {}).get("focus", ())
+    sections.sort(key=lambda section: section in focus)
+    # Leave headroom for the current project id added to the wire context.
+    while _json_size(context) > 8400:
+        largest = max((key for key in sections if context[key]),
+                      key=lambda key: (key not in focus, _json_size(context[key])))
+        context[largest].pop()
+    return context
+
+
+def resolve_chat_routing(text: str, mode: str, target: str, cabin: str, lead_map: dict) -> str:
+    if mode == "direct":
+        return AGENT_ALIASES.get(target, target)
+    if mode == "router" and (mention := _MENTION.search(text)):
+        return _SEAT_MENTIONS[mention[0][1:].casefold()]
+    return lead_map.get(cabin, "navi")
+
+
+def chat_instruction(text: str) -> str:
+    return _MENTION.sub("", text).strip(" \t\n,，:：")
+
+
+def chat_peer_time(text: str) -> tuple[str, str] | None:
+    zone = next((zone for name, zone in _PEER_ZONES.items() if re.search(
+        rf"\b{re.escape(name)}\b" if name.isascii() else re.escape(name), text, re.IGNORECASE,
+    )), None)
+    match = _RANGE.search(text)
+    clock = match["start"] if match else (found[0] if (found := re.search(_CLOCK, text, re.IGNORECASE)) else "")
+    minutes = _clock_minutes(clock.casefold(), None) if zone and clock else None
+    if minutes is not None and minutes < 1440:
+        return zone, f"{minutes // 60:02d}:{minutes % 60:02d}"
+    return None
+
+
+def chat_tool(text: str) -> str:
+    if _BOOKING.search(text) or (re.search(r"\b(?:[A-Z]{2}|[GD])\d{2,4}\b", text.upper())
+                                  and re.search(rf"{_CLOCK}|→|->", text, re.IGNORECASE)):
+        return "booking"
+    if _FLIGHT_QUERY.search(text):
+        return "flights"
+    if chat_peer_time(text):
+        return "timezone"
+    if _TRIP_AUDIT.search(text):
+        return "radar"
+    if _MULTISTEP.search(text):
+        return "manifest"
+    return ""
+
+
+def is_read_only_question(text: str) -> bool:
+    return bool(text.rstrip().endswith(("?", "？")) or re.search(
+        r"吗|哪些|几个|多少|能不能|可不可以|是否|有没有|"
+        r"^(?:what|how|where|which|when|who|why|can|could|is|are|do|does|did|should|would)\b",
+        text, re.IGNORECASE,
+    ))
+
+
+def classify_local_intent(text: str, cabin: str, mode: str, *, has_attachments=False) -> str:
+    text = chat_instruction(text)
+    if explicit_chat_action(text, "navi"):
+        return "explicit"
+    if chat_tool(text):
+        return "tool"
+    if has_attachments:
+        return "image"
+    greeting = "".join(ch if not unicodedata.category(ch).startswith("P") else " " for ch in text)
+    if _GREETING.fullmatch(" ".join(greeting.split())):
+        return "greeting"
+    if _CAPABILITY.search(text):
+        return "capability"
+    if is_read_only_question(text) or (_INQUIRY.search(text) and not _ACTION_REQUEST.match(text)):
+        return "grounded_qa"
+    if text and (cabin in {"work", "trips", "life", "schedule"} or mode == "roundtable"
+                 or _ACTION_REQUEST.match(text)
+                 or re.match(r"^(?:任务|待办|提醒|todo|task|reminder)\s*[:：]\s*\S", text, re.IGNORECASE)):
+        return "proposal"
+    return "clarify"
+
+
+def _history_text(text: str) -> str:
+    return " ".join(text.split())[:260]
+
+
+def _history_applied_facts(db, user_id: int, lead_slug: str, lang: str) -> list[str]:
+    suffix = "en" if lang == "en" else "zh"
+    facts = []
+    for row in db.execute(
+        f"SELECT action_json,action_state,content_{suffix} AS content FROM agent_messages m "
+        "WHERE user_id=? AND sender_kind='agent' AND action_json!='' AND action_state!='undone' "
+        "AND (m.project_id IS NULL OR EXISTS (SELECT 1 FROM project_members p "
+        "WHERE p.project_id=m.project_id AND p.user_id=m.user_id)) "
+        "AND (mode!='direct' OR speaker_slug!=?) ORDER BY id DESC LIMIT 30", (user_id, lead_slug),
+    ):
+        action = json.loads(row["action_json"])
+        if action["kind"] == "structured_plan":
+            facts.extend(item["title"] for item in action["results"] if item["status"] == "applied")
+        elif row["action_state"] == "applied":
+            facts.append(action.get("title") or row["content"])
+        if len(facts) >= 2:
+            break
+    return [_history_text(fact)[:100] for fact in facts[:2] if fact]
+
+
+def build_chat_history_window(db, user_id, mode, lead_slug, lang, *, max_turns=6, max_bytes=4200) -> dict:
+    suffix = "en" if lang == "en" else "zh"
+    turns = []
+    filters, params = "", ()
+    if mode == "direct":
+        filters = (
+            " AND m.mode='direct' AND (m.speaker_slug=? OR (m.speaker_slug='' AND ?=("
+            "SELECT n.speaker_slug FROM agent_messages n WHERE n.user_id=m.user_id AND n.id>m.id ORDER BY n.id LIMIT 1)))"
+        )
+        params = (lead_slug, lead_slug)
+    elif mode == "router":
+        filters = " AND m.mode IN ('router','direct')"
+    elif mode == "roundtable":
+        max_turns = min(max_turns, 4)
+    starts = db.execute(
+        f"SELECT m.id,m.mode,m.speaker_slug,m.content_{suffix} AS content FROM agent_messages m "
+        "WHERE m.user_id=? AND m.sender_kind='user' "
+        "AND (m.project_id IS NULL OR EXISTS (SELECT 1 FROM project_members p "
+        f"WHERE p.project_id=m.project_id AND p.user_id=m.user_id)){filters} ORDER BY m.id DESC LIMIT ?",
+        (user_id, *params, max_turns + 8),
+    ).fetchall()
+    for start in reversed(starts):
+        turn = {"mode": start["mode"], "user": _history_text(start["content"])}
+        if mode != "roundtable":
+            replies = db.execute(
+                f"SELECT speaker_slug,content_{suffix} AS content FROM agent_messages m WHERE user_id=? AND id>? "
+                "AND id<COALESCE((SELECT MIN(id) FROM agent_messages WHERE user_id=? AND id>? AND sender_kind='user'),"
+                " 9223372036854775807) AND (m.project_id IS NULL OR EXISTS (SELECT 1 FROM project_members p "
+                "WHERE p.project_id=m.project_id AND p.user_id=m.user_id)) ORDER BY id LIMIT 3",
+                (user_id, start["id"], user_id, start["id"]),
+            )
+            turn["replies"] = [{"seat": reply["speaker_slug"], "text": _history_text(reply["content"])} for reply in replies]
+        turns.append(turn)
+
+    recent = turns[-max_turns:] if max_turns else []
+    earlier = turns[:len(turns) - len(recent)]
+    applied = _history_applied_facts(db, user_id, lead_slug, lang) if mode == "direct" else []
+
+    def summary():
+        facts = [f"{'已执行' if lang == 'zh' else 'Applied'}: {fact}" for fact in applied]
+        for turn in reversed(earlier):
+            if turn["user"]:
+                text = turn["user"][:120]
+                if turn.get("replies"):
+                    text += f" → {turn['replies'][-1]['text'][:100]}"
+                facts.append(text)
+        return "\n".join(facts)[:800]
+
+    window = {"recent_turns": recent, "rolling_summary": summary()}
+    while recent and _json_size(window) > max_bytes:
+        # Preserve the latest turn and remove stale detail before truncating its text.
+        if len(recent) == 1:
+            break
+        earlier.append(recent.pop(0))
+        window["rolling_summary"] = summary()
+    while window["rolling_summary"] and _json_size(window) > max_bytes:
+        window["rolling_summary"] = window["rolling_summary"][:max(0, len(window["rolling_summary"]) - 50)]
+    if recent and _json_size(window) > max_bytes:
+        recent[0].pop("replies", None)
+        while recent[0]["user"] and _json_size(window) > max_bytes:
+            recent[0]["user"] = recent[0]["user"][:-25]
+        if _json_size(window) > max_bytes:
+            recent.clear()
+    return window
+
+
+def _briefing_day(text: str, today: date) -> date:
+    if match := re.search(r"\b\d{4}-\d{2}-\d{2}\b", text):
+        try:
+            return date.fromisoformat(match[0])
+        except ValueError:
+            pass
+    if re.search(r"元旦|\bnew year(?:'s day)?\b", text, re.IGNORECASE):
+        return date(today.year + ((today.month, today.day) > (1, 1)), 1, 1)
+    if re.search(r"明天|\btomorrow\b", text, re.IGNORECASE):
+        return today + timedelta(days=1)
+    return today
+
+
+def _briefing_scope(text: str, cabin: str, lead_slug: str) -> str:
+    for scope, pattern in (
+        ("triage", r"待拍板|待审批|approvals?|triage"),
+        ("life", r"习惯|打卡|到期|有效期|证照|护照|签证|\b(?:habits?|streaks?|vault|expiry|expir(?:ation|es?))\b"),
+        ("trips", r"出行|差旅|行程|航班|\b(?:trips?|travel|itinerary|flights?)\b"),
+        ("work", r"项目|任务|研发|发布|看板|卡住|\b(?:work|tasks?|launch|release|blocked|board)\b"),
+        ("schedule", r"日程|空档|时区|开会|\b(?:calendar|schedule|slots?|meetings?|available)\b"),
+    ):
+        if re.search(pattern, text, re.IGNORECASE):
+            return scope
+    return {"tempo": "schedule", "forge": "work", "roam": "trips", "iggy": "life"}.get(lead_slug, cabin)
+
+
+def _briefing_work(db, uid: int, day: str) -> tuple[str, str, list[str], list[str]]:
+    scope = (
+        "FROM tasks t LEFT JOIN project_members m ON m.project_id=t.project_id AND m.user_id=? "
+        "WHERE (m.user_id IS NOT NULL OR (t.project_id IS NULL AND t.owner_id=?)) AND t.status!='done'"
+    )
+    counts = db.execute(
+        "SELECT COUNT(*),COALESCE(SUM(status='in_progress'),0),COALESCE(SUM(status='review'),0),"
+        "COALESCE(SUM(due_date!='' AND due_date<=?),0) " + scope, (day, uid, uid),
+    ).fetchone()
+    total, active, review, due = counts
+    rows = db.execute(
+        "SELECT t.id,substr(t.title_zh,1,65) AS zh,substr(t.title_en,1,65) AS en " + scope
+        + " ORDER BY t.due_date='',t.due_date,t.priority,t.id LIMIT 3", (uid, uid),
+    ).fetchall()
+    zh = f"工作区有 {total} 项未完成任务，{active} 项进行中，{review} 项待评审。截至 {day} 有 {due} 项到期或逾期。"
+    en = f"There are {total} open tasks, {active} in progress and {review} in review. {due} are due or overdue by {day}."
+    if rows:
+        zh += " 优先核对：" + "、".join(row["zh"] for row in rows) + "。"
+        en += " Check first: " + ", ".join(row["en"] for row in rows) + "."
+    return zh, en, [f"任务 #{r['id']}" for r in rows] or ["工作舱"], [f"Task #{r['id']}" for r in rows] or ["Work"]
+
+
+def _briefing_schedule(db, user: dict, day: str) -> tuple[str, str, list[str], list[str]]:
+    from . import schedule
+
+    uid = user["id"]
+    planned = schedule.planned_hours(db, uid, day)
+    limit = float(user["daily_capacity_hours"] or 5)
+    slots = schedule.find_free_slots(db, uid, day, duration_min=60)
+    remaining = max(0.0, limit - planned)
+    zh = f"{day} 已排 {planned:.1f}/{limit:g} 小时，还剩 {remaining:.1f} 小时容量。"
+    en = f"On {day}, {planned:.1f} of {limit:g} hours are scheduled, leaving {remaining:.1f} hours of capacity."
+    if slots:
+        window = f"{slots[0]['start']}–{slots[0]['end']}"
+        zh += f" 日历中最早的 60 分钟空档是 {window}。"
+        en += f" The earliest 60-minute opening is {window}."
+    else:
+        zh += " 日历中没有可用的 60 分钟空档。"
+        en += " The calendar has no 60-minute opening."
+    return zh, en, [f"日程 · {day}"], [f"Schedule · {day}"]
+
+
+def _briefing_trips(db, uid: int, day: date, today: date) -> tuple[str, str, list[str], list[str]]:
+    trip = db.execute(
+        "SELECT p.* FROM projects p JOIN project_members m ON p.id=m.project_id "
+        "WHERE m.user_id=? AND p.domain='trip' AND (p.end_date='' OR p.end_date>=?) "
+        "AND (? OR p.start_date='' OR p.start_date<=?) ORDER BY p.start_date='',p.start_date,p.id LIMIT 1",
+        (uid, day.isoformat(), day == today, day.isoformat()),
+    ).fetchone()
+    if not trip:
+        return (f"出行舱里没有覆盖 {day} 的行程。", f"Trips has no itinerary covering {day}.", ["出行舱"], ["Trips"])
+    start = trip["start_date"]
+    day_index = (day - date.fromisoformat(start)).days + 1 if start and day >= date.fromisoformat(start) else None
+    count, transit, stays = db.execute(
+        "SELECT COUNT(*),COALESCE(SUM(kind='transit'),0),COALESCE(SUM(kind='stay'),0) FROM trip_items "
+        "WHERE project_id=? AND (? IS NULL OR day_index=?)", (trip["id"], day_index, day_index),
+    ).fetchone()
+    scope_zh, scope_en = (f"在 {day} ", f"on {day}") if day_index else ("合计", "in total")
+    zh = f"「{trip['name_zh']}」{scope_zh}录有 {count} 项行程，其中交通 {transit} 项、住宿 {stays} 项。"
+    en = f"{trip['name_en']} has {count} itinerary items {scope_en}, including {transit} transport and {stays} stays."
+    return zh, en, [f"行程 #{trip['id']}"], [f"Trip #{trip['id']}"]
+
+
+def _briefing_life(db, uid: int, day: str) -> tuple[str, str, list[str], list[str]]:
+    active, done = db.execute(
+        "SELECT COUNT(*),COALESCE(SUM(EXISTS(SELECT 1 FROM habit_logs l WHERE l.habit_id=h.id "
+        "AND l.user_id=h.user_id AND l.log_date=? AND l.done=1)),0) FROM habits h WHERE h.user_id=? AND h.active=1",
+        (day, uid),
+    ).fetchone()
+    vault = db.execute(
+        "SELECT id,substr(title_zh,1,65) AS zh,substr(title_en,1,65) AS en,expiry_date "
+        "FROM life_vault WHERE user_id=? AND expiry_date!='' ORDER BY expiry_date,id LIMIT 1", (uid,),
+    ).fetchone()
+    zh, en = f"{day} 的 {active} 个活跃习惯已打卡 {done} 个。", f"On {day}, {done} of {active} active habits are checked in."
+    if done < active:
+        pending = [row[0] for row in db.execute(
+            "SELECT substr(h.title,1,65) FROM habits h WHERE h.user_id=? AND h.active=1 "
+            "AND NOT EXISTS(SELECT 1 FROM habit_logs l WHERE l.habit_id=h.id AND l.user_id=h.user_id "
+            "AND l.log_date=? AND l.done=1) ORDER BY h.created_at,h.id LIMIT 3", (uid, day),
+        )]
+        if pending:
+            zh += " 尚未打卡：" + "、".join(pending) + "。"
+            en += " Still unchecked: " + ", ".join(pending) + "."
+    sources_zh, sources_en = ["习惯打卡"], ["Habit check-ins"]
+    if vault:
+        zh += f" 证照库最早记录的到期日是 {vault['expiry_date']}（{vault['zh']}）。"
+        en += f" The earliest recorded Life Vault expiry is {vault['expiry_date']} ({vault['en']})."
+        sources_zh.append(f"证照库 #{vault['id']}")
+        sources_en.append(f"Life Vault #{vault['id']}")
+    return zh, en, sources_zh, sources_en
+
+
+def build_grounded_briefing(db, user: dict, text: str, cabin: str, lead_slug: str, *, scope: str = "") -> dict:
+    uid = user["id"]
+    today = date.fromisoformat(timezones.today_in(user["home_timezone"]))
+    day = _briefing_day(text, today)
+    scope = scope or _briefing_scope(text, cabin, lead_slug)
+    if scope == "work":
+        zh, en, sources_zh, sources_en = _briefing_work(db, uid, day.isoformat())
+    elif scope == "schedule":
+        zh, en, sources_zh, sources_en = _briefing_schedule(db, user, day.isoformat())
+    elif scope == "trips":
+        zh, en, sources_zh, sources_en = _briefing_trips(db, uid, day, today)
+    elif scope == "life":
+        zh, en, sources_zh, sources_en = _briefing_life(db, uid, day.isoformat())
+    else:
+        pending = db.execute(
+            "SELECT COUNT(*) FROM triage_items WHERE user_id=? AND status='pending' AND tier='action'", (uid,),
+        ).fetchone()[0]
+        rows = db.execute(
+            "SELECT id,substr(title_zh,1,65) AS zh,substr(title_en,1,65) AS en FROM triage_items "
+            "WHERE user_id=? AND status='pending' AND tier='action' ORDER BY repeat_count DESC,created_at,id LIMIT 3", (uid,),
+        ).fetchall()
+        zh, en = f"分诊台目前有 {pending} 项待拍板。", f"Triage has {pending} pending approvals."
+        sources_zh, sources_en = ["分诊台"], ["Triage"]
+        if rows:
+            zh += " " + "、".join(row["zh"] for row in rows) + "。"
+            en += " " + ", ".join(row["en"] for row in rows) + "."
+            sources_zh = [f"待拍板 #{row['id']}" for row in rows]
+            sources_en = [f"Approval #{row['id']}" for row in rows]
+    return {"zh": zh, "en": en, "citations": {"zh": sources_zh, "en": sources_en}, "reply_kind": "grounded_qa"}
 
 
 _REMEMBER = re.compile(r"^(?:(?:请\s*)?记住\s*|(?:please\s+)?remember\b\s*(?:that\b\s*)?)[：:,，\s]*", re.I)

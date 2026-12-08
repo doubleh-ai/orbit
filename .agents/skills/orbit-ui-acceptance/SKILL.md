@@ -35,9 +35,9 @@ npm run build --prefix web
 
 ---
 
-## Step 2: Mandatory 4-Viewport × Bilingual × Dual-Theme Chrome Verification
+## Step 2: Mandatory 4-Viewport × Bilingual × Dual-Theme Browser Verification
 
-Delegate to the `browser` subagent (`Model: "flash"`, native Playwright locators + `boundingBox()` only — never `page.evaluate`) following [scenario_matrix.md](./references/scenario_matrix.md):
+Run real browser verification on local preview (`http://127.0.0.1:8097`) using real browser automation / native Playwright locators + `boundingBox()` measurements following [scenario_matrix.md](./references/scenario_matrix.md):
 
 1. **V1 — Desktop Full (`1440×900`, Light & Dark, `中文` & `EN`)**: Dock closed + Dock split open.
 2. **V2 — Compact Desktop Split (`1120×860`, Dock Split Open, `EN`)**: Stress-tests `@container topbar` and `@container main-area` when `.col-main` shrinks to `~660px`.
@@ -48,7 +48,7 @@ Delegate to the `browser` subagent (`Model: "flash"`, native Playwright locators
 
 ## Step 3: 4 Mandatory Geometric & Optical Gates + Visual Sign-Off
 
-Inspect `latest_screenshot` (from `BROWSER_HOST_FACTS`) with `read_file` before committing (at minimum `#work` and `#agents -> 时区与通知` / `#schedule` at narrow `430×860` / `390×844` viewports), and require:
+Inspect captured screenshots with `read_file` before committing (at minimum `#work`, `#schedule` sharing/delegation drawers, bottom-right `<dh-companion>` perch, and `#agents -> 时区与通知` at narrow `430×860` / `390×844` viewports), and require:
 1. **Gate 1 — Zero Viewport & Card Overflow**: `0` elements clipping outside viewport (`x < 0` or `x + width > viewportWidth + 1`) and `0` controls overflowing parent `.card` / `.modal` / `.copilot-shell`.
 2. **Gate 2 — Zero Text-Column Crushing (`Anti-Vertical-Noodle Gate`)**: Every visible `h1, h2, h3, p` and non-empty `.grow` content block inside `.card` must have `width >= 140px` (and `.proj-head > .grow` / `.trip-head > .grow` `width >= 220px`).
 3. **Gate 3 — Single-Line Pill & Badge Integrity**: Every `.badge` (`height <= 28px`), `.chip` (`height <= 34px`), and `.btn` (`height <= 42px`) stays single-line.

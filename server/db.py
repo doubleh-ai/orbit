@@ -190,8 +190,26 @@ CREATE TABLE IF NOT EXISTS agent_messages (
   action_json TEXT NOT NULL DEFAULT '',
   action_state TEXT NOT NULL DEFAULT '' CHECK(action_state IN ('','applied','undone')),
   applied_task_id INTEGER,
+  attachments_json TEXT NOT NULL DEFAULT '[]',
+  meta_json TEXT NOT NULL DEFAULT '{}',
   created_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS agent_messages_user_id ON agent_messages(user_id, id);
+CREATE TABLE IF NOT EXISTS chat_attachments (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message_id INTEGER REFERENCES agent_messages(id) ON DELETE SET NULL,
+  mime_type TEXT NOT NULL,
+  ext TEXT NOT NULL,
+  original_name TEXT NOT NULL DEFAULT '',
+  byte_size INTEGER NOT NULL,
+  width INTEGER NOT NULL DEFAULT 0,
+  height INTEGER NOT NULL DEFAULT 0,
+  sha256 TEXT NOT NULL DEFAULT '',
+  purged_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_attachments_user_created ON chat_attachments(user_id, created_at);
 CREATE TABLE IF NOT EXISTS notification_channels (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -477,6 +495,8 @@ def init_db() -> None:
         db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
         _ensure_column(db, "notification_channels", "webhook_url", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "agent_messages", "applied_refs_json", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(db, "agent_messages", "attachments_json", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(db, "agent_messages", "meta_json", "TEXT NOT NULL DEFAULT '{}'")
         _ensure_column(db, "users", "is_owner", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "users", "is_active", "INTEGER NOT NULL DEFAULT 1")
         _ensure_column(db, "autopilot_runs", "title_zh", "TEXT")

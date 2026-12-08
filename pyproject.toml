@@ -7,3 +7,7 @@ dependencies = ["fastapi", "uvicorn", "httpx"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+filterwarnings = [
+    # Orbit's TestClient stays on httpx while the runtime dependency list is fixed.
+    'ignore:^Using .* with .* is deprecated; install .* instead\.:starlette.exceptions.StarletteDeprecationWarning:fastapi.testclient',
+]

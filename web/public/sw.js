@@ -1,4 +1,4 @@
-const CACHE = "orbit-shell-v4";
+const CACHE = "orbit-shell-v6";
 const SHELL = ["/", "/favicon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
@@ -20,7 +20,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
-  const guestLink = url.searchParams.has("meet") || url.searchParams.has("trip");
+  const guestLink = url.searchParams.has("meet") || url.searchParams.has("trip") || url.searchParams.has("portal");
   const shellAsset = url.pathname === "/" || url.pathname.startsWith("/assets/") || url.pathname.endsWith(".svg");
 
   event.respondWith(

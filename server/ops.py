@@ -56,6 +56,12 @@ _LLM_NATIVE_GATEWAYS = {
 _LLM_PROVIDERS_BY_HOST = {
     urllib.parse.urlsplit(gateway["base_url"]).hostname: provider for provider, gateway in _LLM_NATIVE_GATEWAYS.items()
 }
+_LOGICAL_SEAT_MODELS = {"deepseek-v4-flash", "minimax-m4", "gemini-flash", "gpt-mini"}
+_VISION_MODEL = re.compile(
+    r"gemini-|gpt-4o|gpt-4\.1|gpt-5|(?:^|[/.:_-])o[134](?:$|[.:_-])|"
+    r"claude-[34]|qwen-vl|qwen2\.5-vl|pixtral|(?:^|[/.:_-])vl(?:$|[.:_-])|vision",
+    re.IGNORECASE,
+)
 
 
 class _NoGatewayRedirect(urllib.request.HTTPRedirectHandler):
@@ -99,6 +105,8 @@ class OpsLlmPatch(OpsBody):
     llm_provider: str | None = Field(default=None, max_length=40)
     llm_base_url: str | None = Field(default=None, max_length=240)
     llm_model: str | None = Field(default=None, max_length=80)
+    llm_fallback_model: str | None = Field(default=None, max_length=80)
+    llm_vision_model: str | None = Field(default=None, max_length=80)
     llm_api_key: str | None = Field(default=None, max_length=240)
     llm_proxy_url: str | None = Field(default=None, max_length=240)
     global_monthly_budget_cny: float | None = Field(default=None, ge=0.0, le=100000.0)
@@ -184,28 +192,50 @@ def get_bridge_key(db) -> str:
     return (get_setting(db, "prism_bridge_key") or os.environ.get("ORBIT_BRIDGE_KEY", "")).strip()
 
 
+def _native_gateway_provider(base_url: str) -> str | None:
+    try:
+        base = urllib.parse.urlsplit(base_url)
+        if base.scheme == "https" and base.port in (None, 443) and base.username is None:
+            return _LLM_PROVIDERS_BY_HOST.get(base.hostname)
+    except ValueError:
+        pass
+    return None
+
+
+def resolve_model_for_provider(provider: str, base_url: str, configured_model: str, seat_model: str) -> str:
+    model = configured_model.strip() or seat_model.strip()
+    if model and model.casefold() not in _LOGICAL_SEAT_MODELS:
+        return model
+    native = _native_gateway_provider(base_url) if base_url else provider.lower()
+    if native == "openai":
+        native = _LLM_DEFAULT_PROVIDER
+    return _LLM_NATIVE_GATEWAYS.get(native, _LLM_NATIVE_GATEWAYS[_LLM_DEFAULT_PROVIDER])["model"]
+
+
+def is_vision_capable(cfg: dict, model: str = "") -> bool:
+    if cfg.get("vision_model"):
+        return True
+    model = model or cfg.get("model", "")
+    return bool(_VISION_MODEL.search(model))
+
+
 def get_llm_config(db=None) -> dict:
     db_provider = get_setting(db, "llm_provider") if db is not None else ""
     db_base = get_setting(db, "llm_base_url") if db is not None else ""
     db_model = get_setting(db, "llm_model") if db is not None else ""
+    fallback_model = get_setting(db, "llm_fallback_model") if db is not None else ""
+    vision_model = get_setting(db, "llm_vision_model") if db is not None else ""
     db_key = get_setting(db, "llm_api_key") if db is not None else ""
     db_proxy = get_setting(db, "llm_proxy_url") if db is not None else ""
     db_budget = get_setting(db, "global_monthly_budget_cny") if db is not None else ""
 
     provider = (db_provider or os.environ.get("ORBIT_LLM_PROVIDER", "")).strip()
     base_url = (db_base or os.environ.get("ORBIT_LLM_BASE_URL", "")).strip().rstrip("/")
-    base_provider = None
-    try:
-        base = urllib.parse.urlsplit(base_url)
-        if base.scheme == "https" and base.port in (None, 443) and base.username is None:
-            base_provider = _LLM_PROVIDERS_BY_HOST.get(base.hostname)
-    except ValueError:
-        pass
+    base_provider = _native_gateway_provider(base_url)
     declared_provider = _LLM_DEFAULT_PROVIDER if provider.lower() == "openai" else provider.lower()
     resolved_provider = base_provider or declared_provider
     api_key = (db_key or os.environ.get("ORBIT_LLM_API_KEY", "")).strip()
-    has_dedicated_key = bool(api_key)
-    if not has_dedicated_key:
+    if not api_key:
         if provider or base_url:
             # Explicit gateway settings can only borrow a provider-specific credential that matches.
             gateway = _LLM_NATIVE_GATEWAYS.get(base_provider if base_url else declared_provider)
@@ -215,15 +245,16 @@ def get_llm_config(db=None) -> dict:
                 if api_key := os.environ.get(gateway["env_key"], "").strip():
                     resolved_provider = name
                     break
-    provider = provider or resolved_provider or _LLM_DEFAULT_PROVIDER
-    model = (db_model or os.environ.get("ORBIT_LLM_MODEL", "")).strip()
     if not base_url:
+        resolved_provider = resolved_provider or _LLM_DEFAULT_PROVIDER
         gateway = _LLM_NATIVE_GATEWAYS.get(resolved_provider, _LLM_NATIVE_GATEWAYS[_LLM_DEFAULT_PROVIDER])
         base_url = gateway["base_url"]
-        if api_key and not has_dedicated_key and not model:
-            model = gateway["model"]
     elif base_provider == "gemini" and "/openai" not in base_url:
         base_url = _LLM_NATIVE_GATEWAYS["gemini"]["base_url"]
+    provider = provider or resolved_provider or _LLM_DEFAULT_PROVIDER
+    model = (db_model or os.environ.get("ORBIT_LLM_MODEL", "")).strip()
+    if not model and resolved_provider in _LLM_NATIVE_GATEWAYS:
+        model = _LLM_NATIVE_GATEWAYS[resolved_provider]["model"]
     env_proxy = (
         os.environ.get("ORBIT_LLM_PROXY")
         or os.environ.get("https_proxy")
@@ -238,15 +269,19 @@ def get_llm_config(db=None) -> dict:
         budget = max(0.0, float(raw_budget))
     except ValueError:
         budget = 50.0
-    return {
+    cfg = {
         "provider": provider,
         "base_url": base_url,
         "model": model,
+        "fallback_model": fallback_model.strip(),
+        "vision_model": vision_model.strip(),
         "api_key": api_key,
         "proxy_url": db_proxy.strip(),
         "effective_proxy": effective_proxy,
         "global_monthly_budget_cny": budget,
     }
+    cfg["vision_capable"] = is_vision_capable(cfg, resolve_model_for_provider(provider, base_url, model, ""))
+    return cfg
 
 
 def _is_domestic_host(url: str) -> bool:
@@ -362,6 +397,10 @@ def ops_state(principal: str = Depends(require_ops)):
             for r in db.execute("SELECT * FROM users ORDER BY is_owner DESC, id ASC").fetchall()
         ]
         llm_cfg = get_llm_config(db)
+        attachments = db.execute(
+            "SELECT COUNT(*) AS count, COALESCE(SUM(byte_size),0) AS total_bytes "
+            "FROM chat_attachments WHERE purged_at IS NULL"
+        ).fetchone()
         month_cost = month_total_cost_cny(db)
         budget = llm_cfg["global_monthly_budget_cny"]
         by_model = [
@@ -408,6 +447,9 @@ def ops_state(principal: str = Depends(require_ops)):
             "provider": llm_cfg["provider"],
             "base_url": llm_cfg["base_url"],
             "model": llm_cfg["model"],
+            "fallback_model": llm_cfg["fallback_model"],
+            "vision_model": llm_cfg["vision_model"],
+            "vision_capable": llm_cfg["vision_capable"],
             "has_api_key": bool(llm_cfg["api_key"]),
             "masked_api_key": mask_secret(llm_cfg["api_key"]),
             "proxy_url": llm_cfg["proxy_url"],
@@ -416,6 +458,7 @@ def ops_state(principal: str = Depends(require_ops)):
             "month_cost_cny": month_cost,
             "circuit_open": bool(budget > 0 and month_cost >= budget),
         },
+        "chat_attachments": dict(attachments),
         "finops_by_model": by_model,
         "bridge": {
             "has_key": bool(bridge_key),
@@ -538,7 +581,7 @@ def _test_llm_gateway(cfg: dict) -> dict:
             },
             method="GET",
         )
-        with opener.open(req, timeout=6.0) as resp:
+        with opener.open(req, timeout=10.0) as resp:
             ms = int((time.monotonic() - t0) * 1000)
             body = resp.read().decode("utf-8", errors="ignore")
             detail = f"HTTP {resp.status} ({cfg['provider']})"
