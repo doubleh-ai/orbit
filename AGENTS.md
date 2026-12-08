@@ -15,10 +15,18 @@ These rules apply to all coding agents and human contributors working in this re
 
 ## 3. Mandatory Pre-Commit Verification Gate
 Before every UI or layout commit on `dev`:
-1. Run static hygiene & CSS invariant check + full test suite:
+1. Run static hygiene & CSS invariant check + full test suite + deterministic 4-viewport native Playwright geometric & runtime gate:
    ```bash
    .venv/bin/python scripts/check_ui_hygiene.py
    npm run build --prefix web
    .venv/bin/python -m pytest -q
+   .venv/bin/python scripts/ui_viewport_gate.py --profile orbit --ephemeral
    ```
-2. Follow [.agents/skills/orbit-ui-acceptance/SKILL.md](.agents/skills/orbit-ui-acceptance/SKILL.md) to verify all 6 cabins, modals, and the bottom-right `<dh-companion>` perch / Agent dock across **all 4 viewports (`1440×900`, `1120×860` split-open, `430×860`, `390×844`) × both languages (`中文` / `EN`) × Light & Dark themes** using real browser automation / Playwright `boundingBox()` assertions (never relying solely on `scrollWidth`).
+   - Use `.venv/bin/python scripts/ui_viewport_gate.py --profile orbit` against a live local preview (`:8097` or `:8095`), or pass `--ephemeral` to spin up an isolated `ORBIT_DEMO=1` server automatically.
+   - Zero screenshot inspection is required when the gate JSON reports `"ok": true` (`"failed_checks": 0`); screenshots are saved only for failing viewports (or with `--always-screenshot`).
+2. Follow [.agents/skills/orbit-ui-acceptance/SKILL.md](.agents/skills/orbit-ui-acceptance/SKILL.md) to verify all 6 cabins, modals, and the bottom-right `<dh-companion>` perch / Agent dock across **all 4 viewports (`1440×900`, `1120×860` split-open, `430×860`, `390×844`) × both languages (`中文` / `EN`) × Light & Dark themes** using native Playwright `boundingBox()` assertions (never relying solely on `scrollWidth`).
+
+## 4. Antigravity + `codex-fuel` Dual-Engine Collaboration
+- **Quota-Aware Routing (`codex-collab`)**: Check dual-engine quota via `check_fuel` before large multi-file implementations; use Gemini (Antigravity) for planning, multimodal/UI inspection, and surgical edits, and delegate heavy coding, refactoring, or test-fix loops to Codex CLI via `codex_exec`.
+- **Prompt Cache Session Reuse & Isolation**: Pass `resume_session_id` to `codex_exec` for follow-ups or verification fixes on the same task to preserve Prompt Cache and avoid cold repository rescans; pass `worktree: true` whenever concurrent edits could overlap the same working tree.
+- **Execution Discipline & Cross-Model Review**: Delegated `codex_exec` tasks must keep changes uncommitted on `dev` (never auto-commit, tag, or push), stop after 2 identical test/build failures (2-strike circuit breaker) and escalate with exact assertions, and return `<= 300`-char structured receipts. Run `codex_review({ cwd: "<repo-root>", target: "uncommitted" })` for independent cross-model review before final sign-off.

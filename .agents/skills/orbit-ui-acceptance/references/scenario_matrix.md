@@ -1,6 +1,6 @@
 # Orbit Chrome Multi-Scenario Acceptance Matrix
 
-Use native Playwright locator APIs (`boundingBox()`, `innerText()`, `click()`, `fill()`) — never `page.evaluate` — against `http://localhost:8095`.
+Run `.venv/bin/python scripts/ui_viewport_gate.py --profile orbit` (or `--ephemeral`) for automated 4-viewport geometric & runtime checks, and use native Playwright locator APIs (`boundingBox()`, `innerText()`, `click()`, `fill()`) against local preview (`http://127.0.0.1:8097` or `http://127.0.0.1:8095`) for interactive flows.
 
 ## Viewport Matrix
 | ID | Viewport | Dock State | Languages | Themes | Purpose |

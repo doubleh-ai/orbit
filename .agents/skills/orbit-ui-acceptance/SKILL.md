@@ -37,7 +37,17 @@ npm run build --prefix web
 
 ## Step 2: Mandatory 4-Viewport × Bilingual × Dual-Theme Browser Verification
 
-Run real browser verification on local preview (`http://127.0.0.1:8097`) using real browser automation / native Playwright locators + `boundingBox()` measurements following [scenario_matrix.md](./references/scenario_matrix.md):
+First run the deterministic native Playwright 4-viewport geometric & runtime gate (zero vision tokens when `"ok": true`):
+
+```bash
+# Against a running local preview (auto-detects :8097 or :8095)
+.venv/bin/python scripts/ui_viewport_gate.py --profile orbit
+
+# Or spin up a self-contained ephemeral ORBIT_DEMO=1 preview automatically
+.venv/bin/python scripts/ui_viewport_gate.py --profile orbit --ephemeral
+```
+
+Then run targeted interactive, bilingual (`中文` / `EN`), and dual-theme (Light / Dark) verification using native Playwright locators + `boundingBox()` measurements following [scenario_matrix.md](./references/scenario_matrix.md):
 
 1. **V1 — Desktop Full (`1440×900`, Light & Dark, `中文` & `EN`)**: Dock closed + Dock split open.
 2. **V2 — Compact Desktop Split (`1120×860`, Dock Split Open, `EN`)**: Stress-tests `@container topbar` and `@container main-area` when `.col-main` shrinks to `~660px`.
