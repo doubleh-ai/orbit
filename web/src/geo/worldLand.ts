@@ -264,3 +264,160 @@ export function computeScaleBar(bbox: GeoBbox): { px: number; label: string } {
   const label = chosen < 1 ? `${Math.round(chosen * 1000)} m` : `${chosen} km`;
   return { px, label };
 }
+
+/** Check whether WGS-84 coordinates lie inside mainland China / HK / Macau (where GCJ-02 applies). */
+export function isInChinaMainland(lat: number, lon: number): boolean {
+  if (lon < 73.5 || lon > 135.1 || lat < 18.1 || lat > 53.6) return false;
+  // Exclude Taiwan where WGS-84 applies directly
+  if (lon >= 119.5 && lon <= 122.4 && lat >= 21.7 && lat <= 25.5) return false;
+  return true;
+}
+
+function _transformLat(x: number, y: number): number {
+  let ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
+  ret += ((20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * 2.0) / 3.0;
+  ret += ((20.0 * Math.sin(y * Math.PI) + 40.0 * Math.sin((y / 3.0) * Math.PI)) * 2.0) / 3.0;
+  ret += ((160.0 * Math.sin((y / 12.0) * Math.PI) + 320.0 * Math.sin((y * Math.PI) / 30.0)) * 2.0) / 3.0;
+  return ret;
+}
+
+function _transformLon(x: number, y: number): number {
+  let ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x));
+  ret += ((20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * 2.0) / 3.0;
+  ret += ((20.0 * Math.sin(x * Math.PI) + 40.0 * Math.sin((x / 3.0) * Math.PI)) * 2.0) / 3.0;
+  ret += ((150.0 * Math.sin((x / 12.0) * Math.PI) + 300.0 * Math.sin((x / 30.0) * Math.PI)) * 2.0) / 3.0;
+  return ret;
+}
+
+/** Convert WGS-84 (lat, lon) to GCJ-02 (lat, lon) when inside mainland China; passthrough overseas. */
+export function wgs84ToGcj02(lat: number, lon: number): [number, number] {
+  if (!isInChinaMainland(lat, lon)) return [lat, lon];
+  const a = 6378245.0;
+  const ee = 0.00669342162296594323;
+  let dLat = _transformLat(lon - 105.0, lat - 35.0);
+  let dLon = _transformLon(lon - 105.0, lat - 35.0);
+  const radLat = (lat / 180.0) * Math.PI;
+  let magic = Math.sin(radLat);
+  magic = 1 - ee * magic * magic;
+  const sqrtMagic = Math.sqrt(magic);
+  dLat = (dLat * 180.0) / (((a * (1 - ee)) / (magic * sqrtMagic)) * Math.PI);
+  dLon = (dLon * 180.0) / ((a / sqrtMagic) * Math.cos(radLat) * Math.PI);
+  return [lat + dLat, lon + dLon];
+}
+
+export function lonToWorldPx(lon: number, zoom: number): number {
+  return ((lon + 180) / 360) * 256 * Math.pow(2, zoom);
+}
+
+export function latToWorldPx(lat: number, zoom: number): number {
+  const clamped = Math.max(-85.0511, Math.min(85.0511, lat));
+  const rad = (clamped * Math.PI) / 180;
+  const n = Math.log(Math.tan(Math.PI / 4 + rad / 2));
+  return ((1 - n / Math.PI) / 2) * 256 * Math.pow(2, zoom);
+}
+
+export function worldPxToLon(px: number, zoom: number): number {
+  return (px / (256 * Math.pow(2, zoom))) * 360 - 180;
+}
+
+export function worldPxToLat(py: number, zoom: number): number {
+  const n = Math.PI - (2 * Math.PI * py) / (256 * Math.pow(2, zoom));
+  return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+}
+
+export function projectMercator(
+  lon: number,
+  lat: number,
+  centerLon: number,
+  centerLat: number,
+  zoom: number,
+  width = 1000,
+  height = 520,
+): [number, number] {
+  const cx = lonToWorldPx(centerLon, zoom);
+  const cy = latToWorldPx(centerLat, zoom);
+  const px = lonToWorldPx(lon, zoom);
+  const py = latToWorldPx(lat, zoom);
+  return [width / 2 + (px - cx), height / 2 + (py - cy)];
+}
+
+export function polygonPathMercator(
+  ring: [number, number][],
+  centerLon: number,
+  centerLat: number,
+  zoom: number,
+  width = 1000,
+  height = 520,
+): string {
+  if (!ring.length) return "";
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  const pts: [number, number][] = [];
+  for (const [lon, lat] of ring) {
+    const [x, y] = projectMercator(lon, lat, centerLon, centerLat, zoom, width, height);
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    pts.push([x, y]);
+  }
+  if (maxX < -180 || minX > width + 180 || maxY < -180 || minY > height + 180) return "";
+  return pts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ") + " Z";
+}
+
+export function fitMercatorViewport(
+  stops: { lat: number; lon: number }[],
+  width = 1000,
+  height = 520,
+  isTransit = false,
+): { centerLat: number; centerLon: number; zoom: number } {
+  if (!stops.length) return { centerLat: 35.0, centerLon: 130.0, zoom: 4 };
+  let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+  for (const s of stops) {
+    if (s.lat < minLat) minLat = s.lat;
+    if (s.lat > maxLat) maxLat = s.lat;
+    if (s.lon < minLon) minLon = s.lon;
+    if (s.lon > maxLon) maxLon = s.lon;
+  }
+  const centerLat = (minLat + maxLat) / 2;
+  const centerLon = (minLon + maxLon) / 2;
+  if (Math.abs(maxLat - minLat) < 0.002 && Math.abs(maxLon - minLon) < 0.002) {
+    return { centerLat, centerLon, zoom: isTransit ? 5 : 13 };
+  }
+  const padW = width - 190;
+  const padH = height - 150;
+  for (let z = 15; z >= 2; z--) {
+    const dx = Math.abs(lonToWorldPx(maxLon, z) - lonToWorldPx(minLon, z));
+    const dy = Math.abs(latToWorldPx(minLat, z) - latToWorldPx(maxLat, z));
+    if (dx <= padW && dy <= padH) {
+      return { centerLat, centerLon, zoom: z };
+    }
+  }
+  return { centerLat, centerLon, zoom: 2 };
+}
+
+export function computeMercatorScaleBar(centerLat: number, zoom: number): { px: number; label: string } {
+  const mPerPx = (156543.03392 * Math.cos((centerLat * Math.PI) / 180)) / Math.pow(2, zoom);
+  const kmPerPx = Math.max(1e-6, mPerPx / 1000);
+  const targetKm = kmPerPx * 105;
+  const steps = [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000];
+  let chosen = steps[steps.length - 1];
+  for (const s of steps) {
+    if (s >= targetKm * 0.65) {
+      chosen = s;
+      break;
+    }
+  }
+  const px = Math.max(36, Math.min(156, Math.round(chosen / kmPerPx)));
+  const label = chosen < 1 ? `${Math.round(chosen * 1000)} m` : `${chosen} km`;
+  return { px, label };
+}
+
+export function buildExternalMapLinks(stop: { lat: number; lon: number; local_name: string }) {
+  const [gcjLat, gcjLon] = wgs84ToGcj02(stop.lat, stop.lon);
+  const label = encodeURIComponent(stop.local_name || "Location");
+  return {
+    googleUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${stop.lat.toFixed(6)},${stop.lon.toFixed(6)}`)}`,
+    amapUrl: `https://uri.amap.com/marker?position=${gcjLon.toFixed(6)},${gcjLat.toFixed(6)}&name=${label}&coordinate=gaode&callnative=1`,
+    appleUrl: `https://maps.apple.com/?ll=${stop.lat.toFixed(6)},${stop.lon.toFixed(6)}&q=${label}`,
+  };
+}

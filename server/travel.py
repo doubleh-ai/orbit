@@ -13,7 +13,7 @@ import unicodedata
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import ops, timezones
+from . import geo_catalog, ops, timezones
 
 AIRPORTS: dict[str, dict] = {
     "PVG": {"city_zh": "上海浦东", "city_en": "Shanghai Pudong", "tz": "Asia/Shanghai", "lat": 31.1443, "lon": 121.8083},
@@ -135,9 +135,20 @@ CITY_ALIASES: dict[str, str] = {
     "纽约": "JFK", "new york": "JFK", "温哥华": "YVR", "vancouver": "YVR",
 }
 
+for _code, _info in geo_catalog.EXTRA_AIRPORTS.items():
+    AIRPORTS.setdefault(_code, _info)
+for _alias, _code in geo_catalog.EXTRA_CITY_ALIASES.items():
+    if _code in AIRPORTS:
+        CITY_ALIASES.setdefault(_alias.lower(), _code)
+for _code, _info in geo_catalog.EXTRA_AIRPORTS.items():
+    CITY_ALIASES.setdefault(_info["city_zh"].lower(), _code)
+    CITY_ALIASES.setdefault(_info["city_en"].lower(), _code)
+
 _GENERIC_CITY_ALIASES = frozenset({
     "北京", "beijing", "东京", "tokyo", "上海", "shanghai",
     "大阪", "osaka", "成都", "chengdu", "首尔", "seoul", "北海道", "hokkaido",
+    "伦敦", "london", "巴黎", "paris", "纽约", "new york", "米兰", "milan",
+    "曼谷", "bangkok", "台北", "taipei",
 })
 _ORDERED_ALIASES = sorted(
     CITY_ALIASES.items(),
@@ -786,13 +797,24 @@ def _wmo_label(code: int) -> tuple[str, str, str]:
 
 
 def _find_coords(project: dict) -> tuple[float, float, str, str] | None:
-    probe = f"{project.get('destination_zh', '')} {project.get('destination_en', '')} {project.get('name_zh', '')} {project.get('name_en', '')}".lower()
+    dest_zh = (project.get("destination_zh") or "").strip()
+    dest_en = (project.get("destination_en") or "").strip()
+    name_zh = (project.get("name_zh") or "").strip()
+    name_en = (project.get("name_en") or "").strip()
+    probe = f"{dest_zh} {dest_en} {name_zh} {name_en}".lower()
     for key, val in WEATHER_COORDS.items():
         if key in probe:
             return val
+    ap = resolve_airport(dest_zh or dest_en or name_zh or name_en)
+    if ap:
+        _, info = ap
+        return info["lat"], info["lon"], dest_zh or info["city_zh"], dest_en or info["city_en"]
+    geo_q = dest_zh or dest_en or name_zh or name_en
+    if geo_q:
+        hit = geo_catalog.geocode_place(geo_q)
+        if hit:
+            return hit["lat"], hit["lon"], dest_zh or hit["name_zh"], dest_en or hit["name_en"]
     tz = project.get("timezone") or "Asia/Tokyo"
-    dest_zh = (project.get("destination_zh") or "").strip()
-    dest_en = (project.get("destination_en") or "").strip()
     for info in AIRPORTS.values():
         if info["tz"] == tz:
             return info["lat"], info["lon"], dest_zh or info["city_zh"], dest_en or dest_zh or info["city_en"]
@@ -1001,6 +1023,17 @@ def resolve_spot_and_card(item: dict, base_lat: float, base_lon: float, city_zh:
                 "local_address": local_addr,
                 "local_note": local_note,
             }
+    raw_title = (item.get("title_zh") or item.get("title_en") or "").strip()
+    if raw_title:
+        hit = geo_catalog.geocode_place(raw_title, hint_lat=base_lat, hint_lon=base_lon)
+        if hit and _haversine_km(base_lat, base_lon, hit["lat"], hit["lon"]) <= 250.0:
+            return {
+                "lat": hit["lat"],
+                "lon": hit["lon"],
+                "local_name": item.get("title_en") or item.get("title_zh") or hit["name_en"],
+                "local_address": hit["address"] or f"{city_en} / {city_zh}",
+                "local_note": item.get("meta_zh") or item.get("meta_en") or f"{city_zh} · {item.get('start_time') or ''}".strip(" ·"),
+            }
     # Deterministic offset near city center so user-added stops plot cleanly without overlapping
     seed_val = sum(ord(ch) for ch in hay) or 17
     dlat = ((seed_val % 19) - 9) * 0.0042
@@ -1156,6 +1189,24 @@ def _project_coords(stops: list[dict], pad_x: float = 96.0, pad_y: float = 68.0,
     }
 
 
+def _resolve_transit_endpoint(text: str, default_tz: str) -> tuple[str, dict] | None:
+    hit = resolve_airport(text)
+    if hit:
+        return hit
+    geo = geo_catalog.geocode_place(text)
+    if not geo:
+        return None
+    clean = geo_catalog.clean_place_query(text) or geo["name_zh"]
+    code = (re.sub(r"[^A-Za-z]", "", geo["name_en"]).upper()[:3] or clean[:2]).strip() or "STP"
+    return code, {
+        "city_zh": clean[:18],
+        "city_en": geo["name_en"][:24] or clean[:18],
+        "tz": geo["tz"] or default_tz,
+        "lat": geo["lat"],
+        "lon": geo["lon"],
+    }
+
+
 def _build_transit_corridor(
     project: dict,
     transit_items: list[dict],
@@ -1163,19 +1214,32 @@ def _build_transit_corridor(
     base_lon: float,
     city_zh: str,
     city_en: str,
-) -> tuple[list[dict], list[dict], float]:
+) -> tuple[list[dict], list[dict], float, dict]:
     stops: list[dict] = []
     legs: list[dict] = []
     default_tz = project.get("timezone") or "Asia/Tokyo"
     last_stop_by_day: dict[int, tuple[str, dict]] = {}
     total_km = 0.0
-    for it in transit_items:
+    ordered_items = sorted(
+        transit_items,
+        key=lambda x: (int(x.get("day_index") or 1), x.get("start_time") or "99:99", int(x.get("id") or 0)),
+    )
+    for it in ordered_items:
         day_num = int(it.get("day_index") or 1)
         aps = _extract_ordered_airports(it.get("title_zh", ""))
         if len(aps) < 2:
             aps = _extract_ordered_airports(it.get("title_en", ""))
         if len(aps) < 2:
             aps = _extract_ordered_airports(f"{it.get('title_zh', '')}\n{it.get('title_en', '')}\n{it.get('meta_zh', '')}")
+        if len(aps) < 2:
+            for probe in (it.get("title_zh", ""), it.get("title_en", "")):
+                parts = [p.strip() for p in _ROUTE_SPLIT_RE.split((probe or "").strip()) if p.strip()]
+                if len(parts) >= 2:
+                    ep_a = _resolve_transit_endpoint(parts[0], default_tz)
+                    ep_b = _resolve_transit_endpoint(parts[-1], default_tz)
+                    if ep_a and ep_b and ep_a[0] != ep_b[0]:
+                        aps = [ep_a, ep_b]
+                        break
         if len(aps) >= 2:
             (ocode, oinfo), (dcode, dinfo) = aps[0], aps[1]
         elif len(aps) == 1:
@@ -1222,9 +1286,12 @@ def _build_transit_corridor(
         mins = _transit_minutes(it, km, default_tz)
         total_km += km
         legs.append({
+            "seq": len(legs) + 1,
             "day": day_num,
             "from_id": orig_stop["id"],
             "to_id": dest_stop["id"],
+            "from_code": ocode,
+            "to_code": dcode,
             "from_title": orig_stop["title"],
             "to_title": dest_stop["title"],
             "distance_km": km,
@@ -1298,6 +1365,7 @@ def build_route_map(project: dict, items: list[dict]) -> dict:
             total_km += km
             day_km += km
             legs.append({
+                "seq": len(legs) + 1,
                 "day": day_num,
                 "from_id": a["id"], "to_id": b["id"],
                 "from_title": a["title"], "to_title": b["title"],

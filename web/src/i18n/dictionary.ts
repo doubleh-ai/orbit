@@ -901,6 +901,16 @@ const D: Record<string, Entry> = {
   workSaveToJournal: { zh: "存入复盘", en: "Save to Journal" },
   workSavedToJournal: { zh: "已存入生活舱 · 复盘随笔", en: "Saved to Life Reflection Journal" },
   workWeeklyJournalTitle: { zh: "Forge 周报 · {d}", en: "Forge Weekly Report · {d}" },
+  mapStyleReal: { zh: "实景地图", en: "Live Map" },
+  mapStyleAmap: { zh: "高德街道", en: "AMap Streets" },
+  mapStyleVector: { zh: "矢量简图", en: "Schematic" },
+  mapZoomIn: { zh: "放大地图", en: "Zoom in" },
+  mapZoomOut: { zh: "缩小地图", en: "Zoom out" },
+  mapResetView: { zh: "复位视野", en: "Reset view" },
+  openGoogleMaps: { zh: "Google 地图", en: "Google Maps" },
+  openAmap: { zh: "高德地图", en: "AMap" },
+  openAppleMaps: { zh: "Apple 地图", en: "Apple Maps" },
+  mapLegFocusHint: { zh: "点击航段可高亮单段航线与方向", en: "Click a leg to spotlight its direction on the map" },
 };
 
 export function makeT(locale: Locale) {

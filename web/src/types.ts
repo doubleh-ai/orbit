@@ -110,7 +110,7 @@ export interface GeoBbox {
   cos_lat: number; pad_x: number; pad_y: number; width: number; height: number;
 }
 export interface RouteStop { id: number; day: number; kind: string; time: string; badge: string; title: Bi; meta: Bi; lat: number; lon: number; x: number; y: number; gx?: number; gy?: number; local_name: string; local_address: string; local_note: string }
-export interface RouteLeg { day: number; from_id: number; to_id: number; from_title: Bi; to_title: Bi; x1: number; y1: number; x2: number; y2: number; distance_km: number; transit_min: number; badge?: string; kind?: string }
+export interface RouteLeg { seq?: number; day: number; from_id: number; to_id: number; from_code?: string; to_code?: string; from_title: Bi; to_title: Bi; x1: number; y1: number; x2: number; y2: number; distance_km: number; transit_min: number; badge?: string; kind?: string }
 export interface RouteMapData {
   city: Bi; mode?: "local" | "transit" | "empty"; stops: RouteStop[]; legs: RouteLeg[];
   warnings: { day: number; severity: string; title: Bi; detail: Bi }[]; total_km: number;

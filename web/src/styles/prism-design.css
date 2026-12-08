@@ -588,6 +588,20 @@ html.dark .dock-composer-box {
 /* trips route map, driver card, expense ledger */
 .route-canvas { width: 100%; height: auto; display: block; border-radius: var(--r-sm); background: var(--bg2); border: 1px solid var(--border); overflow: hidden; }
 .route-canvas svg { display: block; width: 100%; height: auto; }
+.route-canvas-stage { position: relative; aspect-ratio: 1000 / 520; min-height: 210px; user-select: none; touch-action: pan-y; }
+.route-canvas-stage[data-style="real"], .route-canvas-stage[data-style="amap"] { cursor: grab; }
+.route-canvas-stage[data-dragging="true"] { cursor: grabbing; }
+.map-layer-underlay, .map-layer-overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+.map-layer-underlay { z-index: 1; pointer-events: none; }
+.map-tile-layer { position: absolute; inset: 0; z-index: 2; overflow: hidden; pointer-events: none; }
+.map-tile-img { position: absolute; display: block; max-width: none; pointer-events: none; image-rendering: auto; }
+html.dark .map-tile-layer[data-tile-style="amap"] { filter: invert(0.92) hue-rotate(180deg) saturate(0.75) brightness(0.86) contrast(1.04); }
+.map-layer-overlay { z-index: 3; }
+.map-leg-group { transition: opacity 0.16s ease; }
+.map-zoom-ctrl { position: absolute; top: 10px; right: 10px; z-index: 4; display: flex; flex-direction: column; gap: 4px; }
+.map-ctrl-btn { width: 28px; height: 28px; border-radius: 7px; border: 1px solid var(--border2); background: color-mix(in srgb, var(--surface) 90%, transparent); color: var(--text); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14); }
+.map-ctrl-btn:hover { border-color: var(--accent); color: var(--accent); }
+.map-attrib { position: absolute; right: 10px; bottom: 8px; z-index: 4; padding: 2px 7px; border-radius: 5px; background: color-mix(in srgb, var(--surface) 82%, transparent); border: 1px solid var(--border); font-size: 10px; color: var(--text3); pointer-events: none; }
 .map-ocean { fill: #edf3f5; }
 html.dark .map-ocean { fill: #121c1d; }
 .map-land { fill: #dce5df; stroke: #8fb3a2; stroke-width: 1.3; stroke-linejoin: round; }
@@ -599,7 +613,9 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
 .map-hud-bg { fill: color-mix(in srgb, var(--surface) 84%, transparent); stroke: var(--border); stroke-width: 1; }
 .transit-leg-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 10px; }
 @media (max-width: 520px) { .transit-leg-strip { grid-template-columns: minmax(0, 1fr); } }
-.transit-leg-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 13px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--border); font-size: 12.5px; min-width: 0; }
+.transit-leg-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 13px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--border); font-size: 12.5px; min-width: 0; text-align: left; cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease; }
+.transit-leg-chip:hover, .transit-leg-chip[data-on="true"] { border-color: var(--accent); background: var(--accent-bg); }
+.leg-seq-pill { width: 20px; height: 20px; border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .transit-leg-chip .badge { flex: none; white-space: nowrap; }
 .transit-leg-route { flex: 1 1 180px; min-width: 0; font-weight: 600; color: var(--text); white-space: normal; line-height: 1.35; }
 .transit-leg-meta { font-family: var(--mono); font-size: 11.5px; color: var(--text2); white-space: nowrap; flex: none; margin-inline-start: auto; }

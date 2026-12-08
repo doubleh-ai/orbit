@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.6.2";
+export const CURRENT_VERSION = "v0.6.3";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "hybrid_arrow_map"
   | "forge_rendered_report"
   | "geo_corridor_map"
   | "schedule_month_zh"
@@ -42,6 +43,46 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.6.3",
+    date: "2026-12-09",
+    headline: {
+      zh: "带方向箭头与序号的实景交互地图 · 240+ 全球机场与动态地理编码 · 一键直跳 Google / 高德地图",
+      en: "Directional Sequenced Live Tile Maps, 240+ Global Airports & Geocoding, and Native Map Handoff",
+    },
+    intro: {
+      zh: "全面升级出行舱地图引擎：每段航线与城市动线均标明顺序编号（1/2/3/4）与落地箭头，内置免 Key 实景瓦片地图（全球实景 + 高德街道 + 离线矢量三模切换，支持拖拽缩放），扩充至 240+ 全球机场并接入 SQLite 缓存动态地理编码，杜绝「生成不了的地图」。",
+      en: "Upgrades Trips maps with numbered directional flight arcs, a zero-key interactive tile engine (Live Global, AMap Streets with GCJ-02 alignment, and Offline Schematic), 240+ built-in airports plus cached live geocoding, and one-tap handoff to Google Maps, AMap, or Apple Maps.",
+    },
+    features: [
+      {
+        id: "hybrid-arrow-map",
+        tag: { zh: "出行实景地图", en: "Live Route Map" },
+        title: { zh: "航线方向箭头与序号高亮 · 实景 / 高德 / 矢量三模切换", en: "Directional Sequenced Arcs & 3-Mode Interactive Map" },
+        summary: {
+          zh: "每段航班自动标出顺序编号与落点箭头（支持点击航段卡片单独高亮），可在全球实景瓦片、高德中文街道与离线矢量简图间自由切换，无需配置任何第三方 API Key。",
+          en: "Every flight and city leg renders a sequence badge, mid-arc directional marker, and arrival arrowhead with click-to-spotlight focus across Live Global, AMap Streets, and Offline Schematic views.",
+        },
+        points: {
+          zh: [
+            "航线与城市动线新增顺序编号（1 · CA725 / 2 · MM111）、中段航向机标与落点箭头，往返航段自然分弧不再混淆方向",
+            "新增后端磁盘缓存瓦片代理：支持「实景地图」「高德街道（国内火星坐标自动对齐、境外无缝补全）」「矢量简图（离线兜底）」自由切换与拖拽缩放",
+            "内置机场库由 64 个扩充至 240+（涵盖清迈/普吉/巴厘岛/冰岛/丽江/阿勒泰等），并接入 SQLite 缓存的动态地理编码，小众城市、高铁站与酒店也能精准落点",
+            "站点列表与「出示卡」新增一键跳转 Google 地图、高德地图与 Apple 地图，出门步行/打车直接唤起原生导航",
+          ],
+          en: [
+            "Numbered leg pills (1 · CA725, 2 · MM111), mid-arc plane markers, trimmed arrival arrowheads, and click-to-spotlight leg focus",
+            "Cached same-origin tile proxy powers Live Global, AMap Streets (auto WGS-84 to GCJ-02 in China + overseas tile fallback), and Offline Schematic modes with zoom & pan",
+            "Expanded airport catalog to 240+ global & regional hubs plus SQLite-cached geocoding for arbitrary cities, rail stations, and hotels",
+            "One-tap external handoff to Google Maps, AMap, and Apple Maps directly from stop rows and the Driver Card modal",
+          ],
+        },
+        visual: "hybrid_arrow_map",
+        animated: true,
+        jumpCabin: "trips",
+      },
+    ],
+  },
   {
     version: "v0.6.2",
     date: "2026-12-09",

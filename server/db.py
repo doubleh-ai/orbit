@@ -320,6 +320,17 @@ CREATE TABLE IF NOT EXISTS system_settings (
   value TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS geo_cache (
+  query_key TEXT PRIMARY KEY,
+  lat REAL NOT NULL,
+  lon REAL NOT NULL,
+  name_zh TEXT NOT NULL DEFAULT '',
+  name_en TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  tz TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'open-meteo',
+  updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS invite_codes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   code TEXT NOT NULL UNIQUE,

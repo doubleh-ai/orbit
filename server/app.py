@@ -32,7 +32,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from . import agent_brain, config, heartbeat, llm, mascots, notify, ops, schedule, seed, timezones, travel
+from . import agent_brain, config, heartbeat, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, travel
 from .db import get_db, init_db
 from .security import hash_password, new_token, throttled, token_hash, verify_password
 
@@ -1869,6 +1869,21 @@ def get_trip_route_map(project_id: int, ctx=Depends(auth)):
             (project_id,),
         ).fetchall()
     return travel.build_route_map(dict(project), [dict(r) for r in items])
+
+
+@app.get("/api/maps/tiles/{style}/{z}/{x}/{y}")
+def get_map_tile(style: str, z: int, x: int, y: int, ctx=Depends(auth)):
+    if not map_tiles.valid_tile_coords(style, z, x, y):
+        raise HTTPException(400, "invalid map tile coordinates")
+    result = map_tiles.fetch_tile(style, z, x, y)
+    if result is None:
+        raise HTTPException(502, "map tile unavailable")
+    data, media_type = result
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=604800"},
+    )
 
 
 @app.post("/api/trips/{project_id}/expenses", status_code=201)

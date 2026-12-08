@@ -3,7 +3,8 @@ import { AlertTriangle, Copy, Download, ExternalLink, Link2, PackageCheck, Penci
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { clockIn, fmtDuration, offsetLabel, shortDate, tzCity, zonedInstant } from "../time";
-import { computeScaleBar, graticuleSteps, LAND_POLYGONS, polygonPath, projectGeo, SEA_LABELS } from "../geo/worldLand";
+import { buildExternalMapLinks } from "../geo/worldLand";
+import { RouteMapCanvas, type MapStyleMode } from "./RouteMapCanvas";
 import type { BookingDraft, BookingParseResponse, ChatEngineMeta, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripExpenseItem, TripItem } from "../types";
 import { Empty, Modal, Seg, Select, TzDot } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
@@ -127,6 +128,14 @@ export function TripsView() {
   const [subTab, setSubTab] = useState<"overview" | "map" | "ledger">("overview");
   const [mapDay, setMapDay] = useState<number>(0);
   const [mapScope, setMapScope] = useState<"local" | "transit">("local");
+  const [mapStyle, setMapStyle] = useState<MapStyleMode>(() => {
+    try {
+      const saved = localStorage.getItem("orbit.map_style");
+      if (saved === "real" || saved === "amap" || saved === "vector") return saved;
+    } catch { /* ignore */ }
+    return "real";
+  });
+  const [activeLegSeq, setActiveLegSeq] = useState<number | null>(null);
   const [driverStop, setDriverStop] = useState<RouteStop | null>(null);
   const [expTitle, setExpTitle] = useState("");
   const [expAmt, setExpAmt] = useState("");
@@ -805,34 +814,6 @@ export function TripsView() {
         const activeBbox = (useTransit && routeMap.transit_bbox) ? routeMap.transit_bbox : routeMap.bbox;
         const visibleStops = activeStops.filter((st) => mapDay === 0 || st.day === mapDay);
         const visibleLegs = activeLegs.filter((lg) => mapDay === 0 || lg.day === mapDay);
-        const landPaths = activeBbox
-          ? LAND_POLYGONS.map((p) => ({ id: p.id, d: polygonPath(p.ring, activeBbox) })).filter((p) => p.d)
-          : [];
-        const scaleBar = activeBbox ? computeScaleBar(activeBbox) : null;
-        const latLines: { deg: number; y: number }[] = [];
-        const lonLines: { deg: number; x: number }[] = [];
-        if (activeBbox) {
-          const latStep = graticuleSteps(activeBbox.max_lat - activeBbox.min_lat);
-          const lonStep = graticuleSteps(activeBbox.max_lon - activeBbox.min_lon);
-          const latStart = Math.ceil(activeBbox.min_lat / latStep) * latStep;
-          for (let d = latStart; d <= activeBbox.max_lat + 1e-6; d += latStep) {
-            const [, y] = projectGeo(activeBbox.min_lon, d, activeBbox);
-            if (y > 18 && y < 502) latLines.push({ deg: d, y });
-          }
-          const lonStart = Math.ceil(activeBbox.min_lon / lonStep) * lonStep;
-          for (let d = lonStart; d <= activeBbox.max_lon + 1e-6; d += lonStep) {
-            const [x] = projectGeo(d, activeBbox.min_lat, activeBbox);
-            if (x > 38 && x < 972) lonLines.push({ deg: d, x });
-          }
-        }
-        const svgPins: RouteStop[] = [];
-        const seenCoords = new Set<string>();
-        for (const st of visibleStops) {
-          const key = `${Math.round(st.x)}:${Math.round(st.y)}`;
-          if (mapDay === 0 && seenCoords.has(key)) continue;
-          seenCoords.add(key);
-          svgPins.push(st);
-        }
         const listStops: { stop: RouteStop; days: number[] }[] = [];
         if (useTransit && mapDay === 0) {
           const byCode = new Map<string, { stop: RouteStop; days: number[] }>();
@@ -850,205 +831,100 @@ export function TripsView() {
         } else {
           for (const st of visibleStops) listStops.push({ stop: st, days: [st.day] });
         }
-        const placedBadges: { x: number; y: number }[] = [];
+        function pickMapStyle(next: MapStyleMode) {
+          setMapStyle(next);
+          try {
+            localStorage.setItem("orbit.map_style", next);
+          } catch { /* ignore */ }
+        }
         return (
         <section className="card pad stack">
           <div className="row-gap wrap">
             <div className="grow">
               <h3>{b(routeMap.city)} · {useTransit ? t("mapScopeTransit") : t("tripTabMap")}</h3>
-              <small className="muted tnum">{t("totalDist", { km: activeKm })}</small>
+              <small className="muted tnum">
+                {t("totalDist", { km: activeKm })}
+                {visibleLegs.length > 0 ? ` · ${t("mapLegFocusHint")}` : ""}
+              </small>
             </div>
             <div className="chips">
+              <button type="button" className="chip pick" data-on={mapStyle === "real"} onClick={() => pickMapStyle("real")}>{t("mapStyleReal")}</button>
+              <button type="button" className="chip pick" data-on={mapStyle === "amap"} onClick={() => pickMapStyle("amap")}>{t("mapStyleAmap")}</button>
+              <button type="button" className="chip pick" data-on={mapStyle === "vector"} onClick={() => pickMapStyle("vector")}>{t("mapStyleVector")}</button>
               {hasDual && (
                 <>
-                  <button type="button" className="chip pick" data-on={!useTransit} onClick={() => setMapScope("local")}>{t("mapScopeLocal")}</button>
-                  <button type="button" className="chip pick" data-on={useTransit} onClick={() => setMapScope("transit")}>{t("mapScopeTransit")}</button>
+                  <button type="button" className="chip pick" data-on={!useTransit} onClick={() => { setMapScope("local"); setActiveLegSeq(null); }}>{t("mapScopeLocal")}</button>
+                  <button type="button" className="chip pick" data-on={useTransit} onClick={() => { setMapScope("transit"); setActiveLegSeq(null); }}>{t("mapScopeTransit")}</button>
                 </>
               )}
-              <button type="button" className="chip pick" data-on={mapDay === 0} onClick={() => setMapDay(0)}>{t("allDays")}</button>
-              {days.map((d) => <button type="button" key={d} className="chip pick" data-on={mapDay === d} onClick={() => setMapDay(d)}>{t("dayN", { n: d })}</button>)}
+              <button type="button" className="chip pick" data-on={mapDay === 0} onClick={() => { setMapDay(0); setActiveLegSeq(null); }}>{t("allDays")}</button>
+              {days.map((d) => <button type="button" key={d} className="chip pick" data-on={mapDay === d} onClick={() => { setMapDay(d); setActiveLegSeq(null); }}>{t("dayN", { n: d })}</button>)}
             </div>
           </div>
           {!useTransit && routeMap.warnings.map((w, idx) => (
             <div key={idx} className="notice warn small"><strong>{b(w.title)}</strong> · {b(w.detail)}</div>
           ))}
-          <div className="route-canvas">
-            {visibleStops.length === 0 ? (
-              <div className="empty" style={{ border: 0, minHeight: 220 }}>{t("routeMapEmpty")}</div>
-            ) : (
-            <svg viewBox="0 0 1000 520" role="img" aria-label={t("tripTabMap")}>
-              <defs>
-                <clipPath id="orbitMapClip"><rect width="1000" height="520" rx="8" /></clipPath>
-                <pattern id="orbitGrid" width="60" height="60" patternUnits="userSpaceOnUse">
-                  <path d="M 60 0 L 0 0 0 60" fill="none" stroke="currentColor" strokeOpacity="0.05" strokeWidth="1" />
-                </pattern>
-              </defs>
-              <g clipPath="url(#orbitMapClip)">
-                <rect width="1000" height="520" className="map-ocean" />
-                {!activeBbox && <rect width="1000" height="520" fill="url(#orbitGrid)" />}
-                {activeBbox && (
-                  <>
-                    {latLines.map((ln) => (
-                      <g key={`lat-${ln.deg}`}>
-                        <line x1="0" y1={ln.y} x2="1000" y2={ln.y} className="map-grat" />
-                        <text x="10" y={ln.y - 4} className="map-grat-txt">
-                          {Math.abs(ln.deg) < 1 || (activeBbox.max_lat - activeBbox.min_lat) < 2 ? ln.deg.toFixed(2) : Math.round(ln.deg)}°{ln.deg >= 0 ? "N" : "S"}
-                        </text>
-                      </g>
-                    ))}
-                    {lonLines.map((ln) => (
-                      <g key={`lon-${ln.deg}`}>
-                        <line x1={ln.x} y1="0" x2={ln.x} y2="520" className="map-grat" />
-                        <text x={ln.x + 4} y="16" className="map-grat-txt">
-                          {Math.abs(ln.deg) < 1 || (activeBbox.max_lon - activeBbox.min_lon) < 2 ? ln.deg.toFixed(2) : Math.round(ln.deg)}°{ln.deg >= 0 ? "E" : "W"}
-                        </text>
-                      </g>
-                    ))}
-                    {landPaths.map((lp) => (
-                      <path key={lp.id} d={lp.d} className="map-land" />
-                    ))}
-                    {SEA_LABELS.map((sl) => {
-                      if (activeBbox.max_lat - activeBbox.min_lat < sl.minSpan) return null;
-                      const [sx, sy] = projectGeo(sl.lon, sl.lat, activeBbox);
-                      if (sx < 70 || sx > 930 || sy < 40 || sy > 480) return null;
-                      return (
-                        <text key={sl.en} x={sx} y={sy} textAnchor="middle" className="map-sea-lbl">
-                          {locale === "zh" ? sl.zh : sl.en}
-                        </text>
-                      );
-                    })}
-                  </>
-                )}
-              </g>
-              {scaleBar && (
-                <g className="map-hud" transform="translate(18, 488)">
-                  <rect x="-6" y="-14" width={scaleBar.px + 60} height="24" rx="6" className="map-hud-bg" />
-                  <path d={`M 0 0 L 0 4 L ${scaleBar.px} 4 L ${scaleBar.px} 0`} fill="none" stroke="currentColor" strokeWidth="1.5" />
-                  <text x={scaleBar.px + 8} y="4" className="map-grat-txt">{scaleBar.label}</text>
-                </g>
-              )}
-              <g className="map-hud" transform="translate(966, 30)">
-                <circle cx="0" cy="0" r="14" className="map-hud-bg" />
-                <polygon points="0,-9 3.5,2 0,0 -3.5,2" fill="var(--accent)" />
-                <text x="0" y="10" textAnchor="middle" className="map-grat-txt" fontWeight="700">N</text>
-              </g>
-              {visibleLegs.map((lg, i) => {
-                const isFlight = useTransit || lg.kind === "transit";
-                const dx = lg.x2 - lg.x1;
-                const dy = lg.y2 - lg.y1;
-                const dist = Math.hypot(dx, dy) || 1;
-                const curve = isFlight ? Math.min(76, Math.max(28, dist * 0.16)) : 0;
-                const cx = (lg.x1 + lg.x2) / 2 - (dy / dist) * curve;
-                const cy = (lg.y1 + lg.y2) / 2 + (dx / dist) * curve;
-                const lx = isFlight ? 0.25 * lg.x1 + 0.5 * cx + 0.25 * lg.x2 : (lg.x1 + lg.x2) / 2;
-                let ly = isFlight ? 0.25 * lg.y1 + 0.5 * cy + 0.25 * lg.y2 : (lg.y1 + lg.y2) / 2 - 8;
-                if (isFlight) {
-                  for (const prev of placedBadges) {
-                    if (Math.hypot(prev.x - lx, prev.y - ly) < 34) ly += 24;
-                  }
-                  placedBadges.push({ x: lx, y: ly });
-                }
-                const shortBadge = lg.badge || `${Math.round(lg.distance_km)}km`;
-                const pillW = Math.max(54, shortBadge.length * 8.6 + 18);
-                return (
-                  <g key={i}>
-                    {isFlight ? (
-                      <>
-                        <path
-                          d={`M ${lg.x1} ${lg.y1} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${lg.x2} ${lg.y2}`}
-                          fill="none"
-                          stroke="var(--accent)"
-                          strokeWidth="2.6"
-                          strokeDasharray="7 5"
-                          strokeOpacity="0.76"
-                        />
-                        <rect
-                          x={lx - pillW / 2}
-                          y={ly - 11}
-                          width={pillW}
-                          height={22}
-                          rx={7}
-                          fill="var(--surface)"
-                          stroke="var(--border2)"
-                          strokeWidth="1.2"
-                        />
-                        <text x={lx} y={ly + 4.5} textAnchor="middle" fill="var(--accent)" fontSize="13" fontWeight="700" fontFamily="var(--mono)">
-                          {shortBadge}
-                        </text>
-                      </>
-                    ) : (
-                      <>
-                        <line x1={lg.x1} y1={lg.y1} x2={lg.x2} y2={lg.y2} stroke="var(--accent)" strokeWidth="2.5" strokeDasharray="6 5" strokeOpacity="0.65" />
-                        <text x={lx} y={ly} textAnchor="middle" fill="var(--text2)" fontSize="12" fontWeight="500" fontFamily="var(--mono)">
-                          {`${lg.distance_km}km · ${lg.transit_min}m`}
-                        </text>
-                      </>
-                    )}
-                  </g>
-                );
-              })}
-              {svgPins.map((st, idx) => {
-                const anchor = st.x < 190 ? "start" : st.x > 810 ? "end" : "middle";
-                const tx = st.x < 190 ? Math.max(16, st.x - 18) : st.x > 810 ? Math.min(984, st.x + 18) : st.x;
-                const pinText = st.kind === "transit" && st.badge ? st.badge : String(idx + 1);
-                const radius = st.kind === "transit" ? 21 : 15;
-                const hasPinBelow = svgPins.some(
-                  (other) => other.id !== st.id && other.y > st.y && other.y - st.y < 88 && Math.abs(other.x - st.x) < 150,
-                );
-                const labelY = hasPinBelow ? st.y - radius - 10 : st.y + radius + 19;
-                const shortLabel = st.kind === "transit" ? b(st.title).replace(/\s*\([A-Z]{3}\)\s*$/, "") : b(st.title);
-                return (
-                  <g key={st.id} className="map-pin" onClick={() => setDriverStop(st)} style={{ cursor: "pointer" }}>
-                    {st.gx !== undefined && st.gy !== undefined && Math.hypot(st.gx - st.x, st.gy - st.y) > 6 && (
-                      <>
-                        <line x1={st.gx} y1={st.gy} x2={st.x} y2={st.y} stroke="var(--accent)" strokeWidth="1.3" strokeOpacity="0.6" strokeDasharray="3 2" />
-                        <circle cx={st.gx} cy={st.gy} r="3.5" fill="var(--accent)" stroke="var(--surface)" strokeWidth="1.2" />
-                      </>
-                    )}
-                    <circle cx={st.x} cy={st.y} r={radius} fill={st.kind === "stay" ? "var(--amber)" : "var(--accent)"} stroke="var(--surface)" strokeWidth="2.5" />
-                    <text x={st.x} y={st.y + 4.5} textAnchor="middle" fill="var(--accent-ink)" fontSize={st.kind === "transit" ? "12" : "12"} fontWeight="700" fontFamily="var(--mono)">{pinText}</text>
-                    <text
-                      x={tx}
-                      y={labelY}
-                      textAnchor={anchor}
-                      fill="var(--text)"
-                      fontSize="14.5"
-                      fontWeight="650"
-                      paintOrder="stroke"
-                      stroke="var(--bg2)"
-                      strokeWidth="5"
-                      strokeLinejoin="round"
-                    >
-                      {shortLabel}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
-            )}
-          </div>
+          <RouteMapCanvas
+            stops={visibleStops}
+            legs={visibleLegs}
+            bbox={activeBbox}
+            useTransit={useTransit}
+            mapDay={mapDay}
+            mapStyle={mapStyle}
+            activeLegSeq={activeLegSeq}
+            onSelectLeg={setActiveLegSeq}
+            onSelectStop={setDriverStop}
+            locale={locale}
+            theme={state.user.theme}
+            t={t}
+            b={b}
+          />
           {useTransit && visibleLegs.length > 0 && (
             <div className="transit-leg-strip">
-              {visibleLegs.map((lg, i) => (
-                <div key={i} className="transit-leg-chip">
-                  <span className="badge tnum">D{lg.day}{lg.badge ? ` · ${lg.badge}` : ""}</span>
-                  <span className="transit-leg-route">{b(lg.from_title)} → {b(lg.to_title)}</span>
-                  <span className="transit-leg-meta">{Math.round(lg.distance_km)} km · {fmtDuration(lg.transit_min)}</span>
-                </div>
-              ))}
+              {visibleLegs.map((lg, i) => {
+                const seq = lg.seq ?? i + 1;
+                const focused = activeLegSeq === seq;
+                return (
+                  <button
+                    key={`${seq}-${i}`}
+                    type="button"
+                    className="transit-leg-chip"
+                    data-on={focused}
+                    onClick={() => setActiveLegSeq(focused ? null : seq)}
+                    onMouseEnter={() => setActiveLegSeq(seq)}
+                    onMouseLeave={() => setActiveLegSeq((cur) => (cur === seq ? null : cur))}
+                  >
+                    <span className="leg-seq-pill tnum">{seq}</span>
+                    <span className="badge tnum">D{lg.day}{lg.badge ? ` · ${lg.badge}` : ""}</span>
+                    <span className="transit-leg-route">{b(lg.from_title)} → {b(lg.to_title)}</span>
+                    <span className="transit-leg-meta">{Math.round(lg.distance_km)} km · {fmtDuration(lg.transit_min)}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
           <div className="list">
-            {listStops.map(({ stop: st, days: stopDays }, idx) => (
-              <div key={st.id} className="list-row vault-row">
-                <span className="badge tnum">D{stopDays.join("/")} · {st.kind === "transit" && st.badge ? st.badge : `#${idx + 1}`}</span>
-                <div className="grow">
-                  <strong>{b(st.title)}</strong>
-                  <div className="small muted">{st.local_address}</div>
+            {listStops.map(({ stop: st, days: stopDays }, idx) => {
+              const ext = buildExternalMapLinks(st);
+              return (
+                <div key={st.id} className="list-row vault-row">
+                  <span className="badge tnum">D{stopDays.join("/")} · {st.kind === "transit" && st.badge ? st.badge : `#${idx + 1}`}</span>
+                  <div className="grow">
+                    <strong>{b(st.title)}</strong>
+                    <div className="small muted">{st.local_address}</div>
+                  </div>
+                  <div className="row-gap wrap">
+                    <a className="btn sm" href={ext.googleUrl} target="_blank" rel="noopener noreferrer">
+                      <ExternalIcon size={12} /> {t("openGoogleMaps")}
+                    </a>
+                    <a className="btn sm" href={ext.amapUrl} target="_blank" rel="noopener noreferrer">
+                      <ExternalIcon size={12} /> {t("openAmap")}
+                    </a>
+                    <button type="button" className="btn sm" onClick={() => setDriverStop(st)}>{t("driverCard")}</button>
+                  </div>
                 </div>
-                <button type="button" className="btn sm" onClick={() => setDriverStop(st)}>{t("driverCard")}</button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
         );
@@ -1402,20 +1278,32 @@ export function TripsView() {
         </section>
       </div>
       )}
-      {driverStop && (
-        <Modal title={t("driverCardTitle")} closeLabel={t("close")} onClose={() => setDriverStop(null)}>
-          <div className="driver-card stack">
-            <div className="driver-big">{driverStop.local_name}</div>
-            <div className="driver-addr">{driverStop.local_address}</div>
-            <p className="muted small">{driverStop.local_note}{driverStop.badge ? ` · ${driverStop.badge}` : ""}</p>
-            <div className="row-gap end">
-              <button type="button" className="btn primary" onClick={() => { navigator.clipboard?.writeText(`${driverStop.local_name}\n${driverStop.local_address}`).catch(() => undefined); toast(t("copied")); }}>
-                <CopyIcon size={14} /> {t("copyAddress")}
-              </button>
+      {driverStop && (() => {
+        const ext = buildExternalMapLinks(driverStop);
+        return (
+          <Modal title={t("driverCardTitle")} closeLabel={t("close")} onClose={() => setDriverStop(null)}>
+            <div className="driver-card stack">
+              <div className="driver-big">{driverStop.local_name}</div>
+              <div className="driver-addr">{driverStop.local_address}</div>
+              <p className="muted small">{driverStop.local_note}{driverStop.badge ? ` · ${driverStop.badge}` : ""}</p>
+              <div className="row-gap wrap end">
+                <a className="btn sm" href={ext.googleUrl} target="_blank" rel="noopener noreferrer">
+                  <ExternalIcon size={13} /> {t("openGoogleMaps")}
+                </a>
+                <a className="btn sm" href={ext.amapUrl} target="_blank" rel="noopener noreferrer">
+                  <ExternalIcon size={13} /> {t("openAmap")}
+                </a>
+                <a className="btn sm" href={ext.appleUrl} target="_blank" rel="noopener noreferrer">
+                  <ExternalIcon size={13} /> {t("openAppleMaps")}
+                </a>
+                <button type="button" className="btn primary" onClick={() => { navigator.clipboard?.writeText(`${driverStop.local_name}\n${driverStop.local_address}`).catch(() => undefined); toast(t("copied")); }}>
+                  <CopyIcon size={14} /> {t("copyAddress")}
+                </button>
+              </div>
             </div>
-          </div>
-        </Modal>
-      )}
+          </Modal>
+        );
+      })()}
       {share?.tripId === trip.id && (
         <Modal title={t("shareTripPass")} closeLabel={t("close")} onClose={() => setShare(null)}>
           <p className="muted">{t("tripPassReadOnly")}</p>

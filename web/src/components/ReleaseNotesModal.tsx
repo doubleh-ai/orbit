@@ -18,6 +18,42 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "hybrid_arrow_map":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="8" y="10" width="344" height="106" rx="10" className="map-ocean" />
+          <path d="M 16 116 L 16 28 L 88 28 L 96 58 L 86 82 L 74 116 Z" className="map-land" />
+          <path d="M 162 84 L 186 78 L 222 68 L 246 72 L 254 58 L 244 46 L 230 56 L 204 70 L 172 74 Z" className="map-land" />
+          <path d="M 244 42 L 266 36 L 284 26 L 296 34 L 278 46 L 252 48 Z" className="map-land" />
+          <path d="M 74 88 Q 130 54 186 72" className="rn-arc-path" />
+          <polygon points="189,73 179,68 181,73 178,77" className="rn-accent-fill" />
+          <path d="M 202 68 Q 236 46 260 40" className="rn-arc-path rn-arc-delay-1" />
+          <polygon points="262,39 252,37 255,41 254,46" className="rn-accent-fill" />
+          <path d="M 242 74 Q 152 108 78 92" className="rn-arc-path rn-arc-delay-2" />
+          <polygon points="75,91 85,89 82,93 84,97" className="rn-accent-fill" />
+          <rect x="108" y="54" width="54" height="16" rx="6" className="rn-card-surface" />
+          <circle cx="116" cy="62" r="6" className="rn-accent-fill" />
+          <text x="116" y="65" textAnchor="middle" className="rn-pin-code">1</text>
+          <text x="126" y="65" className="rn-mono-sm">CA725</text>
+          <rect x="206" y="32" width="54" height="16" rx="6" className="rn-card-surface" />
+          <circle cx="214" cy="40" r="6" className="rn-accent-fill" />
+          <text x="214" y="43" textAnchor="middle" className="rn-pin-code">2</text>
+          <text x="224" y="43" className="rn-mono-sm">MM111</text>
+          <circle cx="68" cy="90" r="8" className="rn-accent-fill" />
+          <text x="68" y="93" textAnchor="middle" className="rn-pin-code">HGH</text>
+          <circle cx="196" cy="74" r="8" className="rn-accent-fill" />
+          <text x="196" y="77" textAnchor="middle" className="rn-pin-code">KIX</text>
+          <circle cx="268" cy="38" r="8.5" className="rn-accent-fill" />
+          <text x="268" y="41" textAnchor="middle" className="rn-pin-code">CTS</text>
+          <rect x="8" y="122" width="106" height="24" rx="6" className="rn-pill-accent" />
+          <text x="61" y="137" textAnchor="middle" className="rn-pill-txt">{zh ? "实景 / 高德 / 矢量" : "Live / AMap / Vector"}</text>
+          <rect x="122" y="122" width="112" height="24" rx="6" className="rn-card-surface" />
+          <text x="178" y="137" textAnchor="middle" className="rn-mono-sm">{zh ? "240+ 机场 + 地理编码" : "240+ Hubs + Geocode"}</text>
+          <rect x="242" y="122" width="110" height="24" rx="6" className="rn-card-tint" />
+          <text x="297" y="137" textAnchor="middle" className="rn-mono-sm">Google / {zh ? "高德导航" : "AMap"}</text>
+        </svg>
+      );
+
     case "forge_rendered_report":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
