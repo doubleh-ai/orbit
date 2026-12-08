@@ -25,7 +25,29 @@ AIRPORTS: dict[str, dict] = {
     "CTU": {"city_zh": "成都双流", "city_en": "Chengdu", "tz": "Asia/Shanghai", "lat": 30.5785, "lon": 103.9471},
     "TFU": {"city_zh": "成都天府", "city_en": "Chengdu Tianfu", "tz": "Asia/Shanghai", "lat": 30.3125, "lon": 104.4413},
     "HGH": {"city_zh": "杭州萧山", "city_en": "Hangzhou", "tz": "Asia/Shanghai", "lat": 30.2295, "lon": 120.4344},
+    "WUH": {"city_zh": "武汉天河", "city_en": "Wuhan", "tz": "Asia/Shanghai", "lat": 30.7838, "lon": 114.2081},
+    "DLC": {"city_zh": "大连周水子", "city_en": "Dalian", "tz": "Asia/Shanghai", "lat": 38.9657, "lon": 121.5386},
+    "SHE": {"city_zh": "沈阳桃仙", "city_en": "Shenyang", "tz": "Asia/Shanghai", "lat": 41.6398, "lon": 123.4834},
+    "HRB": {"city_zh": "哈尔滨太平", "city_en": "Harbin", "tz": "Asia/Shanghai", "lat": 45.6234, "lon": 126.2500},
+    "CGQ": {"city_zh": "长春龙嘉", "city_en": "Changchun", "tz": "Asia/Shanghai", "lat": 43.9962, "lon": 125.6854},
+    "TSN": {"city_zh": "天津滨海", "city_en": "Tianjin", "tz": "Asia/Shanghai", "lat": 39.1244, "lon": 117.3462},
+    "TAO": {"city_zh": "青岛胶东", "city_en": "Qingdao", "tz": "Asia/Shanghai", "lat": 36.3614, "lon": 120.0881},
+    "TNA": {"city_zh": "济南遥墙", "city_en": "Jinan", "tz": "Asia/Shanghai", "lat": 36.8572, "lon": 117.2160},
+    "CGO": {"city_zh": "郑州新郑", "city_en": "Zhengzhou", "tz": "Asia/Shanghai", "lat": 34.5197, "lon": 113.8409},
+    "CSX": {"city_zh": "长沙黄花", "city_en": "Changsha", "tz": "Asia/Shanghai", "lat": 28.1892, "lon": 113.2196},
+    "NKG": {"city_zh": "南京禄口", "city_en": "Nanjing", "tz": "Asia/Shanghai", "lat": 31.7420, "lon": 118.8620},
+    "WUX": {"city_zh": "无锡硕放", "city_en": "Wuxi", "tz": "Asia/Shanghai", "lat": 31.4944, "lon": 120.4294},
+    "NGB": {"city_zh": "宁波栎社", "city_en": "Ningbo", "tz": "Asia/Shanghai", "lat": 29.8267, "lon": 121.4619},
+    "XMN": {"city_zh": "厦门高崎", "city_en": "Xiamen", "tz": "Asia/Shanghai", "lat": 24.5440, "lon": 118.1277},
+    "FOC": {"city_zh": "福州长乐", "city_en": "Fuzhou", "tz": "Asia/Shanghai", "lat": 25.9351, "lon": 119.6633},
+    "XIY": {"city_zh": "西安咸阳", "city_en": "Xi'an", "tz": "Asia/Shanghai", "lat": 34.4471, "lon": 108.7516},
+    "CKG": {"city_zh": "重庆江北", "city_en": "Chongqing", "tz": "Asia/Shanghai", "lat": 29.7192, "lon": 106.6417},
+    "KMG": {"city_zh": "昆明长水", "city_en": "Kunming", "tz": "Asia/Shanghai", "lat": 25.1019, "lon": 102.9292},
+    "HAK": {"city_zh": "海口美兰", "city_en": "Haikou", "tz": "Asia/Shanghai", "lat": 19.9349, "lon": 110.4590},
+    "SYX": {"city_zh": "三亚凤凰", "city_en": "Sanya", "tz": "Asia/Shanghai", "lat": 18.3029, "lon": 109.4123},
+    "URC": {"city_zh": "乌鲁木齐天山", "city_en": "Urumqi", "tz": "Asia/Shanghai", "lat": 43.9071, "lon": 87.4742},
     "HKG": {"city_zh": "香港", "city_en": "Hong Kong", "tz": "Asia/Hong_Kong", "lat": 22.3080, "lon": 113.9185},
+    "MFM": {"city_zh": "澳门", "city_en": "Macau", "tz": "Asia/Macau", "lat": 22.1496, "lon": 113.5915},
     "TPE": {"city_zh": "台北桃园", "city_en": "Taipei", "tz": "Asia/Taipei", "lat": 25.0777, "lon": 121.2328},
     "NRT": {"city_zh": "东京成田", "city_en": "Tokyo Narita", "tz": "Asia/Tokyo", "lat": 35.7720, "lon": 140.3929},
     "HND": {"city_zh": "东京羽田", "city_en": "Tokyo Haneda", "tz": "Asia/Tokyo", "lat": 35.5494, "lon": 139.7798},
@@ -33,9 +55,16 @@ AIRPORTS: dict[str, dict] = {
     "ITM": {"city_zh": "大阪伊丹", "city_en": "Osaka Itami", "tz": "Asia/Tokyo", "lat": 34.7855, "lon": 135.4382},
     "NGO": {"city_zh": "名古屋", "city_en": "Nagoya", "tz": "Asia/Tokyo", "lat": 34.8584, "lon": 136.8054},
     "CTS": {"city_zh": "札幌新千岁", "city_en": "Sapporo", "tz": "Asia/Tokyo", "lat": 42.7752, "lon": 141.6923},
+    "HKD": {"city_zh": "函馆", "city_en": "Hakodate", "tz": "Asia/Tokyo", "lat": 41.7700, "lon": 140.8219},
+    "AKJ": {"city_zh": "旭川", "city_en": "Asahikawa", "tz": "Asia/Tokyo", "lat": 43.6708, "lon": 142.4475},
+    "SDJ": {"city_zh": "仙台", "city_en": "Sendai", "tz": "Asia/Tokyo", "lat": 38.1397, "lon": 140.9169},
+    "HIJ": {"city_zh": "广岛", "city_en": "Hiroshima", "tz": "Asia/Tokyo", "lat": 34.4361, "lon": 132.9194},
     "FUK": {"city_zh": "福冈", "city_en": "Fukuoka", "tz": "Asia/Tokyo", "lat": 33.5859, "lon": 130.4507},
+    "OKA": {"city_zh": "冲绳那霸", "city_en": "Okinawa Naha", "tz": "Asia/Tokyo", "lat": 26.1958, "lon": 127.6459},
     "ICN": {"city_zh": "首尔仁川", "city_en": "Seoul Incheon", "tz": "Asia/Seoul", "lat": 37.4602, "lon": 126.4407},
     "GMP": {"city_zh": "首尔金浦", "city_en": "Seoul Gimpo", "tz": "Asia/Seoul", "lat": 37.5583, "lon": 126.7906},
+    "PUS": {"city_zh": "釜山金海", "city_en": "Busan", "tz": "Asia/Seoul", "lat": 35.1796, "lon": 128.9382},
+    "CJU": {"city_zh": "济州", "city_en": "Jeju", "tz": "Asia/Seoul", "lat": 33.5113, "lon": 126.4930},
     "SIN": {"city_zh": "新加坡樟宜", "city_en": "Singapore", "tz": "Asia/Singapore", "lat": 1.3644, "lon": 103.9915},
     "BKK": {"city_zh": "曼谷素万那普", "city_en": "Bangkok", "tz": "Asia/Bangkok", "lat": 13.6900, "lon": 100.7501},
     "KUL": {"city_zh": "吉隆坡", "city_en": "Kuala Lumpur", "tz": "Asia/Kuala_Lumpur", "lat": 2.7456, "lon": 101.7099},
@@ -54,15 +83,48 @@ AIRPORTS: dict[str, dict] = {
 }
 
 CITY_ALIASES: dict[str, str] = {
+    "上海浦东": "PVG", "上海虹桥": "SHA", "shanghai pudong": "PVG", "shanghai hongqiao": "SHA",
     "上海": "PVG", "浦东": "PVG", "虹桥": "SHA", "shanghai": "PVG", "pudong": "PVG", "hongqiao": "SHA",
-    "北京": "PEK", "首都": "PEK", "大兴": "PKX", "beijing": "PEK",
-    "广州": "CAN", "guangzhou": "CAN", "深圳": "SZX", "shenzhen": "SZX",
-    "成都": "TFU", "chengdu": "TFU", "杭州": "HGH", "hangzhou": "HGH",
-    "香港": "HKG", "hong kong": "HKG", "台北": "TPE", "taipei": "TPE",
+    "北京大兴": "PKX", "北京首都": "PEK", "beijing daxing": "PKX", "beijing capital": "PEK",
+    "北京": "PEK", "首都": "PEK", "大兴": "PKX", "beijing": "PEK", "daxing": "PKX",
+    "广州": "CAN", "白云": "CAN", "guangzhou": "CAN", "深圳": "SZX", "宝安": "SZX", "shenzhen": "SZX",
+    "成都双流": "CTU", "成都天府": "TFU", "chengdu shuangliu": "CTU", "chengdu tianfu": "TFU",
+    "成都": "TFU", "双流": "CTU", "天府": "TFU", "chengdu": "TFU",
+    "杭州萧山": "HGH", "杭州": "HGH", "萧山": "HGH", "hangzhou": "HGH",
+    "武汉天河": "WUH", "武汉": "WUH", "天河": "WUH", "wuhan": "WUH",
+    "大连周水子": "DLC", "大连": "DLC", "周水子": "DLC", "dalian": "DLC",
+    "沈阳桃仙": "SHE", "沈阳": "SHE", "桃仙": "SHE", "shenyang": "SHE",
+    "哈尔滨太平": "HRB", "哈尔滨": "HRB", "harbin": "HRB",
+    "长春龙嘉": "CGQ", "长春": "CGQ", "龙嘉": "CGQ", "changchun": "CGQ",
+    "天津滨海": "TSN", "天津": "TSN", "滨海": "TSN", "tianjin": "TSN",
+    "青岛胶东": "TAO", "青岛": "TAO", "胶东": "TAO", "qingdao": "TAO",
+    "济南遥墙": "TNA", "济南": "TNA", "jinan": "TNA",
+    "郑州新郑": "CGO", "郑州": "CGO", "新郑": "CGO", "zhengzhou": "CGO",
+    "长沙黄花": "CSX", "长沙": "CSX", "黄花": "CSX", "changsha": "CSX",
+    "南京禄口": "NKG", "南京": "NKG", "禄口": "NKG", "nanjing": "NKG",
+    "无锡硕放": "WUX", "无锡": "WUX", "wuxi": "WUX",
+    "宁波栎社": "NGB", "宁波": "NGB", "ningbo": "NGB",
+    "厦门高崎": "XMN", "厦门": "XMN", "高崎": "XMN", "xiamen": "XMN",
+    "福州长乐": "FOC", "福州": "FOC", "长乐": "FOC", "fuzhou": "FOC",
+    "西安咸阳": "XIY", "西安": "XIY", "咸阳": "XIY", "xi'an": "XIY", "xian": "XIY",
+    "重庆江北": "CKG", "重庆": "CKG", "江北": "CKG", "chongqing": "CKG",
+    "昆明长水": "KMG", "昆明": "KMG", "长水": "KMG", "kunming": "KMG",
+    "海口美兰": "HAK", "海口": "HAK", "美兰": "HAK", "haikou": "HAK",
+    "三亚凤凰": "SYX", "三亚": "SYX", "sanya": "SYX",
+    "乌鲁木齐": "URC", "urumqi": "URC",
+    "香港": "HKG", "hong kong": "HKG", "澳门": "MFM", "macau": "MFM", "台北": "TPE", "taipei": "TPE",
+    "东京成田": "NRT", "东京羽田": "HND", "tokyo narita": "NRT", "tokyo haneda": "HND",
     "东京": "NRT", "成田": "NRT", "羽田": "HND", "tokyo": "NRT", "narita": "NRT", "haneda": "HND",
-    "大阪": "KIX", "关西": "KIX", "京都": "KIX", "osaka": "KIX", "kansai": "KIX", "kyoto": "KIX",
-    "名古屋": "NGO", "nagoya": "NGO", "札幌": "CTS", "北海道": "CTS", "sapporo": "CTS",
-    "福冈": "FUK", "fukuoka": "FUK", "首尔": "ICN", "仁川": "ICN", "seoul": "ICN",
+    "大阪关西": "KIX", "大阪伊丹": "ITM", "osaka kansai": "KIX", "osaka itami": "ITM",
+    "大阪": "KIX", "关西": "KIX", "伊丹": "ITM", "京都": "KIX", "osaka": "KIX", "kansai": "KIX", "itami": "ITM", "kyoto": "KIX",
+    "名古屋": "NGO", "nagoya": "NGO",
+    "札幌新千岁": "CTS", "新千岁": "CTS", "札幌": "CTS", "北海道": "CTS", "sapporo": "CTS", "chitose": "CTS",
+    "函馆": "HKD", "hakodate": "HKD", "旭川": "AKJ", "asahikawa": "AKJ",
+    "仙台": "SDJ", "sendai": "SDJ", "广岛": "HIJ", "hiroshima": "HIJ",
+    "福冈": "FUK", "fukuoka": "FUK", "冲绳那霸": "OKA", "冲绳": "OKA", "那霸": "OKA", "okinawa": "OKA", "naha": "OKA",
+    "首尔仁川": "ICN", "首尔金浦": "GMP", "seoul incheon": "ICN", "seoul gimpo": "GMP",
+    "首尔": "ICN", "仁川": "ICN", "金浦": "GMP", "seoul": "ICN", "incheon": "ICN", "gimpo": "GMP",
+    "釜山": "PUS", "busan": "PUS", "济州": "CJU", "jeju": "CJU",
     "新加坡": "SIN", "singapore": "SIN", "曼谷": "BKK", "bangkok": "BKK",
     "吉隆坡": "KUL", "kuala lumpur": "KUL",
     "伦敦": "LHR", "london": "LHR", "巴黎": "CDG", "paris": "CDG",
@@ -73,14 +135,33 @@ CITY_ALIASES: dict[str, str] = {
     "纽约": "JFK", "new york": "JFK", "温哥华": "YVR", "vancouver": "YVR",
 }
 
+_GENERIC_CITY_ALIASES = frozenset({
+    "北京", "beijing", "东京", "tokyo", "上海", "shanghai",
+    "大阪", "osaka", "成都", "chengdu", "首尔", "seoul", "北海道", "hokkaido",
+})
+_ORDERED_ALIASES = sorted(
+    CITY_ALIASES.items(),
+    key=lambda kv: (kv[0] in _GENERIC_CITY_ALIASES, -len(kv[0])),
+)
+_ROUTE_SPLIT_RE = re.compile(r"\s*(?:→|->|—>)\s*")
+
 WEATHER_COORDS: dict[str, tuple[float, float, str, str]] = {
+    "北海道": (43.0618, 141.3545, "北海道", "Hokkaido"),
+    "hokkaido": (43.0618, 141.3545, "北海道", "Hokkaido"),
+    "洞爷湖": (42.5647, 140.8266, "洞爷湖", "Lake Toya"),
+    "函馆": (41.7687, 140.7288, "函馆", "Hakodate"),
+    "札幌": (43.0618, 141.3545, "札幌", "Sapporo"),
+    "sapporo": (43.0618, 141.3545, "札幌", "Sapporo"),
     "京都": (35.0116, 135.7681, "京都", "Kyoto"),
     "kyoto": (35.0116, 135.7681, "京都", "Kyoto"),
     "东京": (35.6762, 139.6503, "东京", "Tokyo"),
     "tokyo": (35.6762, 139.6503, "东京", "Tokyo"),
     "大阪": (34.6937, 135.5023, "大阪", "Osaka"),
     "osaka": (34.6937, 135.5023, "大阪", "Osaka"),
-    "札幌": (43.0618, 141.3545, "札幌", "Sapporo"),
+    "冲绳": (26.2124, 127.6809, "冲绳", "Okinawa"),
+    "okinawa": (26.2124, 127.6809, "冲绳", "Okinawa"),
+    "首尔": (37.5665, 126.9780, "首尔", "Seoul"),
+    "seoul": (37.5665, 126.9780, "首尔", "Seoul"),
     "伦敦": (51.5072, -0.1276, "伦敦", "London"),
     "london": (51.5072, -0.1276, "伦敦", "London"),
     "巴黎": (48.8566, 2.3522, "巴黎", "Paris"),
@@ -91,6 +172,12 @@ WEATHER_COORDS: dict[str, tuple[float, float, str, str]] = {
     "new york": (40.7128, -74.0060, "纽约", "New York"),
     "上海": (31.2304, 121.4737, "上海", "Shanghai"),
     "shanghai": (31.2304, 121.4737, "上海", "Shanghai"),
+    "北京": (39.9042, 116.4074, "北京", "Beijing"),
+    "beijing": (39.9042, 116.4074, "北京", "Beijing"),
+    "武汉": (30.5928, 114.3055, "武汉", "Wuhan"),
+    "wuhan": (30.5928, 114.3055, "武汉", "Wuhan"),
+    "大连": (38.9140, 121.6147, "大连", "Dalian"),
+    "dalian": (38.9140, 121.6147, "大连", "Dalian"),
 }
 
 # Curated realistic direct timetables for common East Asia & global corridors
@@ -151,30 +238,77 @@ def resolve_airport(query: str) -> tuple[str, dict] | None:
     if m and m.group(1) in AIRPORTS:
         return m.group(1), AIRPORTS[m.group(1)]
     low = q.lower()
-    for alias, code in CITY_ALIASES.items():
+    for alias, code in _ORDERED_ALIASES:
         if alias in low:
             return code, AIRPORTS[code]
     return None
 
 
 def _extract_ordered_airports(text: str) -> list[tuple[str, dict]]:
-    found: list[tuple[int, str]] = []
+    if not text:
+        return []
+    # Prefer explicit arrow-separated route segments (e.g. "东京羽田 → 北京大兴")
+    for line in text.splitlines():
+        parts = [p.strip() for p in _ROUTE_SPLIT_RE.split(line.strip()) if p.strip()]
+        if len(parts) >= 2:
+            resolved: list[tuple[str, dict]] = []
+            seen_codes: set[str] = set()
+            for part in parts:
+                hit = resolve_airport(part)
+                if hit and hit[0] not in seen_codes:
+                    seen_codes.add(hit[0])
+                    resolved.append(hit)
+            if resolved:
+                return resolved
+
+    claimed: list[tuple[int, int, str]] = []
+
+    def _overlaps(s: int, e: int) -> bool:
+        return any(not (e <= cs or s >= ce) for cs, ce, _ in claimed)
+
     for m in re.finditer(r"\b([A-Z]{3})\b", text.upper()):
         if m.group(1) in AIRPORTS:
-            found.append((m.start(), m.group(1)))
+            claimed.append((m.start(), m.end(), m.group(1)))
+
     low = text.lower()
-    for alias, code in CITY_ALIASES.items():
-        idx = low.find(alias)
-        if idx >= 0:
-            found.append((idx, code))
-    found.sort(key=lambda x: x[0])
+    for alias, code in _ORDERED_ALIASES:
+        is_generic = alias in _GENERIC_CITY_ALIASES
+        pos = 0
+        while True:
+            idx = low.find(alias, pos)
+            if idx < 0:
+                break
+            end = idx + len(alias)
+            pos = end
+            if _overlaps(idx, end):
+                continue
+            if is_generic:
+                code_tz = AIRPORTS[code]["tz"]
+                near_same_metro = any(
+                    AIRPORTS[c]["tz"] == code_tz and abs(cs - end) <= 3
+                    for cs, _, c in claimed
+                )
+                if near_same_metro:
+                    continue
+            claimed.append((idx, end, code))
+
+    claimed.sort(key=lambda x: x[0])
     out: list[tuple[str, dict]] = []
     seen: set[str] = set()
-    for _, code in found:
+    for _, _, code in claimed:
         if code not in seen:
             seen.add(code)
             out.append((code, AIRPORTS[code]))
     return out
+
+
+def infer_transit_codes(title_zh: str, title_en: str = "", meta_zh: str = "") -> tuple[str, str]:
+    for probe in (title_zh, title_en, f"{title_zh}\n{title_en}\n{meta_zh}"):
+        aps = _extract_ordered_airports(probe or "")
+        if len(aps) >= 2:
+            return aps[0][0], aps[1][0]
+    aps = _extract_ordered_airports(f"{title_zh or ''}\n{title_en or ''}\n{meta_zh or ''}")
+    return (aps[0][0], "") if aps else ("", "")
 
 
 def _compute_arrival(depart_hhmm: str, duration_min: int, origin_tz: str, dest_tz: str, travel_date: str) -> tuple[str, int]:
@@ -605,9 +739,11 @@ def _find_coords(project: dict) -> tuple[float, float, str, str] | None:
         if key in probe:
             return val
     tz = project.get("timezone") or "Asia/Tokyo"
+    dest_zh = (project.get("destination_zh") or "").strip()
+    dest_en = (project.get("destination_en") or "").strip()
     for info in AIRPORTS.values():
         if info["tz"] == tz:
-            return info["lat"], info["lon"], info["city_zh"], info["city_en"]
+            return info["lat"], info["lon"], dest_zh or info["city_zh"], dest_en or dest_zh or info["city_en"]
     return None
 
 
@@ -782,6 +918,14 @@ SPOT_COORDS: list[tuple[str, float, float, str, str, str]] = [
     ("札幌站|jr札幌|sapporo station", 43.0687, 141.3508, "JR 札幌駅", "〒060-0806 北海道札幌市北区北6条西4丁目", "北海道交通枢纽"),
     ("涩谷|shibuya", 35.6580, 139.7016, "渋谷駅・スクランブル交差点", "〒150-0002 東京都渋谷区渋谷2丁目", "东京涩谷核心区"),
     ("浅草|asakusa", 35.7148, 139.7967, "浅草寺", "〒111-0032 東京都台東区浅草2丁目3-1", "雷门入口处下车"),
+    ("洞爷湖|toya", 42.5647, 140.8266, "洞爺湖温泉", "〒049-5721 北海道虻田郡洞爺湖町洞爺湖温泉", "JR 洞爷站乘道南巴士约 20 分钟"),
+    ("登别|noboribetsu", 42.4946, 141.1445, "登別温泉", "〒059-0551 北海道登別市登別温泉町", "JR 登别站换乘温泉巴士约 15 分钟"),
+    ("富良野|furano", 43.3421, 142.3832, "富良野", "北海道富良野市", "北海道中部风景度假区"),
+    ("函馆|hakodate", 41.7687, 140.7288, "函館", "北海道函館市", "函馆山夜景与金森红砖仓库"),
+    ("大兴|pkx", 39.5098, 116.4105, "北京大兴国际机场 (PKX)", "北京市大兴区榆垡镇苑景路", "大兴机场线快轨直达草桥站"),
+    ("首都|pek", 40.0799, 116.6031, "北京首都国际机场 (PEK)", "北京市顺义区首都机场路", "首都机场线直达东直门 / 三元桥"),
+    ("天河|wuh", 30.7838, 114.2081, "武汉天河国际机场 (WUH)", "湖北省武汉市黄陂区天河街机场大道", "地铁 2 号线直达 T3 航站楼"),
+    ("周水子|大连机场|dlc", 38.9657, 121.5386, "大连周水子国际机场 (DLC)", "辽宁省大连市甘井子区迎客路100号", "地铁 2 号线直达机场站"),
 ]
 
 FX_TO_CNY: dict[str, float] = {
@@ -868,7 +1012,7 @@ def _transit_minutes(item: dict, km: float, default_tz: str) -> int:
     return max(45, int(round(km / 12.5 + 25)))
 
 
-def _project_coords(stops: list[dict], pad_x: float = 110.0, pad_y: float = 82.0) -> None:
+def _project_coords(stops: list[dict], pad_x: float = 110.0, pad_y: float = 82.0, min_sep: float = 68.0) -> None:
     if not stops:
         return
     lats = [s["lat"] for s in stops]
@@ -878,9 +1022,48 @@ def _project_coords(stops: list[dict], pad_x: float = 110.0, pad_y: float = 82.0
     span_lat = max(max_lat - min_lat, 0.025)
     span_lon = max(max_lon - min_lon, 0.035)
     w, h = 1000.0 - 2 * pad_x, 520.0 - 2 * pad_y
+
+    # Group co-located stops (same airport/spot) so they share one visual pin
+    clusters: dict[tuple[float, float], list[dict]] = {}
     for s in stops:
-        s["x"] = round(pad_x + ((s["lon"] - min_lon) / span_lon) * w, 1)
-        s["y"] = round(pad_y + (1.0 - (s["lat"] - min_lat) / span_lat) * h, 1)
+        key = (round(float(s["lat"]), 3), round(float(s["lon"]), 3))
+        clusters.setdefault(key, []).append(s)
+
+    nodes: list[list] = []
+    for members in clusters.values():
+        s0 = members[0]
+        nx = pad_x + ((s0["lon"] - min_lon) / span_lon) * w
+        ny = pad_y + (1.0 - (s0["lat"] - min_lat) / span_lat) * h
+        nodes.append([nx, ny, members])
+
+    if len(nodes) >= 2 and min_sep > 0:
+        for _ in range(18):
+            moved = False
+            for i in range(len(nodes)):
+                for j in range(i + 1, len(nodes)):
+                    dx = nodes[j][0] - nodes[i][0]
+                    dy = nodes[j][1] - nodes[i][1]
+                    dist = math.hypot(dx, dy)
+                    if dist < min_sep:
+                        if dist < 0.1:
+                            angle = (i + j) * 1.15
+                            ux, uy = math.cos(angle), math.sin(angle)
+                        else:
+                            ux, uy = dx / dist, dy / dist
+                        push = (min_sep - dist) * 0.52
+                        nodes[i][0] = min(916.0, max(84.0, nodes[i][0] - ux * push))
+                        nodes[i][1] = min(436.0, max(64.0, nodes[i][1] - uy * push))
+                        nodes[j][0] = min(916.0, max(84.0, nodes[j][0] + ux * push))
+                        nodes[j][1] = min(436.0, max(64.0, nodes[j][1] + uy * push))
+                        moved = True
+            if not moved:
+                break
+
+    for nx, ny, members in nodes:
+        rx, ry = round(nx, 1), round(ny, 1)
+        for s in members:
+            s["x"] = rx
+            s["y"] = ry
 
 
 def _build_transit_corridor(
@@ -898,12 +1081,17 @@ def _build_transit_corridor(
     total_km = 0.0
     for it in transit_items:
         day_num = int(it.get("day_index") or 1)
-        probe = f"{it.get('title_zh', '')} {it.get('title_en', '')} {it.get('meta_zh', '')}"
-        aps = _extract_ordered_airports(probe)
+        aps = _extract_ordered_airports(it.get("title_zh", ""))
+        if len(aps) < 2:
+            aps = _extract_ordered_airports(it.get("title_en", ""))
+        if len(aps) < 2:
+            aps = _extract_ordered_airports(f"{it.get('title_zh', '')}\n{it.get('title_en', '')}\n{it.get('meta_zh', '')}")
         if len(aps) >= 2:
             (ocode, oinfo), (dcode, dinfo) = aps[0], aps[1]
         elif len(aps) == 1:
             ocode, oinfo = aps[0]
+            if _haversine_km(oinfo["lat"], oinfo["lon"], base_lat, base_lon) < 25.0:
+                continue
             dcode = city_en[:3].upper()
             dinfo = {"city_zh": city_zh, "city_en": city_en, "tz": default_tz, "lat": base_lat, "lon": base_lon}
         else:

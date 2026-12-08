@@ -1,6 +1,6 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.5.2";
+export const CURRENT_VERSION = "v0.5.3";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
@@ -35,6 +35,68 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.5.3",
+    date: "2026-12-08",
+    headline: {
+      zh: "航线走廊多机场精准识别 · 移动端防重叠排布与顶栏徽章修复",
+      en: "Accurate Multi-Airport Corridor Parsing & Mobile Map Polish",
+    },
+    intro: {
+      zh: "修复「北京大兴 / 东京羽田 / 上海虹桥」等多机场城市被前缀误拆成同城短途线的问题，补齐国内与东亚 30+ 常用机场，并全面升级手机端航线走廊地图的防重叠排布与顶栏版本号显示。",
+      en: "Fixes multi-airport city mis-parsing (e.g. Beijing Daxing, Tokyo Haneda, Shanghai Hongqiao), adds 30+ Chinese and regional airports, and upgrades mobile flight corridor legibility and topbar badge rendering.",
+    },
+    features: [
+      {
+        id: "multi-airport-corridor",
+        tag: { zh: "航线引擎", en: "Corridor Engine" },
+        title: { zh: "多机场城市精准消歧 · 补齐国内与日韩 30+ 常用机场", en: "Multi-Airport Disambiguation & 30+ Domestic/Regional Hubs" },
+        summary: {
+          zh: "按航线箭头与精准机场名优先解析起降端，不再将「东京羽田 → 北京大兴」误判为同城航段，且自动补全登机牌三字码与北海道目的地标题。",
+          en: "Resolves origin and destination endpoints cleanly without prefix collisions, adds 30+ domestic/regional hubs, and displays accurate destination titles and IATA codes.",
+        },
+        points: {
+          zh: [
+            "修复「北京大兴 PKX / 首都 PEK」「东京羽田 HND / 成田 NRT」「上海虹桥 SHA / 浦东 PVG」等双机场城市前缀冲突",
+            "新增武汉天河（WUH）、大连周水子（DLC）、西安、重庆、青岛、哈尔滨、函馆、冲绳等 30+ 常用机场及北海道、洞爷湖坐标",
+            "已有航班登机牌即使标题未含英文三字码，也会自动推断并展示出发/到达 IATA 机场代码",
+          ],
+          en: [
+            "Fixes prefix collisions across dual-airport metros (PKX/PEK, HND/NRT, SHA/PVG, CTU/TFU, ITM/KIX, GMP/ICN)",
+            "Adds 30+ hubs including Wuhan (WUH), Dalian (DLC), Xi'an (XIY), Chongqing (CKG), Qingdao (TAO), Hakodate (HKD), and Hokkaido coordinates",
+            "Boarding passes automatically infer and show origin/destination IATA codes even for Chinese-only titles",
+          ],
+        },
+        visual: "flight_corridor",
+        animated: true,
+        jumpCabin: "trips",
+      },
+      {
+        id: "mobile-corridor-ui",
+        tag: { zh: "移动体验", en: "Mobile UX" },
+        title: { zh: "同城双机场防碰撞间距 · 移动端清晰角标与顶栏修复", en: "Anti-Overlap Pin Spacing & Mobile Topbar Badge Fix" },
+        summary: {
+          zh: "地图投影新增最小视觉间距算法，让羽田/成田等近邻机场自动错开不叠字，航段角标与下方里程列表一目了然。",
+          en: "Pin repulsion separates nearby metro airports like HND and NRT cleanly, paired with crisp flight-code pills, smart label placement, and a fixed mobile version badge.",
+        },
+        points: {
+          zh: [
+            "地图投影自动对近邻机场（如 HND 与 NRT）施加最小间距排斥，并智能上下错位机场名称与白边描边防遮挡",
+            "航线弧线中点改用高对比度航班号胶囊，地图下方新增按天航段里程明细并去重机场出示卡",
+            "修复窄屏手机端顶栏版本号胶囊文字被隐藏成空白椭圆的问题",
+          ],
+          en: [
+            "Automatic pin separation prevents nearby airports (e.g. HND & NRT) from overlapping, with smart above/below halo labels",
+            "Arc midpoints render crisp flight-code pills while a chronological leg strip below shows full mileage and deduplicated airport cards",
+            "Fixes mobile topbar CSS selector so the version pill displays cleanly on narrow screens",
+          ],
+        },
+        visual: "release_center",
+        animated: true,
+        jumpCabin: "trips",
+      },
+    ],
+  },
   {
     version: "v0.5.2",
     date: "2026-12-08",

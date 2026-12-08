@@ -467,3 +467,58 @@ def test_trip_item_patch_edit_and_delete_syncs_schedule_and_route_map(owner, mem
     st = _ok(owner.get("/api/state"))
     updated_trip = next(p for p in st["projects"] if p["id"] == trip_id)
     assert updated_trip["destination"]["zh"] == "北海道札幌" and updated_trip["end_date"] == "2026-12-15"
+
+
+def test_hokkaido_multi_airport_corridor_and_domestic_hubs(owner):
+    import math
+
+    trip = _created(owner.post("/api/projects", {
+        "name": "Hokkaido 2026",
+        "domain": "trip",
+        "destination": "北海道",
+        "timezone": "Asia/Tokyo",
+        "start_date": "2026-12-10",
+        "end_date": "2026-12-15",
+    }))
+    trip_id = trip["id"]
+    with db.get_db() as conn:
+        from server.seed import add_trip_item
+
+        add_trip_item(conn, trip_id, "transit", "武汉天河 → 大连周水子", "武汉天河 → 大连周水子", 1, "21:00", "23:20", "Asia/Shanghai", "Asia/Shanghai", 0, "CZ6212")
+        add_trip_item(conn, trip_id, "transit", "大连周水子 → 东京成田", "大连周水子 → 东京成田", 2, "07:50", "12:05", "Asia/Shanghai", "Asia/Tokyo", 0, "CZ629")
+        add_trip_item(conn, trip_id, "transit", "东京成田 → 札幌新千岁", "东京成田 → 札幌新千岁", 2, "14:40", "16:30", "Asia/Tokyo", "Asia/Tokyo", 0, "GK115")
+        add_trip_item(conn, trip_id, "transit", "札幌新千岁 → 东京羽田", "札幌新千岁 → 东京羽田", 5, "15:00", "16:40", "Asia/Tokyo", "Asia/Tokyo", 0, "HD26")
+        add_trip_item(conn, trip_id, "transit", "东京羽田 → 北京大兴", "东京羽田 → 北京大兴", 6, "15:40", "18:50", "Asia/Tokyo", "Asia/Shanghai", 0, "CZ648")
+        add_trip_item(conn, trip_id, "transit", "北京大兴 → 武汉天河", "北京大兴 → 武汉天河", 6, "21:20", "23:25", "Asia/Shanghai", "Asia/Shanghai", 0, "CZ8706")
+
+    rm = _ok(owner.get(f"/api/trips/{trip_id}/route-map"))
+    assert rm["city"]["zh"] == "北海道"
+    assert rm["mode"] == "transit"
+    assert [lg["badge"] for lg in rm["legs"]] == ["CZ6212", "CZ629", "GK115", "HD26", "CZ648", "CZ8706"]
+    by_id = {s["id"]: s for s in rm["stops"]}
+    pairs = [(by_id[lg["from_id"]]["badge"], by_id[lg["to_id"]]["badge"]) for lg in rm["legs"]]
+    assert pairs == [
+        ("WUH", "DLC"), ("DLC", "NRT"), ("NRT", "CTS"),
+        ("CTS", "HND"), ("HND", "PKX"), ("PKX", "WUH"),
+    ]
+    assert "PEK" not in {s["badge"] for s in rm["stops"]}
+    assert rm["total_km"] > 6500
+
+    # Distinct airports (including HND & NRT) must maintain >= 55px visual separation on 1000x520 canvas
+    unique_pins = {}
+    for s in rm["stops"]:
+        unique_pins[s["badge"]] = (s["x"], s["y"])
+    codes = list(unique_pins)
+    for i in range(len(codes)):
+        for j in range(i + 1, len(codes)):
+            ax, ay = unique_pins[codes[i]]
+            bx, by = unique_pins[codes[j]]
+            assert math.hypot(ax - bx, ay - by) >= 55.0, (codes[i], codes[j], (ax, ay), (bx, by))
+
+    # Boarding pass API infers origin_code / dest_code even for Chinese-only flight titles
+    st = _ok(owner.get("/api/state"))
+    items = [it for it in st["trip_items"] if it["project_id"] == trip_id and it["kind"] == "transit"]
+    assert [(it["badge"], it.get("origin_code"), it.get("dest_code")) for it in items] == [
+        ("CZ6212", "WUH", "DLC"), ("CZ629", "DLC", "NRT"), ("GK115", "NRT", "CTS"),
+        ("HD26", "CTS", "HND"), ("CZ648", "HND", "PKX"), ("CZ8706", "PKX", "WUH"),
+    ]

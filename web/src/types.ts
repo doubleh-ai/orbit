@@ -31,6 +31,7 @@ export interface TaskDetails {
 export interface TripItem {
   id: number; project_id: number; day: number; kind: "transit" | "stay" | "activity" | "checklist";
   start: string; end: string; origin_tz: string; dest_tz: string; day_offset: number; badge: string;
+  origin_code?: string; dest_code?: string;
   title: Bi; meta: Bi; checked: boolean; assignee: string; date: string; duration_min: number | null;
   packing_category: string;
   home_hint: { time: string; day_delta: number; city: string } | null;

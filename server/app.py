@@ -851,6 +851,12 @@ def _trip_row(r, project, home_tz: str) -> dict:
             "meta": {"zh": r["meta_zh"], "en": r["meta_en"]}, "checked": bool(r["checked"]), "assignee": r["assignee"],
             "date": day.isoformat() if day else "", "duration_min": None, "home_hint": None,
             "packing_category": r["packing_category"]}
+    if r["kind"] == "transit":
+        ocode, dcode = travel.infer_transit_codes(r["title_zh"], r["title_en"], r["meta_zh"])
+        if ocode:
+            item["origin_code"] = ocode
+        if dcode:
+            item["dest_code"] = dcode
     if r["kind"] == "transit" and day and r["origin_tz"] and r["dest_tz"] and r["start_time"] and r["end_time"]:
         h1, m1 = (int(x) for x in r["start_time"].split(":"))
         h2, m2 = (int(x) for x in r["end_time"].split(":"))

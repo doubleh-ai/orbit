@@ -26,6 +26,8 @@ function Transit({
 }) {
   const { b, t, locale } = useApp();
   const codes = `${item.title.en} ${item.title.zh}`.match(/\b[A-Z]{3}\b/g) ?? [];
+  const originCode = item.origin_code || codes[0] || "—";
+  const destCode = item.dest_code || codes[1] || "—";
   const depart = zonedInstant(date, item.start, item.origin_tz);
   const arriveDate = item.day_offset ? new Date(Date.parse(date) + item.day_offset * 86400000).toISOString().slice(0, 10) : date;
   const arrive = zonedInstant(arriveDate, item.end, item.dest_tz);
@@ -35,7 +37,7 @@ function Transit({
       <div className="pass-main">
         <div className="pass-end">
           <small>{item.origin_tz.split("/").pop()?.replace("_", " ")}</small>
-          <strong className="tnum">{codes[0] ?? "—"}</strong>
+          <strong className="tnum">{originCode}</strong>
           <span className="tnum big">{clockIn(depart, item.origin_tz)}</span>
           <small className="tnum">{offsetLabel(depart, item.origin_tz)}</small>
         </div>
@@ -46,7 +48,7 @@ function Transit({
         </div>
         <div className="pass-end right">
           <small>{item.dest_tz.split("/").pop()?.replace("_", " ")}</small>
-          <strong className="tnum">{codes[1] ?? "—"}</strong>
+          <strong className="tnum">{destCode}</strong>
           <span className="tnum big">{clockIn(arrive, item.dest_tz)}{item.day_offset > 0 && <sup>+{item.day_offset}d</sup>}</span>
           <small className="tnum">{offsetLabel(arrive, item.dest_tz)}</small>
         </div>
@@ -771,6 +773,24 @@ export function TripsView() {
           seenCoords.add(key);
           svgPins.push(st);
         }
+        const listStops: { stop: RouteStop; days: number[] }[] = [];
+        if (useTransit && mapDay === 0) {
+          const byCode = new Map<string, { stop: RouteStop; days: number[] }>();
+          for (const st of visibleStops) {
+            const key = st.badge || b(st.title);
+            const existing = byCode.get(key);
+            if (existing) {
+              if (!existing.days.includes(st.day)) existing.days.push(st.day);
+            } else {
+              const entry = { stop: st, days: [st.day] };
+              byCode.set(key, entry);
+              listStops.push(entry);
+            }
+          }
+        } else {
+          for (const st of visibleStops) listStops.push({ stop: st, days: [st.day] });
+        }
+        const placedBadges: { x: number; y: number }[] = [];
         return (
         <section className="card pad stack">
           <div className="row-gap wrap">
@@ -808,54 +828,105 @@ export function TripsView() {
                 const dx = lg.x2 - lg.x1;
                 const dy = lg.y2 - lg.y1;
                 const dist = Math.hypot(dx, dy) || 1;
-                const curve = isFlight ? Math.min(72, Math.max(26, dist * 0.16)) : 0;
+                const curve = isFlight ? Math.min(76, Math.max(28, dist * 0.16)) : 0;
                 const cx = (lg.x1 + lg.x2) / 2 - (dy / dist) * curve;
                 const cy = (lg.y1 + lg.y2) / 2 + (dx / dist) * curve;
                 const lx = isFlight ? 0.25 * lg.x1 + 0.5 * cx + 0.25 * lg.x2 : (lg.x1 + lg.x2) / 2;
-                const ly = isFlight ? 0.25 * lg.y1 + 0.5 * cy + 0.25 * lg.y2 - 8 : (lg.y1 + lg.y2) / 2 - 8;
-                const legLabel = lg.badge
-                  ? `${lg.badge} · ${lg.distance_km}km · ${fmtDuration(lg.transit_min)}`
-                  : `${lg.distance_km}km · ${lg.transit_min}m`;
+                let ly = isFlight ? 0.25 * lg.y1 + 0.5 * cy + 0.25 * lg.y2 : (lg.y1 + lg.y2) / 2 - 8;
+                if (isFlight) {
+                  for (const prev of placedBadges) {
+                    if (Math.hypot(prev.x - lx, prev.y - ly) < 34) ly += 24;
+                  }
+                  placedBadges.push({ x: lx, y: ly });
+                }
+                const shortBadge = lg.badge || `${Math.round(lg.distance_km)}km`;
+                const pillW = Math.max(54, shortBadge.length * 8.6 + 18);
                 return (
                   <g key={i}>
                     {isFlight ? (
-                      <path
-                        d={`M ${lg.x1} ${lg.y1} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${lg.x2} ${lg.y2}`}
-                        fill="none"
-                        stroke="var(--accent)"
-                        strokeWidth="2.5"
-                        strokeDasharray="7 5"
-                        strokeOpacity="0.72"
-                      />
+                      <>
+                        <path
+                          d={`M ${lg.x1} ${lg.y1} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${lg.x2} ${lg.y2}`}
+                          fill="none"
+                          stroke="var(--accent)"
+                          strokeWidth="2.6"
+                          strokeDasharray="7 5"
+                          strokeOpacity="0.76"
+                        />
+                        <rect
+                          x={lx - pillW / 2}
+                          y={ly - 11}
+                          width={pillW}
+                          height={22}
+                          rx={7}
+                          fill="var(--surface)"
+                          stroke="var(--border2)"
+                          strokeWidth="1.2"
+                        />
+                        <text x={lx} y={ly + 4.5} textAnchor="middle" fill="var(--accent)" fontSize="13" fontWeight="700" fontFamily="var(--mono)">
+                          {shortBadge}
+                        </text>
+                      </>
                     ) : (
-                      <line x1={lg.x1} y1={lg.y1} x2={lg.x2} y2={lg.y2} stroke="var(--accent)" strokeWidth="2.5" strokeDasharray="6 5" strokeOpacity="0.65" />
+                      <>
+                        <line x1={lg.x1} y1={lg.y1} x2={lg.x2} y2={lg.y2} stroke="var(--accent)" strokeWidth="2.5" strokeDasharray="6 5" strokeOpacity="0.65" />
+                        <text x={lx} y={ly} textAnchor="middle" fill="var(--text2)" fontSize="12" fontWeight="500" fontFamily="var(--mono)">
+                          {`${lg.distance_km}km · ${lg.transit_min}m`}
+                        </text>
+                      </>
                     )}
-                    <text x={lx} y={ly} textAnchor="middle" fill="var(--text2)" fontSize="11.5" fontWeight={isFlight ? "600" : "400"} fontFamily="var(--mono)">
-                      {legLabel}
-                    </text>
                   </g>
                 );
               })}
               {svgPins.map((st, idx) => {
-                const anchor = st.x < 220 ? "start" : st.x > 780 ? "end" : "middle";
-                const tx = st.x < 220 ? Math.max(16, st.x - 14) : st.x > 780 ? Math.min(984, st.x + 14) : st.x;
+                const anchor = st.x < 190 ? "start" : st.x > 810 ? "end" : "middle";
+                const tx = st.x < 190 ? Math.max(16, st.x - 18) : st.x > 810 ? Math.min(984, st.x + 18) : st.x;
                 const pinText = st.kind === "transit" && st.badge ? st.badge : String(idx + 1);
-                const radius = st.kind === "transit" ? 19 : 15;
+                const radius = st.kind === "transit" ? 21 : 15;
+                const hasPinBelow = svgPins.some(
+                  (other) => other.id !== st.id && other.y > st.y && other.y - st.y < 88 && Math.abs(other.x - st.x) < 150,
+                );
+                const labelY = hasPinBelow ? st.y - radius - 10 : st.y + radius + 19;
+                const shortLabel = st.kind === "transit" ? b(st.title).replace(/\s*\([A-Z]{3}\)\s*$/, "") : b(st.title);
                 return (
                   <g key={st.id} className="map-pin" onClick={() => setDriverStop(st)} style={{ cursor: "pointer" }}>
-                    <circle cx={st.x} cy={st.y} r={radius} fill={st.kind === "stay" ? "var(--amber)" : "var(--accent)"} />
-                    <text x={st.x} y={st.y + 4} textAnchor="middle" fill="var(--accent-ink)" fontSize={st.kind === "transit" ? "10.5" : "12"} fontWeight="700" fontFamily="var(--mono)">{pinText}</text>
-                    <text x={tx} y={st.y + radius + 17} textAnchor={anchor} fill="var(--text)" fontSize="13" fontWeight="600">{b(st.title)}</text>
+                    <circle cx={st.x} cy={st.y} r={radius} fill={st.kind === "stay" ? "var(--amber)" : "var(--accent)"} stroke="var(--surface)" strokeWidth="2.5" />
+                    <text x={st.x} y={st.y + 4.5} textAnchor="middle" fill="var(--accent-ink)" fontSize={st.kind === "transit" ? "12" : "12"} fontWeight="700" fontFamily="var(--mono)">{pinText}</text>
+                    <text
+                      x={tx}
+                      y={labelY}
+                      textAnchor={anchor}
+                      fill="var(--text)"
+                      fontSize="14.5"
+                      fontWeight="650"
+                      paintOrder="stroke"
+                      stroke="var(--bg2)"
+                      strokeWidth="5"
+                      strokeLinejoin="round"
+                    >
+                      {shortLabel}
+                    </text>
                   </g>
                 );
               })}
             </svg>
             )}
           </div>
+          {useTransit && visibleLegs.length > 0 && (
+            <div className="transit-leg-strip">
+              {visibleLegs.map((lg, i) => (
+                <div key={i} className="transit-leg-chip">
+                  <span className="badge tnum">D{lg.day}{lg.badge ? ` · ${lg.badge}` : ""}</span>
+                  <span className="transit-leg-route">{b(lg.from_title)} → {b(lg.to_title)}</span>
+                  <span className="transit-leg-meta">{Math.round(lg.distance_km)} km · {fmtDuration(lg.transit_min)}</span>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="list">
-            {visibleStops.map((st, idx) => (
+            {listStops.map(({ stop: st, days: stopDays }, idx) => (
               <div key={st.id} className="list-row vault-row">
-                <span className="badge tnum">D{st.day} · {st.kind === "transit" && st.badge ? st.badge : `#${idx + 1}`}</span>
+                <span className="badge tnum">D{stopDays.join("/")} · {st.kind === "transit" && st.badge ? st.badge : `#${idx + 1}`}</span>
                 <div className="grow">
                   <strong>{b(st.title)}</strong>
                   <div className="small muted">{st.local_address}</div>
