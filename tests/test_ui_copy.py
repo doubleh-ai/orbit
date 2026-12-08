@@ -43,3 +43,10 @@ def test_release_catalog_matches_package_version():
     assert m is not None
     assert m.group(1) == f"v{pkg['version']}"
     assert f'version: "{m.group(1)}"' in releases_src
+
+
+def test_no_legacy_triage_approval_slang_in_frontend():
+    for path in (ROOT / "web/src").rglob("*"):
+        if path.is_file() and path.suffix in {".ts", ".tsx"} and path.name != "releases.ts":
+            assert "待拍板" not in path.read_text(encoding="utf-8"), f"Found 待拍板 in {path}"
+            assert "待你拍板" not in path.read_text(encoding="utf-8"), f"Found 待你拍板 in {path}"

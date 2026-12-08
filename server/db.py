@@ -600,3 +600,10 @@ def init_db() -> None:
                 " WHERE slug='forge' AND charter_zh LIKE '%Prism%'"
                 " AND user_id NOT IN (SELECT id FROM users WHERE username='avery')"
             )
+        v064 = db.execute(
+            "INSERT OR IGNORE INTO system_settings(key,value,updated_at) "
+            "VALUES('cleanup_v064_cel_and_triage_copy','1',strftime('%s','now'))"
+        )
+        if v064.rowcount:
+            db.execute("UPDATE personal_agents SET avatar_style='cel' WHERE avatar_style != 'cel'")
+            db.execute("UPDATE triage_items SET title_zh = REPLACE(title_zh, '待拍板', '待确认') WHERE title_zh LIKE '%待拍板%'")

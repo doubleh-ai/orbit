@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.6.3";
+export const CURRENT_VERSION = "v0.6.4";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "clean_companion_triage"
   | "hybrid_arrow_map"
   | "forge_rendered_report"
   | "geo_corridor_map"
@@ -43,6 +44,44 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.6.4",
+    date: "2026-12-09",
+    headline: {
+      zh: "统一灵动国漫伙伴画风 · 分诊台文案精简升级为「待确认」",
+      en: "Unified Cel Companion Style & Refined Triage Confirmation Copy",
+    },
+    intro: {
+      zh: "根据界面打磨反馈：收口伙伴形象为唯一的「灵动国漫」动态画风（移除冗余的三种次要画风开关），并将分诊台与晨报中的「待拍板」全面升级为更克制现代的「待确认 / 待你确认」。",
+      en: "Standardizes all 18 companion seats on the animated Cel art style by removing extra secondary style toggles, and refines Triage labels from dated approval phrasing to clean confirmation copy.",
+    },
+    features: [
+      {
+        id: "clean-companion-triage",
+        tag: { zh: "界面与文案打磨", en: "UI & Copy Polish" },
+        title: { zh: "单一灵动国漫画风 · 分诊台「待确认」清爽文案", en: "Single Animated Cel Style & Clean Triage Labels" },
+        summary: {
+          zh: "六席伙伴展开形象面板直达 18 款灵动国漫形象选择，不再展示多余画风切换；分诊台指标卡、分区标题、伙伴气泡与晨报统一采用「待确认 / 待你确认」。",
+          en: "Companion customization opens straight to the 18 animated Cel animals without redundant style pickers, while Triage KPIs, headings, perch whispers, and briefings use clean confirmation terminology.",
+        },
+        points: {
+          zh: [
+            "移除「哑光微雕 / 专色版画 / 几何切面」三种多余画风，全部 18 种动物统一采用支持动态姿态的「灵动国漫」画风",
+            "六席伙伴展开面板精简为直接选动物形象，席位标签同步精简为动物名称（如「德文卷毛猫」）",
+            "分诊台指标卡、标题、伙伴气泡、快捷提问与晨报全面将「待拍板 / 待你拍板」替换为「待确认 / 待你确认」",
+          ],
+          en: [
+            "Removes secondary Matte, Print, and Planar styles; all 18 companions standardize on the animated Cel style",
+            "Companion drawer opens directly to the animal selector with a cleaner seat badge",
+            "Refines Triage KPI cards, section headers, companion whispers, quick prompts, and briefings to clean confirmation terminology",
+          ],
+        },
+        visual: "clean_companion_triage",
+        animated: true,
+        jumpCabin: "triage",
+      },
+    ],
+  },
   {
     version: "v0.6.3",
     date: "2026-12-09",

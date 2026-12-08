@@ -488,7 +488,7 @@ class PrismBridgeReq(Body):
 class AgentPatch(Body):
     autonomy_gear: str | None = Field(default=None, pattern="^(shadow|copilot|autopilot)$")
     animal_id: str | None = None
-    avatar_style: str | None = Field(default=None, pattern="^(cel|matte|print|planar)$")
+    avatar_style: str | None = Field(default=None, pattern="^cel$")
     primary_model: str | None = Field(default=None, max_length=80)
     fallback_model: str | None = Field(default=None, max_length=80)
     monthly_budget_cny: float | None = Field(default=None, ge=0.0, le=100_000.0)

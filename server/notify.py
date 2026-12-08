@@ -96,7 +96,7 @@ def build_morning_briefing(db, user: dict, force: bool = True) -> dict:
     planned = schedule.planned_hours(db, uid, today_str)
     vault_rows = db.execute("SELECT title_zh, title_en, expiry_date FROM life_vault WHERE user_id=?", (uid,)).fetchall()
     expiring = [r for r in vault_rows if (date.fromisoformat(r["expiry_date"]) - today).days <= 30]
-    title_zh = f"晨间简报（{today_str}）：{blocks} 个日程、{pending} 项待拍板"
+    title_zh = f"晨间简报（{today_str}）：{blocks} 个日程、{pending} 项待确认"
     title_en = f"Morning briefing ({today_str}): {blocks} blocks, {pending} pending approvals"
     extra_zh = f"，{len(expiring)} 项效期临近提醒" if expiring else ""
     extra_en = f", {len(expiring)} expiring vault items" if expiring else ""

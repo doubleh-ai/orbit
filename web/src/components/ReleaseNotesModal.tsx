@@ -18,6 +18,32 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "clean_companion_triage":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="12" y="14" width="162" height="128" rx="10" className="rn-panel" />
+          <text x="24" y="34" className="rn-label">{zh ? "六席伙伴 · 灵动国漫" : "COMPANIONS · CEL"}</text>
+          <rect x="22" y="44" width="142" height="36" rx="8" className="rn-card-surface" />
+          <circle cx="42" cy="62" r="11" className="rn-accent-fill" />
+          <text x="60" y="60" className="rn-txt-bold">Navi</text>
+          <text x="60" y="73" className="rn-mono-sm">{zh ? "德文卷毛猫" : "Devon Rex"}</text>
+          <g className="rn-slide-a">
+            {[0, 1, 2, 3, 4].map((c) => (
+              <circle key={c} cx={34 + c * 28} cy="108" r="10" className={c === 1 ? "rn-accent-fill" : "rn-card-surface"} />
+            ))}
+          </g>
+          <rect x="186" y="14" width="162" height="128" rx="10" className="rn-panel" />
+          <text x="198" y="34" className="rn-label">{zh ? "分诊台 · 清爽文案" : "TRIAGE · REFINED"}</text>
+          <rect x="196" y="44" width="142" height="42" rx="8" className="rn-card-surface" />
+          <text x="206" y="60" className="rn-mono-sm">{zh ? "待确认" : "Pending"}</text>
+          <text x="206" y="78" className="rn-txt-bold">2</text>
+          <g className="rn-slide-b">
+            <rect x="196" y="96" width="142" height="34" rx="8" className="rn-pill-accent" />
+            <text x="267" y="117" textAnchor="middle" className="rn-pill-txt">{zh ? "2 项待你确认" : "2 awaiting confirmation"}</text>
+          </g>
+        </svg>
+      );
+
     case "hybrid_arrow_map":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
@@ -505,7 +531,7 @@ function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; local
           <text x="40" y="114" className="rn-mono-accent">{zh ? "空闲：10:30–14:00" : "Free: 10:30–14:00"}</text>
           <rect x="186" y="62" width="146" height="64" rx="8" className="rn-card-surface" />
           <text x="198" y="80" className="rn-txt-bold">{zh ? "外部排期提议" : "Guest Proposal"}</text>
-          <text x="198" y="98" className="rn-mono-sm">{zh ? "进入分诊台待你拍板" : "Queued in Triage"}</text>
+          <text x="198" y="98" className="rn-mono-sm">{zh ? "进入分诊台待你确认" : "Queued in Triage"}</text>
           <rect x="198" y="105" width="76" height="14" rx="4" className="rn-pill-accent" />
           <text x="236" y="115" textAnchor="middle" className="rn-pill-txt">{zh ? "批准并排入" : "Approve"}</text>
         </svg>

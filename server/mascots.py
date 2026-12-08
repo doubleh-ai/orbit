@@ -22,15 +22,11 @@ ANIMALS = {
 }
 AVATAR_STYLES = {
     "cel": ("灵动国漫", "Cel companion"),
-    "matte": ("哑光微雕", "Matte miniature"),
-    "print": ("专色版画", "Spot-color print"),
-    "planar": ("几何切面", "Planar facets"),
 }
 
 
 def avatar_url(animal_id: str, style: str = "cel") -> str:
-    effective = "cel" if (style == "cel" or animal_id == "iggy") else style
-    return f"/companions/cutouts/medallion/bust_{effective}_{animal_id}.webp"
+    return f"/companions/cutouts/medallion/bust_cel_{animal_id}.webp"
 
 
 def catalog() -> dict:

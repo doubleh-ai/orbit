@@ -22,7 +22,7 @@ AGENT_ALIASES = {
 AGENT_KEYS = frozenset((*AGENT_ALIASES, *AGENT_ALIASES.values()))
 SEAT_PERSONAS = {
     "navi": {"aliases": ("总管秘书", "总管", "德文"), "focus": ("triage", "tasks", "schedule"),
-             "zh": "我可以帮你梳理优先级和待拍板事项。", "en": "I can help sort priorities and approvals."},
+             "zh": "我可以帮你梳理优先级和待确认事项。", "en": "I can help sort priorities and approvals."},
     "tempo": {"aliases": ("日程与时区官", "日程官", "时区官"), "focus": ("schedule", "memories", "trips"),
               "zh": "我可以帮你找空档、对齐日程和时区。", "en": "I can help find open time and coordinate across time zones."},
     "forge": {"aliases": ("项目与研发官", "研发官", "项目官", "研发"), "focus": ("tasks", "schedule", "triage"),
@@ -64,7 +64,7 @@ _CAPABILITY = re.compile(
     re.IGNORECASE,
 )
 _INQUIRY = re.compile(
-    r"吗|哪些|几个|多少|能不能|可不可以|是否|有没有|卡住|待拍板|到期|习惯|状态|盘点|看看|检查|梳理|"
+    r"吗|哪些|几个|多少|能不能|可不可以|是否|有没有|卡住|待确认|待拍板|到期|习惯|状态|盘点|看看|检查|梳理|"
     r"\b(?:what|how|where|which|when|who|why|can (?:we|you|i)|could (?:we|i)|status|"
     r"pending|blocked|expiry|expir(?:ation|es?)|habits?|streaks?|show me)\b",
     re.IGNORECASE,
@@ -830,7 +830,7 @@ def _briefing_day(text: str, today: date) -> date:
 
 def _briefing_scope(text: str, cabin: str, lead_slug: str) -> str:
     for scope, pattern in (
-        ("triage", r"待拍板|待审批|approvals?|triage"),
+        ("triage", r"待确认|待拍板|待审批|approvals?|triage"),
         ("life", r"习惯|打卡|到期|有效期|证照|护照|签证|\b(?:habits?|streaks?|vault|expiry|expir(?:ation|es?))\b"),
         ("trips", r"出行|差旅|行程|航班|\b(?:trips?|travel|itinerary|flights?)\b"),
         ("work", r"项目|任务|研发|发布|看板|卡住|\b(?:work|tasks?|launch|release|blocked|board)\b"),
@@ -954,12 +954,12 @@ def build_grounded_briefing(db, user: dict, text: str, cabin: str, lead_slug: st
             "SELECT id,substr(title_zh,1,65) AS zh,substr(title_en,1,65) AS en FROM triage_items "
             "WHERE user_id=? AND status='pending' AND tier='action' ORDER BY repeat_count DESC,created_at,id LIMIT 3", (uid,),
         ).fetchall()
-        zh, en = f"分诊台目前有 {pending} 项待拍板。", f"Triage has {pending} pending approvals."
+        zh, en = f"分诊台目前有 {pending} 项待确认事项。", f"Triage has {pending} pending approvals."
         sources_zh, sources_en = ["分诊台"], ["Triage"]
         if rows:
             zh += " " + "、".join(row["zh"] for row in rows) + "。"
             en += " " + ", ".join(row["en"] for row in rows) + "."
-            sources_zh = [f"待拍板 #{row['id']}" for row in rows]
+            sources_zh = [f"待确认 #{row['id']}" for row in rows]
             sources_en = [f"Approval #{row['id']}" for row in rows]
     return {"zh": zh, "en": en, "citations": {"zh": sources_zh, "en": sources_en}, "reply_kind": "grounded_qa"}
 

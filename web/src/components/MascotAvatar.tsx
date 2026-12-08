@@ -39,16 +39,15 @@ function parseCompanionFromUrl(url?: string): { animal: string; artStyle: ArtSty
   return { animal: "aby", artStyle: "cel" };
 }
 
-export function companionThumbUrl(animalId: string, style: string): string {
-  const effective = animalId === "iggy" || style === "cel" ? "cel" : style;
-  return `/companions/cutouts/medallion/bust_${effective}_${animalId}.webp`;
+export function companionThumbUrl(animalId: string, _style = "cel"): string {
+  return `/companions/cutouts/medallion/bust_cel_${animalId}.webp`;
 }
 
 /** Live animated companion powered by doubleh-companions (<dh-companion>). */
 export function MascotAvatar({
   url,
   animal,
-  artStyle,
+  artStyle: _artStyle,
   variant = "bust",
   pose = "auto",
   shape = "medallion",
@@ -60,8 +59,8 @@ export function MascotAvatar({
 }: Props) {
   const parsed = parseCompanionFromUrl(url);
   const resolvedAnimal = animal ?? parsed.animal;
-  const resolvedStyle: ArtStyle = resolvedAnimal === "iggy" ? "cel" : (artStyle ?? parsed.artStyle);
-  const resolvedVariant: CompanionVariant = resolvedStyle === "cel" ? variant : "bust";
+  const resolvedStyle: ArtStyle = "cel";
+  const resolvedVariant: CompanionVariant = variant;
   const dhState = status === "resting" || status === "focus" ? "focus_dnd" : status;
   const effectiveEngine: EngineMode = engine ?? (resolvedVariant === "full" || size >= 36 ? "rig" : "static");
 

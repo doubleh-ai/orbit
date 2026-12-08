@@ -390,7 +390,7 @@ def seed_demo(db) -> int:
                [f"结论：Beta 上线推迟到 {new_due}", "影响：协作项目 Orbit 跨国协同发布", "风险：与 Lin 的文案交付无冲突"],
                [f"Proposal: Beta launch moves to {new_due}", "Impact: shared project Orbit Global Launch", "Risk: no clash with Lin's copy delivery"],
                payload={"task_id": beta, "new_due": new_due}, pid=launch)
-    add_triage(db, owner, "briefing", "navi", "morning_digest", "晨报：今日 2 个专注块、1 个外部日程、3 项待拍板。",
+    add_triage(db, owner, "briefing", "navi", "morning_digest", "晨报：今日 2 个专注块、1 个外部日程、3 项待确认。",
                "Morning digest: 2 focus blocks, 1 external event, 3 approvals pending.")
     add_triage(db, owner, "briefing", "roam", "trip_reminder", "京都行 5 天后出发：NH960 09:15 起飞，建议 06:30 到浦东机场。",
                "Kyoto departs in 5 days: NH960 at 09:15, arrive at PVG by 06:30.", pid=trip)

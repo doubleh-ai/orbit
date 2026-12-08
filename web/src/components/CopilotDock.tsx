@@ -12,7 +12,7 @@ export const LEAD: Record<Cabin, string> = { triage: "navi", schedule: "tempo", 
 
 const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
   triage: [
-    { title: { zh: "整理今天的待拍板", en: "Sort today's approvals" }, body: { zh: "按影响与紧急度排序", en: "Ranked by impact and urgency" }, prompt: { zh: "帮我把今天的待拍板事项排个优先级", en: "Rank today's pending approvals by priority" } },
+    { title: { zh: "整理今天的待确认事项", en: "Sort today's pending items" }, body: { zh: "按影响与紧急度排序", en: "Ranked by impact and urgency" }, prompt: { zh: "帮我把今天的待确认事项排个优先级", en: "Rank today's pending items by priority" } },
     { title: { zh: "把想法拆成任务", en: "Turn an idea into tasks" }, body: { zh: "先出草稿，确认后才生效", en: "Draft first, nothing applies unasked" }, prompt: { zh: "下周把新官网上线，帮我拆一下任务", en: "Break down launching the new website next week" } },
   ],
   schedule: [
@@ -546,7 +546,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           <MascotAvatar
             url={lead.avatar_url}
             animal={lead.animal_id}
-            artStyle={lead.avatar_style as "cel" | "matte" | "print" | "planar"}
+            artStyle="cel"
             variant="full"
             pose={busy ? "work" : "sit"}
             shape="floating"

@@ -15,15 +15,14 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
   const { state, t, b, run } = useApp();
   const patch = (body: Record<string, string>) => run(() => api(`/api/agents/${agent.id}`, "PATCH", body));
   const curAnimal = state.mascots.animals.find((a) => a.id === agent.animal_id);
-  const curStyle = state.mascots.styles.find((s) => s.id === agent.avatar_style);
   return (
     <article className="card seat">
       <header>
         <MascotAvatar
           url={agent.avatar_url}
           animal={agent.animal_id}
-          artStyle={agent.avatar_style as "cel" | "matte" | "print" | "planar"}
-          variant={agent.avatar_style === "cel" ? "full" : "bust"}
+          artStyle="cel"
+          variant="full"
           pose="sit"
           name={agent.name}
           size={82}
@@ -32,7 +31,7 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
         <div className="grow seat-meta">
           <div className="row-gap wrap">
             <h3>{agent.name}</h3>
-            {curAnimal && curStyle && <span className="badge">{b(curAnimal.name)} · {b(curStyle.name)}</span>}
+            {curAnimal && <span className="badge">{b(curAnimal.name)}</span>}
           </div>
           <p className="muted small">{b(agent.role)}</p>
           <p className="small">{b(agent.charter)}</p>
@@ -49,16 +48,12 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
       </button>
       {expanded && (
         <div className="seat-drawer stack">
-          <div className="field">{t("artStyle")}
-            <Seg value={agent.avatar_style} label={t("artStyle")} onChange={(s) => patch({ avatar_style: s })}
-              options={state.mascots.styles.map((s) => ({ id: s.id, label: b(s.name) }))} />
-          </div>
           <div className="field">{t("pickAnimal")}
             <div className="animals" role="listbox" aria-label={t("pickAnimal")}>
               {state.mascots.animals.map((a) => (
                 <button type="button" key={a.id} role="option" aria-selected={agent.animal_id === a.id} title={b(a.name)} className="animal" data-on={agent.animal_id === a.id}
                   onClick={() => patch({ animal_id: a.id })}>
-                  <img src={companionThumbUrl(a.id, agent.avatar_style)} alt={b(a.name)} width={40} height={40} loading="lazy" />
+                  <img src={companionThumbUrl(a.id, "cel")} alt={b(a.name)} width={40} height={40} loading="lazy" />
                 </button>
               ))}
             </div>

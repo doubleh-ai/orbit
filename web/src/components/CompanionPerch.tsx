@@ -76,7 +76,7 @@ export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, onOpe
 
   const pose = celebrating ? "sit" : isQuiet ? "rest" : "sit";
   const status = celebrating ? "celebrate" : isQuiet ? "resting" : "idle";
-  const artStyle = (agent.avatar_style || "cel") as ArtStyle;
+  const artStyle: ArtStyle = "cel";
 
   return (
     <div
