@@ -370,3 +370,54 @@ def test_migrate_existing_task_table_without_rebuilding(tmp_path, monkeypatch):
         conn.execute("DELETE FROM projects WHERE id=4")
         assert conn.execute("SELECT project_id FROM tasks WHERE id=6").fetchone()[0] is None
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_trip_flights_project_into_week_day_schedule_and_flight_corridor_map(member):
+    trip = _created(member.post("/api/projects", {
+        "name": "札幌往返",
+        "domain": "trip",
+        "destination": "日本札幌",
+        "timezone": "Asia/Tokyo",
+        "start_date": "2026-12-11",
+        "end_date": "2026-12-14",
+    }))
+    trip_id = trip["id"]
+    with db.get_db() as conn:
+        from server.seed import add_trip_item
+
+        add_trip_item(conn, trip_id, "transit", "杭州萧山 → 大阪关西", "Hangzhou HGH → Osaka KIX", 1, "08:00", "11:15", "Asia/Shanghai", "Asia/Tokyo", 0, "CA725")
+        add_trip_item(conn, trip_id, "transit", "大阪关西 → 札幌新千岁", "Osaka KIX → Sapporo CTS", 1, "13:55", "15:50", "Asia/Tokyo", "Asia/Tokyo", 0, "MM111")
+        add_trip_item(conn, trip_id, "transit", "札幌新千岁 → 东京成田", "Sapporo CTS → Tokyo NRT", 4, "15:35", "17:25", "Asia/Tokyo", "Asia/Tokyo", 0, "MM578")
+        add_trip_item(conn, trip_id, "transit", "东京成田 → 杭州萧山", "Tokyo NRT → Hangzhou HGH", 4, "20:10", "23:20", "Asia/Tokyo", "Asia/Shanghai", 0, "CA146")
+
+    week = _ok(member.get("/api/schedule/week?start_date=2026-12-07"))
+    by_date = {d["date"]: d for d in week["days"]}
+    fri = by_date["2026-12-11"]
+    assert fri["trip"]["trip_id"] == trip_id and fri["trip"]["day_index"] == 1
+    assert [(b["badge"], b["start"], b["end"], b["kind"]) for b in fri["blocks"]] == [
+        ("CA725", "08:00", "10:15", "trip"),
+        ("MM111", "12:55", "14:50", "trip"),
+    ]
+    assert fri["total_busy_min"] == 250
+    assert by_date["2026-12-12"]["trip"]["day_index"] == 2
+    assert by_date["2026-12-13"]["trip"]["day_index"] == 3
+
+    day_state = _ok(member.get("/api/state?schedule_date=2026-12-11"))
+    assert [b["badge"] for b in day_state["schedule"] if b["kind"] == "trip"] == ["CA725", "MM111"]
+    assert all(not (s["start"] < "10:15" and s["end"] > "08:00") for s in day_state["free_slots"])
+    assert all(not (s["start"] < "14:50" and s["end"] > "12:55") for s in day_state["free_slots"])
+
+    next_week = _ok(member.get("/api/schedule/week?start_date=2026-12-14"))
+    mon = next_week["days"][0]
+    assert mon["trip"]["day_index"] == 4
+    assert [(b["badge"], b["start"], b["end"]) for b in mon["blocks"]] == [
+        ("MM578", "14:35", "16:25"),
+        ("CA146", "19:10", "23:20"),
+    ]
+
+    route_map = _ok(member.get(f"/api/trips/{trip_id}/route-map"))
+    assert route_map["mode"] == "transit"
+    assert len(route_map["stops"]) >= 4
+    assert [lg["badge"] for lg in route_map["legs"]] == ["CA725", "MM111", "MM578", "CA146"]
+    assert route_map["total_km"] > 4000
+    assert all(s["local_address"] for s in route_map["stops"])

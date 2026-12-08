@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight, Play, ShieldCheck, Timer, Users } from "lucide-react";
+import { ArrowUpRight, ChevronLeft, ChevronRight, Play, ShieldCheck, Timer, Users } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { convert, toMinutes } from "../time";
@@ -28,10 +28,11 @@ function mondayOf(iso: string): string {
   return shiftDate(iso, -((weekday + 6) % 7));
 }
 
-function WeekMatrix({ start, onDay, onBlock }: {
+function WeekMatrix({ start, onDay, onBlock, onTrip }: {
   start: string;
   onDay: (date: string) => void;
   onBlock: (block: Block) => void;
+  onTrip: (tripId?: number) => void;
 }) {
   const { state, locale, t, b } = useApp();
   const [result, setResult] = useState<ScheduleWeek | { start_date: string; failed: true } | null>(null);
@@ -75,18 +76,48 @@ function WeekMatrix({ start, onDay, onBlock }: {
                 <span className="badge tnum">{t("weekBusy", { n: day.total_busy_min })}</span>
                 <span className="badge shield tnum">{t("weekFocus", { n: day.focus_min })}</span>
               </div>
+              {day.trip && (
+                <button
+                  type="button"
+                  className="week-trip-banner"
+                  title={t("openInTrips")}
+                  onClick={() => onTrip(day.trip!.trip_id)}
+                >
+                  <TripIcon size={11} />
+                  <span className="week-trip-dest">{b(day.trip.destination)}</span>
+                  <em className="tnum">D{day.trip.day_index}</em>
+                </button>
+              )}
             </header>
             {day.blocks.length > 0 ? (
               <ul className="week-blocks">
-                {day.blocks.map((block) => (
-                  <li key={block.id}>
-                    <button type="button" className="week-block" data-block-id={block.id} data-kind={block.kind} title={t("startFocus")} onClick={() => onBlock(block)}>
-                      <span className="tnum">{block.start}–{block.end}</span>
-                      <strong>{b(block.title)}</strong>
-                    </button>
-                  </li>
-                ))}
+                {day.blocks.map((block) => {
+                  const isTrip = block.kind === "trip";
+                  return (
+                    <li key={block.id}>
+                      <button
+                        type="button"
+                        className="week-block"
+                        data-block-id={block.id}
+                        data-kind={block.kind}
+                        title={isTrip ? t("openInTrips") : t("startFocus")}
+                        onClick={() => (isTrip ? onTrip(block.trip_id) : onBlock(block))}
+                      >
+                        <span className="week-block-time tnum">
+                          {isTrip && <TripIcon size={10} />}
+                          {block.start}–{block.end}
+                        </span>
+                        <strong>{b(block.title)}</strong>
+                        {block.local_hint && <small className="week-block-tz tnum">{block.local_hint}</small>}
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
+            ) : day.trip ? (
+              <button type="button" className="week-empty week-trip-empty muted small" onClick={() => onTrip(day.trip!.trip_id)}>
+                {t("weekTripOpenDay")}
+              </button>
             ) : <div className="week-empty muted small">{t("weekNoBlocks")}</div>}
           </article>
         );
@@ -107,7 +138,7 @@ function Band({ w, kind, label }: { w: Overlap; kind: "team" | "second"; label: 
 }
 
 export function ScheduleView() {
-  const { state, t, b, run, setSecondary, openDock, scheduleDate, setScheduleDate, toast } = useApp();
+  const { state, t, b, run, go, setSecondary, openDock, scheduleDate, setScheduleDate, toast } = useApp();
   const [view, setView] = useState<"day" | "week">("day");
   const [weekStart, setWeekStart] = useState("");
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
@@ -136,6 +167,13 @@ export function ScheduleView() {
   function showDay(date: string) {
     setScheduleDate(date);
     setView("day");
+  }
+
+  function openTrip(tripId?: number) {
+    if (tripId) {
+      try { sessionStorage.setItem("orbit.focus_trip_id", String(tripId)); } catch { /* ignore */ }
+    }
+    go("trips");
   }
 
   function focusBlock(block: Block) {
@@ -186,30 +224,46 @@ export function ScheduleView() {
     const top = px(toMinutes(s.start));
     const height = Math.max(px(toMinutes(s.end)) - top, 24);
     const compact = height < 38;
-    const agent = agentBy[s.agent];
+    const isTrip = s.kind === "trip";
+    const agent = isTrip ? undefined : agentBy[s.agent];
     return (
       <div key={s.id} className="blk" data-block-id={s.id} data-kind={s.kind} data-conflict={s.conflict} data-compact={compact} title={`${b(s.title)} (${s.start}–${s.end})`} style={{ top, height }}>
+        {isTrip && !compact && <span className="blk-trip-ic" aria-hidden="true"><TripIcon size={14} /></span>}
         {agent && !compact && <MascotAvatar url={agent.avatar_url} name={agent.name} size={18} ring={false} />}
         <div className="blk-t">
           <strong>{b(s.title)}</strong>
           {!compact && (
             <small className="tnum">
               {s.start}–{s.end}
+              {isTrip && s.local_hint && ` · ${s.local_hint}`}
+              {isTrip && !s.local_hint && ` · ${t("tripBlockTag")}`}
               {s.kind === "external_cal" && ` · ${t("external")}`}
               {s.kind === "meeting" && ` · ${t("meeting")}`}
               {s.conflict && ` · ${t("conflict")}`}
             </small>
           )}
         </div>
-        <button
-          type="button"
-          className="blk-focus"
-          aria-label={`${t("startFocus")} · ${b(s.title)}`}
-          title={t("startFocus")}
-          onClick={() => focusBlock(s)}
-        >
-          <Play size={13} strokeWidth={1.65} />
-        </button>
+        {isTrip ? (
+          <button
+            type="button"
+            className="blk-focus"
+            aria-label={`${t("openInTrips")} · ${b(s.title)}`}
+            title={t("openInTrips")}
+            onClick={() => openTrip(s.trip_id)}
+          >
+            <ArrowUpRight size={14} strokeWidth={1.7} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="blk-focus"
+            aria-label={`${t("startFocus")} · ${b(s.title)}`}
+            title={t("startFocus")}
+            onClick={() => focusBlock(s)}
+          >
+            <Play size={13} strokeWidth={1.65} />
+          </button>
+        )}
         {s.track === "human" && s.kind === "focus" && !compact && (
           <div className="blk-acts">
             <button type="button" className="blk-btn" aria-label={t("moveBlockLater")} title={t("moveBlockLater")} onClick={() => void nudgeBlock(s, 30)}>+30</button>
@@ -288,10 +342,18 @@ export function ScheduleView() {
           </div>
         </div>
         <div className="tz-pair">
-          {view === "day" && state.travel_shield && state.travel_shield.start_date && viewDate !== state.travel_shield.start_date && (
-            <button type="button" className="chip pick" onClick={() => setScheduleDate(state.travel_shield!.start_date)}>
-              <TripIcon size={13} /> {t("jumpDeparture")}
-            </button>
+          {state.travel_shield && state.travel_shield.start_date && (
+            view === "day"
+              ? viewDate !== state.travel_shield.start_date && (
+                <button type="button" className="chip pick" onClick={() => setScheduleDate(state.travel_shield!.start_date)}>
+                  <TripIcon size={13} /> {t("jumpDeparture")}
+                </button>
+              )
+              : (state.travel_shield.start_date < activeWeek || state.travel_shield.start_date > shiftDate(activeWeek, 6)) && (
+                <button type="button" className="chip pick" onClick={() => setWeekStart(mondayOf(state.travel_shield!.start_date))}>
+                  <TripIcon size={13} /> {t("jumpDeparture")}
+                </button>
+              )
           )}
           <div className="tz-cards">
             <div className="tz-card" title={tz.home.tz}>
@@ -440,7 +502,7 @@ export function ScheduleView() {
         </form>
       )}
 
-      {view === "week" ? <WeekMatrix start={activeWeek} onDay={showDay} onBlock={focusBlock} /> : (
+      {view === "week" ? <WeekMatrix start={activeWeek} onDay={showDay} onBlock={focusBlock} onTrip={openTrip} /> : (
       <section className="card tl-wrap">
         <div className="tl-head">
           <span>{tz.home.city}</span><span>{tz.secondary.city}</span>

@@ -37,10 +37,14 @@ export interface TripItem {
 }
 export interface Block {
   id: number; date?: string; start: string; end: string; task_id?: number | null; title: Bi; track: "human" | "agent";
-  kind: "focus" | "meeting" | "external_cal" | "agent_duty"; source: string; agent: string; conflict: boolean;
+  kind: "focus" | "meeting" | "external_cal" | "agent_duty" | "trip"; source: string; agent: string; conflict: boolean;
+  trip_id?: number; trip_item_id?: number; badge?: string; local_hint?: string;
+}
+export interface WeekTripBanner {
+  trip_id: number; title: Bi; destination: Bi; day_index: number; total_days: number; timezone: string; city: string;
 }
 export interface WeekDay {
-  date: string; weekday: number; blocks: Block[]; total_busy_min: number; focus_min: number;
+  date: string; weekday: number; blocks: Block[]; total_busy_min: number; focus_min: number; trip?: WeekTripBanner | null;
 }
 export interface ScheduleWeek { start_date: string; days: WeekDay[] }
 export interface FocusSession {
@@ -91,8 +95,12 @@ export interface JournalEntry {
 export interface TripExpenseItem { id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi; can_delete: boolean }
 export interface ExpenseSummary { total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
 export interface RouteStop { id: number; day: number; kind: string; time: string; badge: string; title: Bi; meta: Bi; lat: number; lon: number; x: number; y: number; local_name: string; local_address: string; local_note: string }
-export interface RouteLeg { day: number; from_id: number; to_id: number; from_title: Bi; to_title: Bi; x1: number; y1: number; x2: number; y2: number; distance_km: number; transit_min: number }
-export interface RouteMapData { city: Bi; stops: RouteStop[]; legs: RouteLeg[]; warnings: { day: number; severity: string; title: Bi; detail: Bi }[]; total_km: number }
+export interface RouteLeg { day: number; from_id: number; to_id: number; from_title: Bi; to_title: Bi; x1: number; y1: number; x2: number; y2: number; distance_km: number; transit_min: number; badge?: string; kind?: string }
+export interface RouteMapData {
+  city: Bi; mode?: "local" | "transit" | "empty"; stops: RouteStop[]; legs: RouteLeg[];
+  warnings: { day: number; severity: string; title: Bi; detail: Bi }[]; total_km: number;
+  transit_stops?: RouteStop[]; transit_legs?: RouteLeg[]; transit_km?: number;
+}
 export interface BookingLink { id: number; token: string; title: Bi; duration_min: number; peer_tz: string; target_date: string }
 export interface IcsSub { id: number; label: string; url: string; last_synced_at: number; imported_count: number }
 export interface LedgerEntry { id: number; agent_slug: string; model: string; mode: string; prompt_tokens: number; completion_tokens: number; cost_cny: number; summary: string; created_at: number }

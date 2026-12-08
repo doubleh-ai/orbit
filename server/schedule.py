@@ -10,9 +10,142 @@ from zoneinfo import ZoneInfo
 from . import config, timezones
 
 
+_HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
 def minutes(value: str) -> int:
     h, m = value.split(":")
     return int(h) * 60 + int(m)
+
+
+def _user_home_tz(db, user_id: int) -> str:
+    row = db.execute("SELECT home_timezone FROM users WHERE id=?", (user_id,)).fetchone()
+    tz = row["home_timezone"] if row else ""
+    return tz if timezones.valid_tz(tz) else "Asia/Shanghai"
+
+
+def trip_day_banners(db, user_id: int, start_iso: str, end_iso: str) -> dict[str, dict]:
+    """Return active trip banner metadata keyed by YYYY-MM-DD within [start_iso, end_iso]."""
+    req_start = date.fromisoformat(start_iso)
+    req_end = date.fromisoformat(end_iso)
+    rows = db.execute(
+        "SELECT DISTINCT p.* FROM projects p JOIN project_members m ON m.project_id=p.id "
+        "WHERE m.user_id=? AND p.domain='trip' AND p.start_date!='' ORDER BY p.start_date, p.id",
+        (user_id,),
+    ).fetchall()
+    banners: dict[str, dict] = {}
+    for p in rows:
+        try:
+            trip_start = date.fromisoformat(p["start_date"])
+            parsed_end = date.fromisoformat(p["end_date"]) if p["end_date"] else trip_start
+        except ValueError:
+            continue
+        trip_end = max(trip_start, parsed_end)
+        if trip_end < req_start or trip_start > req_end:
+            continue
+        total_days = (trip_end - trip_start).days + 1
+        tz = p["timezone"] if timezones.valid_tz(p["timezone"]) else ""
+        city = timezones.city_code(tz) if tz else ""
+        cur = max(trip_start, req_start)
+        stop = min(trip_end, req_end)
+        while cur <= stop:
+            iso = cur.isoformat()
+            if iso not in banners:
+                banners[iso] = {
+                    "trip_id": int(p["id"]),
+                    "title": {"zh": p["name_zh"], "en": p["name_en"]},
+                    "destination": {"zh": p["destination_zh"] or p["name_zh"], "en": p["destination_en"] or p["name_en"]},
+                    "day_index": (cur - trip_start).days + 1,
+                    "total_days": total_days,
+                    "timezone": tz,
+                    "city": city,
+                }
+            cur += timedelta(days=1)
+    return banners
+
+
+def trip_schedule_blocks(db, user_id: int, start_iso: str, end_iso: str, home_tz: str | None = None) -> list[dict]:
+    """Project timed trip transits and activities into home-timezone schedule blocks."""
+    htz = home_tz if (home_tz and timezones.valid_tz(home_tz)) else _user_home_tz(db, user_id)
+    home_zone = ZoneInfo(htz)
+    req_start = date.fromisoformat(start_iso)
+    req_end = date.fromisoformat(end_iso)
+    pad_start = date.fromordinal(max(date.min.toordinal(), req_start.toordinal() - 2))
+    pad_end = date.fromordinal(min(date.max.toordinal(), req_end.toordinal() + 2))
+    rows = db.execute(
+        "SELECT t.*, p.start_date, p.timezone AS trip_tz FROM trip_items t "
+        "JOIN projects p ON p.id=t.project_id JOIN project_members m ON m.project_id=p.id "
+        "WHERE m.user_id=? AND p.domain='trip' AND p.start_date!='' AND t.packing_category='' "
+        "AND t.kind IN ('transit','activity') ORDER BY p.start_date, t.day_index, t.start_time, t.id",
+        (user_id,),
+    ).fetchall()
+    blocks: list[dict] = []
+    for r in rows:
+        m_start = _HHMM_RE.match((r["start_time"] or "").strip())
+        if not m_start:
+            continue
+        try:
+            trip_start = date.fromisoformat(r["start_date"])
+            item_local_date = trip_start + timedelta(days=max(int(r["day_index"] or 1) - 1, 0))
+        except (ValueError, OverflowError):
+            continue
+        if item_local_date < pad_start or item_local_date > pad_end:
+            continue
+        orig_tz = r["origin_tz"] if timezones.valid_tz(r["origin_tz"]) else (r["trip_tz"] if timezones.valid_tz(r["trip_tz"]) else htz)
+        dest_tz = r["dest_tz"] if timezones.valid_tz(r["dest_tz"]) else orig_tz
+        sh, sm = int(m_start.group(1)), int(m_start.group(2))
+        dt_start_local = datetime.combine(item_local_date, time(sh, sm), tzinfo=ZoneInfo(orig_tz))
+        m_end = _HHMM_RE.match((r["end_time"] or "").strip())
+        if m_end:
+            eh, em = int(m_end.group(1)), int(m_end.group(2))
+            try:
+                arr_date = item_local_date + timedelta(days=max(int(r["day_offset"] or 0), 0))
+            except OverflowError:
+                arr_date = item_local_date
+            dt_end_local = datetime.combine(arr_date, time(eh, em), tzinfo=ZoneInfo(dest_tz))
+            if dt_end_local <= dt_start_local:
+                dt_end_local = dt_start_local + timedelta(minutes=60)
+        else:
+            dt_end_local = dt_start_local + timedelta(minutes=90 if r["kind"] == "transit" else 60)
+        dt_start_home = dt_start_local.astimezone(home_zone)
+        dt_end_home = dt_end_local.astimezone(home_zone)
+        home_date = dt_start_home.date().isoformat()
+        if not (start_iso <= home_date <= end_iso):
+            continue
+        home_start = dt_start_home.strftime("%H:%M")
+        home_end = dt_end_home.strftime("%H:%M") if dt_end_home.date() == dt_start_home.date() else "23:55"
+        if minutes(home_end) < minutes(home_start) + 20:
+            home_end = clock(min(minutes(home_start) + 30, 23 * 60 + 55))
+        if orig_tz != htz or dest_tz != htz:
+            oc, dc = timezones.city_code(orig_tz), timezones.city_code(dest_tz)
+            local_s = dt_start_local.strftime("%H:%M")
+            local_e = dt_end_local.strftime("%H:%M")
+            local_hint = f"{local_s} {oc} → {local_e} {dc}" if oc != dc else f"{local_s}–{local_e} {oc}"
+        else:
+            local_hint = ""
+        badge = (r["code_badge"] or "").strip()
+        t_zh = f"{badge} · {r['title_zh']}" if badge and badge not in r["title_zh"] else r["title_zh"]
+        t_en = f"{badge} · {r['title_en']}" if badge and badge not in r["title_en"] else r["title_en"]
+        blocks.append({
+            "id": -int(r["id"]),
+            "date": home_date,
+            "start": home_start,
+            "end": home_end,
+            "start_time": home_start,
+            "end_time": home_end,
+            "task_id": None,
+            "trip_id": int(r["project_id"]),
+            "trip_item_id": int(r["id"]),
+            "badge": badge,
+            "local_hint": local_hint,
+            "title": {"zh": t_zh, "en": t_en},
+            "track": "human",
+            "kind": "trip",
+            "source": "trip",
+            "agent": "roam",
+            "conflict": False,
+        })
+    return blocks
 
 
 def clock(total: int) -> str:
@@ -45,21 +178,30 @@ def _covered_minutes(blocks: list[dict]) -> int:
 
 
 def week_schedule(db, user_id: int, start: date) -> dict:
-    days = [{"date": (start + timedelta(days=i)).isoformat(), "weekday": (start.weekday() + i) % 7, "blocks": []}
+    days = [{"date": (start + timedelta(days=i)).isoformat(), "weekday": (start.weekday() + i) % 7, "blocks": [], "trip": None}
             for i in range(7)]
     by_date = {day["date"]: day for day in days}
+    start_iso, end_iso = days[0]["date"], days[-1]["date"]
+    home_tz = _user_home_tz(db, user_id)
+    banners = trip_day_banners(db, user_id, start_iso, end_iso)
     for row in db.execute(
         "SELECT * FROM schedule_blocks WHERE user_id=? AND date BETWEEN ? AND ? ORDER BY date,start_time,id",
-        (user_id, days[0]["date"], days[-1]["date"]),
+        (user_id, start_iso, end_iso),
     ):
         day = by_date.get(row["date"])
         if day is not None:
             day["blocks"].append({**block_row(row), "start_time": row["start_time"], "end_time": row["end_time"]})
+    for t_block in trip_schedule_blocks(db, user_id, start_iso, end_iso, home_tz):
+        day = by_date.get(t_block["date"])
+        if day is not None:
+            day["blocks"].append(t_block)
     for day in days:
+        day["blocks"].sort(key=lambda b: (minutes(b["start"]), 0 if b["id"] < 0 else 1, abs(b["id"])))
+        day["trip"] = banners.get(day["date"])
         human_blocks = [block for block in day["blocks"] if block["track"] == "human"]
         day["total_busy_min"] = _covered_minutes(human_blocks)
         day["focus_min"] = _covered_minutes([block for block in human_blocks if block["kind"] == "focus"])
-    return {"start_date": days[0]["date"], "days": days}
+    return {"start_date": start_iso, "days": days}
 
 
 def utc_stamp(value: datetime) -> str:
@@ -112,6 +254,7 @@ def recompute_conflicts(db, user_id: int, day: str) -> int:
         "SELECT * FROM schedule_blocks WHERE user_id=? AND date=? AND track='human'", (user_id, day)
     ).fetchall()
     fixed = [(minutes(r["start_time"]), minutes(r["end_time"])) for r in rows if r["kind"] in ("external_cal", "meeting")]
+    fixed += [(minutes(b["start"]), minutes(b["end"])) for b in trip_schedule_blocks(db, user_id, day, day)]
     count = 0
     for r in rows:
         flag = 0
@@ -228,6 +371,7 @@ def _busy_windows(db, user_id: int, day: str, exclude_block_id: int | None = Non
         (user_id, day),
     ).fetchall()
     busy = [(minutes(r["start_time"]), minutes(r["end_time"])) for r in rows if r["id"] != exclude_block_id]
+    busy += [(minutes(b["start"]), minutes(b["end"])) for b in trip_schedule_blocks(db, user_id, day, day)]
     return sorted(busy + memory_blocked_windows(db, user_id, day))
 
 
@@ -376,12 +520,18 @@ def shared_schedule_view(
         for row in raw_blocks:
             if row["date"] in by_day:
                 by_day[row["date"]].append(row)
+        trip_by_day: dict[str, list[dict]] = {d.isoformat(): [] for d in day_objs}
+        if include_trips:
+            for tb in trip_schedule_blocks(db, host_uid, start_iso, end_iso, host_tz):
+                if tb["date"] in trip_by_day:
+                    trip_by_day[tb["date"]].append(tb)
 
         for day_obj in day_objs:
             day_iso = day_obj.isoformat()
             blocks_out: list[dict] = []
             if detail_tier == "free_busy":
                 raw_win = [(minutes(r["start_time"]), minutes(r["end_time"])) for r in by_day[day_iso]]
+                raw_win += [(minutes(tb["start"]), minutes(tb["end"])) for tb in trip_by_day[day_iso]]
                 raw_win += memory_blocked_windows(db, host_uid, day_iso)
                 for idx, (s_min, e_min) in enumerate(_merge_windows(raw_win)):
                     s_str, e_str = clock(s_min), clock(min(e_min, 23 * 60 + 59))
@@ -413,6 +563,21 @@ def shared_schedule_view(
                         "kind": r["kind"],
                         "title": {"zh": r["title_zh"], "en": r["title_en"]},
                     })
+                for tb in trip_by_day[day_iso]:
+                    vs, delta = timezones.convert_hhmm(tb["start"], host_tz, vtz, day_obj)
+                    ve, _ = timezones.convert_hhmm(tb["end"], host_tz, vtz, day_obj)
+                    blocks_out.append({
+                        "id": f"trip-{tb['trip_item_id']}",
+                        "date": day_iso,
+                        "start": tb["start"],
+                        "end": tb["end"],
+                        "viewer_start": vs,
+                        "viewer_end": ve,
+                        "day_delta": delta,
+                        "kind": "trip",
+                        "title": tb["title"],
+                    })
+                blocks_out.sort(key=lambda b: minutes(b["start"]))
 
             free_raw = find_free_slots(db, host_uid, day_iso, duration_min=60)[:6]
             free_out = []

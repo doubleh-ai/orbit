@@ -585,6 +585,17 @@ SPOT_COORDS: list[tuple[str, float, float, str, str, str]] = [
     ("宇治|uji", 34.8893, 135.8077, "宇治・平等院", "〒611-0021 京都府宇治市宇治蓮華116", "距京都市中心约 30 分钟车程"),
     ("翠岚|suiran", 35.0128, 135.6752, "翠嵐 ラグジュアリーコレクションホテル 京都", "〒616-8385 京都市右京区嵯峨天龍寺芒ノ馬場町12", "岚山保津川畔，入住 15:00"),
     ("关西|kix", 34.4347, 135.2441, "関西国際空港 (KIX)", "〒549-0001 大阪府泉佐野市泉州空港北1", "Haruka 特急直达京都站约 75 分钟"),
+    ("新千岁|chitose|cts", 42.7752, 141.6923, "新千歳空港 (CTS)", "〒066-0012 北海道千歳市美々987-22", "JR 快速 Airport 直达札幌站约 37 分钟"),
+    ("成田|narita|nrt", 35.7720, 140.3929, "成田国際空港 (NRT)", "〒282-0004 千葉県成田市古込1-1", "Skyliner / N'EX 直达东京都心"),
+    ("羽田|haneda|hnd", 35.5494, 139.7798, "羽田空港 (HND)", "〒144-0041 東京都大田区羽田空港", "单轨电车 / 京急线直达市区"),
+    ("萧山|hgh", 30.2295, 120.4344, "杭州萧山国际机场 (HGH)", "浙江省杭州市萧山区空港大道", "地铁 19 号线直达 T4 航站楼"),
+    ("浦东|pvg", 31.1443, 121.8083, "上海浦东国际机场 (PVG)", "上海市浦东新区迎宾大道6000号", "磁悬浮 / 地铁 2 号线直达市区"),
+    ("大通|odori", 43.0597, 141.3514, "大通公園", "〒060-0042 北海道札幌市中央区大通西", "札幌市中心地标公园"),
+    ("薄野|susukino", 43.0555, 141.3533, "すすきの", "〒064-0804 北海道札幌市中央区南4条西", "地铁南北线薄野站"),
+    ("二条市场|nijo", 43.0583, 141.3585, "札幌二条市場", "〒060-0053 北海道札幌市中央区南3条東1丁目", "海鲜早市，距大通步行 8 分钟"),
+    ("小樽|otaru", 43.1994, 141.0019, "小樽運河", "〒047-0007 北海道小樽市港町", "JR 函馆本线札幌至小樽约 35 分钟"),
+    ("白色恋人|shiroi", 43.0886, 141.2706, "白い恋人パーク", "〒063-0052 北海道札幌市西区宮の沢2-2-11-36", "地铁东西线宫之泽站步行 7 分钟"),
+    ("札幌站|jr札幌|sapporo station", 43.0687, 141.3508, "JR 札幌駅", "〒060-0806 北海道札幌市北区北6条西4丁目", "北海道交通枢纽"),
     ("涩谷|shibuya", 35.6580, 139.7016, "渋谷駅・スクランブル交差点", "〒150-0002 東京都渋谷区渋谷2丁目", "东京涩谷核心区"),
     ("浅草|asakusa", 35.7148, 139.7967, "浅草寺", "〒111-0032 東京都台東区浅草2丁目3-1", "雷门入口处下车"),
 ]
@@ -632,13 +643,155 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return round(2 * r * math.asin(min(1.0, math.sqrt(a))), 1)
 
 
-def build_route_map(project: dict, items: list[dict]) -> dict:
-    """Project stays & day activities into an offline-safe 1000x520 SVG geo-canvas with leg distances & detour audit."""
-    base_lat, base_lon, city_zh, city_en = _resolve_coords(project)
+_HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
+def _airport_card(code: str, info: dict) -> dict:
+    hay = f"{code} {info.get('city_zh', '')} {info.get('city_en', '')}".lower()
+    for pat, lat, lon, local_name, local_addr, local_note in SPOT_COORDS:
+        if re.search(pat, hay, re.I):
+            return {
+                "lat": lat, "lon": lon,
+                "local_name": local_name,
+                "local_address": local_addr,
+                "local_note": local_note,
+            }
+    return {
+        "lat": info["lat"],
+        "lon": info["lon"],
+        "local_name": f"{info['city_en']} ({code})",
+        "local_address": f"{info['city_zh']} · {code}",
+        "local_note": f"{info['city_en']} ({info.get('tz', '')})".strip(),
+    }
+
+
+def _transit_minutes(item: dict, km: float, default_tz: str) -> int:
+    ms = _HHMM_RE.match((item.get("start_time") or "").strip())
+    me = _HHMM_RE.match((item.get("end_time") or "").strip())
+    if ms and me:
+        try:
+            otz = item.get("origin_tz") or default_tz
+            dtz = item.get("dest_tz") or otz
+            base = date(2026, 1, 1)
+            dt1 = datetime(base.year, base.month, base.day, int(ms.group(1)), int(ms.group(2)), tzinfo=ZoneInfo(otz))
+            arr_day = base + timedelta(days=max(int(item.get("day_offset") or 0), 0))
+            dt2 = datetime(arr_day.year, arr_day.month, arr_day.day, int(me.group(1)), int(me.group(2)), tzinfo=ZoneInfo(dtz))
+            diff = int(round((dt2 - dt1).total_seconds() / 60))
+            if 15 <= diff <= 1440:
+                return diff
+        except Exception:
+            pass
+    return max(45, int(round(km / 12.5 + 25)))
+
+
+def _project_coords(stops: list[dict], pad_x: float = 110.0, pad_y: float = 82.0) -> None:
+    if not stops:
+        return
+    lats = [s["lat"] for s in stops]
+    lons = [s["lon"] for s in stops]
+    min_lat, max_lat = min(lats), max(lats)
+    min_lon, max_lon = min(lons), max(lons)
+    span_lat = max(max_lat - min_lat, 0.025)
+    span_lon = max(max_lon - min_lon, 0.035)
+    w, h = 1000.0 - 2 * pad_x, 520.0 - 2 * pad_y
+    for s in stops:
+        s["x"] = round(pad_x + ((s["lon"] - min_lon) / span_lon) * w, 1)
+        s["y"] = round(pad_y + (1.0 - (s["lat"] - min_lat) / span_lat) * h, 1)
+
+
+def _build_transit_corridor(
+    project: dict,
+    transit_items: list[dict],
+    base_lat: float,
+    base_lon: float,
+    city_zh: str,
+    city_en: str,
+) -> tuple[list[dict], list[dict], float]:
     stops: list[dict] = []
-    for it in items:
-        if it["kind"] not in ("stay", "activity"):
+    legs: list[dict] = []
+    default_tz = project.get("timezone") or "Asia/Tokyo"
+    last_stop_by_day: dict[int, tuple[str, dict]] = {}
+    total_km = 0.0
+    for it in transit_items:
+        day_num = int(it.get("day_index") or 1)
+        probe = f"{it.get('title_zh', '')} {it.get('title_en', '')} {it.get('meta_zh', '')}"
+        aps = _extract_ordered_airports(probe)
+        if len(aps) >= 2:
+            (ocode, oinfo), (dcode, dinfo) = aps[0], aps[1]
+        elif len(aps) == 1:
+            ocode, oinfo = aps[0]
+            dcode = city_en[:3].upper()
+            dinfo = {"city_zh": city_zh, "city_en": city_en, "tz": default_tz, "lat": base_lat, "lon": base_lon}
+        else:
             continue
+
+        prev = last_stop_by_day.get(day_num)
+        if prev and prev[0] == ocode:
+            orig_stop = prev[1]
+        else:
+            o_geo = _airport_card(ocode, oinfo)
+            orig_stop = {
+                "id": int(it["id"]) * 10 + 1,
+                "day": day_num,
+                "kind": "transit",
+                "time": it.get("start_time") or "",
+                "badge": ocode,
+                "title": {"zh": f"{oinfo['city_zh']} ({ocode})", "en": f"{oinfo['city_en']} ({ocode})"},
+                "meta": {"zh": it.get("meta_zh", ""), "en": it.get("meta_en", "")},
+                **o_geo,
+            }
+            stops.append(orig_stop)
+
+        d_geo = _airport_card(dcode, dinfo)
+        dest_stop = {
+            "id": int(it["id"]) * 10 + 2,
+            "day": day_num,
+            "kind": "transit",
+            "time": it.get("end_time") or "",
+            "badge": dcode,
+            "title": {"zh": f"{dinfo['city_zh']} ({dcode})", "en": f"{dinfo['city_en']} ({dcode})"},
+            "meta": {"zh": it.get("meta_zh", ""), "en": it.get("meta_en", "")},
+            **d_geo,
+        }
+        stops.append(dest_stop)
+        last_stop_by_day[day_num] = (dcode, dest_stop)
+
+        km = _haversine_km(orig_stop["lat"], orig_stop["lon"], dest_stop["lat"], dest_stop["lon"])
+        mins = _transit_minutes(it, km, default_tz)
+        total_km += km
+        legs.append({
+            "day": day_num,
+            "from_id": orig_stop["id"],
+            "to_id": dest_stop["id"],
+            "from_title": orig_stop["title"],
+            "to_title": dest_stop["title"],
+            "distance_km": km,
+            "transit_min": mins,
+            "badge": it.get("code_badge") or "",
+            "kind": "transit",
+        })
+
+    _project_coords(stops, pad_x=118.0, pad_y=86.0)
+    by_id = {s["id"]: s for s in stops}
+    for lg in legs:
+        a, b = by_id[lg["from_id"]], by_id[lg["to_id"]]
+        lg["x1"], lg["y1"], lg["x2"], lg["y2"] = a["x"], a["y"], b["x"], b["y"]
+    return stops, legs, round(total_km, 1)
+
+
+def build_route_map(project: dict, items: list[dict]) -> dict:
+    """Project stays, activities, or transit corridors into an offline-safe 1000x520 SVG geo-canvas."""
+    base_lat, base_lon, city_zh, city_en = _resolve_coords(project)
+    local_items = [it for it in items if it["kind"] in ("stay", "activity")]
+    transit_items = [it for it in items if it["kind"] == "transit"]
+
+    transit_stops, transit_legs, transit_km = (
+        _build_transit_corridor(project, transit_items, base_lat, base_lon, city_zh, city_en)
+        if transit_items else ([], [], 0.0)
+    )
+
+    stops: list[dict] = []
+    for it in local_items:
         geo = resolve_spot_and_card(it, base_lat, base_lon, city_zh, city_en)
         stops.append({
             "id": it["id"],
@@ -650,20 +803,20 @@ def build_route_map(project: dict, items: list[dict]) -> dict:
             "meta": {"zh": it.get("meta_zh", ""), "en": it.get("meta_en", "")},
             **geo,
         })
-    if not stops:
-        return {"city": {"zh": city_zh, "en": city_en}, "stops": [], "legs": [], "warnings": [], "total_km": 0.0}
 
-    lats = [s["lat"] for s in stops]
-    lons = [s["lon"] for s in stops]
-    min_lat, max_lat = min(lats), max(lats)
-    min_lon, max_lon = min(lons), max(lons)
-    span_lat = max(max_lat - min_lat, 0.025)
-    span_lon = max(max_lon - min_lon, 0.035)
-    pad_x, pad_y = 110.0, 82.0
-    w, h = 1000.0 - 2 * pad_x, 520.0 - 2 * pad_y
-    for s in stops:
-        s["x"] = round(pad_x + ((s["lon"] - min_lon) / span_lon) * w, 1)
-        s["y"] = round(pad_y + (1.0 - (s["lat"] - min_lat) / span_lat) * h, 1)
+    if not stops:
+        if transit_stops:
+            return {
+                "city": {"zh": city_zh, "en": city_en},
+                "mode": "transit",
+                "stops": transit_stops,
+                "legs": transit_legs,
+                "warnings": [],
+                "total_km": transit_km,
+            }
+        return {"city": {"zh": city_zh, "en": city_en}, "mode": "empty", "stops": [], "legs": [], "warnings": [], "total_km": 0.0}
+
+    _project_coords(stops, pad_x=110.0, pad_y=82.0)
 
     legs: list[dict] = []
     warnings: list[dict] = []
@@ -695,13 +848,19 @@ def build_route_map(project: dict, items: list[dict]) -> dict:
                 "detail": {"zh": "建议将同侧景点合并半日游，避开高峰跨城换乘。", "en": "Consider grouping nearby districts to reduce cross-city backtracking."},
             })
 
-    return {
+    out = {
         "city": {"zh": city_zh, "en": city_en},
+        "mode": "local",
         "stops": stops,
         "legs": legs,
         "warnings": warnings,
         "total_km": round(total_km, 1),
     }
+    if transit_stops:
+        out["transit_stops"] = transit_stops
+        out["transit_legs"] = transit_legs
+        out["transit_km"] = transit_km
+    return out
 
 
 def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:

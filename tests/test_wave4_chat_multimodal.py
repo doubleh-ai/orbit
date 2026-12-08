@@ -485,3 +485,28 @@ def test_zero_trip_workspace_creates_trip_and_multi_flight_manifest_with_undo(ap
         assert not [p for p in after_undo["projects"] if p["domain"] == "trip"]
     finally:
         fresh.close()
+
+
+@pytest.mark.parametrize("prompt", ["继续？", "可以帮我把这个行程录入吗？"])
+def test_polite_question_and_continue_followup_preserve_live_actions(app, monkeypatch, prompt):
+    assert agent_brain.is_read_only_question(prompt) is False
+    assert agent_brain.is_read_only_question("元旦能不能把出行和发布都排下？") is True
+    fresh = orbit_api.register(app, f"followup-{abs(hash(prompt)) % 10000}")
+    try:
+        _gateway(monkeypatch, {
+            "reply": "已整理好札幌往返行程与航班草稿。",
+            "actions": [
+                {"type": "create_trip", "title": "札幌往返", "destination": "日本札幌",
+                 "start_date": "2026-12-11", "end_date": "2026-12-14", "timezone": "Asia/Tokyo"},
+                {"type": "create_trip_item", "trip_id": "new", "kind": "flight", "badge": "CA725",
+                 "title": "杭州萧山 → 大阪关西", "date": "2026-12-11", "start_time": "08:00", "end_time": "11:15",
+                 "origin_tz": "Asia/Shanghai", "dest_tz": "Asia/Tokyo"},
+            ],
+        })
+        chat = _send(fresh, prompt)
+        msg = chat["messages"][-1]
+        assert msg["action"] is not None
+        assert msg["action"]["kind"] == "manifest"
+        assert len(msg["action"]["steps"]) == 2
+    finally:
+        fresh.close()

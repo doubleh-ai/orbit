@@ -70,9 +70,17 @@ _INQUIRY = re.compile(
     re.IGNORECASE,
 )
 _ACTION_REQUEST = re.compile(
-    r"^(?:(?:请|帮我|把|请你)\s*)?(?:修复|推进|新建|创建|添加|安排|计划|排期|提醒|更新|移动|删|整理成|完成|准备|拟定)|"
-    r"^(?:(?:please|help me)\s+)?(?:fix|plan|schedule|book|create|add|set up|send|draft|prepare|"
-    r"remind|update|move|finish|organize|review|balance|keep up|launch|ship)\b",
+    r"^(?:(?:那|那就|好[的呀]?)[，,\s]*)?(?:(?:请|帮我|你帮我|把|请你|麻烦)\s*)?(?:修复|推进|新建|创建|添加|加入|加进|录入|导入|写入|记入|安排|计划|排期|提醒|更新|移动|删|整理成|完成|准备|拟定|继续)|"
+    r"^(?:(?:please|help me|can you please)\s+)?(?:fix|plan|schedule|book|create|add|import|record|set up|send|draft|prepare|"
+    r"remind|update|move|finish|organize|review|balance|keep up|launch|ship|continue|proceed)\b",
+    re.IGNORECASE,
+)
+_MUTATION_FOLLOWUP_RE = re.compile(
+    r"^(?:那|那就|好[的呀]?[，,\s]*)?(?:请|麻烦|可以|能|帮我|你帮我)?\s*"
+    r"(?:继续|继续吧|开始吧|录进去|录入|录入吧|导入|导入吧|加进去|建好吧|直接录入|直接创建)\s*[?？!！。.~～吗吧]*$|"
+    r"(?:帮我|请把|麻烦把|能帮我|可以帮我).*(?:录入|导入|写入|记入|加进|加入行程|创建行程|新建行程)|"
+    r"^(?:go ahead|continue|proceed|yes[, ]+please|import (?:it|them|these)|record (?:it|them|these)|"
+    r"can you (?:please )?(?:import|record|add) (?:it|them|these).*)\s*[?!.]*$",
     re.IGNORECASE,
 )
 MEMORY_CATEGORIES = ("preference", "schedule_rule", "fact", "style")
@@ -490,6 +498,8 @@ def chat_tool(text: str) -> str:
 
 
 def is_read_only_question(text: str) -> bool:
+    if _MUTATION_FOLLOWUP_RE.search(text.strip()):
+        return False
     return bool(text.rstrip().endswith(("?", "？")) or re.search(
         r"吗|哪些|几个|多少|能不能|可不可以|是否|有没有|"
         r"^(?:what|how|where|which|when|who|why|can|could|is|are|do|does|did|should|would)\b",
@@ -688,10 +698,11 @@ def classify_local_intent(text: str, cabin: str, mode: str, *, has_attachments=F
         return "greeting"
     if _CAPABILITY.search(text):
         return "capability"
-    if is_read_only_question(text) or (_INQUIRY.search(text) and not _ACTION_REQUEST.match(text)):
+    if is_read_only_question(text) or (_INQUIRY.search(text) and not _ACTION_REQUEST.match(text) and not _MUTATION_FOLLOWUP_RE.search(text)):
         return "grounded_qa"
     if text and (cabin in {"work", "trips", "life", "schedule"} or mode == "roundtable"
                  or _ACTION_REQUEST.match(text)
+                 or _MUTATION_FOLLOWUP_RE.search(text)
                  or re.match(r"^(?:任务|待办|提醒|todo|task|reminder)\s*[:：]\s*\S", text, re.IGNORECASE)):
         return "proposal"
     return "clarify"

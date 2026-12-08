@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Check, ImagePlus, MousePointer2, Play, Square, TriangleAlert, Zap } from "lucide-react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowUpRight, Check, ImagePlus, MousePointer2, Play, SendHorizontal, Square, TriangleAlert, Zap } from "lucide-react";
 import { ApiError, api, apiStream } from "../api";
 import { useApp } from "../ctx";
 import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, ChatStreamPacket, ManifestStep, Message, OrbitUiIntent } from "../types";
 import { Seg, Select } from "../ui";
 import { MascotAvatar } from "./MascotAvatar";
 import { useActionBus } from "./OrbitActionBus";
-import { ArrowRightIcon, CheckIcon, CloseIcon, UndoIcon } from "./Icons";
+import { AgentsIcon, ArrowRightIcon, CloseIcon, LifeIcon, ScheduleIcon, TripIcon, UndoIcon, WorkIcon } from "./Icons";
 
 export const LEAD: Record<Cabin, string> = { triage: "navi", schedule: "tempo", work: "forge", trips: "roam", life: "iggy", agents: "navi" };
 
@@ -74,6 +74,108 @@ function AttachmentThumb({ image, onOpen }: { image: ChatAttachment; onOpen: () 
   );
 }
 
+const INLINE_TOKEN_RE = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\b(?:[A-Z]{2}\d{2,4}|[GD]\d{2,4})\b|\b\d{1,2}:\d{2}(?:\s*[–—~-]\s*\d{1,2}:\d{2})?\b)/g;
+
+function renderInlineRich(line: string, keyPrefix: string): ReactNode[] {
+  const parts = line.split(INLINE_TOKEN_RE);
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    const key = `${keyPrefix}-${idx}`;
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={key} className="msg-strong">{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return <code key={key} className="msg-code">{part.slice(1, -1)}</code>;
+    }
+    if (/^(?:[A-Z]{2}\d{2,4}|[GD]\d{2,4})$/.test(part)) {
+      return <span key={key} className="msg-code-pill tnum">{part}</span>;
+    }
+    if (/^\d{1,2}:\d{2}/.test(part)) {
+      return <span key={key} className="msg-time tnum">{part}</span>;
+    }
+    return <Fragment key={key}>{part}</Fragment>;
+  });
+}
+
+function RichChatText({ text, caret = false }: { text: string; caret?: boolean }) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const blocks: { kind: "p" | "ul" | "ol"; items: string[] }[] = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    const ulMatch = line.match(/^(?:[•·\-*])\s+(.+)$/);
+    const olMatch = line.match(/^\d+[.)、]\s+(.+)$/);
+    if (ulMatch) {
+      const prev = blocks[blocks.length - 1];
+      if (prev && prev.kind === "ul") prev.items.push(ulMatch[1]);
+      else blocks.push({ kind: "ul", items: [ulMatch[1]] });
+    } else if (olMatch) {
+      const prev = blocks[blocks.length - 1];
+      if (prev && prev.kind === "ol") prev.items.push(olMatch[1]);
+      else blocks.push({ kind: "ol", items: [olMatch[1]] });
+    } else {
+      blocks.push({ kind: "p", items: [line] });
+    }
+  }
+  if (!blocks.length) return caret ? <p className="msg-p"><span className="msg-stream-caret" aria-hidden="true" /></p> : null;
+  return (
+    <div className="msg-prose">
+      {blocks.map((blk, bIdx) => {
+        const isLastBlock = bIdx === blocks.length - 1;
+        if (blk.kind === "ul") {
+          return (
+            <ul key={bIdx} className="msg-list">
+              {blk.items.map((item, iIdx) => (
+                <li key={iIdx}>
+                  {renderInlineRich(item, `${bIdx}-u-${iIdx}`)}
+                  {caret && isLastBlock && iIdx === blk.items.length - 1 && <span className="msg-stream-caret" aria-hidden="true" />}
+                </li>
+              ))}
+            </ul>
+          );
+        }
+        if (blk.kind === "ol") {
+          return (
+            <ol key={bIdx} className="msg-list is-num">
+              {blk.items.map((item, iIdx) => (
+                <li key={iIdx}>
+                  {renderInlineRich(item, `${bIdx}-o-${iIdx}`)}
+                  {caret && isLastBlock && iIdx === blk.items.length - 1 && <span className="msg-stream-caret" aria-hidden="true" />}
+                </li>
+              ))}
+            </ol>
+          );
+        }
+        return (
+          <p key={bIdx} className="msg-p">
+            {renderInlineRich(blk.items[0], `${bIdx}-p`)}
+            {caret && isLastBlock && <span className="msg-stream-caret" aria-hidden="true" />}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+function StepIcon({ kind }: { kind: string }) {
+  switch (kind) {
+    case "create_trip":
+    case "create_trip_item":
+    case "create_booking":
+      return <TripIcon size={13} />;
+    case "create_block":
+    case "move_block":
+      return <ScheduleIcon size={13} />;
+    case "create_task":
+    case "update_task":
+      return <WorkIcon size={13} />;
+    case "create_vault_item":
+      return <LifeIcon size={13} />;
+    default:
+      return <AgentsIcon size={13} />;
+  }
+}
+
 function ActionResults({ message }: { message: Message }) {
   const { t } = useApp();
   const counts = { saved: 0, applied: 0, queued: 0, observed: 0, skipped: 0, undone: 0 };
@@ -130,6 +232,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
   const twFrameRef = useRef<number | null>(null);
   const userScrolledUp = useRef(false);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const previewRef = useRef<HTMLDialogElement>(null);
   const dockRef = useRef<HTMLElement>(null);
@@ -150,6 +253,13 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     if (!force && userScrolledUp.current) return;
     endRef.current?.scrollIntoView({ block: "end", behavior: force ? "instant" : "auto" });
   };
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 36), 156)}px`;
+  }, [text]);
 
   useEffect(() => {
     if (open) scrollToEnd(false);
@@ -352,37 +462,45 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
       setDeciding(null);
     }
   };
-  const describe = (action: ManifestStep) => {
-    const title = String(action[`title_${locale}`] ?? action.title);
-    switch (action.kind) {
-      case "create_block":
-      case "move_block":
-        return t(action.kind === "create_block" ? "actBlock" : "actMoveBlock", {
-          title, start: String(action.start ?? ""), end: String(action.end ?? ""), date: String(action.date ?? ""),
-        });
+  const formatStep = (step: ManifestStep): { kindLabel: string; code: string; title: string; meta: string } => {
+    const title = String(step[`title_${locale}`] ?? step.title ?? "").trim();
+    const badge = String(step.badge ?? "").trim();
+    const day = String(step.date ?? "").trim();
+    const start = String(step.start ?? "").trim();
+    const end = String(step.end ?? "").trim();
+    switch (step.kind) {
       case "create_trip": {
-        const startDate = String(action.start_date ?? "");
-        const endDate = String(action.end_date ?? "");
-        const range = startDate && endDate ? `${startDate} – ${endDate}` : startDate || endDate;
-        const dates = range ? (locale === "zh" ? `（${range}）` : ` (${range})`) : "";
-        return t("actCreateTrip", { title, dates });
+        const sd = String(step.start_date ?? "").trim();
+        const ed = String(step.end_date ?? "").trim();
+        const dest = String(step.destination ?? "").trim();
+        const range = sd && ed ? `${sd} – ${ed}` : sd || ed;
+        return { kindLabel: t("stepKindTrip"), code: "", title, meta: [range, dest].filter(Boolean).join(" · ") };
       }
-      case "create_booking": return t("actBooking", { badge: String(action.badge ?? ""), title });
-      case "create_trip_item": {
-        const badge = String(action.badge ?? "");
-        const day = String(action.date ?? "");
-        const start = String(action.start ?? "");
-        const end = String(action.end ?? "");
-        const when = [day, start && end ? `${start}–${end}` : start].filter(Boolean).join(" ");
-        const head = badge ? `${badge} · ${title}` : title;
-        const richTitle = when ? (locale === "zh" ? `${head}（${when}）` : `${head} (${when})`) : head;
-        return t("actTrip", { title: richTitle });
+      case "create_trip_item":
+      case "create_booking": {
+        const when = [day, start && end ? `${start}–${end}` : start].filter(Boolean).join(" · ");
+        return {
+          kindLabel: step.kind === "create_booking" ? t("stepKindBooking") : t("stepKindTripItem"),
+          code: badge,
+          title,
+          meta: when,
+        };
       }
-      case "create_task": return t("actTask", { title });
-      case "update_task": return t("actUpdateTask", { title, status: t(`chatTaskStatus_${String(action.status)}`) });
-      case "create_vault_item": return t("actVault", { title });
-      case "save_memory": return t("actMemory", { title });
-      default: return title;
+      case "create_block":
+      case "move_block": {
+        const when = [day, start && end ? `${start}–${end}` : start].filter(Boolean).join(" · ");
+        return { kindLabel: t("stepKindBlock"), code: "", title, meta: when };
+      }
+      case "create_task":
+        return { kindLabel: t("stepKindTask"), code: String(step.priority ?? "").trim(), title, meta: String(step.due_date ?? "").trim() };
+      case "update_task":
+        return { kindLabel: t("stepKindTask"), code: "", title, meta: t(`chatTaskStatus_${String(step.status)}`) };
+      case "create_vault_item":
+        return { kindLabel: t("stepKindVault"), code: "", title, meta: String(step.expires_on ?? "").trim() };
+      case "save_memory":
+        return { kindLabel: t("stepKindMemory"), code: "", title, meta: "" };
+      default:
+        return { kindLabel: "", code: badge, title, meta: "" };
     }
   };
 
@@ -433,18 +551,10 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
       </header>
       <div className="dock-stream-bar" data-active={busy} aria-hidden="true" />
       <div className="dock-modes">
-        <Seg value={mode} label={t("agentDock")} onChange={(value) => { if (!busy) setMode(value); }} options={[
-          { id: "router", label: t("modeRouter") }, { id: "direct", label: t("modeDirect") }, { id: "roundtable", label: t("modeRound") },
-        ]} />
-        {mode === "direct" && (
-          <Select
-            ariaLabel={t("target")}
-            value={target}
-            onChange={(value) => { if (!busy) setTarget(value); }}
-            options={state.agents.map((a) => ({ value: a.slug, label: `${a.name} · ${b(a.role)}` }))}
-          />
-        )}
-        <div className="dock-exec-bar">
+        <div className="dock-toolbar">
+          <Seg value={mode} label={t("agentDock")} onChange={(value) => { if (!busy) setMode(value); }} options={[
+            { id: "router", label: t("modeRouter") }, { id: "direct", label: t("modeDirect") }, { id: "roundtable", label: t("modeRound") },
+          ]} />
           <div className="dock-exec-pills" role="group" aria-label={t("receiptHeading")}>
             <button
               type="button"
@@ -454,7 +564,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
               onClick={() => actionBus.setExecMode("guided")}
             >
               <MousePointer2 size={12} strokeWidth={1.65} aria-hidden="true" />
-              <span>{t("execGuided")}</span>
+              <span>{t("execGuidedShort")}</span>
             </button>
             <button
               type="button"
@@ -464,13 +574,18 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
               onClick={() => actionBus.setExecMode("fast")}
             >
               <Zap size={12} strokeWidth={1.65} aria-hidden="true" />
-              <span>{t("execFast")}</span>
+              <span>{t("execFastShort")}</span>
             </button>
           </div>
-          <span className="dock-exec-hint">
-            {actionBus.execMode === "guided" ? t("execGuidedHint") : t("execFastHint")}
-          </span>
         </div>
+        {mode === "direct" && (
+          <Select
+            ariaLabel={t("target")}
+            value={target}
+            onChange={(value) => { if (!busy) setTarget(value); }}
+            options={state.agents.map((a) => ({ value: a.slug, label: `${a.name} · ${b(a.role)}` }))}
+          />
+        )}
       </div>
       <div
         ref={bodyRef}
@@ -506,12 +621,15 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
             </div>
           ) : (
             <div key={m.id} className="msg agent">
-              {agent && <MascotAvatar url={agent.avatar_url} name={agent.name} size={28} ring={false} />}
+              <div className="msg-head">
+                {agent && <MascotAvatar url={agent.avatar_url} name={agent.name} size={24} ring={false} />}
+                <strong>{agent?.name || b(m.speaker_name)}</strong>
+                {agent && <span className="msg-role">{b(agent.role)}</span>}
+              </div>
               <div className="msg-copy">
-                <small className="muted">{agent?.name || b(m.speaker_name)}</small>
-                <p>{b(m.content)}</p>
+                <RichChatText text={b(m.content)} />
                 {!!m.meta?.bullets?.length && (
-                  <ul className="chat-bullets">{m.meta.bullets.map((bullet, index) => <li key={index}>{bullet}</li>)}</ul>
+                  <ul className="msg-list">{m.meta.bullets.map((bullet, index) => <li key={index}>{renderInlineRich(bullet, `b-${m.id}-${index}`)}</li>)}</ul>
                 )}
                 {m.meta?.reply_kind === "grounded_qa" && !!m.meta.citations?.length && (
                   <ul className="chat-citations" aria-label={t("chatSources")}>
@@ -524,80 +642,131 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                     {t("chatFallback", { reason: t(`chatReason_${m.meta.engine.reason || "upstream_error"}`) })}
                   </p>
                 )}
-                <ActionResults message={m} />
                 {(() => {
                   const receipts = m.meta?.ui_intents?.length ? m.meta.ui_intents : appliedIntents[m.id];
-                  if (!receipts?.length) return null;
                   const speakerLabel = agent?.name || b(m.speaker_name);
-                  return (
-                    <section className="orbit-receipts" aria-label={t("receiptHeading")}>
-                      <div className="orbit-receipts-hd">
-                        <strong>{t("receiptHeading")}</strong>
-                        <span className="orbit-receipts-meta">{t("receiptMeta", { n: receipts.length })}</span>
-                        <button
-                          type="button"
-                          className="orbit-receipt-replay"
-                          onClick={() => actionBus.enqueue(receipts, { speaker: speakerLabel, force: true, mode: "guided" })}
-                        >
-                          <Play size={11} strokeWidth={1.8} aria-hidden="true" />
-                          <span>{t("receiptReplay")}</span>
-                        </button>
-                      </div>
-                      {receipts.map((intent, idx) => (
-                        <div key={`${intent.action_id}-${idx}`} className="orbit-receipt-row">
-                          <span className="orbit-receipt-step">{String(idx + 1).padStart(2, "0")}</span>
-                          <span className={`badge${intent.change_kind === "write" ? " shield" : ""}`}>
-                            {intent.change_kind === "write" ? t("receiptKindWrite") : t("receiptKindNav")}
+                  if (m.action) {
+                    const steps: ManifestStep[] = m.action.kind === "manifest" && Array.isArray(m.action.steps)
+                      ? m.action.steps
+                      : [m.action];
+                    const planState = m.action_state || "pending";
+                    const isApplying = deciding === m.id;
+                    return (
+                      <section className="orbit-plan-card" data-state={planState} aria-label={t("receiptHeading")}>
+                        {flash?.id === m.id && flash.state === m.action_state && (
+                          <span key={flash.state} className="action-sweep" aria-hidden="true" />
+                        )}
+                        <header className="orbit-plan-hd">
+                          <span className="orbit-plan-status">
+                            {planState === "applied"
+                              ? <Check size={13} strokeWidth={2.2} aria-hidden="true" />
+                              : <span className="orbit-plan-dot" aria-hidden="true" />}
+                            <strong>
+                              {planState === "applied"
+                                ? t("planTitleApplied", { n: steps.length })
+                                : planState === "undone"
+                                  ? t("planTitleUndone")
+                                  : t("planTitlePending", { n: steps.length })}
+                            </strong>
                           </span>
-                          <span className="orbit-receipt-title">{b(intent.label)}</span>
+                          {planState === "applied" && !!receipts?.length && (
+                            <button
+                              type="button"
+                              className="orbit-receipt-replay"
+                              onClick={() => actionBus.enqueue(receipts, { speaker: speakerLabel, force: true, mode: "guided" })}
+                            >
+                              <Play size={11} strokeWidth={1.8} aria-hidden="true" />
+                              <span>{t("receiptReplayShort")}</span>
+                            </button>
+                          )}
+                        </header>
+                        <ol className="orbit-plan-rows">
+                          {steps.map((st, idx) => {
+                            const info = formatStep(st);
+                            return (
+                              <li key={idx} className="orbit-plan-row">
+                                <span className="orbit-plan-ic" aria-hidden="true"><StepIcon kind={st.kind} /></span>
+                                <div className="orbit-plan-main">
+                                  <div className="orbit-plan-line">
+                                    {info.code && <span className="orbit-plan-code tnum">{info.code}</span>}
+                                    <span className="orbit-plan-title">{info.title}</span>
+                                  </div>
+                                  {(info.kindLabel || info.meta) && (
+                                    <div className="orbit-plan-sub tnum">
+                                      {[info.kindLabel, info.meta].filter(Boolean).join(" · ")}
+                                    </div>
+                                  )}
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ol>
+                        <footer className="orbit-plan-ft">
+                          {planState === "applied" ? (
+                            <>
+                              {!!receipts?.length && (
+                                <button
+                                  type="button"
+                                  className="orbit-plan-locate"
+                                  onClick={() => actionBus.enqueue(receipts, { speaker: speakerLabel, force: true, onBeforeMobileJump: onClose })}
+                                >
+                                  <span>{window.innerWidth <= 900 ? t("receiptLocateMobile") : t("receiptLocate")}</span>
+                                  <ArrowUpRight size={13} strokeWidth={1.8} aria-hidden="true" />
+                                </button>
+                              )}
+                              <button type="button" className="orbit-plan-undo" disabled={deciding !== null} onClick={() => void decide(m, "dismiss")}>
+                                <UndoIcon size={13} />
+                                <span>{m.action.kind === "manifest" ? t("undoManifest") : t("undo")}</span>
+                              </button>
+                            </>
+                          ) : planState === "undone" ? (
+                            <span className="muted small">{t("undone")}</span>
+                          ) : (
+                            <button type="button" className="btn primary orbit-plan-cta" disabled={deciding !== null} onClick={() => void decide(m, "approve")}>
+                              <Check size={14} strokeWidth={2} aria-hidden="true" />
+                              <span>
+                                {isApplying
+                                  ? t("planApplying")
+                                  : steps.length > 1 ? t("planApplyMulti", { n: steps.length }) : t("planApplySingle")}
+                              </span>
+                            </button>
+                          )}
+                        </footer>
+                      </section>
+                    );
+                  }
+                  return (
+                    <>
+                      <ActionResults message={m} />
+                      {!!receipts?.length && (
+                        <div className="orbit-inline-receipts" role="region" aria-label={t("receiptHeading")}>
+                          {receipts.map((intent, idx) => (
+                            <div key={`${intent.action_id}-${idx}`} className="orbit-inline-row">
+                              <span className="orbit-inline-dot" data-kind={intent.change_kind} aria-hidden="true" />
+                              <span className="orbit-inline-title">{b(intent.label)}</span>
+                              <button
+                                type="button"
+                                className="orbit-receipt-locate"
+                                onClick={() => actionBus.enqueue([intent], { speaker: speakerLabel, force: true, onBeforeMobileJump: onClose })}
+                              >
+                                <span>{window.innerWidth <= 900 ? t("receiptLocateMobile") : t("receiptLocate")}</span>
+                                <ArrowUpRight size={13} strokeWidth={1.7} aria-hidden="true" />
+                              </button>
+                            </div>
+                          ))}
                           <button
                             type="button"
-                            className="orbit-receipt-locate"
-                            onClick={() => actionBus.enqueue([intent], { speaker: speakerLabel, force: true, onBeforeMobileJump: onClose })}
+                            className="orbit-receipt-replay orbit-inline-replay"
+                            onClick={() => actionBus.enqueue(receipts, { speaker: speakerLabel, force: true, mode: "guided" })}
                           >
-                            <span>{window.innerWidth <= 900 ? t("receiptLocateMobile") : t("receiptLocate")}</span>
-                            <ArrowUpRight size={13} strokeWidth={1.7} aria-hidden="true" />
+                            <Play size={11} strokeWidth={1.8} aria-hidden="true" />
+                            <span>{t("receiptReplayShort")}</span>
                           </button>
                         </div>
-                      ))}
-                    </section>
+                      )}
+                    </>
                   );
                 })()}
-                {m.action && (
-                  <div className="action-card">
-                    {flash?.id === m.id && flash.state === m.action_state && (
-                      <span key={flash.state} className="action-sweep" aria-hidden="true" />
-                    )}
-                    {m.action.kind === "manifest" && Array.isArray(m.action.steps) ? (
-                      <div className="manifest-box">
-                        <ol className="manifest-steps">
-                          {m.action.steps.map((st, idx) => (
-                            <li key={idx}>
-                              <span className="badge tnum">{idx + 1}</span>
-                              <span>{describe(st)}</span>
-                            </li>
-                          ))}
-                        </ol>
-                      </div>
-                    ) : (
-                      <span className="grow">{describe(m.action)}</span>
-                    )}
-                    {m.action_state === "applied" ? (
-                      <>
-                        {!m.action_results?.some((result) => result.status === "applied") && <span className="ok"><CheckIcon size={14} /> {t("applied")}</span>}
-                        <button type="button" className="btn sm" disabled={deciding !== null} onClick={() => void decide(m, "dismiss")}>
-                          <UndoIcon size={14} /> {m.action.kind === "manifest" ? t("undoManifest") : t("undo")}
-                        </button>
-                      </>
-                    ) : m.action_state === "undone" ? (
-                      <span className="muted">{t("undone")}</span>
-                    ) : (
-                      <button type="button" className="btn primary sm" disabled={deciding !== null} onClick={() => void decide(m, "approve")}>
-                        {m.action.kind === "manifest" && m.action.steps ? t("applyManifest", { n: m.action.steps.length }) : t("apply")}
-                      </button>
-                    )}
-                  </div>
-                )}
               </div>
             </div>
           );
@@ -630,16 +799,20 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
             )}
             {shownDelta && (
               <div className="msg agent">
-                {lead && <MascotAvatar url={lead.avatar_url} name={lead.name} size={28} ring={false} status="working" />}
+                <div className="msg-head">
+                  {lead && <MascotAvatar url={lead.avatar_url} name={lead.name} size={24} ring={false} status="working" />}
+                  <strong>{lead?.name}</strong>
+                  {lead && <span className="msg-role">{b(lead.role)}</span>}
+                </div>
                 <div className="msg-copy">
-                  <small className="muted">{lead?.name}</small>
-                  <p>{shownDelta}<span className="msg-stream-caret" aria-hidden="true" /></p>
+                  <RichChatText text={shownDelta} caret />
                 </div>
               </div>
             )}
             {seatMessages.map((message) => (
               <div className="msg agent" key={message.id}>
-                <div className="msg-copy"><small className="muted">{b(message.speaker_name)}</small><p>{b(message.content)}</p></div>
+                <div className="msg-head"><strong>{b(message.speaker_name)}</strong></div>
+                <div className="msg-copy"><RichChatText text={b(message.content)} /></div>
               </div>
             ))}
           </>
@@ -653,50 +826,63 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           if (!event.clipboardData.getData("text/plain")) event.preventDefault();
           void addImages(files);
         }}>
-        {!!attachments.length && (
-          <ul className="dock-attachments">
-            {attachments.map((image) => (
-              <li key={image.id}>
-                <AttachmentThumb image={image} onOpen={() => setPreview(image)} />
-                <button type="button" className="chat-remove icon-btn" disabled={disabled}
-                  aria-label={t("chatRemoveImage", { name: image.filename || t("chatImage") })}
-                  onClick={() => { setAttachments((current) => current.filter((item) => item.id !== image.id)); setError(""); }}>
-                  <CloseIcon size={12} />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <textarea value={text} rows={2} onChange={(event) => setText(event.target.value)} placeholder={t("chatPh")}
-          maxLength={2000} aria-label={t("chatPh")} enterKeyHint="send"
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-              event.preventDefault();
-              if (!busy) void send(text);
-            }
-          }} />
-        {error && <p className="chat-error" role="alert">{t(error)}</p>}
-        <div className="dock-composer-actions">
-          <input ref={fileRef} type="file" accept={IMAGE_TYPES.join(",")} hidden multiple
-            onChange={(event) => {
-              const files = Array.from(event.currentTarget.files ?? []);
-              event.currentTarget.value = "";
-              void addImages(files);
-            }} />
-          <button type="button" className="icon-btn" aria-label={t("chatAddImages")} title={t("chatAddImages")}
-            onClick={() => fileRef.current?.click()} disabled={disabled || attachments.length >= MAX_IMAGES}>
-            <ImagePlus size={19} strokeWidth={1.65} aria-hidden="true" />
-          </button>
-          {uploading && <span className="muted small" role="status">{t("chatUploading")}</span>}
-          {dragging && <span className="muted small">{t("chatDropImages")}</span>}
-          {busy ? (
-            <button type="button" className="btn dock-stop-btn" onClick={stopStream}>
-              <Square size={12} strokeWidth={1.8} fill="currentColor" aria-hidden="true" />
-              <span>{t("stopGen")}</span>
-            </button>
-          ) : (
-            <button type="submit" className="btn primary" disabled={uploading || (!text.trim() && !attachments.length)}>{t("send")}</button>
+        <div className="dock-composer-box">
+          {!!attachments.length && (
+            <ul className="dock-attachments">
+              {attachments.map((image) => (
+                <li key={image.id}>
+                  <AttachmentThumb image={image} onOpen={() => setPreview(image)} />
+                  <button type="button" className="chat-remove icon-btn" disabled={disabled}
+                    aria-label={t("chatRemoveImage", { name: image.filename || t("chatImage") })}
+                    onClick={() => { setAttachments((current) => current.filter((item) => item.id !== image.id)); setError(""); }}>
+                    <CloseIcon size={12} />
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
+          <textarea
+            ref={textareaRef}
+            value={text}
+            rows={1}
+            onChange={(event) => setText(event.target.value)}
+            placeholder={t("chatPh")}
+            maxLength={2000}
+            aria-label={t("chatPh")}
+            enterKeyHint="send"
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                event.preventDefault();
+                if (!busy) void send(text);
+              }
+            }}
+          />
+          {error && <p className="chat-error" role="alert">{t(error)}</p>}
+          <div className="dock-composer-actions">
+            <input ref={fileRef} type="file" accept={IMAGE_TYPES.join(",")} hidden multiple
+              onChange={(event) => {
+                const files = Array.from(event.currentTarget.files ?? []);
+                event.currentTarget.value = "";
+                void addImages(files);
+              }} />
+            <button type="button" className="icon-btn dock-attach-btn" aria-label={t("chatAddImages")} title={t("chatAddImages")}
+              onClick={() => fileRef.current?.click()} disabled={disabled || attachments.length >= MAX_IMAGES}>
+              <ImagePlus size={18} strokeWidth={1.65} aria-hidden="true" />
+            </button>
+            {uploading && <span className="muted small" role="status">{t("chatUploading")}</span>}
+            {dragging && <span className="muted small">{t("chatDropImages")}</span>}
+            {busy ? (
+              <button type="button" className="btn sm dock-stop-btn" onClick={stopStream}>
+                <Square size={11} strokeWidth={1.8} fill="currentColor" aria-hidden="true" />
+                <span>{t("stopGen")}</span>
+              </button>
+            ) : (
+              <button type="submit" className="btn sm primary dock-send-btn" disabled={uploading || (!text.trim() && !attachments.length)}>
+                <span>{t("send")}</span>
+                <SendHorizontal size={13} strokeWidth={1.9} aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
       </form>
       <dialog ref={previewRef} className="chat-preview" aria-label={t("chatImagePreview")} onClose={() => setPreview(null)}

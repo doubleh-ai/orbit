@@ -892,6 +892,8 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
         blocks = [schedule.block_row(b) for b in db.execute(
             "SELECT * FROM schedule_blocks WHERE user_id=? AND date=? ORDER BY start_time,id", (uid, view_date),
         )]
+        blocks.extend(schedule.trip_schedule_blocks(db, uid, view_date, view_date, home))
+        blocks.sort(key=lambda b: (schedule.minutes(b["start"]), 0 if b["id"] < 0 else 1, abs(b["id"])))
         focus_summary = schedule.focus_summary(db, uid, home, now_utc)
         triage = []
         for t in db.execute("SELECT * FROM triage_items WHERE user_id=? AND status='pending' ORDER BY id", (uid,)):
@@ -1509,7 +1511,8 @@ def get_trip_route_map(project_id: int, ctx=Depends(auth)):
         db.execute("BEGIN")
         project = _need_trip(db, project_id, uid)
         items = db.execute(
-            "SELECT * FROM trip_items WHERE project_id=? AND kind IN ('stay','activity') ORDER BY day_index,start_time,id", (project_id,),
+            "SELECT * FROM trip_items WHERE project_id=? AND kind IN ('transit','stay','activity') AND packing_category='' ORDER BY day_index,start_time,id",
+            (project_id,),
         ).fetchall()
     return travel.build_route_map(dict(project), [dict(r) for r in items])
 

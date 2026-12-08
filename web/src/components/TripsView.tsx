@@ -67,6 +67,7 @@ export function TripsView() {
   const [routeMap, setRouteMap] = useState<RouteMapData | null>(null);
   const [subTab, setSubTab] = useState<"overview" | "map" | "ledger">("overview");
   const [mapDay, setMapDay] = useState<number>(0);
+  const [mapScope, setMapScope] = useState<"local" | "transit">("local");
   const [driverStop, setDriverStop] = useState<RouteStop | null>(null);
   const [expTitle, setExpTitle] = useState("");
   const [expAmt, setExpAmt] = useState("");
@@ -88,6 +89,17 @@ export function TripsView() {
   const trip = trips.find((p) => p.id === pid) ?? trips[0];
   const items = trip ? state.trip_items.filter((i) => i.project_id === trip.id) : [];
   const canWrite = trip ? trip.role !== "viewer" : false;
+
+  useEffect(() => {
+    try {
+      const focusId = sessionStorage.getItem("orbit.focus_trip_id");
+      if (focusId) {
+        const numeric = Number(focusId);
+        if (trips.some((p) => p.id === numeric)) setPid(numeric);
+        sessionStorage.removeItem("orbit.focus_trip_id");
+      }
+    } catch { /* ignore */ }
+  }, [trips.length]);
   const canShare = trip?.role === "owner";
   const agentBy = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
 
@@ -404,22 +416,49 @@ export function TripsView() {
         ]}
       />
 
-      {subTab === "map" && routeMap && (
+      {subTab === "map" && routeMap && (() => {
+        const hasDual = routeMap.mode === "local" && Boolean(routeMap.transit_stops?.length);
+        const dayHasLocal = mapDay === 0 || routeMap.stops.some((st) => st.day === mapDay);
+        const dayHasTransit = Boolean(routeMap.transit_stops?.some((st) => mapDay === 0 || st.day === mapDay));
+        const useTransit = routeMap.mode === "transit" || (hasDual && (mapScope === "transit" || (!dayHasLocal && dayHasTransit)));
+        const activeStops = useTransit && routeMap.transit_stops ? routeMap.transit_stops : routeMap.stops;
+        const activeLegs = useTransit && routeMap.transit_legs ? routeMap.transit_legs : routeMap.legs;
+        const activeKm = useTransit && routeMap.transit_km !== undefined ? routeMap.transit_km : routeMap.total_km;
+        const visibleStops = activeStops.filter((st) => mapDay === 0 || st.day === mapDay);
+        const visibleLegs = activeLegs.filter((lg) => mapDay === 0 || lg.day === mapDay);
+        const svgPins: RouteStop[] = [];
+        const seenCoords = new Set<string>();
+        for (const st of visibleStops) {
+          const key = `${Math.round(st.x)}:${Math.round(st.y)}`;
+          if (mapDay === 0 && seenCoords.has(key)) continue;
+          seenCoords.add(key);
+          svgPins.push(st);
+        }
+        return (
         <section className="card pad stack">
           <div className="row-gap wrap">
             <div className="grow">
-              <h3>{b(routeMap.city)} · {t("tripTabMap")}</h3>
-              <small className="muted tnum">{t("totalDist", { km: routeMap.total_km })}</small>
+              <h3>{b(routeMap.city)} · {useTransit ? t("mapScopeTransit") : t("tripTabMap")}</h3>
+              <small className="muted tnum">{t("totalDist", { km: activeKm })}</small>
             </div>
             <div className="chips">
+              {hasDual && (
+                <>
+                  <button type="button" className="chip pick" data-on={!useTransit} onClick={() => setMapScope("local")}>{t("mapScopeLocal")}</button>
+                  <button type="button" className="chip pick" data-on={useTransit} onClick={() => setMapScope("transit")}>{t("mapScopeTransit")}</button>
+                </>
+              )}
               <button type="button" className="chip pick" data-on={mapDay === 0} onClick={() => setMapDay(0)}>{t("allDays")}</button>
               {days.map((d) => <button type="button" key={d} className="chip pick" data-on={mapDay === d} onClick={() => setMapDay(d)}>{t("dayN", { n: d })}</button>)}
             </div>
           </div>
-          {routeMap.warnings.map((w, idx) => (
+          {!useTransit && routeMap.warnings.map((w, idx) => (
             <div key={idx} className="notice warn small"><strong>{b(w.title)}</strong> · {b(w.detail)}</div>
           ))}
           <div className="route-canvas">
+            {visibleStops.length === 0 ? (
+              <div className="empty" style={{ border: 0, minHeight: 220 }}>{t("routeMapEmpty")}</div>
+            ) : (
             <svg viewBox="0 0 1000 520" role="img" aria-label={t("tripTabMap")}>
               <defs>
                 <pattern id="orbitGrid" width="60" height="60" patternUnits="userSpaceOnUse">
@@ -427,31 +466,59 @@ export function TripsView() {
                 </pattern>
               </defs>
               <rect width="1000" height="520" fill="url(#orbitGrid)" />
-              {routeMap.legs.filter((lg) => mapDay === 0 || lg.day === mapDay).map((lg, i) => (
-                <g key={i}>
-                  <line x1={lg.x1} y1={lg.y1} x2={lg.x2} y2={lg.y2} stroke="var(--accent)" strokeWidth="2.5" strokeDasharray="6 5" strokeOpacity="0.65" />
-                  <text x={(lg.x1 + lg.x2) / 2} y={(lg.y1 + lg.y2) / 2 - 8} textAnchor="middle" fill="var(--text3)" fontSize="11" fontFamily="var(--mono)">
-                    {lg.distance_km}km · {lg.transit_min}m
-                  </text>
-                </g>
-              ))}
-              {routeMap.stops.filter((st) => mapDay === 0 || st.day === mapDay).map((st, idx) => {
+              {visibleLegs.map((lg, i) => {
+                const isFlight = useTransit || lg.kind === "transit";
+                const dx = lg.x2 - lg.x1;
+                const dy = lg.y2 - lg.y1;
+                const dist = Math.hypot(dx, dy) || 1;
+                const curve = isFlight ? Math.min(72, Math.max(26, dist * 0.16)) : 0;
+                const cx = (lg.x1 + lg.x2) / 2 - (dy / dist) * curve;
+                const cy = (lg.y1 + lg.y2) / 2 + (dx / dist) * curve;
+                const lx = isFlight ? 0.25 * lg.x1 + 0.5 * cx + 0.25 * lg.x2 : (lg.x1 + lg.x2) / 2;
+                const ly = isFlight ? 0.25 * lg.y1 + 0.5 * cy + 0.25 * lg.y2 - 8 : (lg.y1 + lg.y2) / 2 - 8;
+                const legLabel = lg.badge
+                  ? `${lg.badge} · ${lg.distance_km}km · ${fmtDuration(lg.transit_min)}`
+                  : `${lg.distance_km}km · ${lg.transit_min}m`;
+                return (
+                  <g key={i}>
+                    {isFlight ? (
+                      <path
+                        d={`M ${lg.x1} ${lg.y1} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${lg.x2} ${lg.y2}`}
+                        fill="none"
+                        stroke="var(--accent)"
+                        strokeWidth="2.5"
+                        strokeDasharray="7 5"
+                        strokeOpacity="0.72"
+                      />
+                    ) : (
+                      <line x1={lg.x1} y1={lg.y1} x2={lg.x2} y2={lg.y2} stroke="var(--accent)" strokeWidth="2.5" strokeDasharray="6 5" strokeOpacity="0.65" />
+                    )}
+                    <text x={lx} y={ly} textAnchor="middle" fill="var(--text2)" fontSize="11.5" fontWeight={isFlight ? "600" : "400"} fontFamily="var(--mono)">
+                      {legLabel}
+                    </text>
+                  </g>
+                );
+              })}
+              {svgPins.map((st, idx) => {
                 const anchor = st.x < 220 ? "start" : st.x > 780 ? "end" : "middle";
                 const tx = st.x < 220 ? Math.max(16, st.x - 14) : st.x > 780 ? Math.min(984, st.x + 14) : st.x;
+                const pinText = st.kind === "transit" && st.badge ? st.badge : String(idx + 1);
+                const radius = st.kind === "transit" ? 19 : 15;
                 return (
                   <g key={st.id} className="map-pin" onClick={() => setDriverStop(st)} style={{ cursor: "pointer" }}>
-                    <circle cx={st.x} cy={st.y} r="15" fill={st.kind === "stay" ? "var(--amber)" : "var(--accent)"} />
-                    <text x={st.x} y={st.y + 4} textAnchor="middle" fill="#fff" fontSize="12" fontWeight="700" fontFamily="var(--mono)">{idx + 1}</text>
-                    <text x={tx} y={st.y + 32} textAnchor={anchor} fill="var(--text)" fontSize="13" fontWeight="600">{b(st.title)}</text>
+                    <circle cx={st.x} cy={st.y} r={radius} fill={st.kind === "stay" ? "var(--amber)" : "var(--accent)"} />
+                    <text x={st.x} y={st.y + 4} textAnchor="middle" fill="var(--accent-ink)" fontSize={st.kind === "transit" ? "10.5" : "12"} fontWeight="700" fontFamily="var(--mono)">{pinText}</text>
+                    <text x={tx} y={st.y + radius + 17} textAnchor={anchor} fill="var(--text)" fontSize="13" fontWeight="600">{b(st.title)}</text>
                   </g>
                 );
               })}
             </svg>
+            )}
           </div>
           <div className="list">
-            {routeMap.stops.filter((st) => mapDay === 0 || st.day === mapDay).map((st, idx) => (
+            {visibleStops.map((st, idx) => (
               <div key={st.id} className="list-row vault-row">
-                <span className="badge tnum">D{st.day} · #{idx + 1}</span>
+                <span className="badge tnum">D{st.day} · {st.kind === "transit" && st.badge ? st.badge : `#${idx + 1}`}</span>
                 <div className="grow">
                   <strong>{b(st.title)}</strong>
                   <div className="small muted">{st.local_address}</div>
@@ -461,7 +528,8 @@ export function TripsView() {
             ))}
           </div>
         </section>
-      )}
+        );
+      })()}
 
       {subTab === "ledger" && (() => {
         const expSum = state.trip_expenses[trip.id];
