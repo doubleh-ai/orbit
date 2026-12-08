@@ -18,6 +18,41 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "smart_booking_llm":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="12" y="14" width="136" height="128" rx="10" className="rn-panel" />
+          <text x="24" y="32" className="rn-label">{zh ? "订单截图 / 粘贴文本" : "SCREENSHOT / TEXT"}</text>
+          <rect x="22" y="42" width="116" height="58" rx="7" className="rn-card-surface" />
+          <rect x="30" y="52" width="52" height="8" rx="4" className="rn-card-tint" />
+          <rect x="30" y="66" width="96" height="7" rx="3.5" className="rn-card-tint" />
+          <rect x="30" y="80" width="76" height="7" rx="3.5" className="rn-card-tint" />
+          <rect x="22" y="42" width="46" height="58" rx="7" className="rn-shimmer" />
+          <rect x="22" y="110" width="116" height="22" rx="6" className="rn-pill-accent" />
+          <text x="80" y="124" textAnchor="middle" className="rn-pill-txt">{zh ? "Roam · 视觉大模型" : "Roam · Vision LLM"}</text>
+
+          <path d="M 154 78 L 182 78" className="rn-flow-line" />
+          <polygon points="182,74 190,78 182,82" className="rn-accent-fill" />
+
+          <rect x="196" y="14" width="152" height="128" rx="10" className="rn-panel" />
+          <text x="208" y="32" className="rn-label">{zh ? "已识别 · 联程多段草稿" : "PARSED · MULTI-LEG"}</text>
+          <g className="rn-slide-a">
+            <rect x="206" y="40" width="132" height="32" rx="7" className="rn-card-surface" />
+            <text x="214" y="54" className="rn-code">CA725</text>
+            <text x="256" y="54" className="rn-txt-sm">HGH → KIX</text>
+            <text x="214" y="66" className="rn-mono-sm">08:00 SHA → 11:15 TYO</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="206" y="78" width="132" height="32" rx="7" className="rn-card-surface" />
+            <text x="214" y="92" className="rn-code">MM111</text>
+            <text x="256" y="92" className="rn-txt-sm">KIX → CTS</text>
+            <text x="214" y="104" className="rn-mono-sm">13:55 TYO → 15:50 TYO</text>
+          </g>
+          <rect x="206" y="116" width="132" height="18" rx="6" className="rn-accent-fill" />
+          <text x="272" y="128" textAnchor="middle" className="rn-pin-code">{zh ? "一键确认写入（2 项）" : "Add 2 items to trip"}</text>
+        </svg>
+      );
+
     case "booking_editor":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

@@ -13,7 +13,7 @@ import unicodedata
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import ops
+from . import ops, timezones
 
 AIRPORTS: dict[str, dict] = {
     "PVG": {"city_zh": "上海浦东", "city_en": "Shanghai Pudong", "tz": "Asia/Shanghai", "lat": 31.1443, "lon": 121.8083},
@@ -403,6 +403,190 @@ def parse_booking(
         "meta_en": " · ".join(meta_bits_en),
         "engine": "image-fallback" if image_data_url else "rules",
     }
+
+
+_BOOKING_KIND_MAP = {
+    "transit": "transit", "flight": "transit", "train": "transit", "rail": "transit", "ferry": "transit", "bus": "transit",
+    "stay": "stay", "hotel": "stay", "ryokan": "stay", "inn": "stay", "resort": "stay", "lodging": "stay",
+    "activity": "activity", "tour": "activity", "ticket": "activity", "stop": "activity",
+}
+_RAIL_HINT_RE = re.compile(r"(?:^[GDZTK]\d+|高铁|动车|新干线|火车站|车站|shinkansen|station|rail|train)", re.IGNORECASE)
+_HHMM_FLEX_RE = re.compile(r"^\s*([01]?\d|2[0-3]):([0-5]\d)\s*$")
+
+
+def _norm_hhmm(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    m = _HHMM_FLEX_RE.match(value)
+    return f"{int(m.group(1)):02d}:{m.group(2)}" if m else ""
+
+
+def _resolve_day_index(raw_date: object, raw_day: object, trip_start: str) -> int:
+    if isinstance(raw_date, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", raw_date.strip()) and re.match(r"^\d{4}-\d{2}-\d{2}$", trip_start or ""):
+        try:
+            delta = (date.fromisoformat(raw_date.strip()) - date.fromisoformat(trip_start)).days + 1
+            if 1 <= delta <= 60:
+                return delta
+        except ValueError:
+            pass
+    try:
+        day_num = int(raw_day)
+        if 1 <= day_num <= 60:
+            return day_num
+    except (TypeError, ValueError):
+        pass
+    return 1
+
+
+def _enrich_flight_title(title: str, ocode: str, dcode: str, *, lang: str) -> str:
+    if ocode in title and dcode in title:
+        return title
+    parts = re.split(r"\s*(?:→|->|—>|to)\s*", title, maxsplit=1, flags=re.IGNORECASE)
+    if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+        left, right = parts[0].strip(), parts[1].strip()
+        if ocode not in left:
+            left = f"{left} {ocode}"
+        if dcode not in right:
+            right = f"{right} {dcode}"
+        return f"{left} → {right}"
+    oinfo, dinfo = AIRPORTS.get(ocode), AIRPORTS.get(dcode)
+    if oinfo and dinfo:
+        key = "city_zh" if lang == "zh" else "city_en"
+        return f"{oinfo[key]} {ocode} → {dinfo[key]} {dcode}"
+    return title
+
+
+def normalize_booking_draft(
+    raw: dict,
+    *,
+    trip_tz: str = "Asia/Tokyo",
+    trip_start: str = "",
+    trip_days: int = 5,
+    engine: str = "live_gateway",
+) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    raw_kind = str(raw.get("kind") or "").strip().lower()
+    kind = _BOOKING_KIND_MAP.get(raw_kind)
+    if not kind:
+        return None
+    title_zh = str(raw.get("title_zh") or raw.get("title") or "").strip()
+    title_en = str(raw.get("title_en") or "").strip()
+    if not title_zh and not title_en:
+        return None
+    title_zh = (title_zh or title_en)[:120]
+    title_en = (title_en or title_zh)[:120]
+
+    badge = str(raw.get("badge") or "").strip()[:24]
+    start_time = _norm_hhmm(raw.get("start_time"))
+    end_time = _norm_hhmm(raw.get("end_time"))
+    day_index = _resolve_day_index(raw.get("date"), raw.get("day_index"), trip_start)
+    if day_index > 60:
+        day_index = max(1, min(60, trip_days))
+    try:
+        day_offset = max(0, min(3, int(raw.get("day_offset") or 0)))
+    except (TypeError, ValueError):
+        day_offset = 0
+
+    meta_zh = str(raw.get("meta_zh") or raw.get("meta") or "").strip()[:160]
+    meta_en = str(raw.get("meta_en") or "").strip()[:160]
+    meta_zh = meta_zh or meta_en
+    meta_en = meta_en or meta_zh
+
+    raw_origin_tz = str(raw.get("origin_tz") or "").strip()
+    raw_dest_tz = str(raw.get("dest_tz") or "").strip()
+    safe_trip_tz = trip_tz if timezones.valid_tz(trip_tz) else "Asia/Tokyo"
+
+    if kind == "transit":
+        ocode = str(raw.get("origin_code") or "").strip().upper()
+        dcode = str(raw.get("dest_code") or "").strip().upper()
+        if ocode not in AIRPORTS:
+            ocode = ""
+        if dcode not in AIRPORTS:
+            dcode = ""
+        if not (ocode and dcode):
+            found = _extract_ordered_airports(f"{ocode} {dcode} {title_zh} {title_en}")
+            if not ocode and len(found) >= 1:
+                ocode = found[0][0]
+            if not dcode and len(found) >= 2:
+                dcode = found[1][0]
+            elif not dcode and len(found) == 1 and found[0][0] != ocode:
+                dcode = found[0][0]
+        is_rail = bool(_RAIL_HINT_RE.search(badge) or _RAIL_HINT_RE.search(f"{title_zh} {title_en}"))
+        if not is_rail and ocode and dcode and ocode != dcode:
+            title_zh = _enrich_flight_title(title_zh, ocode, dcode, lang="zh")[:120]
+            title_en = _enrich_flight_title(title_en, ocode, dcode, lang="en")[:120]
+        origin_tz = raw_origin_tz if timezones.valid_tz(raw_origin_tz) else (
+            AIRPORTS[ocode]["tz"] if ocode in AIRPORTS else safe_trip_tz
+        )
+        dest_tz = raw_dest_tz if timezones.valid_tz(raw_dest_tz) else (
+            AIRPORTS[dcode]["tz"] if dcode in AIRPORTS else safe_trip_tz
+        )
+    else:
+        origin_tz = ""
+        dest_tz = raw_dest_tz if timezones.valid_tz(raw_dest_tz) else safe_trip_tz
+
+    return {
+        "kind": kind,
+        "day_index": day_index,
+        "badge": badge,
+        "title_zh": title_zh,
+        "title_en": title_en,
+        "start_time": start_time,
+        "end_time": end_time,
+        "origin_tz": origin_tz,
+        "dest_tz": dest_tz,
+        "day_offset": day_offset,
+        "meta_zh": meta_zh,
+        "meta_en": meta_en,
+        "engine": engine,
+    }
+
+
+def _extract_iso_date_hint(line: str, trip_start: str) -> str:
+    m_iso = re.search(r"(\d{4}-\d{2}-\d{2})", line)
+    if m_iso:
+        return m_iso.group(1)
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", trip_start or ""):
+        year = int(trip_start[:4])
+        m_md = re.search(r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?", line)
+        if m_md:
+            try:
+                return date(year, int(m_md.group(1)), int(m_md.group(2))).isoformat()
+            except ValueError:
+                return ""
+    return ""
+
+
+def parse_bookings_local(
+    text: str,
+    filename: str = "",
+    image_data_url: str = "",
+    trip_tz: str = "Asia/Tokyo",
+    trip_start: str = "",
+    trip_days: int = 5,
+) -> list[dict]:
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    flight_lines: list[tuple[str, str]] = []
+    carried_date = ""
+    for ln in lines:
+        hint = _extract_iso_date_hint(ln, trip_start)
+        if hint:
+            carried_date = hint
+        if re.search(r"\b([A-Z]{2}\d{2,4}|[GD]\d{2,4})\b", ln.upper()):
+            flight_lines.append((ln, hint or carried_date))
+    if len(flight_lines) >= 2:
+        out: list[dict] = []
+        for ln, d_hint in flight_lines[:8]:
+            chunk = f"{d_hint} {ln}" if d_hint and d_hint not in ln else ln
+            out.append(parse_booking(chunk, "", "", trip_tz, trip_start, trip_days, use_gateway=False))
+        return out
+    enriched_text = text or ""
+    if enriched_text and not re.search(r"\d{4}-\d{2}-\d{2}", enriched_text):
+        hint = _extract_iso_date_hint(enriched_text, trip_start)
+        if hint:
+            enriched_text = f"{hint} {enriched_text}"
+    return [parse_booking(enriched_text, filename, image_data_url, trip_tz, trip_start, trip_days, use_gateway=False)]
 
 
 def _wmo_label(code: int) -> tuple[str, str, str]:

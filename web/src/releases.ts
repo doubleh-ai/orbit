@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.5.1";
+export const CURRENT_VERSION = "v0.5.2";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "smart_booking_llm"
   | "booking_editor"
   | "flight_schedule"
   | "flight_corridor"
@@ -34,6 +35,68 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.5.2",
+    date: "2026-12-08",
+    headline: {
+      zh: "智能导入订单正式接入视觉大模型 · 联程多段一键批量提取",
+      en: "Vision LLM Smart Booking Import & Multi-Leg Batch Extraction",
+    },
+    intro: {
+      zh: "修复「智能导入订单」此前仅走本地正则与独立 Gemini Key 的问题，现已全面接入工作区已配置的统一多模态大模型网关，支持订单截图直读、剪贴板粘贴与多段联程航班批量核对写入。",
+      en: "Smart Booking Import now connects directly to your configured multimodal LLM gateway instead of local regex fallbacks, supporting screenshot vision, clipboard paste, and multi-leg batch extraction.",
+    },
+    features: [
+      {
+        id: "smart-booking-llm",
+        tag: { zh: "视觉大模型", en: "Vision LLM" },
+        title: { zh: "接入统一多模态大模型网关 · 截图直读与透明状态提示", en: "Unified Multimodal Gateway & Transparent Engine Status" },
+        summary: {
+          zh: "直接复用管理台已配置的 OpenAI 兼容网关、Gemini 或 DeepSeek 模型，自动高清压缩大体积截图并补全三字码与起降双时区。",
+          en: "Reuses your configured OpenAI-compatible, Gemini, or DeepSeek gateway with automatic screenshot compression, IATA enrichment, and dual-timezone detection.",
+        },
+        points: {
+          zh: [
+            "解析结果顶部实时标注当前识别模型名（如 gpt-6.2-sol），若预算触顶或网关不支持视觉则明确提示回退原因",
+            "支持在输入框直接 Ctrl/Cmd+V 粘贴剪贴板截图，自动缩放高清大图并展示缩略图预览与移除按钮",
+            "自动脱敏证件号、手机号与银行卡号，并纳入 Roam 的算力账本统计",
+          ],
+          en: [
+            "Displays the exact model that parsed your booking, or the concrete fallback reason if vision or budget is unavailable",
+            "Paste screenshots directly via Ctrl/Cmd+V with automatic client-side downscaling and thumbnail preview",
+            "Redacts sensitive IDs, card numbers, and phone numbers while metering usage in Roam's FinOps ledger",
+          ],
+        },
+        visual: "smart_booking_llm",
+        animated: true,
+        jumpCabin: "trips",
+      },
+      {
+        id: "batch-booking-drafts",
+        tag: { zh: "批量导入", en: "Batch Import" },
+        title: { zh: "单张联程 / 往返截图一次提取多段航程与住宿", en: "Multi-Leg & Round-Trip Batch Review in One Shot" },
+        summary: {
+          zh: "上传包含去程、中转、返程的多段机票截图或长确认单，Roam 会按时间顺序拆分出全部草稿卡片，逐条微调后一键批量写入。",
+          en: "Upload a round-trip or connecting flight screenshot to extract every leg chronologically, tweak or drop individual cards, and commit all at once.",
+        },
+        points: {
+          zh: [
+            "单次最多提取 8–12 段航程、高铁、酒店或定时活动，自动按行程起始日期换算归属第几天与跨日偏移（+d）",
+            "每张识别卡片均可独立修改类型、航班号、起降时间、非预设 IANA 时区与航站楼备注，或单点移除多余项",
+            "一键「确认写入（N 项）」后同步刷新登机牌、周/日日程与航线走廊动线图",
+          ],
+          en: [
+            "Extracts multiple flights, trains, stays, or activities with automatic trip day index and arrival day offset (+d)",
+            "Edit any field or custom IANA timezone per card, or remove unwanted items before saving",
+            "Batch-commit writes every confirmed booking and refreshes Schedule and Route Map immediately",
+          ],
+        },
+        visual: "multi_flight_import",
+        animated: true,
+        jumpCabin: "trips",
+      },
+    ],
+  },
   {
     version: "v0.5.1",
     date: "2026-12-08",

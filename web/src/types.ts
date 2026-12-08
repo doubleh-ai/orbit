@@ -107,9 +107,14 @@ export interface LedgerEntry { id: number; agent_slug: string; model: string; mo
 export interface NotifLog { id: number; provider: string; title: string; status: string; detail: string; created_at: number }
 export interface TzJump { badge: string; title: Bi; start: string; end: string; origin_tz: string; origin_city: string; origin_offset: string; dest_tz: string; dest_city: string; dest_offset: string }
 export interface BookingDraft {
-  kind: "transit" | "stay"; day_index: number; badge: string; title_zh: string; title_en: string;
+  kind: "transit" | "stay" | "activity"; day_index: number; badge: string; title_zh: string; title_en: string;
   start_time: string; end_time: string; origin_tz: string; dest_tz: string; day_offset: number;
   meta_zh: string; meta_en: string; engine: string;
+}
+export interface BookingParseResponse {
+  draft: BookingDraft;
+  drafts?: BookingDraft[];
+  engine?: ChatEngineMeta;
 }
 export interface WeatherDay { date: string; min_c: number; max_c: number; precip_pct: number; condition: string; label: Bi }
 export interface RadarAlert {

@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
-import { Copy, Download, ExternalLink, Link2, PackageCheck, Pencil, Trash2, Unlink } from "lucide-react";
+import { useEffect, useState, type ClipboardEvent } from "react";
+import { AlertTriangle, Copy, Download, ExternalLink, Link2, PackageCheck, Pencil, Sparkles, Trash2, Unlink, X } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { clockIn, fmtDuration, offsetLabel, shortDate, zonedInstant } from "../time";
-import type { BookingDraft, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripExpenseItem, TripItem } from "../types";
+import type { BookingDraft, BookingParseResponse, ChatEngineMeta, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripExpenseItem, TripItem } from "../types";
 import { Empty, Modal, Seg, Select, TzDot } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { copyTripPassLink } from "./GuestTripView";
@@ -71,6 +71,40 @@ function Transit({
   );
 }
 
+const ALLOWED_BOOKING_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+async function prepareBookingImage(file: File): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => resolve("");
+    reader.readAsDataURL(file);
+  });
+  if (!rawDataUrl) return "";
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("decode"));
+      el.src = rawDataUrl;
+    });
+    const maxSide = 2048;
+    const tooLarge = rawDataUrl.length > 1_800_000 || img.naturalWidth > maxSide || img.naturalHeight > maxSide;
+    if (!tooLarge) return rawDataUrl;
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+    canvas.height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return rawDataUrl;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const compressed = canvas.toDataURL("image/jpeg", 0.88);
+    return compressed.length < rawDataUrl.length ? compressed : rawDataUrl;
+  } catch {
+    return rawDataUrl;
+  }
+}
+
 export function TripsView() {
   const { state, t, b, locale, run, toast } = useApp();
   const trips = state.projects.filter((p) => p.domain === "trip");
@@ -80,8 +114,10 @@ export function TripsView() {
   const [rawText, setRawText] = useState("");
   const [shotName, setShotName] = useState("");
   const [shotData, setShotData] = useState("");
-  const [draft, setDraft] = useState<BookingDraft | null>(null);
+  const [drafts, setDrafts] = useState<BookingDraft[]>([]);
+  const [parseEngine, setParseEngine] = useState<ChatEngineMeta | null>(null);
   const [parsing, setParsing] = useState(false);
+  const [committing, setCommitting] = useState(false);
 
   const [radar, setRadar] = useState<RadarData | null>(null);
   const [routeMap, setRouteMap] = useState<RouteMapData | null>(null);
@@ -161,6 +197,31 @@ export function TripsView() {
     setCreating(false);
   }
 
+  function resetImportModal() {
+    setImporting(false);
+    setDrafts([]);
+    setParseEngine(null);
+    setRawText("");
+    setShotName("");
+    setShotData("");
+  }
+
+  function tzOptions(currentTz?: string) {
+    const base = state.timezones.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz}` }));
+    if (currentTz && !base.some((o) => o.value === currentTz)) {
+      base.push({ value: currentTz, label: currentTz });
+    }
+    return base;
+  }
+
+  function updateDraft(idx: number, patch: Partial<BookingDraft>) {
+    setDrafts((prev) => prev.map((d, i) => (i === idx ? { ...d, ...patch } : d)));
+  }
+
+  function removeDraft(idx: number) {
+    setDrafts((prev) => prev.filter((_, i) => i !== idx));
+  }
+
   async function runParse(overrideText?: string, overrideName?: string, overrideData?: string) {
     if (!trip) return;
     const textVal = (overrideText ?? rawText).trim();
@@ -169,10 +230,12 @@ export function TripsView() {
     if (!textVal && !imgVal) return;
     setParsing(true);
     try {
-      const res = await api<{ draft: BookingDraft }>(`/api/trips/${trip.id}/ingest/parse`, "POST", {
+      const res = await api<BookingParseResponse>(`/api/trips/${trip.id}/ingest/parse`, "POST", {
         text: textVal, filename: fileVal, image_data_url: imgVal,
       });
-      setDraft(res.draft);
+      const list = Array.isArray(res.drafts) && res.drafts.length > 0 ? res.drafts : (res.draft ? [res.draft] : []);
+      setDrafts(list);
+      setParseEngine(res.engine ?? null);
     } catch {
       toast(t("actionFailed"));
     } finally {
@@ -180,35 +243,64 @@ export function TripsView() {
     }
   }
 
-  async function commitDraft() {
-    if (!trip || !draft) return;
-    const ok = await run(() => api(`/api/trips/${trip.id}/ingest/commit`, "POST", {
-      kind: draft.kind, day_index: draft.day_index, badge: draft.badge,
-      title_zh: draft.title_zh, title_en: draft.title_en || draft.title_zh,
-      start_time: draft.start_time, end_time: draft.end_time,
-      origin_tz: draft.origin_tz, dest_tz: draft.dest_tz, day_offset: draft.day_offset,
-      meta_zh: draft.meta_zh, meta_en: draft.meta_en || draft.meta_zh,
-    }));
-    if (ok) {
-      toast(t("bookingAdded"));
-      setImporting(false);
-      setDraft(null);
-      setRawText("");
-      setShotName("");
-      setShotData("");
+  async function commitDrafts() {
+    if (!trip || drafts.length === 0) return;
+    setCommitting(true);
+    try {
+      const count = drafts.length;
+      const ok = await run(async () => {
+        for (const d of drafts) {
+          await api(`/api/trips/${trip.id}/ingest/commit`, "POST", {
+            kind: d.kind, day_index: Math.max(1, Math.min(60, d.day_index || 1)), badge: d.badge,
+            title_zh: d.title_zh, title_en: d.title_en || d.title_zh,
+            start_time: d.start_time, end_time: d.end_time,
+            origin_tz: d.kind === "transit" ? d.origin_tz : "",
+            dest_tz: d.dest_tz || trip.timezone,
+            day_offset: d.kind === "transit" ? Math.max(0, Math.min(3, d.day_offset || 0)) : 0,
+            meta_zh: d.meta_zh, meta_en: d.meta_en || d.meta_zh,
+          });
+        }
+        return true;
+      });
+      if (ok) {
+        toast(count > 1 ? t("bookingsAddedCount", { n: count }) : t("bookingAdded"));
+        resetImportModal();
+      }
+    } finally {
+      setCommitting(false);
     }
   }
 
-  function onFile(file: File | undefined) {
+  async function onFile(file: File | undefined) {
     if (!file) return;
-    setShotName(file.name);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === "string" ? reader.result : "";
-      setShotData(dataUrl);
-      void runParse(rawText, file.name, dataUrl);
-    };
-    reader.readAsDataURL(file);
+    if (file.type && !ALLOWED_BOOKING_IMAGE_MIMES.has(file.type)) {
+      toast(t("chatImageFormat"));
+      return;
+    }
+    const name = file.name || "booking-screenshot.png";
+    setShotName(name);
+    const dataUrl = await prepareBookingImage(file);
+    if (!dataUrl) {
+      toast(t("chatImageInvalid"));
+      return;
+    }
+    setShotData(dataUrl);
+    void runParse(rawText, name, dataUrl);
+  }
+
+  function onPasteBooking(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          void onFile(file);
+          return;
+        }
+      }
+    }
   }
 
   async function runFlightSearch(o?: string, d?: string, dt?: string) {
@@ -412,8 +504,12 @@ export function TripsView() {
     </Modal>
   );
 
+  const parseReasonText = parseEngine?.reason
+    ? t(`chatReason_${parseEngine.reason}`)
+    : (parseEngine ? b(parseEngine.label) : "");
+
   const importModal = importing && trip && (
-    <Modal title={t("importBooking")} closeLabel={t("close")} onClose={() => { setImporting(false); setDraft(null); }}>
+    <Modal title={t("importBooking")} closeLabel={t("close")} onClose={resetImportModal}>
       <div className="stack">
         <p className="muted small">{t("importHint")}</p>
         <div className="chips">
@@ -428,55 +524,133 @@ export function TripsView() {
             void runParse(s);
           }}>{t("sampleStay")}</button>
         </div>
-        <textarea className="area" rows={3} value={rawText} onChange={(e) => setRawText(e.target.value)} placeholder={t("pasteOrder")} />
+        <textarea
+          className="area"
+          rows={3}
+          value={rawText}
+          onChange={(e) => setRawText(e.target.value)}
+          onPaste={onPasteBooking}
+          placeholder={t("pasteOrder")}
+        />
+        {shotData && (
+          <div className="import-shot-bar">
+            <img src={shotData} alt={shotName || t("uploadShot")} className="import-shot-thumb" />
+            <div className="import-shot-meta">
+              <strong>{shotName || t("uploadShot")}</strong>
+              <span className="muted small">{Math.max(1, Math.round((shotData.length * 0.75) / 1024))} KB</span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn sm"
+              onClick={() => { setShotName(""); setShotData(""); }}
+              aria-label={t("clearShot")}
+              title={t("clearShot")}
+            >
+              <X size={14} strokeWidth={1.7} />
+            </button>
+          </div>
+        )}
         <div className="row-gap wrap">
           <label className="btn sm upload-btn">
             <PaperclipIcon size={14} /> {shotName || t("uploadShot")}
-            <input type="file" accept="image/*" onChange={(e) => onFile(e.target.files?.[0])} />
+            <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ""; }} />
           </label>
           <div className="grow" />
           <button type="button" className="btn primary sm" disabled={parsing || (!rawText.trim() && !shotData)} onClick={() => void runParse()}>
-            {t("parseBtn")}
+            {parsing ? t("parsingBooking") : t("parseBtn")}
           </button>
         </div>
-        {draft && (
-          <div className="draft-box stack">
-            {draft.engine === "image-fallback" && <p className="notice warn small">{t("engineImageHint")}</p>}
-            <div className="grid-2">
-              <div className="field"><span>{t("bookingKind")}</span>
-                <Select ariaLabel={t("bookingKind")} value={draft.kind} onChange={(v) => setDraft({ ...draft, kind: v as "transit" | "stay" })} options={[
-                  { value: "transit", label: t("kindTransit") },
-                  { value: "stay", label: t("kindStay") },
-                ]} />
+        {drafts.length > 0 && (
+          <div className="stack">
+            {parseEngine?.mode === "live_gateway" ? (
+              <div className="import-engine-pill" data-mode="live">
+                <Sparkles size={14} strokeWidth={1.8} />
+                <span>{t("engineLiveParsed", { model: parseEngine.model || parseEngine.provider, n: drafts.length })}</span>
               </div>
-              <label className="field">{t("bookingCode")}
-                <input value={draft.badge} onChange={(e) => setDraft({ ...draft, badge: e.target.value })} />
-              </label>
-            </div>
-            <label className="field">{t("bookingTitle")}
-              <input value={locale === "en" ? draft.title_en : draft.title_zh} onChange={(e) => setDraft({ ...draft, title_zh: e.target.value, title_en: e.target.value })} />
-            </label>
-            <div className="grid-2">
-              <label className="field">{t("start")}<input type="time" value={draft.start_time} onChange={(e) => setDraft({ ...draft, start_time: e.target.value })} /></label>
-              <label className="field">{t("end")}<input type="time" value={draft.end_time} onChange={(e) => setDraft({ ...draft, end_time: e.target.value })} /></label>
-            </div>
-            {draft.kind === "transit" && (
-              <div className="grid-2">
-                <div className="field"><span>{t("originTz")}</span>
-                  <Select ariaLabel={t("originTz")} value={draft.origin_tz || "Asia/Shanghai"} onChange={(v) => setDraft({ ...draft, origin_tz: v })} options={state.timezones.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz}` }))} />
-                </div>
-                <div className="field"><span>{t("destTz")}</span>
-                  <Select ariaLabel={t("destTz")} value={draft.dest_tz || trip.timezone} onChange={(v) => setDraft({ ...draft, dest_tz: v })} options={state.timezones.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz}` }))} />
-                </div>
+            ) : parseEngine ? (
+              <div className="import-engine-pill" data-mode="fallback">
+                <AlertTriangle size={14} strokeWidth={1.8} />
+                <span>
+                  {shotData
+                    ? t("engineFallbackImageWarn", { reason: parseReasonText })
+                    : t("engineFallbackParsed", { reason: parseReasonText })}
+                </span>
               </div>
-            )}
-            <div className="grid-2">
-              <label className="field">{t("dayIndexLabel")}<input type="number" min={1} max={60} value={draft.day_index} onChange={(e) => setDraft({ ...draft, day_index: Number(e.target.value) || 1 })} /></label>
-              <label className="field">{t("bookingMeta")}<input value={locale === "en" ? draft.meta_en : draft.meta_zh} onChange={(e) => setDraft({ ...draft, meta_zh: e.target.value, meta_en: e.target.value })} /></label>
+            ) : drafts[0]?.engine === "image-fallback" ? (
+              <p className="notice warn small">{t("engineImageHint")}</p>
+            ) : null}
+
+            <div className="draft-list">
+              {drafts.map((item, idx) => (
+                <div key={idx} className="draft-box stack">
+                  {drafts.length > 1 && (
+                    <div className="draft-card-head">
+                      <div className="row-gap">
+                        <span className="muted small">{t("draftItemIndex", { n: idx + 1 })}</span>
+                        {item.badge && <span className="badge tnum">{item.badge}</span>}
+                      </div>
+                      <button
+                        type="button"
+                        className="icon-btn sm trip-del-btn"
+                        onClick={() => removeDraft(idx)}
+                        aria-label={t("removeDraftItem")}
+                        title={t("removeDraftItem")}
+                      >
+                        <Trash2 size={14} strokeWidth={1.65} />
+                      </button>
+                    </div>
+                  )}
+                  <div className="grid-2">
+                    <div className="field"><span>{t("bookingKind")}</span>
+                      <Select ariaLabel={t("bookingKind")} value={item.kind} onChange={(v) => updateDraft(idx, { kind: v as BookingDraft["kind"] })} options={[
+                        { value: "transit", label: t("kindTransit") },
+                        { value: "stay", label: t("kindStay") },
+                        { value: "activity", label: t("kindActivity") },
+                      ]} />
+                    </div>
+                    <label className="field">{t("bookingCode")}
+                      <input value={item.badge} onChange={(e) => updateDraft(idx, { badge: e.target.value })} />
+                    </label>
+                  </div>
+                  <label className="field">{t("bookingTitle")}
+                    <input value={locale === "en" ? item.title_en : item.title_zh} onChange={(e) => updateDraft(idx, { title_zh: e.target.value, title_en: e.target.value })} />
+                  </label>
+                  <div className="grid-2">
+                    <label className="field">{t("start")}<input type="time" value={item.start_time} onChange={(e) => updateDraft(idx, { start_time: e.target.value })} /></label>
+                    <label className="field">{t("end")}<input type="time" value={item.end_time} onChange={(e) => updateDraft(idx, { end_time: e.target.value })} /></label>
+                  </div>
+                  {item.kind === "transit" && (
+                    <div className="grid-2">
+                      <div className="field"><span>{t("originTz")}</span>
+                        <Select ariaLabel={t("originTz")} value={item.origin_tz || "Asia/Shanghai"} onChange={(v) => updateDraft(idx, { origin_tz: v })} options={tzOptions(item.origin_tz)} />
+                      </div>
+                      <div className="field"><span>{t("destTz")}</span>
+                        <Select ariaLabel={t("destTz")} value={item.dest_tz || trip.timezone} onChange={(v) => updateDraft(idx, { dest_tz: v })} options={tzOptions(item.dest_tz || trip.timezone)} />
+                      </div>
+                    </div>
+                  )}
+                  <div className="grid-2">
+                    <label className="field">{t("dayIndexLabel")}<input type="number" min={1} max={60} value={item.day_index} onChange={(e) => updateDraft(idx, { day_index: Number(e.target.value) || 1 })} /></label>
+                    {item.kind === "transit" ? (
+                      <label className="field">{t("dayOffsetLabel")}<input type="number" min={0} max={3} value={item.day_offset} onChange={(e) => updateDraft(idx, { day_offset: Math.max(0, Math.min(3, Number(e.target.value) || 0)) })} /></label>
+                    ) : (
+                      <label className="field">{t("bookingMeta")}<input value={locale === "en" ? item.meta_en : item.meta_zh} onChange={(e) => updateDraft(idx, { meta_zh: e.target.value, meta_en: e.target.value })} /></label>
+                    )}
+                  </div>
+                  {item.kind === "transit" && (
+                    <label className="field">{t("bookingMeta")}<input value={locale === "en" ? item.meta_en : item.meta_zh} onChange={(e) => updateDraft(idx, { meta_zh: e.target.value, meta_en: e.target.value })} /></label>
+                  )}
+                </div>
+              ))}
             </div>
+
             <div className="row-gap end">
-              <button type="button" className="btn" onClick={() => setDraft(null)}>{t("cancel")}</button>
-              <button type="button" className="btn primary" onClick={() => void commitDraft()}>{t("commitBooking")}</button>
+              <button type="button" className="btn" onClick={() => { setDrafts([]); setParseEngine(null); }}>{t("cancel")}</button>
+              <button type="button" className="btn primary" disabled={committing} onClick={() => void commitDrafts()}>
+                {committing
+                  ? t("committingBooking")
+                  : (drafts.length > 1 ? t("commitBookingsCount", { n: drafts.length }) : t("commitBooking"))}
+              </button>
             </div>
           </div>
         )}

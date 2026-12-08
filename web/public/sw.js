@@ -1,4 +1,4 @@
-const CACHE = "orbit-shell-v12";
+const CACHE = "orbit-shell-v13";
 const SHELL = ["/", "/favicon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {

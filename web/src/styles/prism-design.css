@@ -325,6 +325,16 @@ input.plain:focus-visible { outline: none; }
 .area { width: 100%; min-width: 0; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border2); background: var(--surface); font: inherit; color: inherit; resize: vertical; }
 .upload-btn { position: relative; overflow: hidden; cursor: pointer; } .upload-btn input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .draft-box { padding: 12px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--border); }
+.import-shot-bar { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 9px; background: var(--bg2); border: 1px solid var(--border); min-width: 0; }
+.import-shot-thumb { width: 44px; height: 44px; border-radius: 6px; object-fit: cover; border: 1px solid var(--border2); flex: none; background: var(--surface); }
+.import-shot-meta { min-width: 0; flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.import-shot-meta strong { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-engine-pill { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border-radius: 9px; font-size: 12.5px; line-height: 1.4; border: 1px solid var(--border); background: var(--bg2); color: var(--text2); }
+.import-engine-pill[data-mode="live"] { background: color-mix(in srgb, var(--accent) 11%, var(--surface)); border-color: color-mix(in srgb, var(--accent) 34%, var(--border)); color: var(--accent); font-weight: 550; }
+.import-engine-pill[data-mode="fallback"] { background: var(--amber-bg); border-color: rgba(154, 103, 0, 0.28); color: var(--amber); }
+.draft-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; max-height: 46vh; overflow-y: auto; padding-right: 2px; }
+.draft-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.draft-card-head .badge { font-size: 11.5px; }
 .weather-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; flex: 1 1 100%; min-width: 0; }
 .wx-pill { display: grid; gap: 2px; padding: 8px 10px; border-radius: 9px; background: var(--bg2); border: 1px solid var(--border); font-size: 11.5px; line-height: 1.25; }
 .wx-pill strong { display: inline-flex; align-items: center; gap: 4px; color: var(--text); font-family: var(--mono); font-size: 12.5px; }

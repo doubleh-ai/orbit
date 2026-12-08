@@ -222,10 +222,25 @@ class TripItemPatch(Body):
         return value
 
 
+_BOOKING_IMAGE_DATA_URL_RE = re.compile(r"^data:image/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$", re.ASCII)
+
+
 class BookingParseReq(Body):
-    text: str = Field(default="", max_length=3000)
+    text: str = Field(default="", max_length=8000)
     filename: str = Field(default="", max_length=120)
-    image_data_url: str = Field(default="", max_length=2_500_000)
+    image_data_url: str = Field(default="", max_length=8_000_000)
+
+    @field_validator("image_data_url")
+    @classmethod
+    def check_image_data_url(cls, value: str) -> str:
+        if not value:
+            return ""
+        compact = re.sub(r"\s+", "", value)
+        if not _BOOKING_IMAGE_DATA_URL_RE.match(compact):
+            raise ValueError("image must be a PNG, JPEG, or WebP base64 data URL")
+        if compact.startswith("data:image/jpg;base64,"):
+            compact = "data:image/jpeg;base64," + compact[len("data:image/jpg;base64,"):]
+        return compact
 
 
 class BookingCommitReq(Body):
@@ -1525,16 +1540,35 @@ def parse_trip_booking(project_id: int, body: BookingParseReq, ctx=Depends(auth)
     if not body.text and not body.image_data_url:
         raise HTTPException(422, "provide booking text or an image")
     with get_db() as db:
-        db.execute("BEGIN")
-        project = _need_trip(db, project_id, uid, write=True)
+        project = dict(_need_trip(db, project_id, uid, write=True))
+        agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='roam'", (uid,)).fetchone()
         trip_days = 5
         if project["start_date"] and project["end_date"]:
             try:
                 trip_days = max(1, (date.fromisoformat(project["end_date"]) - date.fromisoformat(project["start_date"])).days + 1)
             except ValueError:
                 pass
-    draft = travel.parse_booking(body.text, body.filename, body.image_data_url, project["timezone"], project["start_date"], trip_days)
-    return {"draft": draft}
+        llm.reset_call_diagnostic()
+        live = llm.try_live_booking_parse(
+            db, uid, agent,
+            text=body.text, filename=body.filename, image_data_url=body.image_data_url,
+            trip=project, trip_days=trip_days,
+        )
+        engine_meta = llm.last_call_diagnostic()
+    if live:
+        with get_db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            llm.record_usage(
+                db, uid, "roam", live["model"],
+                "booking_vision" if body.image_data_url else "booking_parse",
+                live["prompt_tokens"], live["completion_tokens"],
+                (body.filename or body.text or "Smart booking import")[:80],
+            )
+        bump()
+    drafts = live["drafts"] if live and live["drafts"] else travel.parse_bookings_local(
+        body.text, body.filename, body.image_data_url, project["timezone"], project["start_date"], trip_days,
+    )
+    return {"draft": drafts[0], "drafts": drafts, "engine": engine_meta}
 
 
 @app.post("/api/trips/{project_id}/ingest/commit", status_code=201)

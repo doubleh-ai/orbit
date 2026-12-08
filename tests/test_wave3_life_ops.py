@@ -201,6 +201,105 @@ def test_booking_parser_routes_gemini_credential_only_to_native_host(monkeypatch
     assert request.get_header("X-goog-api-key") == "gateway-fixture"
 
 
+def test_booking_ingest_uses_configured_openai_gateway_vision_and_multi_leg(owner, monkeypatch):
+    trip = make_trip(owner, name="Sapporo Trip", destination="Sapporo", start_date="2026-12-11", end_date="2026-12-14")
+    captured = []
+
+    class VisionGateway:
+        def open(self, request, timeout):
+            captured.append(request)
+            reply = {
+                "bookings": [
+                    {
+                        "kind": "flight",
+                        "badge": "CA725",
+                        "date": "2026-12-11",
+                        "origin_code": "HGH",
+                        "dest_code": "KIX",
+                        "title_zh": "杭州萧山 → 大阪关西",
+                        "title_en": "Hangzhou → Osaka Kansai",
+                        "start_time": "8:00",
+                        "end_time": "11:15",
+                        "origin_tz": "Asia/Shanghai",
+                        "dest_tz": "Asia/Tokyo",
+                        "day_offset": 0,
+                        "meta_zh": "T4 -> T1 联系电话 13800138000",
+                        "meta_en": "T4 -> T1 phone 13800138000",
+                    },
+                    {
+                        "kind": "transit",
+                        "badge": "MM111",
+                        "date": "2026-12-14",
+                        "origin_code": "KIX",
+                        "dest_code": "CTS",
+                        "title_zh": "大阪关西 KIX → 札幌新千岁 CTS",
+                        "title_en": "Osaka Kansai KIX → Sapporo CTS",
+                        "start_time": "13:55",
+                        "end_time": "15:50",
+                        "origin_tz": "Asia/Tokyo",
+                        "dest_tz": "Asia/Tokyo",
+                        "day_offset": 0,
+                        "meta_zh": "T2 -> D 经济舱",
+                        "meta_en": "T2 -> D Economy",
+                    },
+                ]
+            }
+            payload = {
+                "choices": [{"message": {"content": json.dumps(reply, ensure_ascii=False)}}],
+                "usage": {"prompt_tokens": 320, "completion_tokens": 180},
+            }
+            return io.BytesIO(json.dumps(payload).encode("utf-8"))
+
+    monkeypatch.setattr(ops, "build_llm_opener", lambda url, proxy: VisionGateway())
+    with db.get_db() as conn:
+        ops.set_setting(conn, "llm_provider", "openai-compatible")
+        ops.set_setting(conn, "llm_base_url", "https://gateway.example.test/v1")
+        ops.set_setting(conn, "llm_model", "gpt-6.2-sol")
+        ops.set_setting(conn, "llm_api_key", "sk-booking-fixture")
+
+    png_1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    parsed = result(owner.post(f"/api/trips/{trip}/ingest/parse", {
+        "filename": "roundtrip.png",
+        "image_data_url": png_1x1,
+    }))
+    assert len(captured) == 1
+    req = captured[0]
+    assert req.full_url == "https://gateway.example.test/v1/chat/completions"
+    assert req.get_header("Authorization") == "Bearer sk-booking-fixture"
+    sent = json.loads(req.data.decode("utf-8"))
+    assert sent["model"] == "gpt-6.2-sol"
+    assert sent["max_completion_tokens"] >= 4096 and "temperature" not in sent
+    user_parts = sent["messages"][1]["content"]
+    assert isinstance(user_parts, list) and any(p.get("type") == "image_url" for p in user_parts)
+
+    assert parsed["engine"]["mode"] == "live_gateway"
+    assert parsed["engine"]["model"] == "gpt-6.2-sol"
+    assert len(parsed["drafts"]) == 2
+    assert parsed["draft"] == parsed["drafts"][0]
+    first, second = parsed["drafts"]
+    assert first["badge"] == "CA725" and first["day_index"] == 1 and first["start_time"] == "08:00"
+    assert "HGH" in first["title_zh"] and "KIX" in first["title_zh"]
+    assert "13800138000" not in first["meta_zh"] and "[redacted]" in first["meta_zh"]
+    assert second["badge"] == "MM111" and second["day_index"] == 4
+
+    with db.get_db() as conn:
+        row = conn.execute(
+            "SELECT agent_slug, model, mode FROM llm_ledger WHERE mode='booking_vision' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert row is not None and row["agent_slug"] == "roam" and row["model"] == "gpt-6.2-sol"
+
+    # Text-only model with image attachment falls back gracefully with explicit vision_unsupported reason
+    with db.get_db() as conn:
+        ops.set_setting(conn, "llm_model", "deepseek-chat")
+    fallback = result(owner.post(f"/api/trips/{trip}/ingest/parse", {
+        "filename": "ticket.png",
+        "image_data_url": png_1x1,
+    }))
+    assert fallback["engine"]["mode"] == "gateway_error"
+    assert fallback["engine"]["reason"] == "vision_unsupported"
+    assert len(fallback["drafts"]) == 1 and fallback["draft"]["engine"] == "image-fallback"
+
+
 @pytest.mark.parametrize("budget_available", [True, False])
 def test_smart_packing_gateway_and_budget(owner, monkeypatch, budget_available):
     trip = make_trip(owner)
