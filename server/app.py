@@ -2867,8 +2867,18 @@ def _message_row(m) -> dict:
         for item in action["queued"]:
             planned = item["action"]
             step = {"kind": planned["type"], "title": planned["title"], "title_en": planned.get("title_en", planned["title"])}
-            if "start_time" in planned:
-                step.update(date=planned["date"], start=planned["start_time"], end=planned["end_time"])
+            if planned.get("badge"):
+                step["badge"] = planned["badge"]
+            if planned.get("date"):
+                step["date"] = planned["date"]
+            if planned.get("start_time"):
+                step.update(start=planned["start_time"], end=planned.get("end_time", ""))
+            if planned["type"] == "create_trip":
+                step.update(
+                    destination=planned.get("destination", ""),
+                    start_date=planned.get("start_date", ""),
+                    end_date=planned.get("end_date", ""),
+                )
             steps.append(step)
         action = {"kind": "manifest", "steps": steps} if steps else None
     return {"id": m["id"], "mode": m["mode"], "sender": m["sender_kind"], "speaker": m["speaker_slug"],
@@ -3407,13 +3417,21 @@ def _decide_structured_plan(db, uid: int, message, plan: dict, decision: str) ->
         if message["action_state"] == "applied":
             raise HTTPException(409, "already applied")
         reversals = []
+        created_trip_id: int | None = None
         for item in plan["queued"]:
             index = item["index"]
-            action = agent_brain.guard_action(db, uid, item["action"], message["project_id"])
+            candidate = dict(item["action"])
+            if candidate.get("type") == "create_trip_item" and not candidate.get("trip_id") and created_trip_id is not None:
+                candidate["trip_id"] = created_trip_id
+            action = agent_brain.guard_action(db, uid, candidate, message["project_id"])
             if not action:
                 results[index]["status"] = "skipped"
                 continue
-            ref, reversal = agent_brain.apply_action(db, uid, message["speaker_slug"], action, message["project_id"])
+            ref, reversal = agent_brain.apply_action(
+                db, uid, message["speaker_slug"], action, message["project_id"], created_trip_id=created_trip_id,
+            )
+            if action["type"] == "create_trip":
+                created_trip_id = int(ref)
             results[index].update(status="applied", id=ref)
             reversals.append({"index": index, "undo": reversal})
         if not reversals:

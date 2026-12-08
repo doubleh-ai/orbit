@@ -364,7 +364,7 @@ export function TripsView() {
     <div className="stack-lg">
       <section className="toolbar wrap">
         <div className="chips">
-          {trips.map((p) => <button type="button" key={p.id} className="chip pick" data-on={p.id === trip.id} onClick={() => setPid(p.id)}><TripIcon size={14} /> {b(p.name)}</button>)}
+          {trips.map((p) => <button type="button" key={p.id} data-trip-id={p.id} className="chip pick" data-on={p.id === trip.id} onClick={() => setPid(p.id)}><TripIcon size={14} /> {b(p.name)}</button>)}
         </div>
         <div className="grow" />
         <div className="row-gap wrap">

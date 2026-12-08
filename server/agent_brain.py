@@ -11,6 +11,7 @@ import unicodedata
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from . import config, timezones
 
@@ -75,7 +76,7 @@ _ACTION_REQUEST = re.compile(
     re.IGNORECASE,
 )
 MEMORY_CATEGORIES = ("preference", "schedule_rule", "fact", "style")
-MAX_PLAN_ACTIONS = 8
+MAX_PLAN_ACTIONS = 12
 ALLOWED_IMAGE_MIMES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_ATTACHMENT_BYTES = 8 * 1024 * 1024
@@ -635,6 +636,7 @@ def intents_for_action_refs(refs: list[dict], steps: list[dict] | None = None) -
 
 def intents_for_results(results: list[dict]) -> list[dict]:
     mapping = {
+        "create_trip": ("trips", "trip", "trips.focus_trip", "创建并打开行程", "Open trip"),
         "create_task": ("work", "task", "work.focus_task", "定位至任务", "Focus task"),
         "update_task": ("work", "task", "work.focus_task", "定位至任务", "Focus task"),
         "create_block": ("schedule", "block", "schedule.focus_block", "定位至日程", "Focus block"),
@@ -644,9 +646,12 @@ def intents_for_results(results: list[dict]) -> list[dict]:
         "create_vault_item": ("life", "vault", "life.focus_vault", "定位至生活金库", "Focus vault item"),
         "save_memory": ("agents", "memory", "agents.focus_memory", "定位至伙伴记忆", "Focus memory"),
     }
+    has_created_trip = any(r.get("status") == "applied" and r.get("type") == "create_trip" for r in results)
     intents: list[dict] = []
     for item in results:
         if item.get("status") != "applied":
+            continue
+        if has_created_trip and item.get("type") in ("create_trip_item", "create_booking"):
             continue
         spec = mapping.get(item.get("type", ""))
         if not spec:
@@ -693,7 +698,7 @@ def classify_local_intent(text: str, cabin: str, mode: str, *, has_attachments=F
 
 
 def _history_text(text: str) -> str:
-    return " ".join(text.split())[:260]
+    return " ".join(text.split())[:800]
 
 
 def _history_applied_facts(db, user_id: int, lead_slug: str, lang: str) -> list[str]:
@@ -716,7 +721,7 @@ def _history_applied_facts(db, user_id: int, lead_slug: str, lang: str) -> list[
     return [_history_text(fact)[:100] for fact in facts[:2] if fact]
 
 
-def build_chat_history_window(db, user_id, mode, lead_slug, lang, *, max_turns=6, max_bytes=4200) -> dict:
+def build_chat_history_window(db, user_id, mode, lead_slug, lang, *, max_turns=6, max_bytes=7200) -> dict:
     suffix = "en" if lang == "en" else "zh"
     turns = []
     filters, params = "", ()
@@ -948,13 +953,26 @@ def explicit_chat_action(text: str, agent_key: str) -> dict | None:
     return None
 
 
-_ACTION_TYPES = frozenset(("create_task", "update_task", "create_block", "move_block", "create_trip_item", "create_vault_item", "save_memory"))
+_ACTION_TYPES = frozenset((
+    "create_trip", "create_task", "update_task", "create_block", "move_block",
+    "create_trip_item", "create_vault_item", "save_memory",
+))
 # Gateway categories are normalized to the existing Work, Schedule, Trip and Life Vault schemas.
 _PRIORITIES = {"p1": "P0", "p2": "P1", "p3": "P2"}
 _TASK_STATES = {"todo": "backlog", "in_progress": "in_progress", "review": "review", "done": "done"}
 _BLOCK_KINDS = {"deep": "focus", "meeting": "meeting", "life": "focus"}
-_TRIP_KINDS = {"flight": "transit", "hotel": "stay", "activity": "activity"}
+_TRIP_KINDS = {"flight": "transit", "train": "transit", "transit": "transit", "hotel": "stay", "stay": "stay", "activity": "activity"}
 _VAULT_KINDS = {"document": "document", "warranty": "document", "subscription": "subscription"}
+
+
+def _valid_tz(value: str, fallback: str = "") -> str:
+    if value:
+        try:
+            ZoneInfo(value)
+            return value
+        except Exception:
+            pass
+    return fallback
 
 
 def plan_actions(actions: list) -> list:
@@ -995,7 +1013,7 @@ def _ref(action, field: str) -> int | None:
     return value if type(value) is int and 0 < value < 2**63 else None
 
 
-def guard_action(db, user_id: int, action, project_id: int | None) -> dict | None:
+def guard_action(db, user_id: int, action, project_id: int | None, *, pending_trip: bool = False) -> dict | None:
     """Validate type, values and writable ownership, then rebuild from allowed fields."""
     if not isinstance(action, dict) or (kind := _text(action, "type")) not in _ACTION_TYPES:
         return None
@@ -1041,28 +1059,79 @@ def guard_action(db, user_id: int, action, project_id: int | None) -> dict | Non
     title = _text(action, "title", 100 if kind == "create_vault_item" else 120)
     if not title:
         return None
+    if kind == "create_trip":
+        destination = _text(action, "destination", 80) or title
+        start_date = _iso_day(_text(action, "start_date"))
+        end_date = _iso_day(_text(action, "end_date"))
+        if start_date and end_date and end_date < start_date:
+            start_date, end_date = end_date, start_date
+        user_row = db.execute("SELECT home_timezone FROM users WHERE id=?", (user_id,)).fetchone()
+        home_tz = user_row["home_timezone"] if user_row else "Asia/Shanghai"
+        tz = _valid_tz(_text(action, "timezone", 64), home_tz)
+        return {
+            **clean, "title": title, "destination": destination,
+            "start_date": start_date, "end_date": end_date, "timezone": tz,
+        }
     if kind == "create_vault_item":
         category, expires_on = _text(action, "category"), _iso_day(_text(action, "expires_on"))
         return {**clean, "title": title, "category": category, "expires_on": expires_on} if category in _VAULT_KINDS and expires_on else None
     if kind == "create_trip_item":
-        trip_id, item_kind = _ref(action, "trip_id"), _text(action, "kind")
-        trip = db.execute(
-            "SELECT 1 FROM projects p JOIN project_members m ON p.id=m.project_id WHERE p.id=? "
-            "AND p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor')", (trip_id, user_id),
-        ).fetchone()
-        return {**clean, "trip_id": trip_id, "kind": item_kind, "title": title} if trip and item_kind in _TRIP_KINDS else None
+        item_kind = _text(action, "kind").lower()
+        if item_kind not in _TRIP_KINDS:
+            return None
+        trip_id = _ref(action, "trip_id")
+        raw_trip = action.get("trip_id")
+        if trip_id is not None:
+            trip = db.execute(
+                "SELECT 1 FROM projects p JOIN project_members m ON p.id=m.project_id WHERE p.id=? "
+                "AND p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor')", (trip_id, user_id),
+            ).fetchone()
+            if not trip:
+                return None
+        elif pending_trip and raw_trip in (None, "", "new", "NEW", 0, "0"):
+            trip_id = None
+        else:
+            return None
+        item_date = _iso_day(_text(action, "date"))
+        raw_day = action.get("day_index")
+        day_index = raw_day if type(raw_day) is int and 1 <= raw_day <= 90 else (
+            int(raw_day) if isinstance(raw_day, str) and raw_day.isdigit() and 1 <= int(raw_day) <= 90 else 0
+        )
+        time_re = r"(?:[01]\d|2[0-3]):[0-5]\d"
+        raw_start, raw_end = _text(action, "start_time", 10), _text(action, "end_time", 10)
+        start_time = raw_start if re.fullmatch(time_re, raw_start) else ""
+        end_time = raw_end if re.fullmatch(time_re, raw_end) else ""
+        badge = _text(action, "badge", 24)
+        origin_tz = _valid_tz(_text(action, "origin_tz", 64))
+        dest_tz = _valid_tz(_text(action, "dest_tz", 64))
+        raw_off = action.get("day_offset")
+        day_offset = raw_off if type(raw_off) is int and -1 <= raw_off <= 3 else 0
+        meta = _text(action, "meta", 120)
+        return {
+            **clean, "trip_id": trip_id, "kind": item_kind, "title": title,
+            "date": item_date, "day_index": day_index, "start_time": start_time, "end_time": end_time,
+            "badge": badge, "origin_tz": origin_tz, "dest_tz": dest_tz, "day_offset": day_offset, "meta": meta,
+        }
 
     project = db.execute(
         "SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role IN ('owner','editor')", (project_id, user_id),
-    ).fetchone()
+    ).fetchone() if project_id is not None else None
+    allow_auto_project = False
+    if not project and project_id is None:
+        has_work = db.execute(
+            "SELECT 1 FROM projects p JOIN project_members m ON p.id=m.project_id "
+            "WHERE m.user_id=? AND p.domain='work' AND m.role IN ('owner','editor') LIMIT 1", (user_id,),
+        ).fetchone()
+        allow_auto_project = has_work is None
     priority, due = _text(action, "priority"), action.get("due_date")
     due_date = _iso_day(due) if isinstance(due, str) and len(due) == 10 else ""
-    if project and priority in _PRIORITIES and (due in (None, "") or due_date):
+    if (project or allow_auto_project) and priority in _PRIORITIES and (due in (None, "") or due_date):
         return {**clean, "title": title, "priority": priority, "due_date": due_date}
     return None
 
 
-def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int | None) -> tuple[str | int, dict]:
+def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int | None, *,
+                 created_trip_id: int | None = None) -> tuple[str | int, dict]:
     """Apply one guarded action and return an ownership-checkable reversal."""
     from . import schedule, seed
 
@@ -1071,8 +1140,27 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
     if kind == "save_memory":
         memory = create_memory(db, user_id, action["agent_key"], action["category"], action["content"], source="chat")
         return memory["id"], {"kind": "delete_memory", "memory_id": memory["id"]}
+    if kind == "create_trip":
+        start_d, end_d = action.get("start_date", ""), action.get("end_date", "")
+        cycle = f"{start_d} – {end_d}".strip(" –") if (start_d or end_d) else ""
+        ref = seed.add_project(
+            db, user_id, f"trip-{uuid4().hex[:8]}", title, title, "", "", cycle,
+            domain="trip", tz=action.get("timezone") or "Asia/Shanghai",
+            start=start_d, end=end_d,
+            dest_zh=action.get("destination") or title, dest_en=action.get("destination") or title,
+        )
+        return ref, {"kind": "delete_trip_project", "project_id": ref}
     if kind == "create_task":
-        ref = seed.add_task(db, project_id, title, title, prio=_PRIORITIES[action["priority"]], due=action["due_date"])
+        target_pid = project_id
+        if target_pid is None:
+            row = db.execute(
+                "SELECT p.id FROM projects p JOIN project_members m ON p.id=m.project_id "
+                "WHERE m.user_id=? AND p.domain='work' AND m.role IN ('owner','editor') ORDER BY p.id LIMIT 1", (user_id,),
+            ).fetchone()
+            target_pid = row["id"] if row else seed.add_project(
+                db, user_id, f"work-{uuid4().hex[:6]}", "工作空间", "Workspace", "", "", "", domain="work",
+            )
+        ref = seed.add_task(db, target_pid, title, title, prio=_PRIORITIES[action["priority"]], due=action["due_date"])
         return ref, {"kind": "delete_task", "task_id": ref}
     if kind == "update_task":
         ref = action["task_id"]
@@ -1096,7 +1184,25 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
         return ref, {"kind": "restore_block", "block_id": ref, "prev_date": previous["date"], "prev_start": previous["start_time"],
                      "prev_end": previous["end_time"], "new_date": day, "new_start": start, "new_end": end}
     if kind == "create_trip_item":
-        ref = seed.add_trip_item(db, action["trip_id"], _TRIP_KINDS[action["kind"]], title, title, who=agent_key)
+        target_trip_id = action["trip_id"] or created_trip_id
+        if not target_trip_id:
+            raise ValueError("missing trip_id")
+        trip_row = db.execute("SELECT start_date FROM projects WHERE id=?", (target_trip_id,)).fetchone()
+        day_idx = int(action.get("day_index") or 0)
+        if action.get("date") and trip_row and trip_row["start_date"]:
+            delta = (date.fromisoformat(action["date"]) - date.fromisoformat(trip_row["start_date"])).days + 1
+            if 1 <= delta <= 90:
+                day_idx = delta
+        if not 1 <= day_idx <= 90:
+            day_idx = 1
+        note = action.get("meta", "")
+        ref = seed.add_trip_item(
+            db, target_trip_id, _TRIP_KINDS[action["kind"]], title, title,
+            day=day_idx, start=action.get("start_time", ""), end=action.get("end_time", ""),
+            origin_tz=action.get("origin_tz", ""), dest_tz=action.get("dest_tz", ""),
+            offset=int(action.get("day_offset") or 0), badge=action.get("badge", ""),
+            mz=note, me=note, who=agent_key,
+        )
         return ref, {"kind": "delete_trip_item", "item_id": ref}
     if kind == "create_vault_item":
         ref = seed.add_vault_item(db, user_id, _VAULT_KINDS[action["category"]], title, title, action["expires_on"])
@@ -1132,18 +1238,24 @@ def run_chat_plan(db, user_id: int, agent_key: str, gear: str, lang: str, projec
             if proposed and proposed["title"].casefold() == explicit["title"].casefold():
                 explicit = {**explicit, "priority": proposed["priority"], "due_date": proposed["due_date"]}
         candidates = [explicit]
+    pending_trip = False
+    created_trip_id: int | None = None
     for idx, raw in enumerate(candidates[:MAX_PLAN_ACTIONS]):
-        action = guard_action(db, user_id, raw, project_id)
+        action = guard_action(db, user_id, raw, project_id, pending_trip=pending_trip)
         if not action:
             kind = _text(raw, "type") if isinstance(raw, dict) else ""
             outcomes.append({"type": kind if kind in _ACTION_TYPES else "unknown", "status": "skipped"})
             continue
+        if action["type"] == "create_trip":
+            pending_trip = True
         result = {"type": action["type"], "title": action["title"]}
         if gear == "shadow":
             result["status"] = "observed"
             observed.append(action)
         elif gear == "autopilot" or (idx == 0 and explicit):
-            ref, reverse = apply_action(db, user_id, agent_key, action, project_id)
+            ref, reverse = apply_action(db, user_id, agent_key, action, project_id, created_trip_id=created_trip_id)
+            if action["type"] == "create_trip":
+                created_trip_id = int(ref)
             result.update(status="applied", id=ref)
             memory = action["type"] == "save_memory"
             action_type = "auto_memory_note" if gear == "autopilot" and memory else f"{'auto' if gear == 'autopilot' else 'chat'}_{action['type']}"

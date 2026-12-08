@@ -71,7 +71,7 @@ export interface AutopilotRun {
 }
 export interface Channel { id: number; provider: string; label: string; enabled: boolean; min_tier: string; respect_focus_dnd: boolean; webhook_url?: string }
 export interface ManifestStep { kind: string; title: string; title_en?: string; start?: string; end?: string; date?: string; [k: string]: unknown }
-export type ChatActionKind = "create_task" | "update_task" | "create_trip_item" | "create_booking" | "create_block" | "move_block" | "create_vault_item" | "save_memory" | "manifest";
+export type ChatActionKind = "create_trip" | "create_task" | "update_task" | "create_trip_item" | "create_booking" | "create_block" | "move_block" | "create_vault_item" | "save_memory" | "manifest";
 export interface ChatAction { kind: ChatActionKind; title: string; steps?: ManifestStep[]; [k: string]: unknown }
 export interface ChatActionResult {
   type: ChatActionKind; status: "applied" | "queued" | "observed" | "skipped" | "undone"; id?: string | number; title?: string;
@@ -134,7 +134,7 @@ export interface OrbitUiIntent {
   action_id: string;
   change_kind: "navigate" | "write";
   cabin: Cabin;
-  target_kind?: "cabin" | "task" | "block" | "trip_item" | "vault" | "memory" | "ritual" | "week";
+  target_kind?: "cabin" | "trip" | "task" | "block" | "trip_item" | "vault" | "memory" | "ritual" | "week";
   target_id?: string | number;
   date?: string;
   label: Bi;

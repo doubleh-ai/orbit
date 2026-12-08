@@ -105,6 +105,7 @@ function findTargetElement(intent: OrbitUiIntent): HTMLElement | null {
   const id = intent.target_id !== undefined && intent.target_id !== null ? String(intent.target_id) : "";
   const selectors: string[] = [];
   if (intent.target_kind === "ritual" && id) selectors.push(`[data-ritual="${CSS.escape(id)}"]`);
+  if (intent.target_kind === "trip" && id) selectors.push(`[data-trip-id="${CSS.escape(id)}"]`, ".trip-head");
   if (intent.target_kind === "task" && id) selectors.push(`[data-task-id="${CSS.escape(id)}"]`);
   if (intent.target_kind === "block" && id) selectors.push(`[data-block-id="${CSS.escape(id)}"]`);
   if (intent.target_kind === "trip_item" && id) selectors.push(`[data-trip-item-id="${CSS.escape(id)}"]`);
@@ -278,6 +279,9 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
     const executeTarget = () => {
       if (intent.target_kind === "ritual" && (intent.target_id === "kickoff" || intent.target_id === "shutdown")) {
         openRitual(intent.target_id);
+      } else if (intent.target_kind === "trip" && intent.target_id !== undefined && intent.target_id !== null) {
+        const chip = document.querySelector<HTMLButtonElement>(`[data-trip-id="${CSS.escape(String(intent.target_id))}"]`);
+        if (chip && chip.dataset.on !== "true") chip.click();
       }
     };
 
@@ -352,7 +356,7 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
       if (run.stopped) return;
 
       const targetEl = findTargetElement(intent);
-      const isInteractiveTarget = intent.target_kind === "ritual" || intent.change_kind === "write";
+      const isInteractiveTarget = intent.target_kind === "ritual" || intent.target_kind === "trip" || intent.change_kind === "write";
       await animateClick(targetEl, b(intent.label), isInteractiveTarget);
       if (run.stopped) return;
       executeTarget();

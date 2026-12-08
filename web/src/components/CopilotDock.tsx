@@ -360,8 +360,24 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         return t(action.kind === "create_block" ? "actBlock" : "actMoveBlock", {
           title, start: String(action.start ?? ""), end: String(action.end ?? ""), date: String(action.date ?? ""),
         });
+      case "create_trip": {
+        const startDate = String(action.start_date ?? "");
+        const endDate = String(action.end_date ?? "");
+        const range = startDate && endDate ? `${startDate} – ${endDate}` : startDate || endDate;
+        const dates = range ? (locale === "zh" ? `（${range}）` : ` (${range})`) : "";
+        return t("actCreateTrip", { title, dates });
+      }
       case "create_booking": return t("actBooking", { badge: String(action.badge ?? ""), title });
-      case "create_trip_item": return t("actTrip", { title });
+      case "create_trip_item": {
+        const badge = String(action.badge ?? "");
+        const day = String(action.date ?? "");
+        const start = String(action.start ?? "");
+        const end = String(action.end ?? "");
+        const when = [day, start && end ? `${start}–${end}` : start].filter(Boolean).join(" ");
+        const head = badge ? `${badge} · ${title}` : title;
+        const richTitle = when ? (locale === "zh" ? `${head}（${when}）` : `${head} (${when})`) : head;
+        return t("actTrip", { title: richTitle });
+      }
       case "create_task": return t("actTask", { title });
       case "update_task": return t("actUpdateTask", { title, status: t(`chatTaskStatus_${String(action.status)}`) });
       case "create_vault_item": return t("actVault", { title });

@@ -536,6 +536,7 @@ const D: Record<string, Entry> = {
   undo: { zh: "撤销", en: "Undo" },
   undone: { zh: "已撤销", en: "Undone" },
   actBlock: { zh: "写入日程：{title}（{date} {start}–{end}）", en: "Add to schedule: {title} ({date} {start}–{end})" },
+  actCreateTrip: { zh: "创建行程：{title}{dates}", en: "Create trip: {title}{dates}" },
   actTrip: { zh: "加入行程：{title}", en: "Add to itinerary: {title}" },
   actBooking: { zh: "写入票务/住宿：{badge} · {title}", en: "Add booking: {badge} · {title}" },
   actTask: { zh: "新建任务：{title}", en: "Create task: {title}" },

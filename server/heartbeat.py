@@ -254,6 +254,7 @@ _DELETE_TARGETS = {
     "delete_memory": ("companion_memories", "memory_id", "user_id=?"),
     "delete_task": ("tasks", "task_id", _TASK_SCOPE),
     "delete_trip_item": ("trip_items", "item_id", _MEMBER_SCOPE),
+    "delete_trip_project": ("projects", "project_id", "owner_id=? AND domain='trip'"),
     "delete_vault_item": ("life_vault", "item_id", "user_id=?"),
 }
 

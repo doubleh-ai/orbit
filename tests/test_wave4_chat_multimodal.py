@@ -411,3 +411,77 @@ def test_progressive_sse_upstream_streaming_and_ui_intents(owner, monkeypatch):
     assert approved["action_state"] == "applied"
     assert approved["ui_intents"] and approved["ui_intents"][0]["cabin"] == "work"
     assert approved["ui_intents"][0]["target_kind"] == "task"
+
+
+def test_zero_trip_workspace_creates_trip_and_multi_flight_manifest_with_undo(app, monkeypatch):
+    fresh = orbit_api.register(app, "sapporo-traveler")
+    try:
+        # Remove any seeded trips so the workspace starts with zero trips like production ORBIT_DEMO=0
+        uid = _result(fresh.get("/api/me"))["user"]["id"]
+        with db.get_db() as conn:
+            conn.execute("DELETE FROM projects WHERE owner_id=? AND domain='trip'", (uid,))
+        assert not [p for p in _result(fresh.get("/api/state"))["projects"] if p["domain"] == "trip"]
+
+        _gateway(monkeypatch, {
+            "reply": "已为你整理札幌往返行程与 4 段航班草稿，确认后一键录入。",
+            "actions": [
+                {
+                    "type": "create_trip", "title": "札幌往返", "destination": "札幌",
+                    "start_date": "2026-12-11", "end_date": "2026-12-14", "timezone": "Asia/Tokyo",
+                },
+                {
+                    "type": "create_trip_item", "trip_id": "new", "kind": "flight",
+                    "badge": "CA725", "title": "杭州萧山 T4 → 大阪关西 T1",
+                    "date": "2026-12-11", "start_time": "08:00", "end_time": "11:15",
+                    "origin_tz": "Asia/Shanghai", "dest_tz": "Asia/Tokyo", "meta": "T4 → T1",
+                },
+                {
+                    "type": "create_trip_item", "trip_id": "new", "kind": "flight",
+                    "badge": "MM111", "title": "大阪关西 T2 → 札幌新千岁 D",
+                    "date": "2026-12-11", "start_time": "13:55", "end_time": "15:50",
+                    "origin_tz": "Asia/Tokyo", "dest_tz": "Asia/Tokyo", "meta": "T2 → D",
+                },
+                {
+                    "type": "create_trip_item", "trip_id": "new", "kind": "flight",
+                    "badge": "MM578", "title": "札幌新千岁 D → 东京成田 T1",
+                    "date": "2026-12-14", "start_time": "15:35", "end_time": "17:25",
+                    "origin_tz": "Asia/Tokyo", "dest_tz": "Asia/Tokyo", "meta": "D → T1",
+                },
+                {
+                    "type": "create_trip_item", "trip_id": "new", "kind": "flight",
+                    "badge": "CA146", "title": "东京成田 T1 → 杭州萧山 T4",
+                    "date": "2026-12-14", "start_time": "20:10", "end_time": "23:20",
+                    "origin_tz": "Asia/Tokyo", "dest_tz": "Asia/Shanghai", "meta": "T1 → T4",
+                },
+            ],
+        })
+
+        chat = _send(fresh, "帮我把这个行程录入吧")
+        msg = chat["messages"][-1]
+        assert msg["action"]["kind"] == "manifest"
+        assert len(msg["action"]["steps"]) == 5
+        assert all(r["status"] == "queued" for r in msg["action_results"])
+
+        approved = _result(fresh.post(f"/api/chat/messages/{msg['id']}/action", {"action": "approve"}))
+        assert approved["action_state"] == "applied"
+        assert all(r["status"] == "applied" for r in approved["action_results"])
+        assert len(approved["ui_intents"]) == 1
+        assert approved["ui_intents"][0]["action_id"] == "trips.focus_trip"
+        assert approved["ui_intents"][0]["target_kind"] == "trip"
+
+        state = _result(fresh.get("/api/state"))
+        trips = [p for p in state["projects"] if p["domain"] == "trip"]
+        assert len(trips) == 1
+        trip = trips[0]
+        assert trip["name"]["zh"] == "札幌往返" and trip["start_date"] == "2026-12-11" and trip["end_date"] == "2026-12-14"
+        flights = [i for i in state["trip_items"] if i["project_id"] == trip["id"] and i["kind"] == "transit"]
+        assert [f["badge"] for f in flights] == ["CA725", "MM111", "MM578", "CA146"]
+        assert [f["day"] for f in flights] == [1, 1, 4, 4]
+        assert flights[0]["origin_tz"] == "Asia/Shanghai" and flights[0]["dest_tz"] == "Asia/Tokyo"
+
+        undone = _result(fresh.post(f"/api/chat/messages/{msg['id']}/action", {"action": "dismiss"}))
+        assert undone["action_state"] == "undone"
+        after_undo = _result(fresh.get("/api/state"))
+        assert not [p for p in after_undo["projects"] if p["domain"] == "trip"]
+    finally:
+        fresh.close()
