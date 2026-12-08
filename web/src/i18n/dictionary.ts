@@ -896,6 +896,11 @@ const D: Record<string, Entry> = {
   monthLoading: { zh: "正在加载月历视图…", en: "Loading monthly calendar…" },
   monthLoadFailed: { zh: "月历加载失败，请重试", en: "Failed to load monthly calendar" },
   monthMoreN: { zh: "+{n} 更多", en: "+{n} more" },
+  workCopyPlain: { zh: "复制文本", en: "Copy text" },
+  workCopyMd: { zh: "复制 Markdown", en: "Copy Markdown" },
+  workSaveToJournal: { zh: "存入复盘", en: "Save to Journal" },
+  workSavedToJournal: { zh: "已存入生活舱 · 复盘随笔", en: "Saved to Life Reflection Journal" },
+  workWeeklyJournalTitle: { zh: "Forge 周报 · {d}", en: "Forge Weekly Report · {d}" },
 };
 
 export function makeT(locale: Locale) {

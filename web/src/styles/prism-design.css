@@ -826,19 +826,51 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
   color: var(--accent);
   background: var(--accent-soft);
 }
-.report-md {
-  margin: 0;
-  padding: 12px 14px;
+.report-doc {
+  padding: 14px 16px;
   border-radius: 10px;
-  background: var(--surface2);
+  background: var(--bg2);
   border: 1px solid var(--border);
-  font-family: var(--font-sans);
-  font-size: 13px;
+  max-height: 340px;
+  overflow-y: auto;
+  font-size: 13.5px;
   line-height: 1.65;
-  white-space: pre-wrap;
-  max-height: 320px;
-  overflow: auto;
+  color: var(--text);
 }
+.report-doc .work-markdown { gap: 8px; }
+.report-doc .work-markdown h4 {
+  font-size: 15px;
+  font-weight: 680;
+  color: var(--text);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.report-doc .work-markdown h5 {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--accent);
+  margin-top: 4px;
+}
+.report-doc .work-markdown :is(ul, ol) {
+  padding-inline-start: 18px;
+  display: grid;
+  gap: 5px;
+}
+.report-doc .work-markdown li::marker { color: var(--accent); }
+.report-doc .work-markdown blockquote {
+  margin: 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+  color: var(--text2);
+}
+.report-doc .work-markdown hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 4px 0;
+}
+.report-actions { align-items: center; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

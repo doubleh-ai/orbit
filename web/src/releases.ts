@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.6.1";
+export const CURRENT_VERSION = "v0.6.2";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "forge_rendered_report"
   | "geo_corridor_map"
   | "schedule_month_zh"
   | "trips_radar_ledger"
@@ -41,6 +42,44 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.6.2",
+    date: "2026-12-09",
+    headline: {
+      zh: "Forge 周报富文本排版渲染 · 纯文本/Markdown 双格式复制与一键存入复盘",
+      en: "Rendered Editorial Forge Weekly Reports, Dual Export & One-Click Journal Archive",
+    },
+    intro: {
+      zh: "Forge 周报弹窗不再裸露原始 Markdown 符号，默认以清晰的标题层级、强调要点与排版阅读视图呈现，同时提供纯文本复制、Markdown 导出及一键归档至生活复盘随笔。",
+      en: "Forge Weekly Reports now render rich editorial typography in-app instead of raw Markdown syntax, paired with plain-text copy, Markdown export for external docs, and one-click archiving to Life Journal.",
+    },
+    features: [
+      {
+        id: "forge-rendered-report",
+        tag: { zh: "工作舱体验", en: "Work Editorial" },
+        title: { zh: "Forge 周报富文本渲染 · 双格式复制与一键归档复盘", en: "Rich Rendered Weekly Report, Plain/Markdown Copy & Journal Archive" },
+        summary: {
+          zh: "自动将标题、有序/无序列表、加粗与引用渲染为易读的排版卡片；Markdown 仅作为复制给飞书/Notion/GitHub 的导出格式，日常阅读更清爽。",
+          en: "Renders headings, lists, bold metrics, and quotes cleanly in-app while keeping Markdown strictly as an optional export format for Notion, Feishu, or GitHub.",
+        },
+        points: {
+          zh: [
+            "周报正文默认渲染为带分隔标题与高亮要点的富文本视图，不再显示 ## / - 等原始标记",
+            "新增「复制文本」（去标记纯文本，适合直接发聊天/邮件）与「复制 Markdown」（适合粘贴到文档工具）",
+            "新增「存入复盘」，一键将本周总结归档至生活舱 · 复盘随笔",
+          ],
+          en: [
+            "Renders headings, lists, bold metrics, and quotes cleanly without raw ## or - syntax",
+            "Offers both Copy text (clean plain text for IM/email) and Copy Markdown (for Notion/GitHub/docs)",
+            "One-click Save to Journal archives the weekly summary directly into Life Cabin's Reflection Journal",
+          ],
+        },
+        visual: "forge_rendered_report",
+        animated: true,
+        jumpCabin: "work",
+      },
+    ],
+  },
   {
     version: "v0.6.1",
     date: "2026-12-09",

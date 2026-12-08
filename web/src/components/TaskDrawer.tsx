@@ -36,31 +36,70 @@ function inlineMarkdown(text: string): ReactNode[] {
   return pieces;
 }
 
-function MarkdownPreview({ text, empty }: { text: string; empty: string }) {
+export function stripMarkdown(md: string): string {
+  return md
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/^#{1,6}\s+/, "")
+        .replace(/^\s*[-*+]\s+/, "• ")
+        .replace(/^\s*>\s+/, "")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .trimEnd(),
+    )
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function MarkdownPreview({ text, empty }: { text: string; empty: string }) {
   if (!text.trim()) return <p className="muted">{empty}</p>;
   const blocks: ReactNode[] = [];
   let bullets: { index: number; text: string }[] = [];
-  function flushBullets() {
-    if (!bullets.length) return;
-    blocks.push(<ul key={bullets[0].index}>{bullets.map((item) => <li key={item.index}>{inlineMarkdown(item.text)}</li>)}</ul>);
-    bullets = [];
+  let ordered: { index: number; text: string }[] = [];
+  function flushLists() {
+    if (bullets.length) {
+      blocks.push(<ul key={`ul-${bullets[0].index}`}>{bullets.map((item) => <li key={item.index}>{inlineMarkdown(item.text)}</li>)}</ul>);
+      bullets = [];
+    }
+    if (ordered.length) {
+      blocks.push(<ol key={`ol-${ordered[0].index}`}>{ordered.map((item) => <li key={item.index}>{inlineMarkdown(item.text)}</li>)}</ol>);
+      ordered = [];
+    }
   }
   text.split(/\r?\n/).forEach((line, index) => {
     const bullet = line.match(/^\s*[-*+]\s+(.+)$/);
     if (bullet) {
+      if (ordered.length) flushLists();
       bullets.push({ index, text: bullet[1] });
       return;
     }
-    flushBullets();
+    const ord = line.match(/^\s*\d+\.\s+(.+)$/);
+    if (ord) {
+      if (bullets.length) flushLists();
+      ordered.push({ index, text: ord[1] });
+      return;
+    }
+    flushLists();
+    if (/^\s*---+\s*$/.test(line)) {
+      blocks.push(<hr key={index} />);
+      return;
+    }
+    const quote = line.match(/^\s*>\s+(.+)$/);
+    if (quote) {
+      blocks.push(<blockquote key={index}>{inlineMarkdown(quote[1])}</blockquote>);
+      return;
+    }
     const heading = line.match(/^(#{1,6})\s+(.+)$/);
     if (heading) {
-      const Heading = heading[1].length === 1 ? "h4" : heading[1].length === 2 ? "h5" : "h6";
+      const Heading = heading[1].length <= 2 ? "h4" : heading[1].length === 3 ? "h5" : "h6";
       blocks.push(<Heading key={index}>{inlineMarkdown(heading[2])}</Heading>);
     } else if (line.trim()) {
       blocks.push(<p key={index}>{inlineMarkdown(line)}</p>);
     }
   });
-  flushBullets();
+  flushLists();
   return <div className="work-markdown">{blocks}</div>;
 }
 

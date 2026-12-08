@@ -18,6 +18,29 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "forge_rendered_report":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="12" width="332" height="132" rx="10" className="rn-panel" />
+          <text x="28" y="32" className="rn-txt-bold">{zh ? "本周工作回顾（过去 7 天）" : "Weekly Work Review (Last 7d)"}</text>
+          <line x1="28" y1="39" x2="332" y2="39" stroke="var(--border2)" strokeWidth="1" />
+          <g className="rn-slide-a">
+            <circle cx="34" cy="56" r="3" className="rn-accent-fill" />
+            <text x="44" y="60" className="rn-txt-sm">{zh ? "已完成 3 项 · 进行中 2 项 · 累计专注 165 分钟" : "3 shipped · 2 active · 165m deep focus logged"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <circle cx="34" cy="78" r="3" className="rn-accent-fill" />
+            <text x="44" y="82" className="rn-txt-sm">{zh ? "下周优先：推进核心交付并完成架构评审" : "Next focus: ship core milestone & architecture review"}</text>
+          </g>
+          <rect x="28" y="106" width="84" height="24" rx="7" className="rn-pill-accent" />
+          <text x="70" y="121" textAnchor="middle" className="rn-pill-txt">{zh ? "存入复盘" : "Save Journal"}</text>
+          <rect x="120" y="106" width="84" height="24" rx="7" className="rn-card-surface" />
+          <text x="162" y="121" textAnchor="middle" className="rn-mono-sm">{zh ? "复制文本" : "Copy text"}</text>
+          <rect x="212" y="106" width="116" height="24" rx="7" className="rn-card-tint" />
+          <text x="270" y="121" textAnchor="middle" className="rn-mono-sm">{zh ? "复制 Markdown" : "Copy Markdown"}</text>
+        </svg>
+      );
+
     case "geo_corridor_map":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

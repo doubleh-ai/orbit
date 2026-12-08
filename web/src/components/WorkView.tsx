@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Clock, Copy, FileText, ListChecks, NotebookText, Plus, Search } from "lucide-react";
+import { BookMarked, Clock, Copy, FileText, ListChecks, NotebookText, Plus, Search } from "lucide-react";
 import { api, ApiError } from "../api";
 import { useApp } from "../ctx";
 import { shortDate, tzCity } from "../time";
@@ -7,7 +7,7 @@ import type { Task } from "../types";
 import { Empty, Modal, Select, TzDot } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { ArrowRightIcon, FlagIcon, LockIcon, PaperclipIcon, PlusIcon, UsersIcon } from "./Icons";
-import { TaskDrawer } from "./TaskDrawer";
+import { MarkdownPreview, stripMarkdown, TaskDrawer } from "./TaskDrawer";
 import "../styles/work-inspector.css";
 
 const COLS: { id: Task["status"]; key: string }[] = [
@@ -270,13 +270,42 @@ export function WorkView() {
                 <div className="metric-cell"><div className="metric-lbl"><span>{t("colDoing")}</span></div><div className="metric-val tnum">{reportData.stats.active_count}</div></div>
                 <div className="metric-cell"><div className="metric-lbl"><span>{t("workActualFocus")}</span></div><div className="metric-val tnum">{reportData.stats.focus_min}m</div></div>
               </div>
-              <pre className="report-md">{reportData.report.markdown}</pre>
-              <div className="row-gap end wrap">
+              <div className="report-doc">
+                <MarkdownPreview text={reportData.report.markdown} empty="" />
+              </div>
+              <div className="row-gap wrap report-actions">
                 <span className="badge">{reportData.report.engine}</span>
-                <button type="button" className="btn" onClick={() => { void navigator.clipboard.writeText(reportData.report.markdown).then(() => toast(t("copied"))); }}>
-                  <Copy size={14} strokeWidth={1.65} aria-hidden="true" /> {t("copy")}
+                <div className="grow" />
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={async () => {
+                    const ok = await run(() => api("/api/journal", "POST", {
+                      entry_date: state.today,
+                      mood: "focused",
+                      title: t("workWeeklyJournalTitle", { d: state.today }),
+                      body: stripMarkdown(reportData.report.markdown),
+                    }));
+                    if (ok) toast(t("workSavedToJournal"));
+                  }}
+                >
+                  <BookMarked size={14} strokeWidth={1.65} aria-hidden="true" /> {t("workSaveToJournal")}
                 </button>
-                <button type="button" className="btn primary" onClick={() => setReportOpen(false)}>{t("close")}</button>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => { void navigator.clipboard.writeText(stripMarkdown(reportData.report.markdown)).then(() => toast(t("copied"))); }}
+                >
+                  <Copy size={14} strokeWidth={1.65} aria-hidden="true" /> {t("workCopyPlain")}
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={() => { void navigator.clipboard.writeText(reportData.report.markdown).then(() => toast(t("copied"))); }}
+                >
+                  {t("workCopyMd")}
+                </button>
+                <button type="button" className="btn primary sm" onClick={() => setReportOpen(false)}>{t("close")}</button>
               </div>
             </div>
           )}
