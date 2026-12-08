@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Copy, Download, ExternalLink, Link2, PackageCheck, Trash2, Unlink } from "lucide-react";
+import { Copy, Download, ExternalLink, Link2, PackageCheck, Pencil, Trash2, Unlink } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { clockIn, fmtDuration, offsetLabel, shortDate, zonedInstant } from "../time";
@@ -19,14 +19,19 @@ const PACKING_CATEGORIES = [
   { id: "weather", label: "packingWeather" },
 ];
 
-function Transit({ item, date }: { item: TripItem; date: string }) {
+function Transit({
+  item, date, canWrite, onEdit, onDelete,
+}: {
+  item: TripItem; date: string; canWrite: boolean; onEdit: () => void; onDelete: () => void;
+}) {
   const { b, t, locale } = useApp();
   const codes = `${item.title.en} ${item.title.zh}`.match(/\b[A-Z]{3}\b/g) ?? [];
   const depart = zonedInstant(date, item.start, item.origin_tz);
   const arriveDate = item.day_offset ? new Date(Date.parse(date) + item.day_offset * 86400000).toISOString().slice(0, 10) : date;
   const arrive = zonedInstant(arriveDate, item.end, item.dest_tz);
+  const metaLine = [b(item.meta), shortDate(date, locale), t("localTimes")].filter(Boolean).join(" · ");
   return (
-    <article className="pass card" aria-label={b(item.title)}>
+    <article className="pass card" data-trip-item-id={item.id} aria-label={b(item.title)}>
       <div className="pass-main">
         <div className="pass-end">
           <small>{item.origin_tz.split("/").pop()?.replace("_", " ")}</small>
@@ -46,7 +51,22 @@ function Transit({ item, date }: { item: TripItem; date: string }) {
           <small className="tnum">{offsetLabel(arrive, item.dest_tz)}</small>
         </div>
       </div>
-      <footer><span>{b(item.title)}</span><span className="muted">{b(item.meta)} · {shortDate(date, locale)} · {t("localTimes")}</span></footer>
+      <footer>
+        <div className="pass-foot-info">
+          <strong>{b(item.title)}</strong>
+          <span className="muted">{metaLine}</span>
+        </div>
+        {canWrite && (
+          <div className="pass-actions">
+            <button type="button" className="icon-btn sm" onClick={onEdit} aria-label={t("editBooking")} title={t("editBooking")}>
+              <Pencil size={14} strokeWidth={1.65} />
+            </button>
+            <button type="button" className="icon-btn sm trip-del-btn" onClick={onDelete} aria-label={t("deleteBooking")} title={t("deleteBooking")}>
+              <Trash2 size={14} strokeWidth={1.65} />
+            </button>
+          </div>
+        )}
+      </footer>
     </article>
   );
 }
@@ -85,6 +105,19 @@ export function TripsView() {
   const [packing, setPacking] = useState(false);
   const [expenseToDelete, setExpenseToDelete] = useState<TripExpenseItem | null>(null);
   const [deletingExpense, setDeletingExpense] = useState(false);
+  const [editingItem, setEditingItem] = useState<{
+    id: number; kind: TripItem["kind"]; day: number; badge: string; title: string;
+    start: string; end: string; origin_tz: string; dest_tz: string; day_offset: number; meta: string;
+  } | null>(null);
+  const [savingItem, setSavingItem] = useState(false);
+  const [itemToDelete, setItemToDelete] = useState<TripItem | null>(null);
+  const [deletingItem, setDeletingItem] = useState(false);
+  const [editingTrip, setEditingTrip] = useState<{
+    id: number; name: string; destination: string; timezone: string; start_date: string; end_date: string;
+  } | null>(null);
+  const [savingTrip, setSavingTrip] = useState(false);
+  const [deletingTripOpen, setDeletingTripOpen] = useState(false);
+  const [deletingTrip, setDeletingTrip] = useState(false);
 
   const trip = trips.find((p) => p.id === pid) ?? trips[0];
   const items = trip ? state.trip_items.filter((i) => i.project_id === trip.id) : [];
@@ -270,6 +303,103 @@ export function TripsView() {
     }
   }
 
+  function startEditItem(item: TripItem) {
+    setEditingItem({
+      id: item.id,
+      kind: item.kind,
+      day: item.day || 1,
+      badge: item.badge || "",
+      title: b(item.title),
+      start: item.start || "",
+      end: item.end || "",
+      origin_tz: item.origin_tz || state.timezones.home.tz,
+      dest_tz: item.dest_tz || (trip?.timezone ?? "Asia/Tokyo"),
+      day_offset: item.day_offset || 0,
+      meta: b(item.meta),
+    });
+  }
+
+  async function saveEditItem() {
+    if (!editingItem || !editingItem.title.trim()) return;
+    setSavingItem(true);
+    try {
+      const payload: Record<string, unknown> = {
+        day_index: Math.max(1, Math.min(60, editingItem.day || 1)),
+        badge: editingItem.badge.trim(),
+        title: editingItem.title.trim(),
+        start_time: editingItem.start.trim(),
+        end_time: editingItem.end.trim(),
+        meta: editingItem.meta.trim(),
+      };
+      if (editingItem.kind === "transit") {
+        payload.origin_tz = editingItem.origin_tz;
+        payload.dest_tz = editingItem.dest_tz;
+        payload.day_offset = Math.max(0, Math.min(3, editingItem.day_offset || 0));
+      }
+      const ok = await run(() => api(`/api/trips/items/${editingItem.id}`, "PATCH", payload));
+      if (ok) {
+        setEditingItem(null);
+        toast(t("bookingUpdated"));
+      }
+    } finally {
+      setSavingItem(false);
+    }
+  }
+
+  async function confirmDeleteItem() {
+    if (!itemToDelete) return;
+    setDeletingItem(true);
+    try {
+      const ok = await run(() => api(`/api/trips/items/${itemToDelete.id}`, "DELETE"));
+      if (ok) {
+        setItemToDelete(null);
+        toast(t("bookingDeleted"));
+      }
+    } finally {
+      setDeletingItem(false);
+    }
+  }
+
+  async function deleteChecklistItem(id: number) {
+    const ok = await run(() => api(`/api/trips/items/${id}`, "DELETE"));
+    if (ok) toast(t("bookingDeleted"));
+  }
+
+  async function saveEditTrip() {
+    if (!editingTrip || !editingTrip.name.trim()) return;
+    setSavingTrip(true);
+    try {
+      const ok = await run(() => api(`/api/projects/${editingTrip.id}`, "PATCH", {
+        name: editingTrip.name.trim(),
+        destination: editingTrip.destination.trim(),
+        timezone: editingTrip.timezone,
+        start_date: editingTrip.start_date,
+        end_date: editingTrip.end_date,
+      }));
+      if (ok) {
+        setEditingTrip(null);
+        toast(t("tripUpdated"));
+      }
+    } finally {
+      setSavingTrip(false);
+    }
+  }
+
+  async function deleteCurrentTrip() {
+    if (!trip) return;
+    setDeletingTrip(true);
+    try {
+      const ok = await run(() => api(`/api/projects/${trip.id}`, "DELETE"));
+      if (ok) {
+        setDeletingTripOpen(false);
+        setPid(null);
+        toast(t("tripDeleted"));
+      }
+    } finally {
+      setDeletingTrip(false);
+    }
+  }
+
   const modal = creating && (
     <Modal title={t("newTrip")} closeLabel={t("close")} onClose={() => setCreating(false)}>
       <form className="stack" onSubmit={(e) => { e.preventDefault(); void create(e.currentTarget); }}>
@@ -389,7 +519,40 @@ export function TripsView() {
 
       <section className="card pad trip-head">
         <div className="grow">
-          <h2>{b(trip.name)}</h2>
+          <div className="row-gap wrap">
+            <h2>{b(trip.name)}</h2>
+            {canWrite && (
+              <div className="trip-head-acts">
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  onClick={() => setEditingTrip({
+                    id: trip.id,
+                    name: b(trip.name),
+                    destination: b(trip.destination),
+                    timezone: trip.timezone || "Asia/Tokyo",
+                    start_date: trip.start_date || "",
+                    end_date: trip.end_date || "",
+                  })}
+                  aria-label={t("editTrip")}
+                  title={t("editTrip")}
+                >
+                  <Pencil size={14} strokeWidth={1.65} />
+                </button>
+                {trip.role === "owner" && (
+                  <button
+                    type="button"
+                    className="icon-btn sm trip-del-btn"
+                    onClick={() => setDeletingTripOpen(true)}
+                    aria-label={t("deleteTrip")}
+                    title={t("deleteTrip")}
+                  >
+                    <Trash2 size={14} strokeWidth={1.65} />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
           <p className="muted"><MapPinIcon size={14} /> {b(trip.destination)} · <span className="tnum">{shortDate(trip.start_date, locale)} – {shortDate(trip.end_date, locale)}</span></p>
           <div className="row-gap wrap">
             <span className="badge pin">{t("pinned")} {trip.timezone} · {offsetLabel(Date.now(), trip.timezone)}</span>
@@ -688,15 +851,34 @@ export function TripsView() {
       <div className="grid-2 trip-grid">
         <section className="stack">
           <div className="sec-hd"><h3>{t("flightsStays")}</h3></div>
-          {transit.map((i) => <Transit key={i.id} item={i} date={dayDate(i.day)} />)}
+          {transit.map((i) => (
+            <Transit
+              key={i.id}
+              item={i}
+              date={dayDate(i.day)}
+              canWrite={canWrite}
+              onEdit={() => startEditItem(i)}
+              onDelete={() => setItemToDelete(i)}
+            />
+          ))}
           {stays.map((i) => {
             const stop = routeMap?.stops.find((st) => st.id === i.id);
             return (
-              <article key={i.id} className="card pad stay">
+              <article key={i.id} className="card pad stay" data-trip-item-id={i.id}>
                 <span className="kpi-ic"><BedIcon size={18} /></span>
                 <div className="grow"><strong>{b(i.title)}</strong><p className="muted">{b(i.meta)}</p></div>
-                <span className="badge tnum">{i.badge}</span>
+                {i.badge && <span className="badge tnum">{i.badge}</span>}
                 {stop && <button type="button" className="btn sm" onClick={() => setDriverStop(stop)}>{t("driverCard")}</button>}
+                {canWrite && (
+                  <div className="pass-actions">
+                    <button type="button" className="icon-btn sm" onClick={() => startEditItem(i)} aria-label={t("editBooking")} title={t("editBooking")}>
+                      <Pencil size={14} strokeWidth={1.65} />
+                    </button>
+                    <button type="button" className="icon-btn sm trip-del-btn" onClick={() => setItemToDelete(i)} aria-label={t("deleteBooking")} title={t("deleteBooking")}>
+                      <Trash2 size={14} strokeWidth={1.65} />
+                    </button>
+                  </div>
+                )}
               </article>
             );
           })}
@@ -717,13 +899,26 @@ export function TripsView() {
                 <div key={category.id} className="trip-packing-group">
                   {category.label && <h4 className="trip-packing-category">{t(category.label)}</h4>}
                   {group.map((c) => (
-                    <label key={c.id} className="list-row check trip-packing-row">
-                      <input type="checkbox" checked={c.checked} disabled={!canWrite} onChange={(e) => run(() => api(`/api/trips/items/${c.id}`, "PATCH", { checked: e.target.checked }))} />
-                      <span className="box"><CheckIcon size={14} /></span>
-                      <span className="grow" data-done={c.checked}>{b(c.title)}</span>
+                    <div key={c.id} className="list-row trip-packing-row">
+                      <label className="check row-gap grow">
+                        <input type="checkbox" checked={c.checked} disabled={!canWrite} onChange={(e) => run(() => api(`/api/trips/items/${c.id}`, "PATCH", { checked: e.target.checked }))} />
+                        <span className="box"><CheckIcon size={14} /></span>
+                        <span className="grow" data-done={c.checked}>{b(c.title)}</span>
+                      </label>
                       {!!c.packing_category && b(c.meta) && <small className="muted tnum">{b(c.meta)}</small>}
                       {c.assignee && <small className="muted">{c.assignee}</small>}
-                    </label>
+                      {canWrite && (
+                        <button
+                          type="button"
+                          className="icon-btn sm trip-del-btn"
+                          onClick={() => void deleteChecklistItem(c.id)}
+                          aria-label={t("deleteBooking")}
+                          title={t("deleteBooking")}
+                        >
+                          <Trash2 size={13} strokeWidth={1.65} />
+                        </button>
+                      )}
+                    </div>
                   ))}
                 </div>
               );
@@ -749,6 +944,16 @@ export function TripsView() {
                     <span className="tnum when">{i.start || "—"}</span>
                     <span className="grow"><strong>{b(i.title)}</strong>{(i.meta.zh || i.meta.en) && <small className="muted"> · {b(i.meta)}</small>}</span>
                     {i.home_hint && <small className="tnum hint">{i.home_hint.time} {i.home_hint.city}{i.home_hint.day_delta !== 0 && ` ${i.home_hint.day_delta > 0 ? "+" : ""}${i.home_hint.day_delta}d`}</small>}
+                    {canWrite && (
+                      <span className="day-item-acts">
+                        <button type="button" className="icon-btn sm" onClick={() => startEditItem(i)} aria-label={t("editBooking")} title={t("editBooking")}>
+                          <Pencil size={13} strokeWidth={1.65} />
+                        </button>
+                        <button type="button" className="icon-btn sm trip-del-btn" onClick={() => setItemToDelete(i)} aria-label={t("deleteBooking")} title={t("deleteBooking")}>
+                          <Trash2 size={13} strokeWidth={1.65} />
+                        </button>
+                      </span>
+                    )}
                   </li>
                 ))}
               </ol>
@@ -808,6 +1013,100 @@ export function TripsView() {
             <button type="button" className="btn" onClick={() => setExpenseToDelete(null)} disabled={deletingExpense}>{t("cancel")}</button>
             <button type="button" className="btn trip-danger" disabled={deletingExpense} onClick={() => void deleteExpense()}>
               <Trash2 size={14} strokeWidth={1.65} /> {t("deleteExpense")}
+            </button>
+          </div>
+        </Modal>
+      )}
+      {editingItem && (
+        <Modal title={t("editBooking")} closeLabel={t("close")} onClose={() => { if (!savingItem) setEditingItem(null); }}>
+          <form className="stack" onSubmit={(e) => { e.preventDefault(); void saveEditItem(); }}>
+            <div className="grid-2">
+              <label className="field">{t("bookingCode")}
+                <input value={editingItem.badge} maxLength={24} onChange={(e) => setEditingItem({ ...editingItem, badge: e.target.value })} />
+              </label>
+              <label className="field">{t("dayIndexLabel")}
+                <input type="number" min={1} max={60} value={editingItem.day} onChange={(e) => setEditingItem({ ...editingItem, day: Number(e.target.value) || 1 })} />
+              </label>
+            </div>
+            <label className="field">{t("bookingTitle")}
+              <input value={editingItem.title} required maxLength={120} onChange={(e) => setEditingItem({ ...editingItem, title: e.target.value })} />
+            </label>
+            <div className="grid-2">
+              <label className="field">{t("start")}
+                <input type="time" value={editingItem.start} onChange={(e) => setEditingItem({ ...editingItem, start: e.target.value })} />
+              </label>
+              <label className="field">{t("end")}
+                <input type="time" value={editingItem.end} onChange={(e) => setEditingItem({ ...editingItem, end: e.target.value })} />
+              </label>
+            </div>
+            {editingItem.kind === "transit" && (
+              <>
+                <div className="grid-2">
+                  <div className="field"><span>{t("originTz")}</span>
+                    <Select ariaLabel={t("originTz")} value={editingItem.origin_tz} onChange={(v) => setEditingItem({ ...editingItem, origin_tz: v })} options={state.timezones.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz}` }))} />
+                  </div>
+                  <div className="field"><span>{t("destTz")}</span>
+                    <Select ariaLabel={t("destTz")} value={editingItem.dest_tz} onChange={(v) => setEditingItem({ ...editingItem, dest_tz: v })} options={state.timezones.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz}` }))} />
+                  </div>
+                </div>
+                <label className="field">{t("dayOffsetLabel")}
+                  <input type="number" min={0} max={3} value={editingItem.day_offset} onChange={(e) => setEditingItem({ ...editingItem, day_offset: Number(e.target.value) || 0 })} />
+                </label>
+              </>
+            )}
+            <label className="field">{t("bookingMeta")}
+              <input value={editingItem.meta} maxLength={160} onChange={(e) => setEditingItem({ ...editingItem, meta: e.target.value })} />
+            </label>
+            <div className="row-gap wrap end">
+              <button type="button" className="btn" onClick={() => setEditingItem(null)} disabled={savingItem}>{t("cancel")}</button>
+              <button type="submit" className="btn primary" disabled={savingItem || !editingItem.title.trim()}>{t("saveChanges")}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {itemToDelete && (
+        <Modal title={t("deleteBooking")} closeLabel={t("close")} onClose={() => { if (!deletingItem) setItemToDelete(null); }}>
+          <p className="trip-expense-confirm">
+            {t("confirmDeleteBooking", { title: itemToDelete.badge ? `${itemToDelete.badge} · ${b(itemToDelete.title)}` : b(itemToDelete.title) })}
+          </p>
+          <div className="row-gap wrap end">
+            <button type="button" className="btn" onClick={() => setItemToDelete(null)} disabled={deletingItem}>{t("cancel")}</button>
+            <button type="button" className="btn trip-danger" disabled={deletingItem} onClick={() => void confirmDeleteItem()}>
+              <Trash2 size={14} strokeWidth={1.65} /> {t("deleteBooking")}
+            </button>
+          </div>
+        </Modal>
+      )}
+      {editingTrip && (
+        <Modal title={t("editTrip")} closeLabel={t("close")} onClose={() => { if (!savingTrip) setEditingTrip(null); }}>
+          <form className="stack" onSubmit={(e) => { e.preventDefault(); void saveEditTrip(); }}>
+            <label className="field">{t("tripName")}
+              <input value={editingTrip.name} required maxLength={60} onChange={(e) => setEditingTrip({ ...editingTrip, name: e.target.value })} />
+            </label>
+            <label className="field">{t("destination")}
+              <input value={editingTrip.destination} maxLength={60} onChange={(e) => setEditingTrip({ ...editingTrip, destination: e.target.value })} />
+            </label>
+            <div className="field"><span>{t("destTz")}</span>
+              <Select ariaLabel={t("destTz")} value={editingTrip.timezone} onChange={(v) => setEditingTrip({ ...editingTrip, timezone: v })} options={state.timezones.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz} · ${c.offset}` }))} />
+            </div>
+            <div className="grid-2">
+              <label className="field">{t("start")}<input type="date" value={editingTrip.start_date} onChange={(e) => setEditingTrip({ ...editingTrip, start_date: e.target.value })} /></label>
+              <label className="field">{t("end")}<input type="date" value={editingTrip.end_date} onChange={(e) => setEditingTrip({ ...editingTrip, end_date: e.target.value })} /></label>
+            </div>
+            <div className="row-gap wrap end">
+              <button type="button" className="btn" onClick={() => setEditingTrip(null)} disabled={savingTrip}>{t("cancel")}</button>
+              <button type="submit" className="btn primary" disabled={savingTrip || !editingTrip.name.trim()}>{t("saveChanges")}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {deletingTripOpen && (
+        <Modal title={t("deleteTrip")} closeLabel={t("close")} onClose={() => { if (!deletingTrip) setDeletingTripOpen(false); }}>
+          <p className="trip-expense-confirm">{t("confirmDeleteTrip", { title: b(trip.name) })}</p>
+          <div className="row-gap wrap end">
+            <button type="button" className="btn" onClick={() => setDeletingTripOpen(false)} disabled={deletingTrip}>{t("cancel")}</button>
+            <button type="button" className="btn trip-danger" disabled={deletingTrip} onClick={() => void deleteCurrentTrip()}>
+              <Trash2 size={14} strokeWidth={1.65} /> {t("deleteTrip")}
             </button>
           </div>
         </Modal>

@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.5.0";
+export const CURRENT_VERSION = "v0.5.1";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "booking_editor"
   | "flight_schedule"
   | "flight_corridor"
   | "editorial_chat"
@@ -33,6 +34,66 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.5.1",
+    date: "2026-12-08",
+    headline: {
+      zh: "航班票务一键删除与原地纠错 · 行程全生命周期管理",
+      en: "Flight & Booking Edit/Delete Controls & Trip Management",
+    },
+    intro: {
+      zh: "当截图识别或手动录入的航班、酒店、站点出现偏差时，现可直接原地微调字段或一键安全删除，并实时同步更新周/日日程与航线走廊动线图。",
+      en: "Fix misrecognized flights or duplicate bookings directly in place or delete them cleanly, with instant sync to your schedule and route map.",
+    },
+    features: [
+      {
+        id: "booking-editor",
+        tag: { zh: "出行舱", en: "Trips" },
+        title: { zh: "航班 / 酒店 / 站点一键删除与原地纠错", en: "1-Click Delete & In-Place Edit for Flights & Stops" },
+        summary: {
+          zh: "每张登机牌卡片、酒店卡片、按天行程条目与准备清单均支持编辑和删除，修改后自动联动日程与动线图。",
+          en: "Every boarding pass, stay card, itinerary stop, and packing item now supports quick edits and safe deletion.",
+        },
+        points: {
+          zh: [
+            "登机牌底部与右侧按天行程均提供「编辑」与「删除」按钮，支持微调航班号、航线、起降时间、时区、跨日偏移与航站楼备注",
+            "删除航班或站点时会弹出二次确认，确认后同步从周/日日程和航线走廊地图中移除，不再残留错误航段",
+            "准备清单条目支持单点快速清理，整段误建行程也支持所有者编辑日期或确认删除",
+          ],
+          en: [
+            "Edit flight codes, routes, times, timezones, day offsets, and terminal notes directly from boarding passes or daily rows",
+            "Confirmed deletion automatically clears the corresponding schedule block and flight corridor leg",
+            "Packing items delete in one click, and trip owners can edit dates/timezones or delete mistakenly created trips",
+          ],
+        },
+        visual: "booking_editor",
+        animated: true,
+        jumpCabin: "trips",
+      },
+      {
+        id: "release-sync",
+        tag: { zh: "实时联动", en: "Live Sync" },
+        title: { zh: "修改即同步日程与航线图", en: "Instant Schedule & Route Map Recalculation" },
+        summary: {
+          zh: "无需手动刷新或重复录入，航班时间与航段删改后，忙碌时长、跨时区冲突与航程公里数即时重算。",
+          en: "Editing or removing any flight leg immediately recalculates busy minutes, free slots, and corridor mileage.",
+        },
+        points: {
+          zh: [
+            "删除错误识别的航班后，周视图忙碌分钟与空闲时段立即恢复准确",
+            "修正起降时间或时区后，日视图时间轴与出发日提示同步更新",
+          ],
+          en: [
+            "Removing a wrong flight immediately frees its window in Week Matrix and free-slot discovery",
+            "Adjusting departure/arrival times or timezones updates Day Timeline and local-time hints live",
+          ],
+        },
+        visual: "flight_schedule",
+        animated: true,
+        jumpCabin: "schedule",
+      },
+    ],
+  },
   {
     version: "v0.5.0",
     date: "2026-12-08",

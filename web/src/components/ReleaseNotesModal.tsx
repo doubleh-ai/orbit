@@ -18,6 +18,36 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "booking_editor":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="14" width="214" height="128" rx="10" className="rn-card-surface" />
+          <text x="28" y="34" className="rn-label">{zh ? "登机牌 · 可直接编辑或删除" : "BOARDING PASS · EDIT / DELETE"}</text>
+          <text x="28" y="60" className="rn-txt-bold">HGH → KIX</text>
+          <rect x="116" y="47" width="46" height="16" rx="5" className="rn-pill-accent" />
+          <text x="139" y="58" textAnchor="middle" className="rn-pill-txt">CA725</text>
+          <text x="28" y="80" className="rn-mono-accent">08:00 SHA → 11:15 TYO</text>
+          <line x1="22" y1="98" x2="220" y2="98" stroke="var(--border2)" strokeWidth="1" strokeDasharray="4 3" />
+          <text x="28" y="118" className="rn-mono-sm">{zh ? "杭州萧山 T4 → 大阪关西 T1" : "Hangzhou T4 → Osaka T1"}</text>
+          <g className="rn-slide-a">
+            <rect x="166" y="106" width="22" height="22" rx="6" className="rn-pill-accent" />
+            <text x="177" y="120" textAnchor="middle" className="rn-pill-txt">{zh ? "改" : "Ed"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="194" y="106" width="22" height="22" rx="6" fill="var(--danger-bg)" stroke="var(--danger)" strokeOpacity="0.45" strokeWidth="1" />
+            <text x="205" y="120" textAnchor="middle" fill="var(--danger)" fontSize="8.5" fontWeight="700">{zh ? "删" : "Rm"}</text>
+          </g>
+
+          <path d="M 234 78 L 256 78" className="rn-flow-line" />
+          <rect x="262" y="24" width="84" height="48" rx="8" className="rn-panel" />
+          <text x="304" y="45" textAnchor="middle" className="rn-txt-bold">{zh ? "周/日日程" : "Schedule"}</text>
+          <text x="304" y="60" textAnchor="middle" className="rn-mono-accent">{zh ? "实时同步" : "Live sync"}</text>
+          <rect x="262" y="84" width="84" height="48" rx="8" className="rn-panel" />
+          <text x="304" y="105" textAnchor="middle" className="rn-txt-bold">{zh ? "航线地图" : "Route Map"}</text>
+          <text x="304" y="120" textAnchor="middle" className="rn-mono-accent">{zh ? "自动重算" : "Auto-update"}</text>
+        </svg>
+      );
+
     case "flight_schedule":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

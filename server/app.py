@@ -119,14 +119,25 @@ class ProjectPatch(Body):
     name: str | None = Field(default=None, min_length=1, max_length=60)
     summary: str | None = Field(default=None, max_length=2000)
     description: str | None = Field(default=None, max_length=2000)
+    destination: str | None = Field(default=None, max_length=60)
+    timezone: str | None = None
+    start_date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    end_date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     status: str | None = Field(default=None, min_length=1, max_length=32)
     target_date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     color: str | None = Field(default=None, max_length=32)
 
-    @field_validator("target_date")
+    @field_validator("target_date", "start_date", "end_date")
     @classmethod
     def check_date(cls, value):
         return _optional_day(value)
+
+    @field_validator("timezone")
+    @classmethod
+    def check_tz(cls, value):
+        if value is not None:
+            return _tz(value)
+        return value
 
 
 class MemberInvite(Body):
@@ -193,8 +204,22 @@ class TripItemCreate(Body):
 
 class TripItemPatch(Body):
     checked: bool | None = None
+    day_index: int | None = Field(default=None, ge=0, le=60)
+    badge: str | None = Field(default=None, max_length=24)
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    meta: str | None = Field(default=None, max_length=160)
     start_time: str | None = Field(default=None, pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
     end_time: str | None = Field(default=None, pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
+    origin_tz: str | None = None
+    dest_tz: str | None = None
+    day_offset: int | None = Field(default=None, ge=0, le=3)
+
+    @field_validator("origin_tz", "dest_tz")
+    @classmethod
+    def check_opt_tz(cls, value):
+        if value and not timezones.valid_tz(value):
+            raise ValueError("unknown timezone")
+        return value
 
 
 class BookingParseReq(Body):
@@ -1003,8 +1028,9 @@ def create_project(body: ProjectCreate, ctx=Depends(auth)):
 def patch_project(project_id: int, body: ProjectPatch, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     changes = {key: value for key, value in body.model_dump(exclude_none=True).items()
-               if key in ("status", "target_date", "color")}
-    for key, value in (("name", body.name), ("description", body.description if body.description is not None else body.summary)):
+               if key in ("status", "target_date", "color", "timezone", "start_date", "end_date")}
+    for key, value in (("name", body.name), ("description", body.description if body.description is not None else body.summary),
+                       ("destination", body.destination)):
         if value is not None:
             changes[f"{key}_zh"] = changes[f"{key}_en"] = value
     with get_db() as db:
@@ -1438,10 +1464,26 @@ def add_trip_item(project_id: int, body: TripItemCreate, ctx=Depends(auth)):
     return {"id": iid}
 
 
+_TRIP_ITEM_PATCH_COLS = frozenset({
+    "checked", "day_index", "code_badge", "title_zh", "title_en", "meta_zh", "meta_en",
+    "start_time", "end_time", "origin_tz", "dest_tz", "day_offset",
+})
+
+
 @app.patch("/api/trips/items/{item_id}")
 def patch_trip_item(item_id: int, body: TripItemPatch, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
-    changes = {k: (int(v) if isinstance(v, bool) else v) for k, v in body.model_dump().items() if v is not None}
+    raw = body.model_dump(exclude_none=True)
+    changes: dict[str, object] = {}
+    for key, value in raw.items():
+        if key == "badge":
+            changes["code_badge"] = value
+        elif key == "title":
+            changes["title_zh"] = changes["title_en"] = value
+        elif key == "meta":
+            changes["meta_zh"] = changes["meta_en"] = value
+        elif key in _TRIP_ITEM_PATCH_COLS:
+            changes[key] = int(value) if isinstance(value, bool) else value
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         item = db.execute(
@@ -1453,7 +1495,26 @@ def patch_trip_item(item_id: int, body: TripItemPatch, ctx=Depends(auth)):
             raise HTTPException(404, "item not found")
         _need_trip(db, item["project_id"], uid, write=True)
         for key, value in changes.items():
-            db.execute(f"UPDATE trip_items SET {key}=? WHERE id=?", (value, item_id))
+            if key in _TRIP_ITEM_PATCH_COLS:
+                db.execute(f"UPDATE trip_items SET {key}=? WHERE id=?", (value, item_id))
+    bump()
+    return {"ok": True}
+
+
+@app.delete("/api/trips/items/{item_id}")
+def delete_trip_item(item_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        item = db.execute(
+            "SELECT t.project_id FROM trip_items t JOIN projects p ON p.id=t.project_id WHERE t.id=? "
+            "AND (t.packing_category='' OR COALESCE(t.packing_user_id,p.owner_id)=?)",
+            (item_id, uid),
+        ).fetchone()
+        if not item:
+            raise HTTPException(404, "item not found")
+        _need_trip(db, item["project_id"], uid, write=True)
+        db.execute("DELETE FROM trip_items WHERE id=?", (item_id,))
     bump()
     return {"ok": True}
 
