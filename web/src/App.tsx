@@ -22,6 +22,7 @@ import { AgentsView } from "./components/AgentsView";
 import { AppContext, type Ctx } from "./ctx";
 import { makeT } from "./i18n/dictionary";
 import { CURRENT_VERSION, SEEN_RELEASE_KEY } from "./releases";
+import { tzCity } from "./time";
 import type { AppState, Bi, BookingDraft, Cabin, Locale, Theme, UserInfo } from "./types";
 import { Modal, TzDot } from "./ui";
 
@@ -362,7 +363,7 @@ export default function App() {
               <Monogram name={state.user.display_name} size={28} />
               <div className="rail-user">
                 <strong>{state.user.display_name}</strong>
-                <small className="tnum">{tz.home.city} · {tz.home.offset}</small>
+                <small className="tnum">{tzCity(tz.home, locale)} · {tz.home.offset}</small>
               </div>
               <button type="button" className="icon-btn" onClick={logout} aria-label={t("signOut")} title={t("signOut")}><LogoutIcon size={16} /></button>
             </div>
@@ -386,9 +387,9 @@ export default function App() {
               </div>
               <span className="topbar-sep" aria-hidden="true" />
               <div className="clocks" aria-label={t("clocks")}>
-                <span className="clock-capsule" title={`${tz.home.city} · ${tz.home.offset}`}>
-                  <span className="clock-seg"><TzDot state={tz.home.state} /><b>{tz.home.city}</b><span className="tnum">{tz.home.local_time}</span></span>
-                  <span className="clock-seg sec"><TzDot state={tz.secondary.state} /><b>{tz.secondary.city}</b><span className="tnum">{tz.secondary.local_time}</span></span>
+                <span className="clock-capsule" title={`${tzCity(tz.home, locale)} · ${tz.home.offset}`}>
+                  <span className="clock-seg"><TzDot state={tz.home.state} /><b>{tzCity(tz.home, locale)}</b><span className="tnum">{tz.home.local_time}</span></span>
+                  <span className="clock-seg sec"><TzDot state={tz.secondary.state} /><b>{tzCity(tz.secondary, locale)}</b><span className="tnum">{tz.secondary.local_time}</span></span>
                 </span>
                 {shield && <button type="button" className="clock-shield" onClick={() => go("trips")}>{shield.active ? t("shieldActive") : t("shieldIn", { n: shield.days_until })}</button>}
                 {offline && <span className="badge pin">{t("offlineBadge")}</span>}

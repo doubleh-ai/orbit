@@ -567,3 +567,25 @@ def init_db() -> None:
             )
         db.execute("UPDATE tasks SET owner_id=(SELECT owner_id FROM projects WHERE id=tasks.project_id) "
                    "WHERE owner_id IS NULL AND project_id IS NOT NULL")
+        cleaned = db.execute(
+            "INSERT OR IGNORE INTO system_settings(key,value,updated_at) "
+            "VALUES('cleanup_v061_prism_and_starter_duties','1',strftime('%s','now'))"
+        )
+        has_username = "username" in {r["name"] for r in db.execute("PRAGMA table_info(users)")}
+        if cleaned.rowcount and has_username:
+            db.execute(
+                "DELETE FROM schedule_blocks WHERE track='agent' AND kind='agent_duty' AND source='' "
+                "AND user_id NOT IN (SELECT id FROM users WHERE username='avery')"
+            )
+            db.execute(
+                "DELETE FROM triage_items WHERE (kind IN ('prism_bridge','prism_sync') "
+                "OR title_zh LIKE 'Prism 投研事件：%' OR title_zh LIKE 'Prism 期货巡检：%') "
+                "AND user_id NOT IN (SELECT id FROM users WHERE username='avery')"
+            )
+            db.execute(
+                "UPDATE personal_agents SET connectors_json='[\"GitHub\",\"Tasks\",\"Codex\"]',"
+                " charter_zh='专管工作舱：推进看板、追踪里程碑、拆解子任务与生成周报。',"
+                " charter_en='Owns the Work area: board, milestones, task breakdown and weekly reports.'"
+                " WHERE slug='forge' AND charter_zh LIKE '%Prism%'"
+                " AND user_id NOT IN (SELECT id FROM users WHERE username='avery')"
+            )

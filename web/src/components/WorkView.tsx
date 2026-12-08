@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Clock, Copy, FileText, ListChecks, NotebookText, Plus, Search } from "lucide-react";
 import { api, ApiError } from "../api";
 import { useApp } from "../ctx";
-import { shortDate } from "../time";
+import { shortDate, tzCity } from "../time";
 import type { Task } from "../types";
 import { Empty, Modal, Select, TzDot } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
@@ -155,7 +155,7 @@ export function WorkView() {
                 <Monogram name={m.display_name} size={28} />
                 <span className="member-meta">
                   <strong>{m.display_name}</strong>
-                  <small className="tnum"><TzDot state={m.timezone.state} /> {m.timezone.city} {m.timezone.local_time}</small>
+                  <small className="tnum"><TzDot state={m.timezone.state} /> {tzCity(m.timezone, locale)} {m.timezone.local_time}</small>
                 </span>
                 <em>{t(`role_${m.role}`)}</em>
               </span>

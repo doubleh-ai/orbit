@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Download, Pencil } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
+import { tzCity } from "../time";
 import type { Agent } from "../types";
 import { Modal, Seg, Select } from "../ui";
 import { companionThumbUrl, MascotAvatar } from "./MascotAvatar";
@@ -69,7 +70,7 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
 }
 
 export function AgentsView() {
-  const { state, t, b, run, setHome, setSecondary, toast } = useApp();
+  const { state, t, b, locale, run, setHome, setSecondary, toast } = useApp();
   const [tab, setTab] = useState<Tab>("seats");
   const [openSeat, setOpenSeat] = useState<number | null>(null);
   const [editRouteSeat, setEditRouteSeat] = useState<Agent | null>(null);
@@ -196,10 +197,10 @@ export function AgentsView() {
             <section className="card pad stack">
               <h3>{t("zonesTitle")}</h3>
               <div className="field"><span>{t("homeZone")}</span>
-                <Select ariaLabel={t("homeZone")} value={tz.home.tz} onChange={setHome} options={tz.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz} · ${c.offset}` }))} />
+                <Select ariaLabel={t("homeZone")} value={tz.home.tz} onChange={setHome} options={tz.catalog.map((c) => ({ value: c.tz, label: `${tzCity(c, locale)} · ${c.tz} · ${c.offset}` }))} />
               </div>
               <div className="field"><span>{t("secondaryZone")}</span>
-                <Select ariaLabel={t("secondaryZone")} value={tz.secondary.tz} onChange={setSecondary} options={tz.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz} · ${c.offset}` }))} />
+                <Select ariaLabel={t("secondaryZone")} value={tz.secondary.tz} onChange={setSecondary} options={tz.catalog.map((c) => ({ value: c.tz, label: `${tzCity(c, locale)} · ${c.tz} · ${c.offset}` }))} />
               </div>
               <p className="muted small">{t("quietHint", { range: state.user.quiet_hours })}</p>
               <div className="field">{t("icsTitle")}

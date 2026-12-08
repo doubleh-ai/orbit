@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { CURRENT_VERSION } from "../releases";
-import { clockIn } from "../time";
+import { clockIn, tzCity } from "../time";
 import type { Cabin } from "../types";
 import { SearchIcon } from "./Icons";
 
 export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose: () => void; onReflow: () => void; onOpenReleases: () => void }) {
-  const { state, t, b, locale, go, toggleLang, toggleTheme, openDock, openRitual, setSecondary, setScheduleDate, run, toast } = useApp();
+  const { state, t, b, locale, go, toggleLang, toggleTheme, openDock, openRitual, setSecondary, setScheduleDate, run } = useApp();
   const [q, setQ] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const ref = useRef<HTMLInputElement>(null);
@@ -51,10 +51,10 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
     if (tzm) {
       const needle = tzm[1].toLowerCase();
       for (const c of state.timezones.catalog) {
-        if (c.city.toLowerCase().includes(needle) || c.tz.toLowerCase().includes(needle)) {
+        if (c.city.toLowerCase().includes(needle) || c.tz.toLowerCase().includes(needle) || (c.city_name?.zh || "").includes(needle)) {
           out.push({
             id: `dyn-tz-${c.tz}`,
-            label: t("cmdTzSwitch", { city: c.city, time: clockIn(Date.now(), c.tz), off: c.offset }),
+            label: t("cmdTzSwitch", { city: tzCity(c, locale), time: clockIn(Date.now(), c.tz), off: c.offset }),
             badge: t("navSchedule"),
             keywords: raw,
             run: () => { setSecondary(c.tz); go("schedule"); },
@@ -90,21 +90,13 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
       nav("life", "navLife"), nav("agents", "navAgents"),
       { id: "kickoff", label: t("morningKickoff"), badge: t("cmdGroupAction"), keywords: "kickoff morning 晨间 开舱 仪式", run: () => openRitual("kickoff") },
       { id: "shutdown", label: t("eveningShutdown"), badge: t("cmdGroupAction"), keywords: "shutdown evening 晚间 收工 归档", run: () => openRitual("shutdown") },
-      {
-        id: "prism", label: t("syncPrism"), badge: t("cmdGroupAction"), keywords: "prism sync 投研 同步 脉搏",
-        run: () => {
-          void run(() => api<{ message?: { zh: string; en: string } }>("/api/bridge/prism/sync", "POST")).then((res) => {
-            if (res) toast(res.message ? res.message[locale] : t("prismSynced"));
-          });
-        },
-      },
       { id: "round", label: t("cmdRound"), badge: t("cmdGroupAction"), keywords: "roundtable 圆桌 会诊", run: () => openDock("roundtable") },
       { id: "reflow", label: t("reflow"), badge: t("cmdGroupAction"), keywords: "reflow 重排 conflict", run: onReflow },
       { id: "lang", label: t("cmdLang"), badge: t("cmdGroupAction"), keywords: "language 语言 中文 english", run: toggleLang },
       { id: "theme", label: t("cmdTheme"), badge: t("cmdGroupAction"), keywords: "theme dark light 主题 深色", run: toggleTheme },
       { id: "whatsNew", label: t("cmdWhatsNew", { v: CURRENT_VERSION }), badge: CURRENT_VERSION, keywords: "version release changelog whats new 版本 更新 日志 新功能", run: onOpenReleases },
     ];
-  }, [t, locale, go, openDock, openRitual, onReflow, onOpenReleases, toggleLang, toggleTheme, run, toast]);
+  }, [t, go, openDock, openRitual, onReflow, onOpenReleases, toggleLang, toggleTheme]);
 
   const needle = q.trim().toLowerCase();
 

@@ -1190,7 +1190,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
             "capacity": {"planned": planned, "limit": user["daily_capacity_hours"]},
             "timezones": {"home": timezones.tz_snapshot(home, now_utc),
                           "secondary": timezones.tz_snapshot(user["secondary_timezone"], now_utc),
-                          "catalog": [{"tz": z, "city": timezones.city_code(z), "offset": timezones.offset_label(z, now_utc)}
+                          "catalog": [{"tz": z, "city": timezones.city_code(z), "city_name": timezones.city_name(z), "offset": timezones.offset_label(z, now_utc)}
                                       for z in timezones.COMMON_TIMEZONES],
                           "overlap_secondary": timezones.golden_overlap(home, [user["secondary_timezone"]], ref),
                           "overlap_team": timezones.golden_overlap(home, peers, ref) if peers else [],
@@ -2079,6 +2079,20 @@ def get_schedule_week(start_date: str | None = None, ctx=Depends(auth)):
         raise HTTPException(422, "invalid week start date") from exc
     with get_db() as db:
         return schedule.week_schedule(db, user["id"], start)
+
+
+@app.get("/api/schedule/month")
+def get_schedule_month(month: str | None = None, ctx=Depends(auth)):
+    user = ctx["user"]
+    raw = month if month is not None else _today(user)[:7]
+    if not re.fullmatch(r"^\d{4}-(0[1-9]|1[0-2])$", raw):
+        raise HTTPException(422, "invalid month")
+    year, mon = int(raw[:4]), int(raw[5:7])
+    if not (1970 <= year <= 9998):
+        raise HTTPException(422, "month out of supported range")
+    with get_db() as db:
+        db.execute("BEGIN")
+        return schedule.month_schedule(db, user["id"], year, mon)
 
 
 @app.get("/api/schedule/focus-sessions")

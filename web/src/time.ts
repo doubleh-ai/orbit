@@ -69,3 +69,21 @@ export function shortDate(date: string, locale: "zh" | "en"): string {
     new Date(date + "T00:00:00Z"),
   );
 }
+
+const CITY_ZH: Record<string, string> = {
+  SHA: "上海", HKG: "香港", TYO: "东京", SEL: "首尔", ICN: "首尔", SIN: "新加坡",
+  LON: "伦敦", PAR: "巴黎", BER: "柏林", NYC: "纽约", LAX: "洛杉矶",
+  SYD: "悉尼", AKL: "奥克兰", TPE: "台北", BKK: "曼谷", DXB: "迪拜", UTC: "UTC",
+};
+
+export function tzCity(snap: { city: string; city_name?: { zh: string; en: string } }, locale: "zh" | "en"): string {
+  if (locale === "zh") return snap.city_name?.zh || CITY_ZH[snap.city] || snap.city;
+  return snap.city;
+}
+
+const CODE_RE = /\b(SHA|HKG|TYO|SEL|ICN|SIN|LON|PAR|BER|NYC|LAX|SYD|AKL|TPE|BKK|DXB)\b/g;
+
+export function localizeTzHint(hint: string, locale: "zh" | "en"): string {
+  if (!hint || locale !== "zh") return hint;
+  return hint.replace(CODE_RE, (code) => CITY_ZH[code] || code);
+}

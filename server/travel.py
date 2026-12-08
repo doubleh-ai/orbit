@@ -1064,16 +1064,39 @@ def _transit_minutes(item: dict, km: float, default_tz: str) -> int:
     return max(45, int(round(km / 12.5 + 25)))
 
 
-def _project_coords(stops: list[dict], pad_x: float = 110.0, pad_y: float = 82.0, min_sep: float = 68.0) -> None:
+def _project_coords(stops: list[dict], pad_x: float = 96.0, pad_y: float = 68.0, min_sep: float = 64.0) -> dict:
     if not stops:
-        return
-    lats = [s["lat"] for s in stops]
-    lons = [s["lon"] for s in stops]
-    min_lat, max_lat = min(lats), max(lats)
-    min_lon, max_lon = min(lons), max(lons)
-    span_lat = max(max_lat - min_lat, 0.025)
-    span_lon = max(max_lon - min_lon, 0.035)
+        return {
+            "min_lat": 25.0, "max_lat": 46.0, "min_lon": 115.0, "max_lon": 146.0,
+            "cos_lat": 0.81, "pad_x": pad_x, "pad_y": pad_y, "width": 1000.0, "height": 520.0,
+        }
+    lats = [float(s["lat"]) for s in stops]
+    lons = [float(s["lon"]) for s in stops]
+    raw_min_lat, raw_max_lat = min(lats), max(lats)
+    raw_min_lon, raw_max_lon = min(lons), max(lons)
+    mid_lat = (raw_min_lat + raw_max_lat) / 2.0
+    mid_lon = (raw_min_lon + raw_max_lon) / 2.0
+    cos_lat = max(0.25, math.cos(math.radians(mid_lat)))
+
+    raw_span_lat = raw_max_lat - raw_min_lat
+    raw_span_lon = raw_max_lon - raw_min_lon
+    is_regional = max(raw_span_lat, raw_span_lon) > 1.5
+    min_lat_span = 5.0 if is_regional else 0.06
+    span_lat = max(raw_span_lat * 1.18, min_lat_span)
+    span_lon = max(raw_span_lon * 1.18, min_lat_span / cos_lat)
+
     w, h = 1000.0 - 2 * pad_x, 520.0 - 2 * pad_y
+    target_ratio = w / h
+    eff_w = span_lon * cos_lat
+    if eff_w / span_lat < target_ratio:
+        span_lon = (span_lat * target_ratio) / cos_lat
+    else:
+        span_lat = eff_w / target_ratio
+
+    min_lat = mid_lat - span_lat / 2.0
+    max_lat = mid_lat + span_lat / 2.0
+    min_lon = mid_lon - span_lon / 2.0
+    max_lon = mid_lon + span_lon / 2.0
 
     # Group co-located stops (same airport/spot) so they share one visual pin
     clusters: dict[tuple[float, float], list[dict]] = {}
@@ -1084,9 +1107,9 @@ def _project_coords(stops: list[dict], pad_x: float = 110.0, pad_y: float = 82.0
     nodes: list[list] = []
     for members in clusters.values():
         s0 = members[0]
-        nx = pad_x + ((s0["lon"] - min_lon) / span_lon) * w
-        ny = pad_y + (1.0 - (s0["lat"] - min_lat) / span_lat) * h
-        nodes.append([nx, ny, members])
+        nx = pad_x + ((float(s0["lon"]) - min_lon) / (max_lon - min_lon)) * w
+        ny = pad_y + (1.0 - (float(s0["lat"]) - min_lat) / (max_lat - min_lat)) * h
+        nodes.append([nx, ny, nx, ny, members])
 
     if len(nodes) >= 2 and min_sep > 0:
         for _ in range(18):
@@ -1103,19 +1126,34 @@ def _project_coords(stops: list[dict], pad_x: float = 110.0, pad_y: float = 82.0
                         else:
                             ux, uy = dx / dist, dy / dist
                         push = (min_sep - dist) * 0.52
-                        nodes[i][0] = min(916.0, max(84.0, nodes[i][0] - ux * push))
-                        nodes[i][1] = min(436.0, max(64.0, nodes[i][1] - uy * push))
-                        nodes[j][0] = min(916.0, max(84.0, nodes[j][0] + ux * push))
-                        nodes[j][1] = min(436.0, max(64.0, nodes[j][1] + uy * push))
+                        nodes[i][0] = min(924.0, max(76.0, nodes[i][0] - ux * push))
+                        nodes[i][1] = min(444.0, max(58.0, nodes[i][1] - uy * push))
+                        nodes[j][0] = min(924.0, max(76.0, nodes[j][0] + ux * push))
+                        nodes[j][1] = min(444.0, max(58.0, nodes[j][1] + uy * push))
                         moved = True
             if not moved:
                 break
 
-    for nx, ny, members in nodes:
+    for nx, ny, gx, gy, members in nodes:
         rx, ry = round(nx, 1), round(ny, 1)
+        rgx, rgy = round(gx, 1), round(gy, 1)
         for s in members:
             s["x"] = rx
             s["y"] = ry
+            s["gx"] = rgx
+            s["gy"] = rgy
+
+    return {
+        "min_lat": round(min_lat, 4),
+        "max_lat": round(max_lat, 4),
+        "min_lon": round(min_lon, 4),
+        "max_lon": round(max_lon, 4),
+        "cos_lat": round(cos_lat, 4),
+        "pad_x": pad_x,
+        "pad_y": pad_y,
+        "width": 1000.0,
+        "height": 520.0,
+    }
 
 
 def _build_transit_corridor(
@@ -1195,12 +1233,12 @@ def _build_transit_corridor(
             "kind": "transit",
         })
 
-    _project_coords(stops, pad_x=118.0, pad_y=86.0)
+    bbox = _project_coords(stops, pad_x=96.0, pad_y=68.0, min_sep=64.0)
     by_id = {s["id"]: s for s in stops}
     for lg in legs:
         a, b = by_id[lg["from_id"]], by_id[lg["to_id"]]
         lg["x1"], lg["y1"], lg["x2"], lg["y2"] = a["x"], a["y"], b["x"], b["y"]
-    return stops, legs, round(total_km, 1)
+    return stops, legs, round(total_km, 1), bbox
 
 
 def build_route_map(project: dict, items: list[dict]) -> dict:
@@ -1209,9 +1247,9 @@ def build_route_map(project: dict, items: list[dict]) -> dict:
     local_items = [it for it in items if it["kind"] in ("stay", "activity")]
     transit_items = [it for it in items if it["kind"] == "transit"]
 
-    transit_stops, transit_legs, transit_km = (
+    transit_stops, transit_legs, transit_km, transit_bbox = (
         _build_transit_corridor(project, transit_items, base_lat, base_lon, city_zh, city_en)
-        if transit_items else ([], [], 0.0)
+        if transit_items else ([], [], 0.0, None)
     )
 
     stops: list[dict] = []
@@ -1237,10 +1275,12 @@ def build_route_map(project: dict, items: list[dict]) -> dict:
                 "legs": transit_legs,
                 "warnings": [],
                 "total_km": transit_km,
+                "bbox": transit_bbox,
+                "transit_bbox": transit_bbox,
             }
         return {"city": {"zh": city_zh, "en": city_en}, "mode": "empty", "stops": [], "legs": [], "warnings": [], "total_km": 0.0}
 
-    _project_coords(stops, pad_x=110.0, pad_y=82.0)
+    local_bbox = _project_coords(stops, pad_x=96.0, pad_y=68.0, min_sep=64.0)
 
     legs: list[dict] = []
     warnings: list[dict] = []
@@ -1279,11 +1319,13 @@ def build_route_map(project: dict, items: list[dict]) -> dict:
         "legs": legs,
         "warnings": warnings,
         "total_km": round(total_km, 1),
+        "bbox": local_bbox,
     }
     if transit_stops:
         out["transit_stops"] = transit_stops
         out["transit_legs"] = transit_legs
         out["transit_km"] = transit_km
+        out["transit_bbox"] = transit_bbox
     return out
 
 

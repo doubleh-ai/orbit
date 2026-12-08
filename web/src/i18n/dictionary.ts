@@ -889,6 +889,13 @@ const D: Record<string, Entry> = {
   expenseSplitAll: { zh: "全员均摊", en: "Split all" },
   stepKindExpense: { zh: "同行账本", en: "Trip Expense" },
   stepKindHabit: { zh: "习惯打卡", en: "Habit Check-in" },
+  scheduleMonth: { zh: "月视图", en: "Month" },
+  previousMonth: { zh: "上个月", en: "Previous month" },
+  nextMonth: { zh: "下个月", en: "Next month" },
+  thisMonth: { zh: "本月", en: "This month" },
+  monthLoading: { zh: "正在加载月历视图…", en: "Loading monthly calendar…" },
+  monthLoadFailed: { zh: "月历加载失败，请重试", en: "Failed to load monthly calendar" },
+  monthMoreN: { zh: "+{n} 更多", en: "+{n} more" },
 };
 
 export function makeT(locale: Locale) {

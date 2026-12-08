@@ -204,6 +204,48 @@ def week_schedule(db, user_id: int, start: date) -> dict:
     return {"start_date": start_iso, "days": days}
 
 
+def month_schedule(db, user_id: int, year: int, month: int) -> dict:
+    first_day = date(year, month, 1)
+    next_month = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    last_day = next_month - timedelta(days=1)
+    grid_start = monday(first_day)
+    grid_end = monday(last_day) + timedelta(days=6)
+    total_days = (grid_end - grid_start).days + 1
+    days = [
+        {
+            "date": (grid_start + timedelta(days=i)).isoformat(),
+            "in_month": (grid_start + timedelta(days=i)).month == month,
+            "weekday": (grid_start.weekday() + i) % 7,
+            "blocks": [],
+            "trip": None,
+        }
+        for i in range(total_days)
+    ]
+    by_date = {d["date"]: d for d in days}
+    start_iso, end_iso = days[0]["date"], days[-1]["date"]
+    home_tz = _user_home_tz(db, user_id)
+    banners = trip_day_banners(db, user_id, start_iso, end_iso)
+    for row in db.execute(
+        "SELECT * FROM schedule_blocks WHERE user_id=? AND date BETWEEN ? AND ? ORDER BY date,start_time,id",
+        (user_id, start_iso, end_iso),
+    ):
+        day = by_date.get(row["date"])
+        if day is not None:
+            day["blocks"].append({**block_row(row), "start_time": row["start_time"], "end_time": row["end_time"]})
+    for t_block in trip_schedule_blocks(db, user_id, start_iso, end_iso, home_tz):
+        day = by_date.get(t_block["date"])
+        if day is not None:
+            day["blocks"].append(t_block)
+    for day in days:
+        day["blocks"].sort(key=lambda b: (minutes(b["start"]), 0 if b["id"] < 0 else 1, abs(b["id"])))
+        day["trip"] = banners.get(day["date"])
+        human_blocks = [block for block in day["blocks"] if block["track"] == "human"]
+        day["total_busy_min"] = _covered_minutes(human_blocks)
+        day["focus_min"] = _covered_minutes([block for block in human_blocks if block["kind"] == "focus"])
+        day["conflict_count"] = sum(1 for block in human_blocks if block["conflict"])
+    return {"month": f"{year:04d}-{month:02d}", "start_date": start_iso, "end_date": end_iso, "days": days}
+
+
 def utc_stamp(value: datetime) -> str:
     return value.astimezone(UTC).isoformat(timespec="microseconds")
 

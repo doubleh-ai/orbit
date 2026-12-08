@@ -1,9 +1,11 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.6.0";
+export const CURRENT_VERSION = "v0.6.1";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "geo_corridor_map"
+  | "schedule_month_zh"
   | "trips_radar_ledger"
   | "copilot_omni_crud"
   | "schedule_drag_ics"
@@ -39,6 +41,68 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.6.1",
+    date: "2026-12-09",
+    headline: {
+      zh: "真实地理海岸线底图 · 日程月视图与中文地域时区 · 纯净私有空间",
+      en: "Geographic Coastline Basemap, Schedule Month View, Localized Chinese Cities & Cleaner Workspace",
+    },
+    intro: {
+      zh: "响应体验反馈：为航线走廊补齐离线矢量地理底图与不截断的航段卡片，日程舱正式上线月视图并全面支持中文城市/时区名称，同时移除不需要的 Prism 联动入口与初始默认占位日程。",
+      en: "Adds an offline vector geographic basemap with legible flight-leg cards, introduces Month View and native Chinese city/timezone labels in Schedule, and removes unneeded Prism clutter and starter placeholder blocks.",
+    },
+    features: [
+      {
+        id: "geo-corridor-map",
+        tag: { zh: "出行地图", en: "Geo Basemap" },
+        title: { zh: "真实地理海岸线矢量底图 · 完整航段卡片不截断", en: "Vector Coastline Basemap & Un-truncated Flight-Leg Cards" },
+        summary: {
+          zh: "航线走廊与城市动线改用等比例地理投影，内置中国沿海、朝鲜半岛、日本列岛（北海道/本州/四国/九州）及全球矢量海岸线、经纬网与比例尺，并修复下方航段卡片被挤扁截断的问题。",
+          en: "Projects routes with true latitude aspect correction over offline vector coastlines (China, Korea, Japan's main islands, SE Asia, and global continents), graticules, and a scale bar, with roomy leg cards below.",
+        },
+        points: {
+          zh: [
+            "内置离线矢量海陆底图（中国东岸、韩半岛、日本北海道/本州/九州/四国与全球陆块），离线秒开且适配深浅主题",
+            "新增经纬网格标注、海域标签、指北针与动态公里比例尺，真实地理比例不再拉伸变形",
+            "下方航段条改为宽幅自适应双列卡片，完整展示航班号（D1 · CA725）、起降机场与里程耗时",
+          ],
+          en: [
+            "Offline vector ocean/land basemap with high-detail East Asia coastlines and global landmasses in light & dark themes",
+            "Aspect-ratio-locked projection with lat/lon graticule labels, compass rose, and dynamic metric scale bar",
+            "Wide responsive leg cards below the map display full flight numbers, origin → destination, distance, and duration without clipping",
+          ],
+        },
+        visual: "geo_corridor_map",
+        animated: true,
+        jumpCabin: "trips",
+      },
+      {
+        id: "schedule-month-zh",
+        tag: { zh: "日程与时区", en: "Month & Cities" },
+        title: { zh: "日程新增「月视图」· 全界面中文城市与地域时区显示", en: "New Schedule Month View & Native Chinese City/Timezone Labels" },
+        summary: {
+          zh: "日程与时区新增「月视图」全景月历，一屏总览整月日程与跨天出行航班；中文模式下所有顶栏时钟、时区切换器与时间轴全面显示中文城市名（上海 / 伦敦 / 东京）。",
+          en: "Adds a 7-column Month View alongside Day and Week views to scan an entire month of focus blocks and travel spans at once, plus native Chinese city names across clocks, dropdowns, and timelines.",
+        },
+        points: {
+          zh: [
+            "日程舱新增「月视图」（日 / 周 / 月三视图切换），支持按月翻页、显示跨天出行条与每日事件胶囊，点击日期直达日视图",
+            "中文版顶栏时钟、时区卡片与下拉选项由英文三字码升级为中文地名（如「上海 · UTC+8」「伦敦 · UTC+0」「东京 · UTC+9」）",
+            "移除注册时自动写入周一的 6 条默认占位巡检日程及多余的 Prism 同步按钮，保持个人空间清爽纯净",
+          ],
+          en: [
+            "New Month View (Day / Week / Month switcher) with month navigation, travel span bars, event pills, and click-to-drill into Day View",
+            "Chinese locale now displays localized city names (上海, 伦敦, 东京, 纽约) instead of raw 3-letter codes across clocks and selectors",
+            "Removes unneeded Prism sync buttons and fake starter agent-duty blocks from new and existing private workspaces",
+          ],
+        },
+        visual: "schedule_month_zh",
+        animated: true,
+        jumpCabin: "schedule",
+      },
+    ],
+  },
   {
     version: "v0.6.0",
     date: "2026-12-09",

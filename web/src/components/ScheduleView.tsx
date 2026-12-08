@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Play, ShieldCheck, Timer, Trash2, Users } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
-import { convert, toMinutes } from "../time";
-import type { Block, Overlap, ScheduleWeek } from "../types";
+import { convert, localizeTzHint, toMinutes, tzCity } from "../time";
+import type { Block, Overlap, ScheduleMonth, ScheduleWeek } from "../types";
 import { Empty, Modal, Seg, Select, TzDot } from "../ui";
 import { DelegationAccessDrawer, PeerSchedulesDrawer } from "./DelegationDrawers";
 import { FocusTimerModal, type FocusTarget } from "./FocusTimerModal";
@@ -25,6 +25,118 @@ function shiftDate(iso: string, delta: number): string {
 function mondayOf(iso: string): string {
   const weekday = new Date(`${iso}T00:00:00Z`).getUTCDay();
   return shiftDate(iso, -((weekday + 6) % 7));
+}
+
+function shiftMonth(ym: string, delta: number): string {
+  const [y, m] = ym.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function MonthMatrix({ month, onDay, onBlock, onTrip }: {
+  month: string;
+  onDay: (date: string) => void;
+  onBlock: (block: Block) => void;
+  onTrip: (tripId?: number) => void;
+}) {
+  const { state, locale, t, b } = useApp();
+  const [result, setResult] = useState<ScheduleMonth | { month: string; failed: true } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const { revision, today } = state;
+
+  useEffect(() => {
+    let active = true;
+    void api<ScheduleMonth>(`/api/schedule/month?month=${encodeURIComponent(month)}`)
+      .then((res) => { if (active) setResult(res); })
+      .catch(() => { if (active) setResult({ month, failed: true }); });
+    return () => { active = false; };
+  }, [month, revision, attempt]);
+
+  const data = result?.month === month ? result : null;
+  if (!data) return <section className="card pad" role="status">{t("monthLoading")}</section>;
+  if ("failed" in data) {
+    return (
+      <section className="card pad row-gap wrap" role="status">
+        <span>{t("monthLoadFailed")}</span>
+        <button type="button" className="btn sm" onClick={() => { setResult(null); setAttempt((n) => n + 1); }}>{t("weekRetry")}</button>
+      </section>
+    );
+  }
+  const weekdayFmt = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
+  const weekdayHeaders = Array.from({ length: 7 }, (_, idx) => {
+    const d = new Date(Date.UTC(2026, 0, 5 + idx)); // 2026-01-05 is Monday
+    return weekdayFmt.format(d);
+  });
+
+  return (
+    <section className="month-wrap" aria-label={t("scheduleMonth")}>
+      <div className="month-weekdays" aria-hidden="true">
+        {weekdayHeaders.map((w) => <span key={w}>{w}</span>)}
+      </div>
+      <div className="month-grid">
+        {data.days.map((day) => {
+          const dt = new Date(`${day.date}T00:00:00Z`);
+          const dayNum = dt.getUTCDate();
+          const dayLabel = dayNum === 1 ? `${dt.getUTCMonth() + 1}/${dayNum}` : String(dayNum);
+          const visible = day.blocks.slice(0, 3);
+          const extra = day.blocks.length - visible.length;
+          return (
+            <article
+              key={day.date}
+              className="card month-cell"
+              data-today={day.date === today}
+              data-outside={!day.in_month}
+            >
+              <header className="month-cell-head">
+                <button type="button" className="month-day-num tnum" onClick={() => onDay(day.date)} title={day.date}>
+                  {dayLabel}
+                </button>
+                {day.total_busy_min > 0 && <span className="month-busy-tag tnum">{day.total_busy_min}m</span>}
+              </header>
+              {day.trip && (
+                <button
+                  type="button"
+                  className="month-trip-bar"
+                  title={t("openInTrips")}
+                  onClick={() => onTrip(day.trip!.trip_id)}
+                >
+                  <TripIcon size={10} />
+                  <span>{b(day.trip.destination)}</span>
+                  <em className="tnum">D{day.trip.day_index}</em>
+                </button>
+              )}
+              {visible.length > 0 && (
+                <ul className="month-pills">
+                  {visible.map((blk) => {
+                    const isTrip = blk.kind === "trip";
+                    return (
+                      <li key={blk.id}>
+                        <button
+                          type="button"
+                          className="month-pill"
+                          data-kind={blk.kind}
+                          title={`${blk.start}–${blk.end} ${b(blk.title)}`}
+                          onClick={() => (isTrip ? onTrip(blk.trip_id) : onBlock(blk))}
+                        >
+                          <span className="tnum">{blk.start}</span>
+                          <strong>{b(blk.title)}</strong>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {extra > 0 && (
+                <button type="button" className="month-more" onClick={() => onDay(day.date)}>
+                  {t("monthMoreN", { n: extra })}
+                </button>
+              )}
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
 }
 
 function WeekMatrix({ start, onDay, onBlock, onTrip }: {
@@ -107,7 +219,7 @@ function WeekMatrix({ start, onDay, onBlock, onTrip }: {
                           {block.start}–{block.end}
                         </span>
                         <strong>{b(block.title)}</strong>
-                        {block.local_hint && <small className="week-block-tz tnum">{block.local_hint}</small>}
+                        {block.local_hint && <small className="week-block-tz tnum">{localizeTzHint(block.local_hint, locale)}</small>}
                       </button>
                     </li>
                   );
@@ -138,9 +250,10 @@ function Band({ w, kind, label, firstHour, lastHour }: { w: Overlap; kind: "team
 }
 
 export function ScheduleView() {
-  const { state, t, b, run, go, setSecondary, openDock, scheduleDate, setScheduleDate, toast } = useApp();
-  const [view, setView] = useState<"day" | "week">("day");
+  const { state, t, b, locale, run, go, setSecondary, openDock, scheduleDate, setScheduleDate, toast } = useApp();
+  const [view, setView] = useState<"day" | "week" | "month">("day");
   const [weekStart, setWeekStart] = useState("");
+  const [monthCursor, setMonthCursor] = useState("");
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
   const [adding, setAdding] = useState(false);
   const [addStart, setAddStart] = useState("");
@@ -154,6 +267,7 @@ export function ScheduleView() {
   const tz = state.timezones;
   const viewDate = state.schedule_date || scheduleDate || state.today;
   const activeWeek = weekStart || mondayOf(viewDate);
+  const activeMonth = monthCursor || viewDate.slice(0, 7);
   const firstHour = useMemo(() => {
     let minH = FIRST;
     for (const s of state.schedule) {
@@ -182,6 +296,7 @@ export function ScheduleView() {
 
   function switchView(next: typeof view) {
     if (next === "week" && view !== "week") setWeekStart(mondayOf(viewDate));
+    if (next === "month" && view !== "month") setMonthCursor(viewDate.slice(0, 7));
     setView(next);
   }
 
@@ -318,7 +433,7 @@ export function ScheduleView() {
           {!compact && (
             <small className="tnum">
               {dispStart}–{dispEnd}
-              {isTrip && s.local_hint && ` · ${s.local_hint}`}
+              {isTrip && s.local_hint && ` · ${localizeTzHint(s.local_hint, locale)}`}
               {isTrip && !s.local_hint && ` · ${t("tripBlockTag")}`}
               {s.kind === "external_cal" && ` · ${t("external")}`}
               {s.kind === "meeting" && ` · ${t("meeting")}`}
@@ -382,10 +497,13 @@ export function ScheduleView() {
 
   const scrubHHMM = fmtMin(scrubSlot * 30);
   const scrubZones = [
-    { label: tz.home.city, tz: tz.home.tz },
-    { label: tz.secondary.city, tz: tz.secondary.tz },
-    ...tz.team.filter((m) => m.timezone.tz !== tz.secondary.tz && m.timezone.tz !== tz.home.tz).map((m) => ({ label: `${m.display_name} · ${m.timezone.city}`, tz: m.timezone.tz })),
+    { label: tzCity(tz.home, locale), tz: tz.home.tz },
+    { label: tzCity(tz.secondary, locale), tz: tz.secondary.tz },
+    ...tz.team.filter((m) => m.timezone.tz !== tz.secondary.tz && m.timezone.tz !== tz.home.tz).map((m) => ({ label: `${m.display_name} · ${tzCity(m.timezone, locale)}`, tz: m.timezone.tz })),
   ];
+  const monthLabel = new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
+    year: "numeric", month: "long", timeZone: "UTC",
+  }).format(new Date(`${activeMonth}-01T00:00:00Z`));
 
   return (
     <div className="stack-lg">
@@ -399,6 +517,7 @@ export function ScheduleView() {
               options={[
                 { id: "day", label: t("scheduleDay") },
                 { id: "week", label: t("scheduleWeek") },
+                { id: "month", label: t("scheduleMonth") },
               ]}
             />
             <div className="date-nav">
@@ -414,13 +533,25 @@ export function ScheduleView() {
                     <ChevronRight size={15} strokeWidth={1.65} />
                   </button>
                 </>
-              ) : (
+              ) : view === "week" ? (
                 <>
                   <button type="button" className="btn sm ghost" aria-label={t("previousWeek")} title={t("previousWeek")} onClick={() => setWeekStart(shiftDate(activeWeek, -7))}>
                     <ChevronLeft size={15} strokeWidth={1.65} />
                   </button>
                   <button type="button" className="btn sm" onClick={() => setWeekStart(mondayOf(state.today))}>{t("thisWeek")}</button>
                   <button type="button" className="btn sm ghost" aria-label={t("nextWeek")} title={t("nextWeek")} onClick={() => setWeekStart(shiftDate(activeWeek, 7))}>
+                    <ChevronRight size={15} strokeWidth={1.65} />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button type="button" className="btn sm ghost" aria-label={t("previousMonth")} title={t("previousMonth")} onClick={() => setMonthCursor(shiftMonth(activeMonth, -1))}>
+                    <ChevronLeft size={15} strokeWidth={1.65} />
+                  </button>
+                  <button type="button" className="btn sm" onClick={() => setMonthCursor(state.today.slice(0, 7))}>
+                    <span className="tnum">{monthLabel}</span>
+                  </button>
+                  <button type="button" className="btn sm ghost" aria-label={t("nextMonth")} title={t("nextMonth")} onClick={() => setMonthCursor(shiftMonth(activeMonth, 1))}>
                     <ChevronRight size={15} strokeWidth={1.65} />
                   </button>
                 </>
@@ -444,16 +575,22 @@ export function ScheduleView() {
                   <TripIcon size={13} /> {t("jumpDeparture")}
                 </button>
               )
-              : (state.travel_shield.start_date < activeWeek || state.travel_shield.start_date > shiftDate(activeWeek, 6)) && (
-                <button type="button" className="chip pick" onClick={() => setWeekStart(mondayOf(state.travel_shield!.start_date))}>
-                  <TripIcon size={13} /> {t("jumpDeparture")}
-                </button>
-              )
+              : view === "week"
+                ? (state.travel_shield.start_date < activeWeek || state.travel_shield.start_date > shiftDate(activeWeek, 6)) && (
+                  <button type="button" className="chip pick" onClick={() => setWeekStart(mondayOf(state.travel_shield!.start_date))}>
+                    <TripIcon size={13} /> {t("jumpDeparture")}
+                  </button>
+                )
+                : state.travel_shield.start_date.slice(0, 7) !== activeMonth && (
+                  <button type="button" className="chip pick" onClick={() => setMonthCursor(state.travel_shield!.start_date.slice(0, 7))}>
+                    <TripIcon size={13} /> {t("jumpDeparture")}
+                  </button>
+                )
           )}
           <div className="tz-cards">
             <div className="tz-card" title={tz.home.tz}>
               <TzDot state={tz.home.state} />
-              <span className="tz-card-label"><strong>{tz.home.city}</strong> <small>{tz.home.offset}</small></span>
+              <span className="tz-card-label"><strong>{tzCity(tz.home, locale)}</strong> <small>{tz.home.offset}</small></span>
               <span className="tnum">{tz.home.local_time}</span>
             </div>
             <div className="tz-card tz-select" title={tz.secondary.tz}>
@@ -463,7 +600,7 @@ export function ScheduleView() {
                 ariaLabel={t("secondaryZone")}
                 value={tz.secondary.tz}
                 onChange={setSecondary}
-                options={tz.catalog.filter((c) => c.tz !== tz.home.tz).map((c) => ({ value: c.tz, label: `${c.city} · ${c.offset}` }))}
+                options={tz.catalog.filter((c) => c.tz !== tz.home.tz).map((c) => ({ value: c.tz, label: `${tzCity(c, locale)} · ${c.offset}` }))}
               />
               <span className="tnum">{tz.secondary.local_time}</span>
             </div>
@@ -617,10 +754,10 @@ export function ScheduleView() {
         </form>
       )}
 
-      {view === "week" ? <WeekMatrix start={activeWeek} onDay={showDay} onBlock={focusBlock} onTrip={openTrip} /> : (
+      {view === "week" ? <WeekMatrix start={activeWeek} onDay={showDay} onBlock={focusBlock} onTrip={openTrip} /> : view === "month" ? <MonthMatrix month={activeMonth} onDay={showDay} onBlock={focusBlock} onTrip={openTrip} /> : (
       <section className="card tl-wrap">
         <div className="tl-head">
-          <span>{tz.home.city}</span><span>{tz.secondary.city}</span>
+          <span>{tzCity(tz.home, locale)}</span><span>{tzCity(tz.secondary, locale)}</span>
           <strong>{t("humanTrack")}</strong><strong>{t("agentTrack")}</strong>
         </div>
         <div className="tl" style={{ height: (lastHour - firstHour) * HOUR_PX }}>
@@ -661,7 +798,7 @@ export function ScheduleView() {
               setDragTaskId(null);
             }}
           >
-            {tz.overlap_secondary.map((w) => <Band key={`s${w.start}`} w={w} kind="second" label={t("overlapWith", { city: tz.secondary.city })} firstHour={firstHour} lastHour={lastHour} />)}
+            {tz.overlap_secondary.map((w) => <Band key={`s${w.start}`} w={w} kind="second" label={t("overlapWith", { city: tzCity(tz.secondary, locale) })} firstHour={firstHour} lastHour={lastHour} />)}
             {tz.overlap_team.map((w) => <Band key={`t${w.start}`} w={w} kind="team" label={t("goldenWindow")} firstHour={firstHour} lastHour={lastHour} />)}
             {state.tz_jump && (
               <div className="tz-jump-line" style={{ top: Math.max(0, pxAt(toMinutes(state.tz_jump.start))) }}>

@@ -20,8 +20,8 @@ AGENTS = [
      ["Calendar ICS", "Timezones", "Reflow"], 0.02, 10,
      "守护每日容量，计算跨国黄金重叠窗，冲突时重排日程。", "Guards daily capacity, finds cross-border overlap windows and reflows conflicts."),
     ("forge", "Forge", "cheetahcub", "项目与研发官", "Work & Dev Architect", "copilot", "deepseek-v4-flash", "gemini-flash",
-     ["GitHub", "Prism MCP", "Codex"], 0.07, 10,
-     "专管工作舱：推进看板、追踪里程碑、同步 GitHub 与 Prism。", "Owns the Work area: board, milestones, GitHub and Prism sync."),
+     ["GitHub", "Tasks", "Codex"], 0.07, 10,
+     "专管工作舱：推进看板、追踪里程碑、拆解子任务与生成周报。", "Owns the Work area: board, milestones, task breakdown and weekly reports."),
     ("roam", "Roam", "bengal", "出行与差旅管家", "Voyage & Trip Concierge", "copilot", "gemini-flash", "deepseek-v4-flash",
      ["Itinerary", "Packing", "Travel Shield"], 0.05, 10,
      "专管出行舱：行程排线、双时区票务、天气打包清单与分享通行证。", "Owns Trips: itineraries, dual-timezone tickets, smart packing and shareable trip passes."),
@@ -279,7 +279,7 @@ def agent_duty(db, uid: int, day: str) -> None:
     for start, end, zh, en, slug in [
         ("08:30", "09:00", "晨间排程仪式", "Morning ritual", "navi"),
         ("12:00", "12:15", "项目进度巡检", "Project progress check", "forge"),
-        ("14:00", "14:20", "GitHub 与 Prism 同步", "GitHub & Prism sync", "forge"),
+        ("14:00", "14:20", "任务看板与里程碑巡检", "Board & milestone check", "forge"),
         ("16:00", "16:30", "跨时区重叠窗核对", "Timezone overlap check", "tempo"),
         ("20:00", "20:20", "习惯打卡与生活巡检", "Habit streak & life review", "iggy"),
         ("21:30", "22:00", "晚间复盘归档", "Daily review & archive", "navi"),
@@ -300,7 +300,6 @@ def seed_starter(db, uid: int, home_tz: str = "Asia/Shanghai") -> None:
     life = add_project(db, uid, "life-rhythm", "生活与日常", "Life & Routine", "常青事务与周期目标。",
                        "Evergreen routines and goals.", "", domain="life", tz=home_tz)
     add_task(db, life, "安排一次年度体检", "Book an annual health check", "backlog", "P2", "agent", "iggy", 1)
-    agent_duty(db, uid, today)
     add_triage(db, uid, "briefing", "navi", "welcome", "欢迎使用 Orbit：这是你的私有空间。",
                "Welcome to Orbit: this is your private space.", pid=pid)
 

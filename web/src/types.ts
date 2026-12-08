@@ -3,7 +3,7 @@ export type Theme = "light" | "dark";
 export type Cabin = "triage" | "schedule" | "work" | "trips" | "life" | "agents";
 export type Bi = { zh: string; en: string };
 export type TzState = "work" | "evening" | "quiet";
-export interface TzSnap { tz: string; city: string; offset: string; local_time: string; date: string; state: TzState }
+export interface TzSnap { tz: string; city: string; city_name?: Bi; offset: string; local_time: string; date: string; state: TzState }
 export interface Member { username: string; display_name: string; role: "owner" | "editor" | "viewer"; timezone: TzSnap }
 export interface Project {
   id: number; slug: string; domain: "work" | "trip" | "life"; name: Bi; description: Bi;
@@ -48,6 +48,11 @@ export interface WeekDay {
   date: string; weekday: number; blocks: Block[]; total_busy_min: number; focus_min: number; trip?: WeekTripBanner | null;
 }
 export interface ScheduleWeek { start_date: string; days: WeekDay[] }
+export interface MonthDay extends WeekDay {
+  in_month: boolean;
+  conflict_count?: number;
+}
+export interface ScheduleMonth { month: string; start_date: string; end_date: string; days: MonthDay[] }
 export interface FocusSession {
   id: string; user_id: string; block_id: number | null; task_id: number | null; title: string;
   planned_min: number; actual_min: number; status: "completed" | "cancelled";
@@ -100,12 +105,18 @@ export interface JournalEntry {
 }
 export interface TripExpenseItem { id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi; can_delete: boolean; beneficiaries?: string[] }
 export interface ExpenseSummary { total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
-export interface RouteStop { id: number; day: number; kind: string; time: string; badge: string; title: Bi; meta: Bi; lat: number; lon: number; x: number; y: number; local_name: string; local_address: string; local_note: string }
+export interface GeoBbox {
+  min_lat: number; max_lat: number; min_lon: number; max_lon: number;
+  cos_lat: number; pad_x: number; pad_y: number; width: number; height: number;
+}
+export interface RouteStop { id: number; day: number; kind: string; time: string; badge: string; title: Bi; meta: Bi; lat: number; lon: number; x: number; y: number; gx?: number; gy?: number; local_name: string; local_address: string; local_note: string }
 export interface RouteLeg { day: number; from_id: number; to_id: number; from_title: Bi; to_title: Bi; x1: number; y1: number; x2: number; y2: number; distance_km: number; transit_min: number; badge?: string; kind?: string }
 export interface RouteMapData {
   city: Bi; mode?: "local" | "transit" | "empty"; stops: RouteStop[]; legs: RouteLeg[];
   warnings: { day: number; severity: string; title: Bi; detail: Bi }[]; total_km: number;
+  bbox?: GeoBbox;
   transit_stops?: RouteStop[]; transit_legs?: RouteLeg[]; transit_km?: number;
+  transit_bbox?: GeoBbox;
 }
 export interface BookingLink { id: number; token: string; title: Bi; duration_min: number; peer_tz: string; target_date: string }
 export interface IcsSub { id: number; label: string; url: string; last_synced_at: number; imported_count: number }
@@ -293,7 +304,7 @@ export interface OrbitState {
   llm_gateway: ChatEngineMeta; llm_ledger: LedgerEntry[]; notification_logs: NotifLog[];
   capacity: { planned: number; limit: number };
   timezones: {
-    home: TzSnap; secondary: TzSnap; catalog: { tz: string; city: string; offset: string }[];
+    home: TzSnap; secondary: TzSnap; catalog: { tz: string; city: string; city_name?: Bi; offset: string }[];
     overlap_secondary: Overlap[]; overlap_team: Overlap[];
     team: { username: string; display_name: string; timezone: TzSnap }[];
   };

@@ -18,6 +18,57 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "geo_corridor_map":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="8" y="10" width="344" height="106" rx="10" className="map-ocean" />
+          <path d="M 16 116 L 16 28 L 88 28 L 96 58 L 86 82 L 74 116 Z" className="map-land" />
+          <path d="M 162 84 L 186 78 L 222 68 L 246 72 L 254 58 L 244 46 L 230 56 L 204 70 L 172 74 Z" className="map-land" />
+          <path d="M 244 42 L 266 36 L 284 26 L 296 34 L 278 46 L 252 48 Z" className="map-land" />
+          <path d="M 68 90 Q 124 64 196 74" className="rn-arc-path" />
+          <path d="M 196 74 Q 236 56 268 38" className="rn-arc-path rn-arc-delay-1" />
+          <path d="M 268 38 Q 272 58 242 68" className="rn-arc-path rn-arc-delay-2" />
+          <path d="M 242 68 Q 152 106 68 90" className="rn-arc-path rn-arc-delay-3" />
+          <circle cx="68" cy="90" r="8" className="rn-accent-fill" />
+          <text x="68" y="93" textAnchor="middle" className="rn-pin-code">HGH</text>
+          <circle cx="196" cy="74" r="8" className="rn-accent-fill" />
+          <text x="196" y="77" textAnchor="middle" className="rn-pin-code">KIX</text>
+          <circle cx="268" cy="38" r="8.5" className="rn-accent-fill" />
+          <text x="268" y="41" textAnchor="middle" className="rn-pin-code">CTS</text>
+          <circle cx="242" cy="68" r="8" className="rn-accent-fill" />
+          <text x="242" y="71" textAnchor="middle" className="rn-pin-code">NRT</text>
+          <rect x="8" y="122" width="168" height="24" rx="6" className="rn-card-surface" />
+          <text x="16" y="137" className="rn-mono-accent">D1 · CA725</text>
+          <text x="78" y="137" className="rn-txt-sm">{zh ? "杭州 → 大阪 · 1466km" : "HGH → KIX · 1466km"}</text>
+          <rect x="184" y="122" width="168" height="24" rx="6" className="rn-card-surface" />
+          <text x="192" y="137" className="rn-mono-accent">D1 · MM111</text>
+          <text x="256" y="137" className="rn-txt-sm">{zh ? "大阪 → 札幌 · 1083km" : "KIX → CTS · 1083km"}</text>
+        </svg>
+      );
+
+    case "schedule_month_zh":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="10" y="10" width="340" height="28" rx="8" className="rn-panel" />
+          <text x="22" y="28" className="rn-txt-bold">{zh ? "上海 UTC+8 · 00:10" : "Shanghai UTC+8 · 00:10"}</text>
+          <text x="152" y="28" className="rn-mono-sm">{zh ? "伦敦 UTC+0 · 16:10" : "London UTC+0 · 16:10"}</text>
+          <rect x="280" y="15" width="62" height="18" rx="6" className="rn-accent-fill" />
+          <text x="311" y="27" textAnchor="middle" className="rn-pin-code">{zh ? "月视图" : "Month"}</text>
+
+          <rect x="10" y="44" width="340" height="102" rx="10" className="rn-panel" />
+          {[0, 1, 2, 3, 4, 5, 6].map((col) => (
+            <g key={col}>
+              <rect x={18 + col * 46.5} y="54" width="42" height="40" rx="5" className={col === 2 ? "rn-trip-block" : "rn-card-surface"} />
+              <text x={24 + col * 46.5} y="67" className="rn-mono-sm">{7 + col}</text>
+              {col >= 4 && <rect x={22 + col * 46.5} y="73" width="34" height="14" rx="3" className="rn-pill-accent" />}
+              <rect x={18 + col * 46.5} y="98" width="42" height="40" rx="5" className="rn-card-surface" />
+              <text x={24 + col * 46.5} y="111" className="rn-mono-sm">{14 + col}</text>
+              {col === 0 && <rect x={22 + col * 46.5} y="117" width="34" height="14" rx="3" className="rn-pill-accent" />}
+            </g>
+          ))}
+        </svg>
+      );
+
     case "trips_radar_ledger":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

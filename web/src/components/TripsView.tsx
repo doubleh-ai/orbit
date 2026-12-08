@@ -2,7 +2,8 @@ import { useEffect, useState, type ClipboardEvent } from "react";
 import { AlertTriangle, Copy, Download, ExternalLink, Link2, PackageCheck, Pencil, Sparkles, Trash2, Unlink, X } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
-import { clockIn, fmtDuration, offsetLabel, shortDate, zonedInstant } from "../time";
+import { clockIn, fmtDuration, offsetLabel, shortDate, tzCity, zonedInstant } from "../time";
+import { computeScaleBar, graticuleSteps, LAND_POLYGONS, polygonPath, projectGeo, SEA_LABELS } from "../geo/worldLand";
 import type { BookingDraft, BookingParseResponse, ChatEngineMeta, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripExpenseItem, TripItem } from "../types";
 import { Empty, Modal, Seg, Select, TzDot } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
@@ -777,7 +778,7 @@ export function TripsView() {
         <div className="members">
           {trip.members.map((m) => (
             <span key={m.username} className="member"><Monogram name={m.display_name} size={30} />
-              <span className="member-meta"><strong>{m.display_name}</strong><small className="tnum"><TzDot state={m.timezone.state} /> {m.timezone.city} {m.timezone.local_time}</small></span></span>
+              <span className="member-meta"><strong>{m.display_name}</strong><small className="tnum"><TzDot state={m.timezone.state} /> {tzCity(m.timezone, locale)} {m.timezone.local_time}</small></span></span>
           ))}
         </div>
       </section>
@@ -801,8 +802,29 @@ export function TripsView() {
         const activeStops = useTransit && routeMap.transit_stops ? routeMap.transit_stops : routeMap.stops;
         const activeLegs = useTransit && routeMap.transit_legs ? routeMap.transit_legs : routeMap.legs;
         const activeKm = useTransit && routeMap.transit_km !== undefined ? routeMap.transit_km : routeMap.total_km;
+        const activeBbox = (useTransit && routeMap.transit_bbox) ? routeMap.transit_bbox : routeMap.bbox;
         const visibleStops = activeStops.filter((st) => mapDay === 0 || st.day === mapDay);
         const visibleLegs = activeLegs.filter((lg) => mapDay === 0 || lg.day === mapDay);
+        const landPaths = activeBbox
+          ? LAND_POLYGONS.map((p) => ({ id: p.id, d: polygonPath(p.ring, activeBbox) })).filter((p) => p.d)
+          : [];
+        const scaleBar = activeBbox ? computeScaleBar(activeBbox) : null;
+        const latLines: { deg: number; y: number }[] = [];
+        const lonLines: { deg: number; x: number }[] = [];
+        if (activeBbox) {
+          const latStep = graticuleSteps(activeBbox.max_lat - activeBbox.min_lat);
+          const lonStep = graticuleSteps(activeBbox.max_lon - activeBbox.min_lon);
+          const latStart = Math.ceil(activeBbox.min_lat / latStep) * latStep;
+          for (let d = latStart; d <= activeBbox.max_lat + 1e-6; d += latStep) {
+            const [, y] = projectGeo(activeBbox.min_lon, d, activeBbox);
+            if (y > 18 && y < 502) latLines.push({ deg: d, y });
+          }
+          const lonStart = Math.ceil(activeBbox.min_lon / lonStep) * lonStep;
+          for (let d = lonStart; d <= activeBbox.max_lon + 1e-6; d += lonStep) {
+            const [x] = projectGeo(d, activeBbox.min_lat, activeBbox);
+            if (x > 38 && x < 972) lonLines.push({ deg: d, x });
+          }
+        }
         const svgPins: RouteStop[] = [];
         const seenCoords = new Set<string>();
         for (const st of visibleStops) {
@@ -856,11 +878,60 @@ export function TripsView() {
             ) : (
             <svg viewBox="0 0 1000 520" role="img" aria-label={t("tripTabMap")}>
               <defs>
+                <clipPath id="orbitMapClip"><rect width="1000" height="520" rx="8" /></clipPath>
                 <pattern id="orbitGrid" width="60" height="60" patternUnits="userSpaceOnUse">
-                  <path d="M 60 0 L 0 0 0 60" fill="none" stroke="currentColor" strokeOpacity="0.06" strokeWidth="1" />
+                  <path d="M 60 0 L 0 0 0 60" fill="none" stroke="currentColor" strokeOpacity="0.05" strokeWidth="1" />
                 </pattern>
               </defs>
-              <rect width="1000" height="520" fill="url(#orbitGrid)" />
+              <g clipPath="url(#orbitMapClip)">
+                <rect width="1000" height="520" className="map-ocean" />
+                {!activeBbox && <rect width="1000" height="520" fill="url(#orbitGrid)" />}
+                {activeBbox && (
+                  <>
+                    {latLines.map((ln) => (
+                      <g key={`lat-${ln.deg}`}>
+                        <line x1="0" y1={ln.y} x2="1000" y2={ln.y} className="map-grat" />
+                        <text x="10" y={ln.y - 4} className="map-grat-txt">
+                          {Math.abs(ln.deg) < 1 || (activeBbox.max_lat - activeBbox.min_lat) < 2 ? ln.deg.toFixed(2) : Math.round(ln.deg)}°{ln.deg >= 0 ? "N" : "S"}
+                        </text>
+                      </g>
+                    ))}
+                    {lonLines.map((ln) => (
+                      <g key={`lon-${ln.deg}`}>
+                        <line x1={ln.x} y1="0" x2={ln.x} y2="520" className="map-grat" />
+                        <text x={ln.x + 4} y="16" className="map-grat-txt">
+                          {Math.abs(ln.deg) < 1 || (activeBbox.max_lon - activeBbox.min_lon) < 2 ? ln.deg.toFixed(2) : Math.round(ln.deg)}°{ln.deg >= 0 ? "E" : "W"}
+                        </text>
+                      </g>
+                    ))}
+                    {landPaths.map((lp) => (
+                      <path key={lp.id} d={lp.d} className="map-land" />
+                    ))}
+                    {SEA_LABELS.map((sl) => {
+                      if (activeBbox.max_lat - activeBbox.min_lat < sl.minSpan) return null;
+                      const [sx, sy] = projectGeo(sl.lon, sl.lat, activeBbox);
+                      if (sx < 70 || sx > 930 || sy < 40 || sy > 480) return null;
+                      return (
+                        <text key={sl.en} x={sx} y={sy} textAnchor="middle" className="map-sea-lbl">
+                          {locale === "zh" ? sl.zh : sl.en}
+                        </text>
+                      );
+                    })}
+                  </>
+                )}
+              </g>
+              {scaleBar && (
+                <g className="map-hud" transform="translate(18, 488)">
+                  <rect x="-6" y="-14" width={scaleBar.px + 60} height="24" rx="6" className="map-hud-bg" />
+                  <path d={`M 0 0 L 0 4 L ${scaleBar.px} 4 L ${scaleBar.px} 0`} fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  <text x={scaleBar.px + 8} y="4" className="map-grat-txt">{scaleBar.label}</text>
+                </g>
+              )}
+              <g className="map-hud" transform="translate(966, 30)">
+                <circle cx="0" cy="0" r="14" className="map-hud-bg" />
+                <polygon points="0,-9 3.5,2 0,0 -3.5,2" fill="var(--accent)" />
+                <text x="0" y="10" textAnchor="middle" className="map-grat-txt" fontWeight="700">N</text>
+              </g>
               {visibleLegs.map((lg, i) => {
                 const isFlight = useTransit || lg.kind === "transit";
                 const dx = lg.x2 - lg.x1;
@@ -928,6 +999,12 @@ export function TripsView() {
                 const shortLabel = st.kind === "transit" ? b(st.title).replace(/\s*\([A-Z]{3}\)\s*$/, "") : b(st.title);
                 return (
                   <g key={st.id} className="map-pin" onClick={() => setDriverStop(st)} style={{ cursor: "pointer" }}>
+                    {st.gx !== undefined && st.gy !== undefined && Math.hypot(st.gx - st.x, st.gy - st.y) > 6 && (
+                      <>
+                        <line x1={st.gx} y1={st.gy} x2={st.x} y2={st.y} stroke="var(--accent)" strokeWidth="1.3" strokeOpacity="0.6" strokeDasharray="3 2" />
+                        <circle cx={st.gx} cy={st.gy} r="3.5" fill="var(--accent)" stroke="var(--surface)" strokeWidth="1.2" />
+                      </>
+                    )}
                     <circle cx={st.x} cy={st.y} r={radius} fill={st.kind === "stay" ? "var(--amber)" : "var(--accent)"} stroke="var(--surface)" strokeWidth="2.5" />
                     <text x={st.x} y={st.y + 4.5} textAnchor="middle" fill="var(--accent-ink)" fontSize={st.kind === "transit" ? "12" : "12"} fontWeight="700" fontFamily="var(--mono)">{pinText}</text>
                     <text
@@ -1297,7 +1374,7 @@ export function TripsView() {
                   <li key={i.id} data-trip-item-id={i.id} data-kind={i.kind}>
                     <span className="tnum when">{i.start || "—"}</span>
                     <span className="grow"><strong>{b(i.title)}</strong>{(i.meta.zh || i.meta.en) && <small className="muted"> · {b(i.meta)}</small>}</span>
-                    {i.home_hint && <small className="tnum hint">{i.home_hint.time} {i.home_hint.city}{i.home_hint.day_delta !== 0 && ` ${i.home_hint.day_delta > 0 ? "+" : ""}${i.home_hint.day_delta}d`}</small>}
+                    {i.home_hint && <small className="tnum hint">{i.home_hint.time} {tzCity({ city: i.home_hint.city }, locale)}{i.home_hint.day_delta !== 0 && ` ${i.home_hint.day_delta > 0 ? "+" : ""}${i.home_hint.day_delta}d`}</small>}
                     {canWrite && (
                       <span className="day-item-acts">
                         <button type="button" className="icon-btn sm" onClick={() => startEditItem(i)} aria-label={t("editBooking")} title={t("editBooking")}>

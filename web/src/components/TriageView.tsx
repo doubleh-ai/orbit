@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { api } from "../api";
 import { useApp } from "../ctx";
-import { longDate, toMinutes } from "../time";
+import { longDate, toMinutes, tzCity } from "../time";
 import { Empty } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { ClockIcon, GlobeIcon, ShieldIcon, TriageIcon } from "./Icons";
 
 export function TriageView() {
-  const { state, t, b, locale, run, go, openDock, openRitual, toast } = useApp();
+  const { state, t, b, locale, run, go, openDock, openRitual } = useApp();
   const [pulseOpen, setPulseOpen] = useState(false);
   const agents = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
   const actions = state.triage.filter((i) => i.tier === "action");
@@ -21,10 +21,6 @@ export function TriageView() {
   const isQuiet = state.timezones.home.state === "quiet";
   const decide = (id: number, action: "approve" | "snooze" | "dismiss") =>
     run(() => api(`/api/triage/${id}/decide`, "POST", { action }));
-  const syncPrism = async () => {
-    const res = await run(() => api<{ message?: { zh: string; en: string } }>("/api/bridge/prism/sync", "POST"));
-    if (res) toast(res.message ? res.message[locale] : t("prismSynced"));
-  };
 
   return (
     <div className="stack-lg">
@@ -50,7 +46,7 @@ export function TriageView() {
           <div className="bar"><i data-over={planned > limit} style={{ width: `${pct}%` }} /></div>
         </div>
         <div className="metric-cell">
-          <div className="metric-lbl"><GlobeIcon size={14} /><span>{t("kpiOverlap")} · {state.timezones.home.city}</span></div>
+          <div className="metric-lbl"><GlobeIcon size={14} /><span>{t("kpiOverlap")} · {tzCity(state.timezones.home, locale)}</span></div>
           <div className="metric-val tnum">{overlap ? `${overlap.start}–${overlap.end}` : "—"}</div>
         </div>
         <button type="button" className="metric-cell metric-btn" onClick={() => go("trips")}>
@@ -119,8 +115,6 @@ export function TriageView() {
       <section>
         <div className="sec-hd">
           <h3>{t("briefings")}</h3>
-          <div className="grow" />
-          <button type="button" className="btn ghost sm" onClick={() => void syncPrism()}>{t("syncPrism")}</button>
         </div>
         <div className="card list">
           {briefs.length === 0 && <Empty>{t("nothingNew")}</Empty>}

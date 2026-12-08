@@ -4,13 +4,33 @@ from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 COMMON_TIMEZONES = [
-    "Asia/Shanghai", "Asia/Tokyo", "Asia/Singapore", "Europe/London", "Europe/Berlin",
+    "Asia/Shanghai", "Asia/Hong_Kong", "Asia/Tokyo", "Asia/Seoul", "Asia/Singapore",
+    "Europe/London", "Europe/Paris", "Europe/Berlin",
     "America/New_York", "America/Los_Angeles", "Australia/Sydney", "UTC",
 ]
 _CITY = {
-    "Asia/Shanghai": "SHA", "Asia/Tokyo": "TYO", "Asia/Singapore": "SIN", "Europe/London": "LON",
-    "Europe/Berlin": "BER", "America/New_York": "NYC", "America/Los_Angeles": "LAX",
-    "Australia/Sydney": "SYD", "UTC": "UTC",
+    "Asia/Shanghai": "SHA", "Asia/Hong_Kong": "HKG", "Asia/Tokyo": "TYO", "Asia/Seoul": "SEL",
+    "Asia/Singapore": "SIN", "Europe/London": "LON", "Europe/Paris": "PAR", "Europe/Berlin": "BER",
+    "America/New_York": "NYC", "America/Los_Angeles": "LAX", "Australia/Sydney": "SYD",
+    "Pacific/Auckland": "AKL", "Asia/Taipei": "TPE", "Asia/Bangkok": "BKK", "Asia/Dubai": "DXB", "UTC": "UTC",
+}
+_CITY_NAMES = {
+    "Asia/Shanghai": {"zh": "上海", "en": "Shanghai"},
+    "Asia/Hong_Kong": {"zh": "香港", "en": "Hong Kong"},
+    "Asia/Tokyo": {"zh": "东京", "en": "Tokyo"},
+    "Asia/Seoul": {"zh": "首尔", "en": "Seoul"},
+    "Asia/Singapore": {"zh": "新加坡", "en": "Singapore"},
+    "Europe/London": {"zh": "伦敦", "en": "London"},
+    "Europe/Paris": {"zh": "巴黎", "en": "Paris"},
+    "Europe/Berlin": {"zh": "柏林", "en": "Berlin"},
+    "America/New_York": {"zh": "纽约", "en": "New York"},
+    "America/Los_Angeles": {"zh": "洛杉矶", "en": "Los Angeles"},
+    "Australia/Sydney": {"zh": "悉尼", "en": "Sydney"},
+    "Pacific/Auckland": {"zh": "奥克兰", "en": "Auckland"},
+    "Asia/Taipei": {"zh": "台北", "en": "Taipei"},
+    "Asia/Bangkok": {"zh": "曼谷", "en": "Bangkok"},
+    "Asia/Dubai": {"zh": "迪拜", "en": "Dubai"},
+    "UTC": {"zh": "协调世界时", "en": "UTC"},
 }
 AWAKE_START, AWAKE_END = 8 * 60, 20 * 60 + 30  # collaborative hours, local minutes
 
@@ -27,6 +47,14 @@ def valid_tz(name: str) -> bool:
 
 def city_code(tz: str) -> str:
     return _CITY.get(tz) or tz.split("/")[-1][:3].upper()
+
+
+def city_name(tz: str) -> dict[str, str]:
+    hit = _CITY_NAMES.get(tz)
+    if hit:
+        return dict(hit)
+    label = tz.split("/")[-1].replace("_", " ")
+    return {"zh": label, "en": label}
 
 
 def offset_label(tz: str, now: datetime | None = None) -> str:
@@ -47,8 +75,8 @@ def tz_snapshot(tz: str, now: datetime | None = None) -> dict:
         state = "evening"
     else:
         state = "quiet"
-    return {"tz": tz, "city": city_code(tz), "offset": offset_label(tz, now), "local_time": local.strftime("%H:%M"),
-            "date": local.date().isoformat(), "state": state}
+    return {"tz": tz, "city": city_code(tz), "city_name": city_name(tz), "offset": offset_label(tz, now),
+            "local_time": local.strftime("%H:%M"), "date": local.date().isoformat(), "state": state}
 
 
 def today_in(tz: str, now: datetime | None = None) -> str:
