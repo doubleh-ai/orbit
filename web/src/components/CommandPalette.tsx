@@ -7,14 +7,17 @@ import type { Cabin } from "../types";
 import { SearchIcon } from "./Icons";
 
 export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose: () => void; onReflow: () => void; onOpenReleases: () => void }) {
-  const { state, t, go, toggleLang, toggleTheme, openDock, openRitual, setSecondary, run, toast } = useApp();
+  const { state, t, b, locale, go, toggleLang, toggleTheme, openDock, openRitual, setSecondary, setScheduleDate, run, toast } = useApp();
   const [q, setQ] = useState("");
+  const [activeIdx, setActiveIdx] = useState(0);
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => ref.current?.focus(), []);
 
+  type PaletteRow = { id: string; label: string; sub?: string; badge?: string; keywords: string; run: () => void };
+
   const dynamicItems = useMemo(() => {
     const raw = q.trim();
-    const out: { id: string; label: string; keywords: string; run: () => void }[] = [];
+    const out: PaletteRow[] = [];
     if (!raw) return out;
 
     // 1. "+ 15:00-16:00 Title" -> schedule block, or "+ Title" -> create task
@@ -25,6 +28,7 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
         out.push({
           id: "dyn-block",
           label: t("cmdAddBlock", { q: body }),
+          badge: t("navSchedule"),
           keywords: raw,
           run: () => { void run(() => api("/api/schedule/blocks", "POST", { title: tm[3], start: tm[1].padStart(5, "0"), end: tm[2].padStart(5, "0") })); go("schedule"); },
         });
@@ -34,6 +38,7 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
           out.push({
             id: "dyn-task",
             label: t("cmdAddTask", { q: body }),
+            badge: t("navWork"),
             keywords: raw,
             run: () => { void run(() => api("/api/tasks", "POST", { project_id: proj.id, title: body })); go("work"); },
           });
@@ -50,6 +55,7 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
           out.push({
             id: `dyn-tz-${c.tz}`,
             label: t("cmdTzSwitch", { city: c.city, time: clockIn(Date.now(), c.tz), off: c.offset }),
+            badge: t("navSchedule"),
             keywords: raw,
             run: () => { setSecondary(c.tz); go("schedule"); },
           });
@@ -66,6 +72,7 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
       out.push({
         id: `dyn-ask-${slug}`,
         label: t("cmdAskAgent", { name: ag?.name ?? slug, q: prompt }),
+        badge: ag?.name ?? slug,
         keywords: raw,
         run: () => {
           openDock("direct", slug);
@@ -76,37 +83,206 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
     return out;
   }, [q, state, t, run, go, setSecondary, openDock]);
 
-  const items = useMemo(() => {
-    const nav = (cabin: Cabin, key: string) => ({ id: cabin, label: t(key), keywords: `${key} ${cabin}`, run: () => go(cabin) });
+  const items = useMemo<PaletteRow[]>(() => {
+    const nav = (cabin: Cabin, key: string): PaletteRow => ({ id: cabin, label: t(key), badge: t("cmdGroupNav"), keywords: `${key} ${cabin}`, run: () => go(cabin) });
     return [
       nav("triage", "navTriage"), nav("schedule", "navSchedule"), nav("work", "navWork"), nav("trips", "navTrips"),
       nav("life", "navLife"), nav("agents", "navAgents"),
-      { id: "kickoff", label: t("morningKickoff"), keywords: "kickoff morning 晨间 开舱 仪式", run: () => openRitual("kickoff") },
-      { id: "shutdown", label: t("eveningShutdown"), keywords: "shutdown evening 晚间 收工 归档", run: () => openRitual("shutdown") },
-      { id: "prism", label: t("syncPrism"), keywords: "prism sync 投研 同步 脉搏", run: () => { void run(() => api("/api/bridge/prism/demo-sync", "POST")).then((ok) => { if (ok) toast(t("prismSynced")); }); } },
-      { id: "round", label: t("cmdRound"), keywords: "roundtable 圆桌 会诊", run: () => openDock("roundtable") },
-      { id: "reflow", label: t("reflow"), keywords: "reflow 重排 conflict", run: onReflow },
-      { id: "lang", label: t("cmdLang"), keywords: "language 语言 中文 english", run: toggleLang },
-      { id: "theme", label: t("cmdTheme"), keywords: "theme dark light 主题 深色", run: toggleTheme },
-      { id: "whatsNew", label: t("cmdWhatsNew", { v: CURRENT_VERSION }), keywords: "version release changelog whats new 版本 更新 日志 新功能", run: onOpenReleases },
+      { id: "kickoff", label: t("morningKickoff"), badge: t("cmdGroupAction"), keywords: "kickoff morning 晨间 开舱 仪式", run: () => openRitual("kickoff") },
+      { id: "shutdown", label: t("eveningShutdown"), badge: t("cmdGroupAction"), keywords: "shutdown evening 晚间 收工 归档", run: () => openRitual("shutdown") },
+      {
+        id: "prism", label: t("syncPrism"), badge: t("cmdGroupAction"), keywords: "prism sync 投研 同步 脉搏",
+        run: () => {
+          void run(() => api<{ message?: { zh: string; en: string } }>("/api/bridge/prism/sync", "POST")).then((res) => {
+            if (res) toast(res.message ? res.message[locale] : t("prismSynced"));
+          });
+        },
+      },
+      { id: "round", label: t("cmdRound"), badge: t("cmdGroupAction"), keywords: "roundtable 圆桌 会诊", run: () => openDock("roundtable") },
+      { id: "reflow", label: t("reflow"), badge: t("cmdGroupAction"), keywords: "reflow 重排 conflict", run: onReflow },
+      { id: "lang", label: t("cmdLang"), badge: t("cmdGroupAction"), keywords: "language 语言 中文 english", run: toggleLang },
+      { id: "theme", label: t("cmdTheme"), badge: t("cmdGroupAction"), keywords: "theme dark light 主题 深色", run: toggleTheme },
+      { id: "whatsNew", label: t("cmdWhatsNew", { v: CURRENT_VERSION }), badge: CURRENT_VERSION, keywords: "version release changelog whats new 版本 更新 日志 新功能", run: onOpenReleases },
     ];
-  }, [t, go, openDock, openRitual, onReflow, onOpenReleases, toggleLang, toggleTheme, run, toast]);
+  }, [t, locale, go, openDock, openRitual, onReflow, onOpenReleases, toggleLang, toggleTheme, run, toast]);
 
   const needle = q.trim().toLowerCase();
+
+  const dataMatches = useMemo<PaletteRow[]>(() => {
+    if (!needle || needle.startsWith("+") || needle.startsWith("@") || needle.startsWith("tz ")) return [];
+    const out: PaletteRow[] = [];
+    const hit = (s: string) => s.toLowerCase().includes(needle);
+
+    for (const tk of state.tasks) {
+      if (hit(tk.title.zh) || hit(tk.title.en) || hit(tk.priority)) {
+        out.push({
+          id: `omni-task-${tk.id}`,
+          label: b(tk.title),
+          sub: `${tk.priority}${tk.due_date ? ` · ${tk.due_date}` : ""}`,
+          badge: t("navWork"),
+          keywords: "",
+          run: () => {
+            try { sessionStorage.setItem("orbit.focus_task_id", String(tk.id)); } catch { /* ignore */ }
+            go("work");
+          },
+        });
+      }
+      if (out.length >= 18) break;
+    }
+    for (const ti of state.trip_items) {
+      if (hit(ti.title.zh) || hit(ti.title.en) || hit(ti.badge || "") || hit(ti.meta.zh) || hit(ti.meta.en)) {
+        out.push({
+          id: `omni-tripitem-${ti.id}`,
+          label: `${ti.badge ? `${ti.badge} · ` : ""}${b(ti.title)}`,
+          sub: `${ti.date || `D${ti.day}`}${ti.start ? ` ${ti.start}` : ""}`,
+          badge: t("navTrips"),
+          keywords: "",
+          run: () => {
+            try {
+              sessionStorage.setItem("orbit.focus_trip_id", String(ti.project_id));
+              sessionStorage.setItem("orbit.focus_trip_item_id", String(ti.id));
+            } catch { /* ignore */ }
+            go("trips");
+          },
+        });
+      }
+      if (out.length >= 22) break;
+    }
+    for (const pr of state.projects) {
+      if (hit(pr.name.zh) || hit(pr.name.en) || hit(pr.destination.zh) || hit(pr.destination.en)) {
+        out.push({
+          id: `omni-proj-${pr.id}`,
+          label: b(pr.name),
+          sub: pr.domain === "trip" ? `${b(pr.destination)} · ${pr.start_date}` : pr.cycle,
+          badge: pr.domain === "trip" ? t("navTrips") : t("navWork"),
+          keywords: "",
+          run: () => {
+            if (pr.domain === "trip") {
+              try { sessionStorage.setItem("orbit.focus_trip_id", String(pr.id)); } catch { /* ignore */ }
+              go("trips");
+            } else {
+              go("work");
+            }
+          },
+        });
+      }
+    }
+    for (const blk of state.schedule) {
+      if (hit(blk.title.zh) || hit(blk.title.en)) {
+        out.push({
+          id: `omni-blk-${blk.id}`,
+          label: b(blk.title),
+          sub: `${blk.date || state.schedule_date} ${blk.start}–${blk.end}`,
+          badge: t("navSchedule"),
+          keywords: "",
+          run: () => {
+            if (blk.date) setScheduleDate(blk.date);
+            go("schedule");
+          },
+        });
+      }
+    }
+    for (const v of state.life_vault) {
+      if (hit(v.title.zh) || hit(v.title.en) || hit(v.note.zh) || hit(v.note.en)) {
+        out.push({
+          id: `omni-vault-${v.id}`,
+          label: b(v.title),
+          sub: v.expiry_date,
+          badge: t("navLife"),
+          keywords: "",
+          run: () => {
+            try { sessionStorage.setItem("orbit.focus_life_tab", "vault"); } catch { /* ignore */ }
+            go("life");
+          },
+        });
+      }
+    }
+    for (const h of state.habits) {
+      if (hit(h.title)) {
+        out.push({
+          id: `omni-habit-${h.id}`,
+          label: h.title,
+          sub: `${h.current_streak}d`,
+          badge: t("habitsTab"),
+          keywords: "",
+          run: () => {
+            try { sessionStorage.setItem("orbit.focus_life_tab", "habits"); } catch { /* ignore */ }
+            go("life");
+          },
+        });
+      }
+    }
+    for (const j of state.journal_entries) {
+      if (hit(j.title) || hit(j.body)) {
+        out.push({
+          id: `omni-journal-${j.id}`,
+          label: j.title || j.body.slice(0, 48),
+          sub: j.entry_date,
+          badge: t("journalTab"),
+          keywords: "",
+          run: () => {
+            try { sessionStorage.setItem("orbit.focus_life_tab", "journal"); } catch { /* ignore */ }
+            go("life");
+          },
+        });
+      }
+    }
+    for (const m of state.memories) {
+      if (hit(m.content)) {
+        out.push({
+          id: `omni-mem-${m.id}`,
+          label: m.content.slice(0, 64),
+          sub: m.agent_key,
+          badge: t("navAgents"),
+          keywords: "",
+          run: () => {
+            try { sessionStorage.setItem("orbit.focus_agents_tab", "memory"); } catch { /* ignore */ }
+            go("agents");
+          },
+        });
+      }
+    }
+    return out.slice(0, 24);
+  }, [needle, state, b, t, go, setScheduleDate]);
+
   const shown = [
     ...dynamicItems,
+    ...dataMatches,
     ...items.filter((i) => !needle || i.label.toLowerCase().includes(needle) || i.keywords.toLowerCase().includes(needle) || t(i.id).toLowerCase().includes(needle)),
   ];
+
+  useEffect(() => { setActiveIdx(0); }, [q]);
+
+  const execAt = (idx: number) => {
+    const item = shown[idx];
+    if (!item) return;
+    item.run();
+    onClose();
+  };
 
   return (
     <div className="scrim top" onMouseDown={onClose}>
       <div className="palette" role="dialog" aria-modal="true" aria-label={t("cmdk")} onMouseDown={(e) => e.stopPropagation()}>
         <label className="palette-in"><SearchIcon size={18} />
           <input ref={ref} value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("cmdPh")}
-            onKeyDown={(e) => { if (e.key === "Enter" && shown[0]) { shown[0].run(); onClose(); } }} />
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") { e.preventDefault(); setActiveIdx((i) => Math.min(shown.length - 1, i + 1)); }
+              else if (e.key === "ArrowUp") { e.preventDefault(); setActiveIdx((i) => Math.max(0, i - 1)); }
+              else if (e.key === "Enter" && shown[activeIdx]) { e.preventDefault(); execAt(activeIdx); }
+            }} />
         </label>
         <div className="palette-list">
-          {shown.map((i) => <button type="button" key={i.id} onClick={() => { i.run(); onClose(); }}>{i.label}</button>)}
+          {shown.map((i, idx) => (
+            <button type="button" key={i.id} className="palette-row" data-active={idx === activeIdx || undefined}
+              onMouseEnter={() => setActiveIdx(idx)}
+              onClick={() => execAt(idx)}>
+              <span className="palette-row-main">
+                <strong>{i.label}</strong>
+                {i.sub && <small className="muted tnum">{i.sub}</small>}
+              </span>
+              {i.badge && <span className="badge">{i.badge}</span>}
+            </button>
+          ))}
           {shown.length === 0 && <div className="empty">{t("noMatch")}</div>}
         </div>
       </div>

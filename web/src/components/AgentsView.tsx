@@ -1,9 +1,9 @@
-import { useState } from "react";
-import { Download } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Download, Pencil } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import type { Agent } from "../types";
-import { Seg, Select } from "../ui";
+import { Modal, Seg, Select } from "../ui";
 import { companionThumbUrl, MascotAvatar } from "./MascotAvatar";
 import { ChevronDownIcon, CopyIcon } from "./Icons";
 import { MemoryDuty } from "./MemoryDuty";
@@ -72,7 +72,18 @@ export function AgentsView() {
   const { state, t, b, run, setHome, setSecondary, toast } = useApp();
   const [tab, setTab] = useState<Tab>("seats");
   const [openSeat, setOpenSeat] = useState<number | null>(null);
+  const [editRouteSeat, setEditRouteSeat] = useState<Agent | null>(null);
   const [webhooks, setWebhooks] = useState<Record<number, string>>({});
+
+  useEffect(() => {
+    try {
+      const f = sessionStorage.getItem("orbit.focus_agents_tab") as Tab | null;
+      if (f && ["seats", "finops", "time", "memory"].includes(f)) {
+        sessionStorage.removeItem("orbit.focus_agents_tab");
+        setTab(f);
+      }
+    } catch { /* ignore */ }
+  }, []);
   const tz = state.timezones;
   const icsUrl = `${window.location.origin}${state.user.ics_path}`;
   const totalToday = state.agents.reduce((acc, a) => acc + a.today_cost_cny, 0);
@@ -136,19 +147,30 @@ export function AgentsView() {
             </div>
             <div className="table-wrap">
               <table>
-                <thead><tr><th>{t("seat")}</th><th>{t("route")}</th><th>{t("costToday")}</th><th>{t("budgetMonth")}</th></tr></thead>
+                <thead><tr><th>{t("seat")}</th><th>{t("route")}</th><th>{t("costToday")}</th><th>{t("budgetMonth")}</th><th /></tr></thead>
                 <tbody>
                   {state.agents.map((a) => (
                     <tr key={a.id}>
                       <td><span className="who"><MascotAvatar url={a.avatar_url} name={a.name} size={24} ring={false} /> {a.name}</span></td>
-                      <td className="tnum">{a.primary_model} / {a.fallback_model}</td>
+                      <td className="tnum">
+                        <span>{a.effective_model || a.primary_model}</span>
+                        {a.primary_model && a.effective_model && a.primary_model !== a.effective_model && (
+                          <small className="muted"> ({a.primary_model})</small>
+                        )}
+                      </td>
                       <td className="tnum">¥{a.today_cost_cny.toFixed(3)}</td>
                       <td className="tnum">¥{a.monthly_budget_cny.toFixed(0)}</td>
+                      <td>
+                        <button type="button" className="icon-btn" title={t("seatEditRoute")} aria-label={t("seatEditRoute")} onClick={() => setEditRouteSeat(a)}>
+                          <Pencil size={14} strokeWidth={1.65} aria-hidden="true" />
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+            {editRouteSeat && <SeatRouteModal agent={editRouteSeat} onClose={() => setEditRouteSeat(null)} />}
             {state.llm_ledger.length > 0 && (
               <div className="stack">
                 <h4 className="small muted">{t("recentLedger")}</h4>
@@ -235,5 +257,45 @@ export function AgentsView() {
         </div>
       )}
     </div>
+  );
+}
+
+function SeatRouteModal({ agent, onClose }: { agent: Agent; onClose: () => void }) {
+  const { t, run, toast } = useApp();
+  const [primaryModel, setPrimaryModel] = useState(agent.primary_model || "");
+  const [fallbackModel, setFallbackModel] = useState(agent.fallback_model || "");
+  const [budget, setBudget] = useState(String(agent.monthly_budget_cny ?? 10));
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    const ok = await run(() => api(`/api/agents/${agent.id}`, "PATCH", {
+      primary_model: primaryModel.trim(),
+      fallback_model: fallbackModel.trim(),
+      monthly_budget_cny: Math.max(0, Number(budget) || 0),
+    }));
+    if (ok) { toast(t("workSave")); onClose(); }
+  }
+
+  return (
+    <Modal title={`${agent.name} · ${t("seatEditRoute")}`} closeLabel={t("close")} onClose={onClose}>
+      <form className="stack" onSubmit={(e) => void save(e)}>
+        <label className="field">
+          <span>{t("seatPrimaryModel")}</span>
+          <input value={primaryModel} onChange={(e) => setPrimaryModel(e.target.value)} placeholder={t("seatModelPh")} maxLength={80} />
+        </label>
+        <label className="field">
+          <span>{t("seatFallbackModel")}</span>
+          <input value={fallbackModel} onChange={(e) => setFallbackModel(e.target.value)} placeholder={t("seatModelPh")} maxLength={80} />
+        </label>
+        <label className="field">
+          <span>{t("budgetMonth")} (CNY)</span>
+          <input type="number" step="1" min="0" value={budget} onChange={(e) => setBudget(e.target.value)} required />
+        </label>
+        <div className="row-gap end">
+          <button type="button" className="btn" onClick={onClose}>{t("cancel")}</button>
+          <button className="btn primary">{t("workSave")}</button>
+        </div>
+      </form>
+    </Modal>
   );
 }

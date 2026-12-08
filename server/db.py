@@ -548,6 +548,14 @@ def init_db() -> None:
         _ensure_column(db, "trip_items", "packing_category", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "trip_items", "packing_user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL")
         added_expense_owner = _ensure_column(db, "trip_expenses", "user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL")
+        _ensure_column(db, "trip_expenses", "beneficiaries_json", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(db, "life_vault", "amount", "REAL NOT NULL DEFAULT 0")
+        _ensure_column(db, "life_vault", "currency", "TEXT NOT NULL DEFAULT 'CNY'")
+        _ensure_column(db, "life_vault", "billing_cycle", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "schedule_blocks", "external_uid", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "schedule_blocks", "subscription_id", "INTEGER REFERENCES ics_subscriptions(id) ON DELETE CASCADE")
+        _ensure_column(db, "users", "last_briefing_date", "TEXT NOT NULL DEFAULT ''")
+        db.execute("CREATE INDEX IF NOT EXISTS schedule_user_ext_uid ON schedule_blocks(user_id, external_uid)")
         db.execute("CREATE INDEX IF NOT EXISTS trip_expenses_user_project ON trip_expenses(user_id, project_id)")
         if added_expense_owner and db.execute("SELECT 1 FROM trip_expenses LIMIT 1").fetchone():
             # Earlier databases recorded the payer instead of the account that entered the expense.

@@ -13,6 +13,10 @@ export function DailyRitualModal({ initialMode, onClose }: { initialMode: "kicko
   const [roll, setRoll] = useState(true);
   const [dnd, setDnd] = useState(true);
   const [note, setNote] = useState("");
+  const recentMoods = (state.journal_entries ?? []).slice(0, 3).map((j) => j.mood);
+  const tiredCount = recentMoods.filter((m) => m === "tired" || m === "stressed").length;
+  const heavyWeekFocus = (state.focus_summary?.week_focus_min ?? 0) >= 600;
+  const fatigueCue = tiredCount >= 2 || heavyWeekFocus;
 
   function toggleTask(id: number) {
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : prev.length < 3 ? [...prev, id] : prev));
@@ -48,6 +52,11 @@ export function DailyRitualModal({ initialMode, onClose }: { initialMode: "kicko
       {mode === "kickoff" ? (
         <div className="stack">
           <p className="muted small">{t("kickoffHint")}</p>
+          {fatigueCue && (
+            <div className="notice small">
+              <strong>Iggy · {t("iggyFatigueTitle")}</strong> — {t("iggyFatigueBody")}
+            </div>
+          )}
           <div className="field">
             <span>{t("capacityTarget")}</span>
             <div className="chips">

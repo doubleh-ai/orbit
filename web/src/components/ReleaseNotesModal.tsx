@@ -18,6 +18,117 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "trips_radar_ledger":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="12" y="14" width="164" height="128" rx="10" className="rn-panel" />
+          <text x="24" y="32" className="rn-label">{zh ? "出行排雷雷达" : "TRANSFER RADAR"}</text>
+          <g className="rn-slide-a">
+            <rect x="22" y="42" width="144" height="40" rx="7" className="rn-card-surface" />
+            <rect x="22" y="42" width="3" height="40" rx="1.5" fill="var(--warn)" />
+            <text x="32" y="57" className="rn-txt-bold">{zh ? "跨机场中转紧迫" : "Cross-airport tight"}</text>
+            <text x="32" y="72" className="rn-mono-sm">NRT → HND · 150m &lt; 240m</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="22" y="90" width="144" height="40" rx="7" className="rn-card-surface" />
+            <rect x="22" y="90" width="3" height="40" rx="1.5" className="rn-accent-fill" />
+            <text x="32" y="105" className="rn-txt-bold">{zh ? "行程 .ics 导出" : "Itinerary .ics"}</text>
+            <text x="32" y="120" className="rn-mono-accent">{zh ? "一键写入系统日历" : "Export to Calendar"}</text>
+          </g>
+
+          <rect x="184" y="14" width="164" height="128" rx="10" className="rn-panel" />
+          <text x="196" y="32" className="rn-label">{zh ? "同行账本 · 按人分摊" : "CUSTOM SPLIT LEDGER"}</text>
+          <rect x="194" y="42" width="144" height="54" rx="7" className="rn-card-surface" />
+          <text x="204" y="58" className="rn-txt-bold">{zh ? "札幌拉面 · JPY 4,800" : "Ramen · JPY 4,800"}</text>
+          <rect x="204" y="68" width="44" height="16" rx="8" className="rn-pill-accent" />
+          <text x="226" y="79" textAnchor="middle" className="rn-pill-txt">Alex</text>
+          <rect x="254" y="68" width="44" height="16" rx="8" className="rn-pill-accent" />
+          <text x="276" y="79" textAnchor="middle" className="rn-pill-txt">Lin</text>
+          <rect x="194" y="104" width="144" height="26" rx="7" className="rn-pill-accent" />
+          <text x="266" y="120" textAnchor="middle" className="rn-pill-txt">{zh ? "Roam 小票智能记账" : "Roam Smart Receipt"}</text>
+        </svg>
+      );
+
+    case "copilot_omni_crud":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="12" y="14" width="166" height="128" rx="10" className="rn-card-surface" />
+          <rect x="22" y="24" width="146" height="24" rx="7" className="rn-panel" />
+          <text x="32" y="40" className="rn-mono-accent">⌘K  CA725 / iCloud+</text>
+          <g className="rn-slide-a">
+            <rect x="22" y="56" width="146" height="22" rx="6" className="rn-pill-accent" />
+            <text x="30" y="70" className="rn-pill-txt">{zh ? "出行 · CA725 HGH→KIX" : "Trips · CA725 HGH→KIX"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="22" y="84" width="146" height="22" rx="6" className="rn-card-tint" />
+            <text x="30" y="98" className="rn-txt-sm">{zh ? "生活 · iCloud+ 2TB" : "Life · iCloud+ 2TB"}</text>
+          </g>
+          <rect x="22" y="112" width="146" height="20" rx="6" className="rn-card-tint" />
+          <text x="30" y="125" className="rn-mono-sm">{zh ? "↑↓ 选择 · Enter 直达" : "↑↓ Select · Enter jump"}</text>
+
+          <rect x="186" y="14" width="162" height="128" rx="10" className="rn-panel" />
+          <text x="198" y="32" className="rn-label">{zh ? "生活订阅看板" : "SUBSCRIPTION BURN"}</text>
+          <rect x="196" y="42" width="68" height="44" rx="7" className="rn-card-surface" />
+          <text x="206" y="58" className="rn-mono-sm">{zh ? "月均" : "Monthly"}</text>
+          <text x="206" y="76" className="rn-txt-bold">¥168</text>
+          <rect x="270" y="42" width="68" height="44" rx="7" className="rn-card-surface" />
+          <text x="280" y="58" className="rn-mono-sm">{zh ? "年化" : "Annual"}</text>
+          <text x="280" y="76" className="rn-txt-bold">¥2,016</text>
+          <rect x="196" y="96" width="142" height="34" rx="7" className="rn-card-surface" />
+          <text x="206" y="111" className="rn-txt-sm">{zh ? "6 项 Copilot 读写可撤回" : "6 Reversible CRUD Actions"}</text>
+          <text x="206" y="124" className="rn-mono-accent">{zh ? "改/删行程 · 记账 · 打卡" : "Trip · Expense · Habit"}</text>
+        </svg>
+      );
+
+    case "schedule_drag_ics":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="12" y="14" width="168" height="128" rx="10" className="rn-panel" />
+          <text x="24" y="32" className="rn-label">{zh ? "拖拽平移 · 拉伸时长" : "DRAG MOVE & RESIZE"}</text>
+          <text x="24" y="56" className="rn-mono-sm">09:00</text>
+          <text x="24" y="88" className="rn-mono-sm">10:00</text>
+          <text x="24" y="120" className="rn-mono-sm">11:00</text>
+          <g className="rn-slide-a">
+            <rect x="64" y="46" width="104" height="46" rx="7" className="rn-trip-block" />
+            <rect x="64" y="46" width="3" height="46" rx="1.5" className="rn-accent-fill" />
+            <text x="74" y="64" className="rn-txt-bold">{zh ? "核心架构评审" : "Architecture Deep"}</text>
+            <text x="74" y="78" className="rn-mono-sm">09:15–10:30 · 15m snap</text>
+            <rect x="92" y="88" width="48" height="3" rx="1.5" className="rn-accent-fill" />
+          </g>
+
+          <rect x="188" y="14" width="160" height="128" rx="10" className="rn-panel" />
+          <text x="200" y="32" className="rn-label">{zh ? "Tempo 重排预览 · 周报" : "REFLOW DIFF & REPORT"}</text>
+          <rect x="198" y="42" width="140" height="40" rx="7" className="rn-card-surface" />
+          <text x="208" y="57" className="rn-mono-sm">10:00–11:00 → 14:00–15:00</text>
+          <text x="208" y="72" className="rn-mono-accent">{zh ? "先对照差异，再应用" : "Preview diff before apply"}</text>
+          <rect x="198" y="90" width="140" height="40" rx="7" className="rn-card-surface" />
+          <text x="208" y="106" className="rn-txt-bold">{zh ? "Forge 周报 · 45/60m" : "Forge Report · 45/60m"}</text>
+          <text x="208" y="120" className="rn-mono-sm">{zh ? "实际专注自动汇入看板" : "Actual focus rolled up"}</text>
+        </svg>
+      );
+
+    case "proactive_heartbeat":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="12" y="14" width="336" height="128" rx="10" className="rn-panel" />
+          <text x="26" y="34" className="rn-label">{zh ? "主动值守心跳 · 每 10 分钟巡检" : "PROACTIVE HEARTBEAT · EVERY 10M"}</text>
+          <path d="M 26 74 L 96 74 L 112 52 L 128 96 L 144 62 L 158 74 L 334 74" className="rn-arc-path" />
+          <g className="rn-slide-a">
+            <rect x="26" y="98" width="96" height="32" rx="7" className="rn-card-surface" />
+            <text x="36" y="112" className="rn-code">Roam</text>
+            <text x="36" y="124" className="rn-mono-sm">{zh ? "转机/住宿预警" : "Trip risks"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="132" y="98" width="96" height="32" rx="7" className="rn-card-surface" />
+            <text x="142" y="112" className="rn-code">Forge</text>
+            <text x="142" y="124" className="rn-mono-sm">{zh ? "停滞任务巡检" : "Stalled tasks"}</text>
+          </g>
+          <rect x="238" y="98" width="96" height="32" rx="7" className="rn-card-surface" />
+          <text x="248" y="112" className="rn-code">Iggy</text>
+          <text x="248" y="124" className="rn-mono-sm">{zh ? "疲劳与晚间打卡" : "Rhythm & habits"}</text>
+        </svg>
+      );
+
     case "smart_booking_llm":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

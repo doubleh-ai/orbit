@@ -7,7 +7,7 @@ from sqlite3 import Row
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from . import schedule, seed
+from . import schedule, seed, travel
 
 
 def _run_row(row) -> dict:
@@ -118,12 +118,105 @@ def _conflict_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
     return None
 
 
+def _trip_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
+    uid = user["id"]
+    today = local_now.date()
+    horizon = (today + timedelta(days=14)).isoformat()
+    trips = db.execute(
+        "SELECT p.* FROM projects p JOIN project_members m ON p.id=m.project_id "
+        "WHERE m.user_id=? AND p.domain='trip' AND p.start_date!='' "
+        "AND p.start_date<=? AND (p.end_date='' OR p.end_date>=?) "
+        "ORDER BY p.start_date, p.id LIMIT 3",
+        (uid, horizon, today.isoformat()),
+    ).fetchall()
+    for trip in trips:
+        items = [dict(r) for r in db.execute(
+            "SELECT * FROM trip_items WHERE project_id=? ORDER BY day_index, start_time, id",
+            (trip["id"],),
+        )]
+        alerts = travel.detect_transfer_alerts(dict(trip), items)
+        if alerts:
+            first = alerts[0]
+            return DutySignal(
+                f"trip_alert:{trip['id']}:{first['kind']}",
+                (f"「{trip['name_zh']}」{first['title']['zh']}", f"“{trip['name_en']}”: {first['title']['en']}"),
+                (first["detail"]["zh"], first["detail"]["en"]),
+            )
+        if trip["start_date"] and trip["end_date"] and trip["end_date"] > trip["start_date"]:
+            has_stay = any(it.get("kind") == "stay" for it in items)
+            if items and not has_stay:
+                return DutySignal(
+                    f"trip_stay:{trip['id']}:{trip['start_date']}",
+                    (f"「{trip['name_zh']}」尚未录入住宿", f"“{trip['name_en']}” has no hotel stay"),
+                    ("该多日行程已有交通或活动，但尚未录入酒店入住信息，建议核对。",
+                     "This multi-day trip has transit/activities logged but no hotel stay yet."),
+                )
+    return None
+
+
+def _stalled_work_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
+    uid = user["id"]
+    cutoff = int(datetime.now(UTC).timestamp()) - 3 * 86400
+    stalled = db.execute(
+        "SELECT t.* FROM tasks t LEFT JOIN projects p ON p.id=t.project_id "
+        "LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=? "
+        "WHERE ((m.role IN ('owner','editor') AND p.domain='work') OR (t.project_id IS NULL AND t.owner_id=?)) "
+        "AND t.status='in_progress' AND t.updated_at>0 AND t.updated_at<? "
+        "ORDER BY t.updated_at ASC, t.id LIMIT 1",
+        (uid, uid, cutoff),
+    ).fetchone()
+    if stalled:
+        days_idle = max(3, int((int(datetime.now(UTC).timestamp()) - int(stalled["updated_at"])) // 86400))
+        return DutySignal(
+            f"stalled_task:{stalled['id']}:{local_now.date().isoformat()}",
+            (f"「{stalled['title_zh']}」已停滞 {days_idle} 天", f"“{stalled['title_en']}” stalled for {days_idle}d"),
+            ("该进行中任务连续多日无更新，建议拆分子任务或调整排期。",
+             "This in-progress task has had no update for days. Consider breaking it down or re-scoping."),
+            stalled,
+        )
+    return None
+
+
+def _rhythm_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
+    uid = user["id"]
+    day = local_now.date().isoformat()
+    since_iso = (datetime.now(UTC) - timedelta(days=3)).isoformat()
+    focus_min = int(db.execute(
+        "SELECT COALESCE(SUM(actual_min),0) FROM focus_sessions "
+        "WHERE user_id=? AND status='completed' AND started_at>=?",
+        (str(uid), since_iso),
+    ).fetchone()[0] or 0)
+    if focus_min >= 600:
+        return DutySignal(
+            f"rhythm_fatigue:{uid}:{day}",
+            ("近 3 日高强度专注，建议安排恢复留白", "Heavy 3-day focus load — schedule recovery"),
+            (f"近 3 天累计完成 {focus_min} 分钟专注，建议今天适当放缓节奏并留出休息块。",
+             f"You logged {focus_min} min of focus in the last 3 days. Consider lighter blocks and recovery time today."),
+        )
+    if local_now.hour >= 18:
+        unchecked = db.execute(
+            "SELECT h.id, h.title FROM habits h WHERE h.user_id=? AND h.active=1 "
+            "AND NOT EXISTS (SELECT 1 FROM habit_logs l WHERE l.habit_id=h.id AND l.user_id=h.user_id "
+            "AND l.log_date=? AND l.done=1) ORDER BY h.created_at, h.id LIMIT 1",
+            (uid, day),
+        ).fetchone()
+        if unchecked:
+            return DutySignal(
+                f"habit_evening:{unchecked['id']}:{day}",
+                (f"晚间提醒：今日「{unchecked['title']}」尚未打卡", f"Evening check-in: “{unchecked['title']}” still open"),
+                ("距离今日结束已近，顺手完成习惯打卡保持连续记录。",
+                 "The day is winding down — log your habit check-in to keep your streak alive."),
+            )
+    return None
+
+
 _DEFAULT_SIGNALS = (_task_signal, _vault_signal, _conflict_signal)
 _SIGNALS_BY_AGENT = {
     "tempo": (_conflict_signal, _task_signal, _vault_signal),
-    "roam": (_vault_signal, _task_signal, _conflict_signal),
-    "iggy": (_vault_signal, _task_signal, _conflict_signal),
-    "scout": (_vault_signal, _conflict_signal, _task_signal),
+    "forge": (_stalled_work_signal, _task_signal, _conflict_signal),
+    "roam": (_vault_signal, _trip_signal, _task_signal, _conflict_signal),
+    "iggy": (_rhythm_signal, _vault_signal, _task_signal, _conflict_signal),
+    "scout": (_trip_signal, _vault_signal, _conflict_signal, _task_signal),
 }
 
 
@@ -254,6 +347,7 @@ _DELETE_TARGETS = {
     "delete_memory": ("companion_memories", "memory_id", "user_id=?"),
     "delete_task": ("tasks", "task_id", _TASK_SCOPE),
     "delete_trip_item": ("trip_items", "item_id", _MEMBER_SCOPE),
+    "delete_trip_expense": ("trip_expenses", "expense_id", _MEMBER_SCOPE),
     "delete_trip_project": ("projects", "project_id", "owner_id=? AND domain='trip'"),
     "delete_vault_item": ("life_vault", "item_id", "user_id=?"),
 }
@@ -299,6 +393,84 @@ def reverse_run_action(db, user_id: int, payload: dict) -> None:
                    (*previous_slot, *args))
         for day in {block["date"], payload["prev_date"]}:
             schedule.recompute_conflicts(db, user_id, day)
+    elif kind == "restore_task_fields":
+        scope = f"id=? AND {_TASK_SCOPE}"
+        args = (payload.get("task_id"), user_id, user_id)
+        task = db.execute(f"SELECT id FROM tasks WHERE {scope}", args).fetchone()
+        if not task:
+            raise ValueError("task is no longer available to undo")
+        prev = payload.get("prev") or {}
+        db.execute(
+            f"UPDATE tasks SET status=?, priority=?, due_date=?, estimate_min=?, updated_at=? WHERE {scope}",
+            (prev["status"], prev["priority"], prev["due_date"], prev["estimate_min"],
+             int(datetime.now(UTC).timestamp()), *args),
+        )
+    elif kind == "restore_trip_item":
+        item_id = payload.get("item_id")
+        prev = payload.get("prev") or {}
+        if db.execute(
+            f"UPDATE trip_items SET day_index=?, start_time=?, end_time=?, title_zh=?, title_en=?, "
+            f"meta_zh=?, meta_en=?, code_badge=? WHERE id=? AND {_MEMBER_SCOPE}",
+            (prev["day_index"], prev["start_time"], prev["end_time"], prev["title_zh"], prev["title_en"],
+             prev["meta_zh"], prev["meta_en"], prev.get("code_badge", ""), item_id, user_id),
+        ).rowcount != 1:
+            raise ValueError("trip item is no longer available to undo")
+    elif kind == "restore_deleted_trip_item":
+        snap = payload.get("snapshot") or {}
+        pid = snap.get("project_id")
+        allowed = db.execute(
+            "SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role IN ('owner','editor')",
+            (pid, user_id),
+        ).fetchone()
+        if not allowed:
+            raise ValueError("trip is no longer writable to undo")
+        db.execute(
+            "INSERT INTO trip_items(id,project_id,day_index,kind,start_time,end_time,origin_tz,dest_tz,day_offset,"
+            "code_badge,title_zh,title_en,meta_zh,meta_en,checked,assignee,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (snap.get("id"), pid, snap.get("day_index", 1), snap.get("kind", "activity"), snap.get("start_time", ""),
+             snap.get("end_time", ""), snap.get("origin_tz", ""), snap.get("dest_tz", ""),
+             snap.get("day_offset", 0), snap.get("code_badge", ""), snap.get("title_zh", ""),
+             snap.get("title_en", ""), snap.get("meta_zh", ""), snap.get("meta_en", ""),
+             snap.get("checked", 0), snap.get("assignee", ""),
+             snap.get("created_at") or int(datetime.now(UTC).timestamp())),
+        )
+    elif kind == "restore_deleted_block":
+        snap = payload.get("snapshot") or {}
+        if snap.get("user_id") != user_id:
+            raise ValueError("block snapshot does not belong to user")
+        db.execute(
+            "INSERT INTO schedule_blocks(user_id,date,start_time,end_time,title_zh,title_en,track,kind,"
+            "source,agent_slug,task_id,conflict,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?)",
+            (user_id, snap["date"], snap["start_time"], snap["end_time"], snap["title_zh"], snap["title_en"],
+             snap.get("track", "human"), snap.get("kind", "focus"), snap.get("source", "manual"),
+             snap.get("agent_slug", ""), snap.get("task_id"),
+             snap.get("created_at") or int(datetime.now(UTC).timestamp())),
+        )
+        schedule.recompute_conflicts(db, user_id, snap["date"])
+    elif kind == "restore_habit_log":
+        hid = payload.get("habit_id")
+        log_date = payload.get("log_date")
+        if payload.get("prev_exists"):
+            db.execute(
+                "UPDATE habit_logs SET done=? WHERE habit_id=? AND user_id=? AND log_date=?",
+                (1 if payload.get("prev_done") else 0, hid, str(user_id), log_date),
+            )
+        else:
+            db.execute(
+                "DELETE FROM habit_logs WHERE habit_id=? AND user_id=? AND log_date=?",
+                (hid, str(user_id), log_date),
+            )
+    elif kind == "restore_vault_item":
+        item_id = payload.get("item_id")
+        prev = payload.get("prev") or {}
+        if db.execute(
+            "UPDATE life_vault SET title_zh=?, title_en=?, kind=?, expiry_date=?, amount=?, currency=?, "
+            "billing_cycle=?, cadence_days=? WHERE id=? AND user_id=?",
+            (prev["title_zh"], prev["title_en"], prev["kind"], prev["expiry_date"],
+             prev.get("amount", 0), prev.get("currency", "CNY"),
+             prev.get("billing_cycle", "once"), prev.get("cadence_days", 365), item_id, user_id),
+        ).rowcount != 1:
+            raise ValueError("vault item is no longer available to undo")
     else:
         raise ValueError("run has no reversible action")
 

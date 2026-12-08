@@ -222,6 +222,56 @@ CURATED_ROUTES: dict[tuple[str, str], list[dict]] = {
         {"badge": "MU551", "carrier_zh": "东方航空", "carrier_en": "China Eastern", "depart": "12:35", "dur": 745, "price_cny": 4890},
         {"badge": "VS251", "carrier_zh": "维珍航空", "carrier_en": "Virgin Atlantic", "depart": "11:55", "dur": 750, "price_cny": 5320},
     ],
+    ("HGH", "KIX"): [
+        {"badge": "CA725", "carrier_zh": "中国国航", "carrier_en": "Air China", "depart": "08:00", "dur": 135, "price_cny": 1380},
+        {"badge": "GJ8023", "carrier_zh": "长龙航空", "carrier_en": "Loong Air", "depart": "13:15", "dur": 140, "price_cny": 1240},
+        {"badge": "NH952", "carrier_zh": "全日空", "carrier_en": "ANA", "depart": "14:55", "dur": 140, "price_cny": 1760},
+    ],
+    ("KIX", "HGH"): [
+        {"badge": "CA726", "carrier_zh": "中国国航", "carrier_en": "Air China", "depart": "12:25", "dur": 155, "price_cny": 1420},
+        {"badge": "GJ8024", "carrier_zh": "长龙航空", "carrier_en": "Loong Air", "depart": "17:45", "dur": 160, "price_cny": 1290},
+        {"badge": "NH951", "carrier_zh": "全日空", "carrier_en": "ANA", "depart": "10:15", "dur": 155, "price_cny": 1820},
+    ],
+    ("DLC", "NRT"): [
+        {"badge": "CZ629", "carrier_zh": "南方航空", "carrier_en": "China Southern", "depart": "07:50", "dur": 195, "price_cny": 1520},
+        {"badge": "NH904", "carrier_zh": "全日空", "carrier_en": "ANA", "depart": "13:05", "dur": 190, "price_cny": 1890},
+        {"badge": "JL828", "carrier_zh": "日本航空", "carrier_en": "JAL", "depart": "13:00", "dur": 195, "price_cny": 1940},
+    ],
+    ("NRT", "CTS"): [
+        {"badge": "GK115", "carrier_zh": "捷星日本", "carrier_en": "Jetstar Japan", "depart": "14:40", "dur": 110, "price_cny": 560},
+        {"badge": "MM571", "carrier_zh": "乐桃航空", "carrier_en": "Peach", "depart": "11:20", "dur": 105, "price_cny": 520},
+        {"badge": "NH2153", "carrier_zh": "全日空", "carrier_en": "ANA", "depart": "17:40", "dur": 110, "price_cny": 880},
+    ],
+    ("CTS", "HND"): [
+        {"badge": "HD26", "carrier_zh": "北海道国际航空", "carrier_en": "AIRDO", "depart": "15:00", "dur": 100, "price_cny": 740},
+        {"badge": "NH68", "carrier_zh": "全日空", "carrier_en": "ANA", "depart": "16:30", "dur": 105, "price_cny": 960},
+        {"badge": "JL516", "carrier_zh": "日本航空", "carrier_en": "JAL", "depart": "14:00", "dur": 100, "price_cny": 920},
+    ],
+    ("HND", "PKX"): [
+        {"badge": "CZ648", "carrier_zh": "南方航空", "carrier_en": "China Southern", "depart": "15:40", "dur": 250, "price_cny": 1880},
+        {"badge": "MU5398", "carrier_zh": "东方航空", "carrier_en": "China Eastern", "depart": "14:15", "dur": 245, "price_cny": 1760},
+        {"badge": "JL025", "carrier_zh": "日本航空", "carrier_en": "JAL", "depart": "15:10", "dur": 245, "price_cny": 2180},
+    ],
+    ("PEK", "HND"): [
+        {"badge": "CA181", "carrier_zh": "中国国航", "carrier_en": "Air China", "depart": "08:35", "dur": 210, "price_cny": 1950},
+        {"badge": "NH962", "carrier_zh": "全日空", "carrier_en": "ANA", "depart": "15:15", "dur": 205, "price_cny": 2260},
+        {"badge": "JL022", "carrier_zh": "日本航空", "carrier_en": "JAL", "depart": "16:40", "dur": 205, "price_cny": 2210},
+    ],
+    ("PVG", "CTS"): [
+        {"badge": "9C8791", "carrier_zh": "春秋航空", "carrier_en": "Spring Airlines", "depart": "08:25", "dur": 215, "price_cny": 1350},
+        {"badge": "MU279", "carrier_zh": "东方航空", "carrier_en": "China Eastern", "depart": "09:10", "dur": 210, "price_cny": 1780},
+        {"badge": "HO1381", "carrier_zh": "吉祥航空", "carrier_en": "Juneyao Air", "depart": "10:15", "dur": 215, "price_cny": 1620},
+    ],
+    ("HKG", "NRT"): [
+        {"badge": "CX504", "carrier_zh": "国泰航空", "carrier_en": "Cathay Pacific", "depart": "09:05", "dur": 265, "price_cny": 2240},
+        {"badge": "JL736", "carrier_zh": "日本航空", "carrier_en": "JAL", "depart": "10:40", "dur": 260, "price_cny": 2380},
+        {"badge": "UO646", "carrier_zh": "香港快运", "carrier_en": "HK Express", "depart": "13:20", "dur": 265, "price_cny": 1460},
+    ],
+    ("PVG", "ICN"): [
+        {"badge": "KE898", "carrier_zh": "大韩航空", "carrier_en": "Korean Air", "depart": "11:05", "dur": 120, "price_cny": 1280},
+        {"badge": "MU5041", "carrier_zh": "东方航空", "carrier_en": "China Eastern", "depart": "08:50", "dur": 115, "price_cny": 1060},
+        {"badge": "OZ362", "carrier_zh": "韩亚航空", "carrier_en": "Asiana", "depart": "13:15", "dur": 120, "price_cny": 1220},
+    ],
 }
 
 _WEATHER_CACHE: dict[str, tuple[float, dict]] = {}
@@ -335,14 +385,16 @@ def search_flights(origin_q: str, dest_q: str, travel_date: str = "") -> dict:
     dcode, dinfo = d
     day = travel_date if re.match(r"^\d{4}-\d{2}-\d{2}$", travel_date or "") else date.today().isoformat()
     templates = CURATED_ROUTES.get((ocode, dcode))
+    source = "timetable"
     if not templates:
+        source = "corridor_estimate"
         dist = _haversine_km(oinfo["lat"], oinfo["lon"], dinfo["lat"], dinfo["lon"])
         est_dur = max(75, int(round((dist / 810.0) * 60 + 35) / 5) * 5)
         base_price = max(780, int(round((dist * 0.85 + 650) / 50) * 50))
         templates = [
-            {"badge": f"CA{100 + (abs(hash(ocode + dcode)) % 799)}", "carrier_zh": "国航参考班次", "carrier_en": "Air China ref.", "depart": "09:20", "dur": est_dur, "price_cny": base_price},
-            {"badge": f"NH{200 + (abs(hash(dcode + ocode)) % 699)}", "carrier_zh": "星盟参考班次", "carrier_en": "Star Alliance ref.", "depart": "13:45", "dur": est_dur + 10, "price_cny": base_price + 240},
-            {"badge": f"MU{300 + (abs(hash(ocode)) % 599)}", "carrier_zh": "东航参考班次", "carrier_en": "China Eastern ref.", "depart": "17:30", "dur": est_dur + 5, "price_cny": max(680, base_price - 160)},
+            {"badge": "DIRECT-AM", "carrier_zh": "直飞早班窗口估算", "carrier_en": "Morning direct estimate", "depart": "09:20", "dur": est_dur, "price_cny": base_price},
+            {"badge": "DIRECT-PM", "carrier_zh": "直飞午间窗口估算", "carrier_en": "Midday direct estimate", "depart": "13:45", "dur": est_dur + 10, "price_cny": base_price + 220},
+            {"badge": "DIRECT-EVE", "carrier_zh": "直飞晚间窗口估算", "carrier_en": "Evening direct estimate", "depart": "17:30", "dur": est_dur + 5, "price_cny": max(680, base_price - 140)},
         ]
     flights = []
     for item in templates:
@@ -371,7 +423,7 @@ def search_flights(origin_q: str, dest_q: str, travel_date: str = "") -> dict:
         "origin": {"code": ocode, "city": {"zh": oinfo["city_zh"], "en": oinfo["city_en"]}, "tz": oinfo["tz"]},
         "destination": {"code": dcode, "city": {"zh": dinfo["city_zh"], "en": dinfo["city_en"]}, "tz": dinfo["tz"]},
         "date": day,
-        "source": "timetable",
+        "source": source,
         "flights": flights,
         "links": {"google_flights": google_url, "trip_com": trip_url},
     }
@@ -1240,6 +1292,7 @@ def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
     if not people:
         people = ["me"]
     paid = {p: 0.0 for p in people}
+    owed = {p: 0.0 for p in people}
     total_cny = 0.0
     enriched = []
     for e in expenses:
@@ -1248,6 +1301,18 @@ def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
         cny = round(float(e["amount"]) * rate, 2)
         total_cny += cny
         paid[e["payer"]] = round(paid.get(e["payer"], 0.0) + cny, 2)
+        raw_bens = e.get("beneficiaries")
+        if raw_bens is None and e.get("beneficiaries_json"):
+            try:
+                raw_bens = json.loads(e["beneficiaries_json"])
+            except (TypeError, ValueError):
+                raw_bens = []
+        bens = [u for u in (raw_bens or []) if isinstance(u, str) and u in paid]
+        if not bens:
+            bens = list(people)
+        each = cny / len(bens)
+        for u in bens:
+            owed[u] = round(owed.get(u, 0.0) + each, 4)
         enriched.append({
             "id": e["id"],
             "project_id": e["project_id"],
@@ -1256,10 +1321,11 @@ def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
             "currency": cur,
             "amount_cny": cny,
             "category": e.get("category") or "other",
+            "beneficiaries": bens,
             "title": {"zh": e["title_zh"], "en": e["title_en"]},
         })
     share = round(total_cny / len(people), 2) if people else 0.0
-    balances = {p: round(paid[p] - share, 2) for p in people}
+    balances = {p: round(paid[p] - owed[p], 2) for p in people}
     debtors = [[p, -bal] for p, bal in balances.items() if bal < -0.5]
     creditors = [[p, bal] for p, bal in balances.items() if bal > 0.5]
     settlements: list[dict] = []
@@ -1284,12 +1350,217 @@ def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
     }
 
 
+def parse_receipt_local(text: str, default_currency: str = "JPY") -> dict:
+    raw = (text or "").strip()
+    low = raw.lower()
+    currency = default_currency if default_currency in FX_TO_CNY else "JPY"
+    if re.search(r"usd|\$|美元", low):
+        currency = "USD"
+    elif re.search(r"eur|€|欧元", low):
+        currency = "EUR"
+    elif re.search(r"gbp|£|英镑", low):
+        currency = "GBP"
+    elif re.search(r"hkd|港币", low):
+        currency = "HKD"
+    elif re.search(r"sgd|新币", low):
+        currency = "SGD"
+    elif re.search(r"cny|rmb|人民币|元", low) and not re.search(r"日元|jpy|円", low):
+        currency = "CNY"
+    elif re.search(r"jpy|円|日元", low):
+        currency = "JPY"
+    nums = [float(m.replace(",", "")) for m in re.findall(r"(?:¥|￥|\$|€|£)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d{1,2})?)", raw)]
+    amount = max((n for n in nums if 0 < n <= 10_000_000), default=0.0)
+    category = "dining"
+    if re.search(r"酒店|旅馆|民宿|hotel|ryokan|inn|stay", low):
+        category = "stay"
+    elif re.search(r"机票|航班|新干线|jr|地铁|出租车|taxi|uber|rail|train|bus|suica|transit", low):
+        category = "transit"
+    elif re.search(r"门票|博物馆|缆车|乐园|ticket|museum|pass", low):
+        category = "tickets"
+    elif re.search(r"药妆|免税|购物|商店|百货|shop|store|mall|uniqlo|donki", low):
+        category = "shopping"
+    first_line = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "")
+    title = re.sub(r"(?:合计|总计|total|amount|¥|￥|\$|€|£|\d[\d,\.]*)", " ", first_line, flags=re.I)
+    title = re.sub(r"\s+", " ", title).strip()[:80] or ("小票消费" if currency == "CNY" else "旅途消费")
+    return {
+        "title": title,
+        "amount": round(amount, 2) if amount > 0 else 1000.0 if currency == "JPY" else 100.0,
+        "currency": currency,
+        "category": category,
+    }
+
+
+def parse_vault_local(text: str, today_iso: str = "") -> dict:
+    raw = (text or "").strip()
+    low = raw.lower()
+    kind = "document"
+    if re.search(r"订阅|会员|月付|年付|续费|icloud|netflix|spotify|chatgpt|pro|plus|subscription|billing|plan", low):
+        kind = "subscription"
+    elif re.search(r"体检|保养|牙科|疫苗|年检|checkup|routine|maintenance", low):
+        kind = "routine"
+    m_date = re.search(r"(\d{4}[-/\.]\d{1,2}[-/\.]\d{1,2})", raw)
+    expiry = ""
+    if m_date:
+        parts = re.split(r"[-/\.]", m_date.group(1))
+        try:
+            expiry = date(int(parts[0]), int(parts[1]), int(parts[2])).isoformat()
+        except ValueError:
+            expiry = ""
+    if not expiry:
+        base = date.fromisoformat(today_iso) if re.match(r"^\d{4}-\d{2}-\d{2}$", today_iso or "") else date.today()
+        expiry = (base + timedelta(days=30 if kind == "subscription" else 365)).isoformat()
+    receipt = parse_receipt_local(raw, default_currency="CNY")
+    billing_cycle = ""
+    cadence_days = 0
+    if kind == "subscription":
+        if re.search(r"年|year|annual|365", low):
+            billing_cycle, cadence_days = "yearly", 365
+        elif re.search(r"季|quarter|90", low):
+            billing_cycle, cadence_days = "quarterly", 90
+        else:
+            billing_cycle, cadence_days = "monthly", 30
+    first_line = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "")
+    title = first_line[:80] or ("新订阅" if kind == "subscription" else "证照记录")
+    return {
+        "kind": kind,
+        "title": title,
+        "title_zh": title,
+        "title_en": title,
+        "expiry_date": expiry,
+        "cadence_days": cadence_days,
+        "amount": receipt["amount"] if kind == "subscription" else 0.0,
+        "currency": receipt["currency"] if kind == "subscription" else "CNY",
+        "billing_cycle": billing_cycle or "once",
+        "note": "",
+    }
+
+
+def trip_itinerary_ics(project: dict, items: list[dict], fallback_day: str = "") -> str:
+    from datetime import timezone as _tz
+    from . import config as _cfg
+
+    def _esc(val: str) -> str:
+        return (val or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r", " ").replace("\n", " ")
+
+    trip_tz = project.get("timezone") if timezones.valid_tz(project.get("timezone") or "") else "Asia/Tokyo"
+    start_str = project.get("start_date") or fallback_day
+    try:
+        trip_start = date.fromisoformat(start_str)
+    except ValueError:
+        trip_start = date.today()
+    stamp = datetime.now(_tz.utc).strftime("%Y%m%dT%H%M%SZ")
+    lines = [
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//doubleh//Orbit Trips//EN",
+        "CALSCALE:GREGORIAN", f"X-WR-CALNAME:{_esc(project.get('name_zh') or project.get('name_en') or 'Orbit Trip')}",
+    ]
+    for it in items:
+        if it.get("kind") == "checklist" or it.get("packing_category"):
+            continue
+        day_d = trip_start + timedelta(days=max(int(it.get("day_index") or 1) - 1, 0))
+        badge = (it.get("code_badge") or "").strip()
+        summary = f"{badge} · {it.get('title_zh') or it.get('title_en')}" if badge else (it.get("title_zh") or it.get("title_en") or "Trip item")
+        desc = it.get("meta_zh") or it.get("meta_en") or ""
+        ms = _HHMM_RE.match((it.get("start_time") or "").strip())
+        me = _HHMM_RE.match((it.get("end_time") or "").strip())
+        lines.append("BEGIN:VEVENT")
+        lines.append(f"UID:orbit-trip-{project['id']}-item-{it['id']}@{_cfg.public_domain()}")
+        lines.append(f"DTSTAMP:{stamp}")
+        if ms:
+            otz = it.get("origin_tz") if timezones.valid_tz(it.get("origin_tz") or "") else trip_tz
+            dtz = it.get("dest_tz") if timezones.valid_tz(it.get("dest_tz") or "") else otz
+            dt1 = datetime(day_d.year, day_d.month, day_d.day, int(ms.group(1)), int(ms.group(2)), tzinfo=ZoneInfo(otz))
+            if me:
+                arr_d = day_d + timedelta(days=max(int(it.get("day_offset") or 0), 0))
+                dt2 = datetime(arr_d.year, arr_d.month, arr_d.day, int(me.group(1)), int(me.group(2)), tzinfo=ZoneInfo(dtz))
+                if dt2 <= dt1:
+                    dt2 = dt1 + timedelta(minutes=60)
+            else:
+                dt2 = dt1 + timedelta(minutes=90 if it.get("kind") == "transit" else 60)
+            lines.append(f"DTSTART:{dt1.astimezone(_tz.utc).strftime('%Y%m%dT%H%M%SZ')}")
+            lines.append(f"DTEND:{dt2.astimezone(_tz.utc).strftime('%Y%m%dT%H%M%SZ')}")
+        else:
+            lines.append(f"DTSTART;VALUE=DATE:{day_d.strftime('%Y%m%d')}")
+            lines.append(f"DTEND;VALUE=DATE:{(day_d + timedelta(days=1)).strftime('%Y%m%d')}")
+        lines.append(f"SUMMARY:{_esc(summary)}")
+        if desc:
+            lines.append(f"DESCRIPTION:{_esc(desc)}")
+        lines.append("END:VEVENT")
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(lines) + "\r\n"
+
+
+def detect_transfer_alerts(project: dict, items: list[dict]) -> list[dict]:
+    tz = project.get("timezone") or "Asia/Tokyo"
+    transits = [i for i in items if i.get("kind") == "transit"]
+    by_day: dict[int, list[dict]] = {}
+    for tr in transits:
+        by_day.setdefault(int(tr.get("day_index") or 1), []).append(tr)
+    alerts: list[dict] = []
+    ref_start = project.get("start_date") or date.today().isoformat()
+    try:
+        base_d = date.fromisoformat(ref_start)
+    except ValueError:
+        base_d = date.today()
+    for day_num, legs in sorted(by_day.items()):
+        if len(legs) < 2:
+            continue
+        legs.sort(key=lambda x: (x.get("start_time") or "99:99", int(x.get("id") or 0)))
+        day_d = base_d + timedelta(days=max(day_num - 1, 0))
+        for a, b in zip(legs, legs[1:]):
+            me = _HHMM_RE.match((a.get("end_time") or "").strip())
+            ms = _HHMM_RE.match((b.get("start_time") or "").strip())
+            if not (me and ms):
+                continue
+            dtz = a.get("dest_tz") if timezones.valid_tz(a.get("dest_tz") or "") else tz
+            otz = b.get("origin_tz") if timezones.valid_tz(b.get("origin_tz") or "") else dtz
+            arr_d = day_d + timedelta(days=max(int(a.get("day_offset") or 0), 0))
+            dt_arr = datetime(arr_d.year, arr_d.month, arr_d.day, int(me.group(1)), int(me.group(2)), tzinfo=ZoneInfo(dtz))
+            dt_dep = datetime(day_d.year, day_d.month, day_d.day, int(ms.group(1)), int(ms.group(2)), tzinfo=ZoneInfo(otz))
+            layover = int(round((dt_dep - dt_arr).total_seconds() / 60))
+            if layover < 0:
+                continue
+            _, d1 = infer_transit_codes(a.get("title_zh", ""), a.get("title_en", ""), a.get("meta_zh", ""))
+            o2, _ = infer_transit_codes(b.get("title_zh", ""), b.get("title_en", ""), b.get("meta_zh", ""))
+            b1 = a.get("code_badge") or d1 or "前序航班"
+            b2 = b.get("code_badge") or o2 or "后序航班"
+            if d1 and o2 and d1 != o2 and layover < 240:
+                alerts.append({
+                    "kind": "cross_airport_transfer",
+                    "severity": "warn",
+                    "agent": "roam",
+                    "title": {
+                        "zh": f"第 {day_num} 天跨机场中转紧迫：{d1} → {o2} 仅余 {layover} 分钟",
+                        "en": f"Day {day_num} cross-airport transfer tight: {d1} → {o2} ({layover} min)",
+                    },
+                    "detail": {
+                        "zh": f"{b1} 抵达 {d1} 后需换乘至 {o2} 搭乘 {b2}，跨机场通关与地面交通建议至少预留 240 分钟。",
+                        "en": f"Moving from {d1} ({b1}) to {o2} ({b2}) requires immigration plus ground transfer; allow at least 240 min.",
+                    },
+                })
+            elif layover < 90:
+                alerts.append({
+                    "kind": "tight_transfer",
+                    "severity": "warn",
+                    "agent": "roam",
+                    "title": {
+                        "zh": f"第 {day_num} 天联程转机偏紧：{b1} → {b2} 间隔 {layover} 分钟",
+                        "en": f"Day {day_num} tight connection: {b1} → {b2} ({layover} min)",
+                    },
+                    "detail": {
+                        "zh": "同日衔接不足 90 分钟，请核对是否行李直挂及航站楼换乘耗时，提前预留快速通道。",
+                        "en": "Under 90 min between legs; verify through-checked baggage and terminal transfer time.",
+                    },
+                })
+    return alerts
+
+
 def trip_radar(project: dict, items: list[dict], vault_items: list[dict] | None = None) -> dict:
     lat, lon, city_zh, city_en = _resolve_coords(project)
     tz = project.get("timezone") or "Asia/Tokyo"
     source, weather = _fetch_weather(lat, lon, tz, project.get("start_date", ""))
 
     transits = [i for i in items if i["kind"] == "transit"]
+    stays = [i for i in items if i["kind"] == "stay"]
     activities = [i for i in items if i["kind"] == "activity"]
     alerts: list[dict] = []
 
@@ -1380,15 +1651,32 @@ def trip_radar(project: dict, items: list[dict], vault_items: list[dict] | None 
             "detail": {"zh": "；".join(bits_zh) + "。", "en": "; ".join(bits_en) + "."},
         })
 
+    alerts.extend(detect_transfer_alerts(project, items))
+
+    if trip_len >= 2 and len(transits) >= 1 and len(stays) == 0:
+        alerts.append({
+            "kind": "missing_stay",
+            "severity": "warn",
+            "agent": "roam",
+            "title": {
+                "zh": f"尚未录入住宿酒店（行程共 {trip_len - 1} 晚）",
+                "en": f"No hotel or stay logged yet ({trip_len - 1} nights)",
+            },
+            "detail": {
+                "zh": "可通过「智能导入订单」粘贴酒店确认单或上传预订截图，Roam 会自动关联入住/退房时间与地址出示卡。",
+                "en": "Paste a hotel confirmation or upload a booking screenshot in Smart Import to log check-in/out and driver cards.",
+            },
+        })
+
     if any(re.search(r"午餐|晚餐|怀石|预约|lunch|dinner|kaiseki", f"{a.get('title_zh', '')} {a.get('title_en', '')}", re.I) for a in activities):
         alerts.append({
             "kind": "route_audit",
             "severity": "info",
             "agent": "scout",
-            "title": {"zh": "动线与预约核验通过", "en": "Route & dining check"},
+            "title": {"zh": f"{city_zh} 动线与预约核验通过", "en": f"{city_en} route & dining check"},
             "detail": {
-                "zh": "已核对按天站点节奏：岚山与先斗町跨区换乘预留充足；建议提前 24 小时复核日本餐厅店休日与预约码。",
-                "en": "Daily pacing looks comfortable with transit buffers; reconfirm Japanese dining holiday closures 24h prior.",
+                "zh": f"已核对 {city_zh} 按天站点与餐食预约节奏；建议提前 24 小时复核门店营业日与预约确认码。",
+                "en": f"Daily pacing in {city_en} looks comfortable with transit buffers; reconfirm dining hours and reservation codes 24h prior.",
             },
         })
 

@@ -161,15 +161,21 @@ function StepIcon({ kind }: { kind: string }) {
   switch (kind) {
     case "create_trip":
     case "create_trip_item":
+    case "update_trip_item":
+    case "delete_trip_item":
+    case "add_trip_expense":
     case "create_booking":
       return <TripIcon size={13} />;
     case "create_block":
     case "move_block":
+    case "delete_block":
       return <ScheduleIcon size={13} />;
     case "create_task":
     case "update_task":
       return <WorkIcon size={13} />;
     case "create_vault_item":
+    case "update_vault_item":
+    case "toggle_habit":
       return <LifeIcon size={13} />;
     default:
       return <AgentsIcon size={13} />;
@@ -477,6 +483,8 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         return { kindLabel: t("stepKindTrip"), code: "", title, meta: [range, dest].filter(Boolean).join(" · ") };
       }
       case "create_trip_item":
+      case "update_trip_item":
+      case "delete_trip_item":
       case "create_booking": {
         const when = [day, start && end ? `${start}–${end}` : start].filter(Boolean).join(" · ");
         return {
@@ -486,17 +494,28 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           meta: when,
         };
       }
+      case "add_trip_expense": {
+        const amt = step.amount ? `${step.currency || "CNY"} ${step.amount}` : "";
+        return { kindLabel: t("stepKindExpense"), code: amt, title, meta: String(step.category ?? "").trim() };
+      }
       case "create_block":
-      case "move_block": {
+      case "move_block":
+      case "delete_block": {
         const when = [day, start && end ? `${start}–${end}` : start].filter(Boolean).join(" · ");
         return { kindLabel: t("stepKindBlock"), code: "", title, meta: when };
       }
       case "create_task":
         return { kindLabel: t("stepKindTask"), code: String(step.priority ?? "").trim(), title, meta: String(step.due_date ?? "").trim() };
-      case "update_task":
-        return { kindLabel: t("stepKindTask"), code: "", title, meta: t(`chatTaskStatus_${String(step.status)}`) };
+      case "update_task": {
+        const st = step.status ? t(`chatTaskStatus_${String(step.status)}`) : "";
+        const pr = step.priority ? String(step.priority).toUpperCase() : "";
+        return { kindLabel: t("stepKindTask"), code: pr, title, meta: [st, String(step.due_date ?? "").trim()].filter(Boolean).join(" · ") };
+      }
+      case "toggle_habit":
+        return { kindLabel: t("stepKindHabit"), code: "", title, meta: step.done === false ? t("undone") : t("colDone") };
       case "create_vault_item":
-        return { kindLabel: t("stepKindVault"), code: "", title, meta: String(step.expires_on ?? "").trim() };
+      case "update_vault_item":
+        return { kindLabel: t("stepKindVault"), code: "", title, meta: String(step.expires_on ?? step.expiry_date ?? "").trim() };
       case "save_memory":
         return { kindLabel: t("stepKindMemory"), code: "", title, meta: "" };
       default:

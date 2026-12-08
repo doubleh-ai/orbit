@@ -22,8 +22,8 @@ export function TriageView() {
   const decide = (id: number, action: "approve" | "snooze" | "dismiss") =>
     run(() => api(`/api/triage/${id}/decide`, "POST", { action }));
   const syncPrism = async () => {
-    const ok = await run(() => api("/api/bridge/prism/demo-sync", "POST"));
-    if (ok) toast(t("prismSynced"));
+    const res = await run(() => api<{ message?: { zh: string; en: string } }>("/api/bridge/prism/sync", "POST"));
+    if (res) toast(res.message ? res.message[locale] : t("prismSynced"));
   };
 
   return (

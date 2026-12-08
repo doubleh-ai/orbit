@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowUpRight, ChevronLeft, ChevronRight, Play, ShieldCheck, Timer, Users } from "lucide-react";
+import { ArrowUpRight, ChevronLeft, ChevronRight, Play, ShieldCheck, Timer, Trash2, Users } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { convert, toMinutes } from "../time";
 import type { Block, Overlap, ScheduleWeek } from "../types";
-import { Empty, Seg, Select, TzDot } from "../ui";
+import { Empty, Modal, Seg, Select, TzDot } from "../ui";
 import { DelegationAccessDrawer, PeerSchedulesDrawer } from "./DelegationDrawers";
 import { FocusTimerModal, type FocusTarget } from "./FocusTimerModal";
 import { MascotAvatar } from "./MascotAvatar";
@@ -14,7 +14,6 @@ import "../styles/week-focus.css";
 const FIRST = 7;
 const LAST = 23;
 const HOUR_PX = 52;
-const px = (minutes: number) => ((minutes - FIRST * 60) / 60) * HOUR_PX;
 const fmtMin = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 
 function shiftDate(iso: string, delta: number): string {
@@ -126,9 +125,10 @@ function WeekMatrix({ start, onDay, onBlock, onTrip }: {
   );
 }
 
-function Band({ w, kind, label }: { w: Overlap; kind: "team" | "second"; label: string }) {
-  const top = Math.max(px(toMinutes(w.start)), 0);
-  const bottom = Math.min(px(toMinutes(w.end)), (LAST - FIRST) * HOUR_PX);
+function Band({ w, kind, label, firstHour, lastHour }: { w: Overlap; kind: "team" | "second"; label: string; firstHour: number; lastHour: number }) {
+  const pxAt = (minutes: number) => ((minutes - firstHour * 60) / 60) * HOUR_PX;
+  const top = Math.max(pxAt(toMinutes(w.start)), 0);
+  const bottom = Math.min(pxAt(toMinutes(w.end)), (lastHour - firstHour) * HOUR_PX);
   if (bottom <= top) return null;
   return (
     <div className="band" data-kind={kind} style={{ top, height: bottom - top }}>
@@ -143,14 +143,35 @@ export function ScheduleView() {
   const [weekStart, setWeekStart] = useState("");
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
   const [adding, setAdding] = useState(false);
+  const [addStart, setAddStart] = useState("");
+  const [addEnd, setAddEnd] = useState("");
   const [drawer, setDrawer] = useState<"none" | "pool" | "scrubber" | "ics" | "access" | "peers">("none");
   const [scrubSlot, setScrubSlot] = useState(34); // 17:00
   const [icsUrl, setIcsUrl] = useState("");
   const [dragTaskId, setDragTaskId] = useState<number | null>(null);
+  const [reflowPreview, setReflowPreview] = useState<{ changes: { id: number; title_zh: string; title_en: string; old_start: string; old_end: string; new_start: string; new_end: string }[] } | null>(null);
+  const [blockDrag, setBlockDrag] = useState<{ id: number; mode: "move" | "resize"; startMin: number; endMin: number; origY: number; curStart: number; curEnd: number } | null>(null);
   const tz = state.timezones;
   const viewDate = state.schedule_date || scheduleDate || state.today;
   const activeWeek = weekStart || mondayOf(viewDate);
-  const hours = useMemo(() => Array.from({ length: LAST - FIRST + 1 }, (_, i) => FIRST + i), []);
+  const firstHour = useMemo(() => {
+    let minH = FIRST;
+    for (const s of state.schedule) {
+      const h = Math.floor(toMinutes(s.start) / 60);
+      if (h < minH) minH = Math.max(0, h);
+    }
+    return minH;
+  }, [state.schedule]);
+  const lastHour = useMemo(() => {
+    let maxH = LAST;
+    for (const s of state.schedule) {
+      const h = Math.ceil(toMinutes(s.end) / 60);
+      if (h > maxH) maxH = Math.min(24, h);
+    }
+    return maxH;
+  }, [state.schedule]);
+  const pxAt = (minutes: number) => ((minutes - firstHour * 60) / 60) * HOUR_PX;
+  const hours = useMemo(() => Array.from({ length: lastHour - firstHour + 1 }, (_, i) => firstHour + i), [firstHour, lastHour]);
   const nowMin = toMinutes(tz.home.local_time);
   const conflicts = state.schedule.filter((s) => s.conflict).length;
   const agentBy = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
@@ -186,10 +207,52 @@ export function ScheduleView() {
   }
 
   async function nudgeBlock(s: Block, deltaMin: number) {
-    const startM = Math.max(FIRST * 60, Math.min((LAST - 1) * 60, toMinutes(s.start) + deltaMin));
+    const startM = Math.max(firstHour * 60, Math.min((lastHour - 1) * 60, toMinutes(s.start) + deltaMin));
     const dur = Math.max(30, toMinutes(s.end) - toMinutes(s.start));
-    const endM = Math.min(LAST * 60, startM + dur);
+    const endM = Math.min(lastHour * 60, startM + dur);
     await run(() => api(`/api/schedule/blocks/${s.id}`, "PATCH", { start: fmtMin(startM), end: fmtMin(endM) }));
+  }
+
+  useEffect(() => {
+    if (!blockDrag) return;
+    const onMove = (e: PointerEvent) => {
+      const deltaMin = Math.round(((e.clientY - blockDrag.origY) / HOUR_PX) * 4) * 15;
+      if (blockDrag.mode === "move") {
+        const dur = blockDrag.endMin - blockDrag.startMin;
+        const ns = Math.max(firstHour * 60, Math.min(lastHour * 60 - dur, blockDrag.startMin + deltaMin));
+        setBlockDrag((cur) => (cur ? { ...cur, curStart: ns, curEnd: ns + dur } : null));
+      } else {
+        const ne = Math.max(blockDrag.startMin + 15, Math.min(lastHour * 60, blockDrag.endMin + deltaMin));
+        setBlockDrag((cur) => (cur ? { ...cur, curEnd: ne } : null));
+      }
+    };
+    const onUp = () => {
+      const snap = blockDrag;
+      setBlockDrag(null);
+      if (snap.curStart !== snap.startMin || snap.curEnd !== snap.endMin) {
+        void run(() => api(`/api/schedule/blocks/${snap.id}`, "PATCH", { start: fmtMin(snap.curStart), end: fmtMin(snap.curEnd) }));
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp, { once: true });
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [blockDrag, firstHour, lastHour, run]);
+
+  async function previewReflow() {
+    try {
+      const res = await api<{ moved: number; changes?: { id: number; title_zh: string; title_en: string; old_start: string; old_end: string; new_start: string; new_end: string }[] }>("/api/schedule/reflow?dry_run=true", "POST");
+      const changes = res.changes ?? [];
+      if (changes.length === 0) {
+        toast(t("reflowNone"));
+        return;
+      }
+      setReflowPreview({ changes });
+    } catch {
+      toast(t("actionFailed"));
+    }
   }
 
   async function timeboxTask(taskId: number, start?: string, end?: string) {
@@ -221,20 +284,40 @@ export function ScheduleView() {
   }
 
   const renderBlock = (s: Block) => {
-    const top = px(toMinutes(s.start));
-    const height = Math.max(px(toMinutes(s.end)) - top, 24);
+    const dragging = blockDrag?.id === s.id ? blockDrag : null;
+    const dispStart = dragging ? fmtMin(dragging.curStart) : s.start;
+    const dispEnd = dragging ? fmtMin(dragging.curEnd) : s.end;
+    const top = pxAt(toMinutes(dispStart));
+    const height = Math.max(pxAt(toMinutes(dispEnd)) - top, 24);
     const compact = height < 38;
     const isTrip = s.kind === "trip";
+    const canDrag = s.track === "human" && (s.kind === "focus" || s.kind === "meeting") && s.id > 0;
     const agent = isTrip ? undefined : agentBy[s.agent];
     return (
-      <div key={s.id} className="blk" data-block-id={s.id} data-kind={s.kind} data-conflict={s.conflict} data-compact={compact} title={`${b(s.title)} (${s.start}–${s.end})`} style={{ top, height }}>
+      <div
+        key={s.id}
+        className="blk"
+        data-block-id={s.id}
+        data-kind={s.kind}
+        data-conflict={s.conflict}
+        data-compact={compact}
+        data-dragging={Boolean(dragging) || undefined}
+        title={`${b(s.title)} (${dispStart}–${dispEnd})`}
+        style={{ top, height }}
+        onPointerDown={(e) => {
+          if (!canDrag || (e.target as HTMLElement).closest("button,.blk-resize")) return;
+          const sm = toMinutes(s.start);
+          const em = toMinutes(s.end);
+          setBlockDrag({ id: s.id, mode: "move", startMin: sm, endMin: em, origY: e.clientY, curStart: sm, curEnd: em });
+        }}
+      >
         {isTrip && !compact && <span className="blk-trip-ic" aria-hidden="true"><TripIcon size={14} /></span>}
         {agent && !compact && <MascotAvatar url={agent.avatar_url} name={agent.name} size={18} ring={false} />}
         <div className="blk-t">
           <strong>{b(s.title)}</strong>
           {!compact && (
             <small className="tnum">
-              {s.start}–{s.end}
+              {dispStart}–{dispEnd}
               {isTrip && s.local_hint && ` · ${s.local_hint}`}
               {isTrip && !s.local_hint && ` · ${t("tripBlockTag")}`}
               {s.kind === "external_cal" && ` · ${t("external")}`}
@@ -269,6 +352,18 @@ export function ScheduleView() {
             <button type="button" className="blk-btn" aria-label={t("moveBlockLater")} title={t("moveBlockLater")} onClick={() => void nudgeBlock(s, 30)}>+30</button>
             <button type="button" className="blk-btn" title={t("close")} aria-label={t("close")} onClick={() => void run(() => api(`/api/schedule/blocks/${s.id}`, "DELETE"))}><CloseIcon size={11} /></button>
           </div>
+        )}
+        {canDrag && (
+          <div
+            className="blk-resize"
+            title={t("resizeBlock")}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              const sm = toMinutes(s.start);
+              const em = toMinutes(s.end);
+              setBlockDrag({ id: s.id, mode: "resize", startMin: sm, endMin: em, origY: e.clientY, curStart: sm, curEnd: em });
+            }}
+          />
         )}
       </div>
     );
@@ -387,7 +482,7 @@ export function ScheduleView() {
               <button type="button" className="chip pick" data-on={drawer === "scrubber"} onClick={() => toggleDrawer("scrubber")}><GlobeIcon size={13} /> {t("worldScrubber")}</button>
               <button type="button" className="chip pick" data-on={drawer === "ics"} onClick={() => toggleDrawer("ics")}>{t("icsImport")}</button>
               <button type="button" className="btn sm" onClick={() => setAdding(!adding)}><PlusIcon size={14} /> {t("addBlock")}</button>
-              <button type="button" className="btn sm primary" onClick={() => run(() => api("/api/schedule/reflow", "POST"))}>
+              <button type="button" className="btn sm primary" onClick={() => void previewReflow()}>
                 <RefreshIcon size={14} /> {t("reflow")}
               </button>
             </>
@@ -490,14 +585,34 @@ export function ScheduleView() {
             <button className="btn primary sm" disabled={!icsUrl.trim()}>{t("icsSyncBtn")}</button>
             <button type="button" className="btn sm" onClick={() => void syncIcs(true)}>{t("icsSampleBtn")}</button>
           </form>
+          {state.ics_subscriptions.length > 0 && (
+            <div className="list">
+              {state.ics_subscriptions.map((sub) => (
+                <div key={sub.id} className="list-row">
+                  <div className="grow">
+                    <strong>{sub.label}</strong>
+                    <small className="muted tnum"> · {sub.imported_count} {t("icsEventsLabel")}</small>
+                  </div>
+                  {sub.url && (
+                    <button type="button" className="btn sm" onClick={() => void run(() => api(`/api/schedule/ics-subscriptions/${sub.id}/refresh`, "POST")).then((ok) => { if (ok) toast(t("icsRefreshed")); })}>
+                      <RefreshIcon size={13} /> {t("icsRefreshBtn")}
+                    </button>
+                  )}
+                  <button type="button" className="icon-btn" aria-label={t("delete")} title={t("delete")} onClick={() => void run(() => api(`/api/schedule/ics-subscriptions/${sub.id}`, "DELETE"))}>
+                    <Trash2 size={14} strokeWidth={1.65} aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
       {view === "day" && adding && (
         <form className="card pad form-row" onSubmit={(e) => { e.preventDefault(); void submit(e.currentTarget); }}>
           <input name="title" placeholder={t("blockTitle")} required maxLength={120} />
-          <input name="start" type="time" required aria-label={t("start")} />
-          <input name="end" type="time" required aria-label={t("end")} />
+          <input name="start" type="time" value={addStart} onChange={(e) => setAddStart(e.target.value)} required aria-label={t("start")} />
+          <input name="end" type="time" value={addEnd} onChange={(e) => setAddEnd(e.target.value)} required aria-label={t("end")} />
           <button className="btn primary">{t("add")}</button>
         </form>
       )}
@@ -508,14 +623,29 @@ export function ScheduleView() {
           <span>{tz.home.city}</span><span>{tz.secondary.city}</span>
           <strong>{t("humanTrack")}</strong><strong>{t("agentTrack")}</strong>
         </div>
-        <div className="tl" style={{ height: (LAST - FIRST) * HOUR_PX }}>
+        <div className="tl" style={{ height: (lastHour - firstHour) * HOUR_PX }}>
           <div className="tl-gutter">
-            {hours.slice(0, -1).map((h) => <span key={h} className="tnum" style={{ top: (h - FIRST) * HOUR_PX }}>{String(h).padStart(2, "0")}:00</span>)}
+            {hours.slice(0, -1).map((h) => (
+              <button
+                key={h}
+                type="button"
+                className="tnum tl-hour-btn"
+                style={{ top: (h - firstHour) * HOUR_PX }}
+                title={t("addBlock")}
+                onClick={() => {
+                  setAddStart(`${String(h).padStart(2, "0")}:00`);
+                  setAddEnd(`${String(Math.min(23, h + 1)).padStart(2, "0")}:00`);
+                  setAdding(true);
+                }}
+              >
+                {String(h).padStart(2, "0")}:00
+              </button>
+            ))}
           </div>
           <div className="tl-gutter sec">
             {hours.slice(0, -1).map((h) => {
               const c = convert(viewDate, `${String(h).padStart(2, "0")}:00`, tz.home.tz, tz.secondary.tz);
-              return <span key={h} className="tnum" style={{ top: (h - FIRST) * HOUR_PX }}>{c.time}{c.delta !== 0 && <sup>{c.delta > 0 ? "+" : ""}{c.delta}d</sup>}</span>;
+              return <span key={h} className="tnum" style={{ top: (h - firstHour) * HOUR_PX }}>{c.time}{c.delta !== 0 && <sup>{c.delta > 0 ? "+" : ""}{c.delta}d</sup>}</span>;
             })}
           </div>
           <div
@@ -526,25 +656,49 @@ export function ScheduleView() {
               e.preventDefault();
               const rect = e.currentTarget.getBoundingClientRect();
               const offsetMin = Math.max(0, Math.round(((e.clientY - rect.top) / HOUR_PX) * 2) * 30);
-              const startM = Math.min((LAST - 1) * 60, FIRST * 60 + offsetMin);
-              void timeboxTask(dragTaskId, fmtMin(startM), fmtMin(Math.min(LAST * 60, startM + 60)));
+              const startM = Math.min((lastHour - 1) * 60, firstHour * 60 + offsetMin);
+              void timeboxTask(dragTaskId, fmtMin(startM), fmtMin(Math.min(lastHour * 60, startM + 60)));
               setDragTaskId(null);
             }}
           >
-            {tz.overlap_secondary.map((w) => <Band key={`s${w.start}`} w={w} kind="second" label={t("overlapWith", { city: tz.secondary.city })} />)}
-            {tz.overlap_team.map((w) => <Band key={`t${w.start}`} w={w} kind="team" label={t("goldenWindow")} />)}
+            {tz.overlap_secondary.map((w) => <Band key={`s${w.start}`} w={w} kind="second" label={t("overlapWith", { city: tz.secondary.city })} firstHour={firstHour} lastHour={lastHour} />)}
+            {tz.overlap_team.map((w) => <Band key={`t${w.start}`} w={w} kind="team" label={t("goldenWindow")} firstHour={firstHour} lastHour={lastHour} />)}
             {state.tz_jump && (
-              <div className="tz-jump-line" style={{ top: Math.max(0, px(toMinutes(state.tz_jump.start))) }}>
+              <div className="tz-jump-line" style={{ top: Math.max(0, pxAt(toMinutes(state.tz_jump.start))) }}>
                 <span>{state.tz_jump.badge} · {state.tz_jump.origin_city} → {state.tz_jump.dest_city}</span>
               </div>
             )}
-            {viewDate === state.today && nowMin >= FIRST * 60 && nowMin <= LAST * 60 && <div className="now" style={{ top: px(nowMin) }}><span className="tnum">{tz.home.local_time}</span></div>}
+            {viewDate === state.today && nowMin >= firstHour * 60 && nowMin <= lastHour * 60 && <div className="now" style={{ top: pxAt(nowMin) }}><span className="tnum">{tz.home.local_time}</span></div>}
             <div className="track">{state.schedule.filter((s) => s.track === "human").map(renderBlock)}</div>
             <div className="track">{state.schedule.filter((s) => s.track === "agent").map(renderBlock)}</div>
           </div>
         </div>
         {state.schedule.length === 0 && <Empty>{t("noBlocks")}</Empty>}
       </section>
+      )}
+      {reflowPreview && (
+        <Modal title={t("reflowPreviewTitle")} closeLabel={t("close")} onClose={() => setReflowPreview(null)}>
+          <div className="stack">
+            <p className="muted small">{t("reflowPreviewHint", { n: reflowPreview.changes.length })}</p>
+            <div className="list">
+              {reflowPreview.changes.map((c) => (
+                <div key={c.id} className="list-row">
+                  <strong className="grow">{b({ zh: c.title_zh, en: c.title_en })}</strong>
+                  <span className="badge tnum">{c.old_start}–{c.old_end}</span>
+                  <span className="muted">→</span>
+                  <span className="badge shield tnum">{c.new_start}–{c.new_end}</span>
+                </div>
+              ))}
+            </div>
+            <div className="row-gap end">
+              <button type="button" className="btn" onClick={() => setReflowPreview(null)}>{t("cancel")}</button>
+              <button type="button" className="btn primary" onClick={async () => {
+                const ok = await run(() => api("/api/schedule/reflow", "POST"));
+                if (ok) { toast(t("reflowApplied")); setReflowPreview(null); }
+              }}>{t("reflowApplyBtn")}</button>
+            </div>
+          </div>
+        </Modal>
       )}
       {focusTarget && <FocusTimerModal target={focusTarget} onClose={() => setFocusTarget(null)} />}
     </div>

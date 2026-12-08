@@ -214,7 +214,10 @@ def _native_gateway_provider(base_url: str) -> str | None:
 
 
 def resolve_model_for_provider(provider: str, base_url: str, configured_model: str, seat_model: str) -> str:
-    model = normalize_model_id(configured_model) or normalize_model_id(seat_model)
+    seat_norm = normalize_model_id(seat_model)
+    if seat_norm and seat_norm.casefold() not in _LOGICAL_SEAT_MODELS:
+        return seat_norm
+    model = normalize_model_id(configured_model) or seat_norm
     if model and model.casefold() not in _LOGICAL_SEAT_MODELS:
         return model
     native = _native_gateway_provider(base_url) if base_url else provider.lower()

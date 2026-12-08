@@ -1,10 +1,11 @@
-import { Check, ListChecks, LoaderCircle, MessageSquare, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { CalendarPlus, Check, Clock, ListChecks, LoaderCircle, MessageSquare, Play, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import type { Project, Task, TaskComment, TaskDetails, TaskSubtask } from "../types";
 import { Seg, Select, useModalFocus } from "../ui";
+import { FocusTimerModal } from "./FocusTimerModal";
 
 const statuses = [
   { id: "backlog", key: "colBacklog" },
@@ -69,7 +70,7 @@ export function TaskDrawer({ task, canWrite, projects, onClose }: {
   projects: Project[];
   onClose: () => void;
 }) {
-  const { b, locale, run, state, t } = useApp();
+  const { b, locale, run, state, t, toast } = useApp();
   const [details, setDetails] = useState<TaskDetails | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -78,8 +79,9 @@ export function TaskDrawer({ task, canWrite, projects, onClose }: {
   const [notesMode, setNotesMode] = useState<"edit" | "preview">(task.notes_md ? "preview" : "edit");
   const [subtaskText, setSubtaskText] = useState("");
   const [commentText, setCommentText] = useState("");
-  const [pending, setPending] = useState<"fields" | "notes" | "subtasks" | "forge" | "comments" | "delete" | null>(null);
+  const [pending, setPending] = useState<"fields" | "notes" | "subtasks" | "forge" | "comments" | "delete" | "timebox" | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [focusOpen, setFocusOpen] = useState(false);
   const drawerRef = useModalFocus(onClose);
   const path = `/api/tasks/${task.id}`;
 
@@ -214,6 +216,26 @@ export function TaskDrawer({ task, canWrite, projects, onClose }: {
 
           <section className="work-drawer-section">
             <div className="sec-hd work-section-heading">
+              <h3><Clock size={16} strokeWidth={1.65} aria-hidden="true" /> {t("workActualFocus")}</h3>
+              <span className="badge shield tnum">{current.actual_focus_min ?? 0} / {current.estimate_min || 30}m</span>
+            </div>
+            <div className="work-subtask-progress" role="progressbar" aria-label={t("workActualFocus")} aria-valuenow={Math.min(100, Math.round(((current.actual_focus_min ?? 0) / Math.max(1, current.estimate_min || 30)) * 100))} aria-valuemin={0} aria-valuemax={100}>
+              <span style={{ width: `${Math.min(100, ((current.actual_focus_min ?? 0) / Math.max(1, current.estimate_min || 30)) * 100)}%` }} />
+            </div>
+            <div className="row-gap wrap">
+              <button type="button" className="btn sm" disabled={busy} onClick={() => {
+                void mutate("timebox", () => api("/api/schedule/timebox", "POST", { task_id: current.id, date: state.today, start: "", end: "" }), () => toast(t("slottedOk")));
+              }}>
+                <CalendarPlus size={14} strokeWidth={1.65} aria-hidden="true" /> {t("workTimeboxToday")}
+              </button>
+              <button type="button" className="btn primary sm" disabled={busy} onClick={() => setFocusOpen(true)}>
+                <Play size={14} strokeWidth={1.65} aria-hidden="true" /> {t("startFocus")}
+              </button>
+            </div>
+          </section>
+
+          <section className="work-drawer-section">
+            <div className="sec-hd work-section-heading">
               <h3>{t("workNotes")}</h3>
               {editable && <Seg value={notesMode} onChange={setNotesMode} label={t("workNotes")} options={[
                 { id: "edit", label: t("workEdit") }, { id: "preview", label: t("workPreview") },
@@ -304,6 +326,12 @@ export function TaskDrawer({ task, canWrite, projects, onClose }: {
           </footer>}
         </>}
       </div>
+      {focusOpen && (
+        <FocusTimerModal
+          target={{ title: current.title, durationMin: Math.max(15, Math.min(90, current.estimate_min || 25)), taskId: current.id }}
+          onClose={() => { setFocusOpen(false); setRetry((r) => r + 1); }}
+        />
+      )}
     </div>, document.body,
   );
 }

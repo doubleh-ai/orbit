@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { ListChecks, NotebookText, Plus, Search } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Clock, Copy, FileText, ListChecks, NotebookText, Plus, Search } from "lucide-react";
 import { api, ApiError } from "../api";
 import { useApp } from "../ctx";
 import { shortDate } from "../time";
@@ -30,6 +30,35 @@ export function WorkView() {
   const [invite, setInvite] = useState(false);
   const [drag, setDrag] = useState<number | null>(null);
   const [over, setOver] = useState<string | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportData, setReportData] = useState<{ report: { markdown: string; engine: string }; stats: { done_count: number; active_count: number; overdue_count: number; focus_min: number } } | null>(null);
+
+  useEffect(() => {
+    try {
+      const fid = sessionStorage.getItem("orbit.focus_task_id");
+      if (fid) {
+        sessionStorage.removeItem("orbit.focus_task_id");
+        const num = Number(fid);
+        if (Number.isFinite(num) && num > 0) setTaskId(num);
+      }
+    } catch { /* ignore */ }
+  }, []);
+
+  async function openWeeklyReport() {
+    setReportOpen(true);
+    setReportBusy(true);
+    try {
+      const res = await api<{ report: { markdown: string; engine: string }; stats: { done_count: number; active_count: number; overdue_count: number; focus_min: number } }>(
+        "/api/work/weekly-report", "POST", { days: 7, project_id: project ? project.id : null },
+      );
+      setReportData(res);
+    } catch {
+      toast(t("actionFailed"));
+    } finally {
+      setReportBusy(false);
+    }
+  }
   const projectIds = new Set(projects.map((p) => p.id));
   const selectedScope = projectFilter ?? (projects[0] ? String(projects[0].id) : "all");
   const scope = selectedScope === "unassigned" || projectIds.has(Number(selectedScope)) ? selectedScope : "all";
@@ -99,7 +128,12 @@ export function WorkView() {
             </button>
           ))}
         </div>
-        <button type="button" className="btn primary" onClick={() => setNewProject(true)}><Plus size={15} strokeWidth={1.65} /> {t("newProject")}</button>
+        <div className="row-gap wrap">
+          <button type="button" className="btn" onClick={() => void openWeeklyReport()}>
+            <FileText size={15} strokeWidth={1.65} aria-hidden="true" /> {t("workWeeklyReport")}
+          </button>
+          <button type="button" className="btn primary" onClick={() => setNewProject(true)}><Plus size={15} strokeWidth={1.65} /> {t("newProject")}</button>
+        </div>
       </section>
 
       {projects.length === 0 && <Empty>{t("noProjects")}</Empty>}
@@ -198,6 +232,7 @@ export function WorkView() {
                       <span className="badge tnum" data-prio={k.priority}>{k.priority}</span>
                       {k.is_milestone && <span className="badge pin"><FlagIcon size={11} /></span>}
                       {subtaskTotal > 0 && <span className="badge tnum" title={t("workSubtaskProgress", { done: subtaskDone, total: subtaskTotal })}><ListChecks size={12} strokeWidth={1.65} aria-hidden="true" /> {subtaskDone}/{subtaskTotal}</span>}
+                      {(k.actual_focus_min ?? 0) > 0 && <span className="badge shield tnum" title={t("workActualFocus")}><Clock size={11} strokeWidth={1.65} aria-hidden="true" /> {k.actual_focus_min}/{k.estimate_min || 30}m</span>}
                       {k.notes_md?.trim() && <span className="work-task-note" role="img" aria-label={t("workNotes")} title={t("workNotes")}><NotebookText size={14} strokeWidth={1.65} /></span>}
                       {k.due_date && <span className="task-due tnum">{shortDate(k.due_date, locale)}</span>}
                     </div>
@@ -223,6 +258,30 @@ export function WorkView() {
       </section>
 
       {activeTask && <TaskDrawer key={activeTask.id} task={activeTask} canWrite={canWrite(activeTask)} projects={projects} onClose={() => setTaskId(null)} />}
+
+      {reportOpen && (
+        <Modal title={t("workWeeklyReport")} closeLabel={t("close")} onClose={() => setReportOpen(false)}>
+          {reportBusy || !reportData ? (
+            <p className="muted">{t("workWeeklyGenerating")}</p>
+          ) : (
+            <div className="stack">
+              <div className="card metric-strip metric-strip-3">
+                <div className="metric-cell"><div className="metric-lbl"><span>{t("workTasksDone")}</span></div><div className="metric-val tnum">{reportData.stats.done_count}</div></div>
+                <div className="metric-cell"><div className="metric-lbl"><span>{t("colDoing")}</span></div><div className="metric-val tnum">{reportData.stats.active_count}</div></div>
+                <div className="metric-cell"><div className="metric-lbl"><span>{t("workActualFocus")}</span></div><div className="metric-val tnum">{reportData.stats.focus_min}m</div></div>
+              </div>
+              <pre className="report-md">{reportData.report.markdown}</pre>
+              <div className="row-gap end wrap">
+                <span className="badge">{reportData.report.engine}</span>
+                <button type="button" className="btn" onClick={() => { void navigator.clipboard.writeText(reportData.report.markdown).then(() => toast(t("copied"))); }}>
+                  <Copy size={14} strokeWidth={1.65} aria-hidden="true" /> {t("copy")}
+                </button>
+                <button type="button" className="btn primary" onClick={() => setReportOpen(false)}>{t("close")}</button>
+              </div>
+            </div>
+          )}
+        </Modal>
+      )}
 
       {newProject && (
         <Modal title={t("newProject")} closeLabel={t("close")} onClose={() => setNewProject(false)}>

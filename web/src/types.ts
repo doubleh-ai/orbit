@@ -15,7 +15,7 @@ export interface Task {
   id: number; project_id: number | null; title: Bi; status: "backlog" | "in_progress" | "review" | "done";
   priority: "P0" | "P1" | "P2"; assignee_kind: "human" | "agent" | "cowork"; assignee: string;
   appetite_blocks: number; due_date: string; artifact: Bi | null; is_milestone: boolean;
-  notes_md: string; estimate_min: number; subtasks_total: number; subtasks_done: number; comments_count: number;
+  notes_md: string; estimate_min: number; actual_focus_min?: number; subtasks_total: number; subtasks_done: number; comments_count: number;
 }
 export interface TaskSubtask {
   id: string; task_id: string; user_id: string; title: string; done: boolean; sort_order: number;
@@ -61,6 +61,7 @@ export interface TriageItem {
 export interface Agent {
   id: number; slug: string; name: string; animal_id: string; avatar_style: string; avatar_url: string;
   role: Bi; charter: Bi; gear: "shadow" | "copilot" | "autopilot"; primary_model: string; fallback_model: string;
+  effective_model?: string;
   connectors: string[]; today_cost_cny: number; monthly_budget_cny: number;
 }
 export type MemoryCategory = "preference" | "schedule_rule" | "fact" | "style";
@@ -76,12 +77,16 @@ export interface AutopilotRun {
 }
 export interface Channel { id: number; provider: string; label: string; enabled: boolean; min_tier: string; respect_focus_dnd: boolean; webhook_url?: string }
 export interface ManifestStep { kind: string; title: string; title_en?: string; start?: string; end?: string; date?: string; [k: string]: unknown }
-export type ChatActionKind = "create_trip" | "create_task" | "update_task" | "create_trip_item" | "create_booking" | "create_block" | "move_block" | "create_vault_item" | "save_memory" | "manifest";
+export type ChatActionKind = "create_trip" | "create_task" | "update_task" | "create_trip_item" | "update_trip_item" | "delete_trip_item" | "add_trip_expense" | "create_booking" | "create_block" | "move_block" | "delete_block" | "toggle_habit" | "create_vault_item" | "update_vault_item" | "save_memory" | "manifest";
 export interface ChatAction { kind: ChatActionKind; title: string; steps?: ManifestStep[]; [k: string]: unknown }
 export interface ChatActionResult {
   type: ChatActionKind; status: "applied" | "queued" | "observed" | "skipped" | "undone"; id?: string | number; title?: string;
 }
-export interface VaultItem { id: number; kind: "document" | "subscription" | "routine"; title: Bi; expiry_date: string; cadence_days: number; note: Bi; days_left: number; status: "urgent" | "warn" | "ok" }
+export interface VaultItem {
+  id: number; kind: "document" | "subscription" | "routine"; title: Bi; expiry_date: string; cadence_days: number;
+  note: Bi; days_left: number; status: "urgent" | "warn" | "ok";
+  amount?: number; currency?: string; billing_cycle?: "once" | "monthly" | "quarterly" | "yearly"; monthly_cny?: number;
+}
 export interface HabitLog {
   id: string; habit_id: string; log_date: string; done: number; created_at: string;
 }
@@ -93,7 +98,7 @@ export interface JournalEntry {
   id: string; entry_date: string; mood: "energized" | "calm" | "focused" | "tired" | "stressed";
   title: string; body: string; source: "manual" | "shutdown"; created_at: string; updated_at: string;
 }
-export interface TripExpenseItem { id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi; can_delete: boolean }
+export interface TripExpenseItem { id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi; can_delete: boolean; beneficiaries?: string[] }
 export interface ExpenseSummary { total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
 export interface RouteStop { id: number; day: number; kind: string; time: string; badge: string; title: Bi; meta: Bi; lat: number; lon: number; x: number; y: number; local_name: string; local_address: string; local_note: string }
 export interface RouteLeg { day: number; from_id: number; to_id: number; from_title: Bi; to_title: Bi; x1: number; y1: number; x2: number; y2: number; distance_km: number; transit_min: number; badge?: string; kind?: string }

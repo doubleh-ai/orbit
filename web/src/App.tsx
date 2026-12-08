@@ -112,6 +112,12 @@ export default function App() {
   }, [boot, state, seenRelease]);
 
   const clearSession = useCallback(() => {
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const k = sessionStorage.key(i);
+        if (k && k.startsWith("orbit.trip_pack.")) sessionStorage.removeItem(k);
+      }
+    } catch { /* ignore */ }
     userId.current = null;
     stateRequest.current++;
     schedDateRef.current = "";

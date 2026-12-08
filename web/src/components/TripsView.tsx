@@ -130,8 +130,13 @@ export function TripsView() {
   const [expTitle, setExpTitle] = useState("");
   const [expAmt, setExpAmt] = useState("");
   const [expCur, setExpCur] = useState("JPY");
+  const [expCat, setExpCat] = useState("dining");
   const [expPayer, setExpPayer] = useState("");
+  const [expBeneficiaries, setExpBeneficiaries] = useState<string[]>([]);
   const [addingExpense, setAddingExpense] = useState(false);
+  const [receiptOpen, setReceiptOpen] = useState(false);
+  const [receiptText, setReceiptText] = useState("");
+  const [receiptParsing, setReceiptParsing] = useState(false);
   const [finderOpen, setFinderOpen] = useState(false);
   const [originQ, setOriginQ] = useState("KIX");
   const [destQ, setDestQ] = useState("PVG");
@@ -169,6 +174,14 @@ export function TripsView() {
         if (trips.some((p) => p.id === numeric)) setPid(numeric);
         sessionStorage.removeItem("orbit.focus_trip_id");
       }
+      const focusItem = sessionStorage.getItem("orbit.focus_trip_item_id");
+      if (focusItem) {
+        sessionStorage.removeItem("orbit.focus_trip_item_id");
+        window.setTimeout(() => {
+          const el = document.querySelector(`[data-trip-item-id="${focusItem}"]`);
+          el?.scrollIntoView({ behavior: "smooth", block: "center" });
+        }, 120);
+      }
     } catch { /* ignore */ }
   }, [trips.length]);
   const canShare = trip?.role === "owner";
@@ -177,15 +190,37 @@ export function TripsView() {
   useEffect(() => {
     if (!trip) return;
     let alive = true;
+    const cacheKey = `orbit.trip_pack.${state.user.id}.${trip.id}`;
     setFlightDate(trip.end_date || trip.start_date || state.today);
-    api<RadarData>(`/api/trips/${trip.id}/radar`)
-      .then((data) => { if (alive) setRadar(data); })
-      .catch(() => { if (alive) setRadar(null); });
-    api<RouteMapData>(`/api/trips/${trip.id}/route-map`)
-      .then((data) => { if (alive) setRouteMap(data); })
-      .catch(() => { if (alive) setRouteMap(null); });
+    Promise.allSettled([
+      api<RadarData>(`/api/trips/${trip.id}/radar`),
+      api<RouteMapData>(`/api/trips/${trip.id}/route-map`),
+    ]).then(([rRes, mRes]) => {
+      if (!alive) return;
+      const nextRadar = rRes.status === "fulfilled" ? rRes.value : null;
+      const nextMap = mRes.status === "fulfilled" ? mRes.value : null;
+      if (nextRadar || nextMap) {
+        if (nextRadar) setRadar(nextRadar);
+        if (nextMap) setRouteMap(nextMap);
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify({ radar: nextRadar, routeMap: nextMap }));
+        } catch { /* ignore */ }
+      } else {
+        try {
+          const cached = sessionStorage.getItem(cacheKey);
+          if (cached) {
+            const parsed = JSON.parse(cached) as { radar?: RadarData | null; routeMap?: RouteMapData | null };
+            setRadar(parsed.radar ?? null);
+            setRouteMap(parsed.routeMap ?? null);
+            return;
+          }
+        } catch { /* ignore */ }
+        setRadar(null);
+        setRouteMap(null);
+      }
+    });
     return () => { alive = false; };
-  }, [trip?.id, items.length, state.today]);
+  }, [trip?.id, items.length, state.today, state.user.id]);
 
   async function create(form: HTMLFormElement) {
     const d = new FormData(form);
@@ -734,6 +769,9 @@ export function TripsView() {
             <span className="badge pin">{t("pinned")} {trip.timezone} · {offsetLabel(Date.now(), trip.timezone)}</span>
             {shield && <span className="badge shield"><ShieldIcon size={13} /> {t("shieldOn")}</span>}
             {trip.visibility === "shared" && <span className="badge">{t("sharedLive")}</span>}
+            <a className="btn sm" href={`/api/trips/${trip.id}/itinerary.ics`} download>
+              <Download size={13} strokeWidth={1.65} aria-hidden="true" /> {t("exportTripIcs")}
+            </a>
           </div>
         </div>
         <div className="members">
@@ -966,7 +1004,13 @@ export function TripsView() {
               </div>
             </section>
             {canWrite && (
-              <section className="card pad">
+              <section className="card pad stack">
+                <div className="row-gap wrap">
+                  <strong className="grow">{t("addExpense")}</strong>
+                  <button type="button" className="btn sm" onClick={() => setReceiptOpen(true)}>
+                    <Sparkles size={13} strokeWidth={1.65} aria-hidden="true" /> {t("receiptSmartParse")}
+                  </button>
+                </div>
                 <form className="expense-form" onSubmit={async (e) => {
                   e.preventDefault();
                   const amt = Number(expAmt);
@@ -974,9 +1018,10 @@ export function TripsView() {
                   setAddingExpense(true);
                   try {
                     const ok = await run(() => api(`/api/trips/${trip.id}/expenses`, "POST", {
-                      payer, amount: amt, currency: expCur, category: "dining", title: expTitle.trim(),
+                      payer, amount: amt, currency: expCur, category: expCat, title: expTitle.trim(),
+                      beneficiaries: expBeneficiaries,
                     }));
-                    if (ok) { setExpTitle(""); setExpAmt(""); }
+                    if (ok) { setExpTitle(""); setExpAmt(""); setExpBeneficiaries([]); }
                   } finally {
                     setAddingExpense(false);
                   }
@@ -984,9 +1029,73 @@ export function TripsView() {
                   <input value={expTitle} onChange={(e) => setExpTitle(e.target.value)} placeholder={t("expenseTitlePh")} aria-label={t("expenseTitlePh")} maxLength={100} required disabled={addingExpense} />
                   <input type="number" step="any" min="0" max="10000000" value={expAmt} onChange={(e) => setExpAmt(e.target.value)} placeholder="12000" aria-label={t("expenseAmount")} required disabled={addingExpense} />
                   <Select ariaLabel={t("expenseCurrency")} value={expCur} onChange={setExpCur} disabled={addingExpense} options={["JPY", "CNY", "USD", "EUR", "GBP", "HKD", "SGD"].map((c) => ({ value: c, label: c }))} />
+                  <Select ariaLabel={t("expenseCategory")} value={expCat} onChange={setExpCat} disabled={addingExpense} options={[
+                    { value: "dining", label: t("expCat_dining") },
+                    { value: "transit", label: t("expCat_transit") },
+                    { value: "stay", label: t("expCat_stay") },
+                    { value: "tickets", label: t("expCat_tickets") },
+                    { value: "shopping", label: t("expCat_shopping") },
+                    { value: "other", label: t("expCat_other") },
+                  ]} />
                   <Select ariaLabel={t("expensePayer")} value={payer} onChange={setExpPayer} disabled={addingExpense} options={payerOptions} />
                   <button className="btn primary" disabled={addingExpense || Number(expAmt) <= 0}>{t("addExpense")}</button>
                 </form>
+                {trip.members.length > 1 && (
+                  <div className="row-gap wrap">
+                    <small className="muted">{t("expenseSplitAmong")}</small>
+                    <div className="chips">
+                      {trip.members.map((m) => {
+                        const active = expBeneficiaries.includes(m.username);
+                        return (
+                          <button
+                            key={m.username}
+                            type="button"
+                            className="chip pick"
+                            data-on={active}
+                            onClick={() => setExpBeneficiaries((cur) => active ? cur.filter((x) => x !== m.username) : [...cur, m.username])}
+                          >
+                            {m.display_name}
+                          </button>
+                        );
+                      })}
+                      {expBeneficiaries.length > 0 && (
+                        <button type="button" className="btn ghost sm" onClick={() => setExpBeneficiaries([])}>{t("expenseSplitAll")}</button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                {receiptOpen && (
+                  <Modal title={t("receiptSmartParse")} closeLabel={t("close")} onClose={() => setReceiptOpen(false)}>
+                    <div className="stack">
+                      <p className="muted small">{t("receiptParseHint")}</p>
+                      <textarea className="area" rows={4} value={receiptText} onChange={(e) => setReceiptText(e.target.value)} placeholder={t("receiptParsePh")} />
+                      <div className="row-gap end">
+                        <button type="button" className="btn" onClick={() => setReceiptOpen(false)}>{t("cancel")}</button>
+                        <button type="button" className="btn primary" disabled={receiptParsing || !receiptText.trim()} onClick={async () => {
+                          setReceiptParsing(true);
+                          try {
+                            const res = await api<{ draft?: { title: string; amount: number; currency: string; category: string } }>(`/api/trips/${trip.id}/expenses/parse`, "POST", { text: receiptText.trim() });
+                            if (res.draft) {
+                              setExpTitle(res.draft.title);
+                              setExpAmt(String(res.draft.amount));
+                              setExpCur(res.draft.currency || "JPY");
+                              setExpCat(res.draft.category || "dining");
+                              setReceiptOpen(false);
+                              setReceiptText("");
+                              toast(t("receiptParseFilled"));
+                            } else {
+                              toast(t("actionFailed"));
+                            }
+                          } catch {
+                            toast(t("actionFailed"));
+                          } finally {
+                            setReceiptParsing(false);
+                          }
+                        }}>{receiptParsing ? t("parsing") : t("receiptParseRun")}</button>
+                      </div>
+                    </div>
+                  </Modal>
+                )}
               </section>
             )}
             <section className="card list">

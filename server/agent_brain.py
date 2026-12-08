@@ -438,16 +438,27 @@ def build_user_context(db, user_id: int, lang: str, seat: str = "", prompt: str 
             "FROM projects p JOIN project_members m ON m.project_id=p.id WHERE m.user_id=? AND p.domain='trip' "
             "AND (p.end_date='' OR p.end_date>=?) ORDER BY p.start_date='',p.start_date,p.id LIMIT 4", (user_id, query_date),
         ),
+        "trip_items": rows(
+            f"SELECT ti.id,ti.project_id,ti.kind,substr(ti.title_{suffix},1,60) AS title,ti.day_index,ti.start_time,ti.end_time,ti.code_badge AS badge "
+            "FROM trip_items ti JOIN projects p ON p.id=ti.project_id "
+            "JOIN project_members m ON m.project_id=p.id AND m.user_id=? "
+            "WHERE p.domain='trip' AND (p.end_date='' OR p.end_date>=?) "
+            "ORDER BY p.start_date='',p.start_date,ti.day_index,ti.start_time,ti.id LIMIT 10", (user_id, query_date),
+        ),
         "vault": rows(
-            f"SELECT id,substr(title_{suffix},1,70) AS title,kind,expiry_date FROM life_vault "
+            f"SELECT id,substr(title_{suffix},1,70) AS title,kind,expiry_date,amount,currency,billing_cycle FROM life_vault "
             "WHERE user_id=? ORDER BY expiry_date,id LIMIT 5", (user_id,),
         ),
         "habits": _habit_context(db, user_id, today),
+        "habit_list": rows(
+            "SELECT id,substr(title,1,60) AS title,cadence FROM habits WHERE user_id=? AND active=1 ORDER BY id LIMIT 8",
+            (user_id,),
+        ),
         "triage_pending_count": db.execute(
             "SELECT COUNT(*) FROM triage_items WHERE user_id=? AND status='pending' AND tier='action'", (user_id,),
         ).fetchone()[0],
     }
-    sections = ["memories", "schedule", "vault", "trips", "tasks"]
+    sections = ["memories", "schedule", "vault", "trip_items", "trips", "tasks", "habit_list"]
     focus = SEAT_PERSONAS.get(seat, {}).get("focus", ())
     sections.sort(key=lambda section: section in focus)
     # Leave headroom for the current project id added to the wire context.
@@ -651,9 +662,15 @@ def intents_for_results(results: list[dict]) -> list[dict]:
         "update_task": ("work", "task", "work.focus_task", "定位至任务", "Focus task"),
         "create_block": ("schedule", "block", "schedule.focus_block", "定位至日程", "Focus block"),
         "move_block": ("schedule", "block", "schedule.focus_block", "定位至日程", "Focus block"),
+        "delete_block": ("schedule", "block", "schedule.focus_block", "已移除日程", "Removed block"),
         "create_trip_item": ("trips", "trip_item", "trips.focus_item", "定位至行程", "Focus trip item"),
+        "update_trip_item": ("trips", "trip_item", "trips.focus_item", "定位至行程", "Focus trip item"),
+        "delete_trip_item": ("trips", "trip_item", "trips.focus_item", "已删除行程", "Deleted trip item"),
+        "add_trip_expense": ("trips", "trip_expense", "trips.focus_expense", "定位至账本", "Focus trip expense"),
         "create_booking": ("trips", "trip_item", "trips.focus_item", "定位至票务", "Focus booking"),
+        "toggle_habit": ("life", "habit", "life.focus_habit", "定位至习惯打卡", "Focus habit"),
         "create_vault_item": ("life", "vault", "life.focus_vault", "定位至生活金库", "Focus vault item"),
+        "update_vault_item": ("life", "vault", "life.focus_vault", "定位至生活金库", "Focus vault item"),
         "save_memory": ("agents", "memory", "agents.focus_memory", "定位至伙伴记忆", "Focus memory"),
     }
     has_created_trip = any(r.get("status") == "applied" and r.get("type") == "create_trip" for r in results)
@@ -965,8 +982,9 @@ def explicit_chat_action(text: str, agent_key: str) -> dict | None:
 
 
 _ACTION_TYPES = frozenset((
-    "create_trip", "create_task", "update_task", "create_block", "move_block",
-    "create_trip_item", "create_vault_item", "save_memory",
+    "create_trip", "create_task", "update_task", "create_block", "move_block", "delete_block",
+    "create_trip_item", "update_trip_item", "delete_trip_item", "add_trip_expense",
+    "toggle_habit", "create_vault_item", "update_vault_item", "save_memory",
 ))
 # Gateway categories are normalized to the existing Work, Schedule, Trip and Life Vault schemas.
 _PRIORITIES = {"p1": "P0", "p2": "P1", "p3": "P2"}
@@ -1035,15 +1053,131 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
             return {**clean, "agent_key": key, "category": category, "content": content, "title": content[:120]}
         return None
     if kind == "update_task":
-        task_id, status = _ref(action, "task_id"), _text(action, "status")
+        task_id = _ref(action, "task_id")
+        status = _text(action, "status")
+        priority = _text(action, "priority").lower()
+        due_raw = action.get("due_date")
+        due_date = _iso_day(due_raw) if isinstance(due_raw, str) and len(due_raw) == 10 else None
+        raw_est = action.get("estimate_min")
+        estimate_min = raw_est if type(raw_est) is int and 5 <= raw_est <= 480 else None
         task = db.execute(
             "SELECT t.title_zh,t.title_en FROM tasks t "
             "LEFT JOIN project_members m ON m.project_id=t.project_id AND m.user_id=? "
             "WHERE t.id=? AND (m.role IN ('owner','editor') OR (t.project_id IS NULL AND t.owner_id=?))",
             (user_id, task_id, user_id),
         ).fetchone()
-        if task and status in _TASK_STATES:
-            return {**clean, "task_id": task_id, "status": status, "title": task["title_zh"], "title_en": task["title_en"]}
+        updates: dict = {}
+        if status in _TASK_STATES:
+            updates["status"] = status
+        if priority in _PRIORITIES:
+            updates["priority"] = priority
+        if due_raw == "" or due_date:
+            updates["due_date"] = due_date or ""
+        if estimate_min is not None:
+            updates["estimate_min"] = estimate_min
+        if task and updates:
+            return {**clean, "task_id": task_id, **updates, "title": task["title_zh"], "title_en": task["title_en"]}
+        return None
+    if kind == "delete_block":
+        block_id = _ref(action, "block_id")
+        block = db.execute(
+            "SELECT title_zh,title_en FROM schedule_blocks WHERE id=? AND user_id=? AND track='human'",
+            (block_id, user_id),
+        ).fetchone()
+        if block:
+            return {**clean, "block_id": block_id, "title": block["title_zh"], "title_en": block["title_en"]}
+        return None
+    if kind == "update_trip_item":
+        item_id = _ref(action, "item_id")
+        item = db.execute(
+            "SELECT ti.title_zh,ti.title_en FROM trip_items ti "
+            "JOIN project_members m ON m.project_id=ti.project_id AND m.user_id=? AND m.role IN ('owner','editor') "
+            "WHERE ti.id=?",
+            (user_id, item_id),
+        ).fetchone()
+        if not item:
+            return None
+        updates = {}
+        if new_title := _text(action, "title", 120):
+            updates["new_title"] = new_title
+        raw_day = action.get("day_index")
+        if type(raw_day) is int and 1 <= raw_day <= 90:
+            updates["day_index"] = raw_day
+        time_re = r"(?:[01]\d|2[0-3]):[0-5]\d"
+        if (st := _text(action, "start_time", 10)) and re.fullmatch(time_re, st):
+            updates["start_time"] = st
+        if (et := _text(action, "end_time", 10)) and re.fullmatch(time_re, et):
+            updates["end_time"] = et
+        if isinstance(action.get("meta"), str) and len(action["meta"].strip()) <= 160:
+            updates["meta"] = action["meta"].strip()
+        if updates:
+            return {**clean, "item_id": item_id, **updates, "title": updates.get("new_title", item["title_zh"]), "title_en": updates.get("new_title", item["title_en"])}
+        return None
+    if kind == "delete_trip_item":
+        item_id = _ref(action, "item_id")
+        item = db.execute(
+            "SELECT ti.title_zh,ti.title_en FROM trip_items ti "
+            "JOIN project_members m ON m.project_id=ti.project_id AND m.user_id=? AND m.role IN ('owner','editor') "
+            "WHERE ti.id=?",
+            (user_id, item_id),
+        ).fetchone()
+        if item:
+            return {**clean, "item_id": item_id, "title": item["title_zh"], "title_en": item["title_en"]}
+        return None
+    if kind == "add_trip_expense":
+        trip_id = _ref(action, "trip_id")
+        title = _text(action, "title", 100)
+        try:
+            amount = round(float(action.get("amount") or 0), 2)
+        except (TypeError, ValueError):
+            amount = 0.0
+        currency = _text(action, "currency", 8).upper() or "CNY"
+        category = _text(action, "category", 20).lower() or "other"
+        if category not in ("dining", "transit", "stay", "tickets", "shopping", "other"):
+            category = "other"
+        if currency not in ("CNY", "JPY", "USD", "EUR", "GBP", "HKD"):
+            currency = "CNY"
+        trip = db.execute(
+            "SELECT 1 FROM projects p JOIN project_members m ON p.id=m.project_id "
+            "WHERE p.id=? AND p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor')",
+            (trip_id, user_id),
+        ).fetchone() if trip_id else None
+        raw_ben = action.get("beneficiaries")
+        beneficiaries = [str(b).strip()[:40] for b in raw_ben if isinstance(b, str) and b.strip()][:12] if isinstance(raw_ben, list) else []
+        if trip and title and 0 < amount <= 1_000_000:
+            return {**clean, "trip_id": trip_id, "title": title, "amount": amount,
+                    "currency": currency, "category": category, "beneficiaries": beneficiaries}
+        return None
+    if kind == "toggle_habit":
+        habit_id = _text(action, "habit_id", 64)
+        habit = db.execute("SELECT title FROM habits WHERE id=? AND user_id=? AND active=1", (habit_id, str(user_id))).fetchone()
+        if habit:
+            done = bool(action.get("done", True))
+            return {**clean, "habit_id": habit_id, "done": done, "title": habit["title"], "title_en": habit["title"]}
+        return None
+    if kind == "update_vault_item":
+        item_id = _ref(action, "item_id")
+        item = db.execute("SELECT title_zh,title_en FROM life_vault WHERE id=? AND user_id=?", (item_id, user_id)).fetchone()
+        if not item:
+            return None
+        updates = {}
+        if new_title := _text(action, "title", 100):
+            updates["new_title"] = new_title
+        if exp := _iso_day(_text(action, "expires_on")):
+            updates["expiry_date"] = exp
+        if "amount" in action:
+            try:
+                amt = round(max(0.0, float(action["amount"])), 2)
+                if amt <= 1_000_000:
+                    updates["amount"] = amt
+            except (TypeError, ValueError):
+                pass
+        if (cur := _text(action, "currency", 8).upper()) in ("CNY", "JPY", "USD", "EUR", "GBP", "HKD"):
+            updates["currency"] = cur
+        if (cyc := _text(action, "billing_cycle", 16).lower()) in ("monthly", "quarterly", "yearly", "once"):
+            updates["billing_cycle"] = cyc
+        if updates:
+            return {**clean, "item_id": item_id, **updates, "title": updates.get("new_title", item["title_zh"]), "title_en": updates.get("new_title", item["title_en"])}
         return None
     if kind in ("create_block", "move_block"):
         from . import schedule
@@ -1175,10 +1309,89 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
         return ref, {"kind": "delete_task", "task_id": ref}
     if kind == "update_task":
         ref = action["task_id"]
-        previous = db.execute("SELECT status FROM tasks WHERE id=?", (ref,)).fetchone()["status"]
-        status = _TASK_STATES[action["status"]]
-        db.execute("UPDATE tasks SET status=?,updated_at=? WHERE id=?", (status, int(time.time()), ref))
-        return ref, {"kind": "restore_task_status", "task_id": ref, "prev_status": previous, "new_status": status}
+        prev_row = dict(db.execute("SELECT status,priority,due_date,estimate_min FROM tasks WHERE id=?", (ref,)).fetchone())
+        new_status = _TASK_STATES[action["status"]] if "status" in action else prev_row["status"]
+        new_prio = _PRIORITIES[action["priority"]] if "priority" in action else prev_row["priority"]
+        new_due = action["due_date"] if "due_date" in action else prev_row["due_date"]
+        new_est = action["estimate_min"] if "estimate_min" in action else prev_row["estimate_min"]
+        db.execute(
+            "UPDATE tasks SET status=?,priority=?,due_date=?,estimate_min=?,updated_at=? WHERE id=?",
+            (new_status, new_prio, new_due, new_est, int(time.time()), ref),
+        )
+        if set(action.keys()) <= {"type", "task_id", "status", "title", "title_en"}:
+            return ref, {"kind": "restore_task_status", "task_id": ref, "prev_status": prev_row["status"], "new_status": new_status}
+        return ref, {"kind": "restore_task_fields", "task_id": ref, "prev": prev_row}
+    if kind == "delete_block":
+        ref = action["block_id"]
+        snap = dict(db.execute("SELECT * FROM schedule_blocks WHERE id=? AND user_id=?", (ref, user_id)).fetchone())
+        db.execute("DELETE FROM schedule_blocks WHERE id=? AND user_id=?", (ref, user_id))
+        schedule.recompute_conflicts(db, user_id, snap["date"])
+        return ref, {"kind": "restore_deleted_block", "snapshot": snap}
+    if kind == "update_trip_item":
+        ref = action["item_id"]
+        prev = dict(db.execute(
+            "SELECT day_index,start_time,end_time,title_zh,title_en,meta_zh,meta_en,code_badge FROM trip_items WHERE id=?",
+            (ref,),
+        ).fetchone())
+        day_idx = action.get("day_index", prev["day_index"])
+        st = action.get("start_time", prev["start_time"])
+        et = action.get("end_time", prev["end_time"])
+        tz_title = action.get("new_title", prev["title_zh"])
+        te_title = action.get("new_title", prev["title_en"])
+        mz = action.get("meta", prev["meta_zh"])
+        me = action.get("meta", prev["meta_en"])
+        db.execute(
+            "UPDATE trip_items SET day_index=?,start_time=?,end_time=?,title_zh=?,title_en=?,meta_zh=?,meta_en=? WHERE id=?",
+            (day_idx, st, et, tz_title, te_title, mz, me, ref),
+        )
+        return ref, {"kind": "restore_trip_item", "item_id": ref, "prev": prev}
+    if kind == "delete_trip_item":
+        ref = action["item_id"]
+        snap = dict(db.execute("SELECT * FROM trip_items WHERE id=?", (ref,)).fetchone())
+        db.execute("DELETE FROM trip_items WHERE id=?", (ref,))
+        return ref, {"kind": "restore_deleted_trip_item", "snapshot": snap}
+    if kind == "add_trip_expense":
+        user_row = db.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()
+        payer = user_row["username"] if user_row else ""
+        ben_json = json.dumps(action.get("beneficiaries") or [], ensure_ascii=False)
+        eid = seed.add_trip_expense(
+            db, action["trip_id"], payer, action["amount"], action["currency"],
+            action["category"], title, title, user_id=user_id,
+        )
+        if action.get("beneficiaries"):
+            db.execute("UPDATE trip_expenses SET beneficiaries_json=? WHERE id=?", (ben_json, eid))
+        return eid, {"kind": "delete_trip_expense", "expense_id": eid}
+    if kind == "toggle_habit":
+        user_row = db.execute("SELECT home_timezone FROM users WHERE id=?", (user_id,)).fetchone()
+        today = timezones.today_in(user_row["home_timezone"] if user_row else "UTC")
+        hid = action["habit_id"]
+        prev = db.execute(
+            "SELECT done FROM habit_logs WHERE habit_id=? AND user_id=? AND log_date=?",
+            (hid, str(user_id), today),
+        ).fetchone()
+        done_val = 1 if action["done"] else 0
+        if prev:
+            db.execute("UPDATE habit_logs SET done=? WHERE habit_id=? AND user_id=? AND log_date=?",
+                       (done_val, hid, str(user_id), today))
+        else:
+            db.execute("INSERT INTO habit_logs(id,habit_id,user_id,log_date,done,created_at) VALUES(?,?,?,?,?,?)",
+                       (uuid4().hex, hid, str(user_id), today, done_val, datetime.now(timezone.utc).isoformat()))
+        return hid, {"kind": "restore_habit_log", "habit_id": hid, "log_date": today,
+                     "prev_exists": bool(prev), "prev_done": bool(prev["done"]) if prev else False}
+    if kind == "update_vault_item":
+        ref = action["item_id"]
+        prev = dict(db.execute(
+            "SELECT title_zh,title_en,kind,expiry_date,amount,currency,billing_cycle,cadence_days FROM life_vault WHERE id=? AND user_id=?",
+            (ref, user_id),
+        ).fetchone())
+        db.execute(
+            "UPDATE life_vault SET title_zh=?,title_en=?,expiry_date=?,amount=?,currency=?,billing_cycle=? WHERE id=? AND user_id=?",
+            (action.get("new_title", prev["title_zh"]), action.get("new_title", prev["title_en"]),
+             action.get("expiry_date", prev["expiry_date"]), action.get("amount", prev["amount"]),
+             action.get("currency", prev["currency"]), action.get("billing_cycle", prev["billing_cycle"]),
+             ref, user_id),
+        )
+        return ref, {"kind": "restore_vault_item", "item_id": ref, "prev": prev}
     if kind == "create_block":
         day = action["date"]
         ref = seed.add_block(db, user_id, day, action["start_time"], action["end_time"], title, title,

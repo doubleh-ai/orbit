@@ -754,6 +754,80 @@ html.dark .dock-composer-box {
   100% { background-position: 0 0; opacity: 0; }
 }
 
+/* v0.6.0 deep capabilities UI */
+.palette-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+}
+.palette-row[data-active] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.palette-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.palette-row-main strong {
+  font-weight: 560;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.blk[data-dragging] {
+  opacity: 0.88;
+  box-shadow: var(--shadow-md);
+  z-index: 6;
+  cursor: grabbing;
+}
+.blk-resize {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 7px;
+  cursor: ns-resize;
+  border-radius: 0 0 8px 8px;
+}
+.blk-resize:hover {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.tl-hour-btn {
+  position: absolute;
+  left: 0;
+  right: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: right;
+  padding: 2px 4px;
+  cursor: pointer;
+  border-radius: 5px;
+}
+.tl-hour-btn:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.report-md {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  max-height: 320px;
+  overflow: auto;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation: none !important;

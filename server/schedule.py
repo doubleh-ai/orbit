@@ -267,17 +267,25 @@ def recompute_conflicts(db, user_id: int, day: str) -> int:
     return count
 
 
-def reflow(db, user_id: int, day: str, day_end: str = "21:00") -> dict:
+def reflow(db, user_id: int, day: str, day_end: str = "21:00", *, dry_run: bool = False) -> dict:
     """Move conflicting focus blocks to the earliest free window; keep duration and order."""
-    recompute_conflicts(db, user_id, day)
+    if not dry_run:
+        recompute_conflicts(db, user_id, day)
     rows = db.execute(
         "SELECT * FROM schedule_blocks WHERE user_id=? AND date=? AND track='human' ORDER BY start_time", (user_id, day)
     ).fetchall()
-    busy = [(minutes(r["start_time"]), minutes(r["end_time"]), r["id"]) for r in rows if not r["conflict"]]
+    fixed = [(minutes(r["start_time"]), minutes(r["end_time"])) for r in rows if r["kind"] in ("external_cal", "meeting")]
+    fixed += [(minutes(b["start"]), minutes(b["end"])) for b in trip_schedule_blocks(db, user_id, day, day)]
+    conflict_ids = {
+        r["id"] for r in rows
+        if r["kind"] == "focus" and (r["conflict"] or any(overlaps(minutes(r["start_time"]), minutes(r["end_time"]), fs, fe) for fs, fe in fixed))
+    }
+    busy = [(minutes(r["start_time"]), minutes(r["end_time"]), r["id"]) for r in rows if r["id"] not in conflict_ids]
+    busy += [(fs, fe, -1) for fs, fe in fixed]
     limit = minutes(day_end)
-    moved, unresolved = [], []
+    moved, unresolved, changes = [], [], []
     for r in rows:
-        if not r["conflict"]:
+        if r["id"] not in conflict_ids:
             continue
         length = minutes(r["end_time"]) - minutes(r["start_time"])
         cursor = minutes(r["start_time"])
@@ -291,12 +299,23 @@ def reflow(db, user_id: int, day: str, day_end: str = "21:00") -> dict:
         if placed is None:
             unresolved.append(r["id"])
             continue
-        db.execute("UPDATE schedule_blocks SET start_time=?, end_time=?, conflict=0 WHERE id=?",
-                   (clock(placed), clock(placed + length), r["id"]))
+        new_start, new_end = clock(placed), clock(placed + length)
+        if not dry_run:
+            db.execute("UPDATE schedule_blocks SET start_time=?, end_time=?, conflict=0 WHERE id=?",
+                       (new_start, new_end, r["id"]))
         busy.append((placed, placed + length, r["id"]))
         moved.append(r["id"])
-    recompute_conflicts(db, user_id, day)
-    return {"moved": moved, "unresolved": unresolved}
+        changes.append({
+            "id": r["id"],
+            "title": {"zh": r["title_zh"], "en": r["title_en"]},
+            "old_start": r["start_time"],
+            "old_end": r["end_time"],
+            "new_start": new_start,
+            "new_end": new_end,
+        })
+    if not dry_run:
+        recompute_conflicts(db, user_id, day)
+    return {"moved": moved, "unresolved": unresolved, "changes": changes, "dry_run": dry_run}
 
 
 def planned_hours(db, user_id: int, day: str) -> float:
@@ -424,6 +443,8 @@ def parse_ics_events(raw_ics: str, target_tz: str = "Asia/Shanghai") -> list[dic
     for block in re.findall(r"BEGIN:VEVENT(.*?)END:VEVENT", unfolded, flags=re.S):
         dt_start = dt_end = None
         summary = "External event"
+        uid = ""
+        cancelled = False
         for line in block.splitlines():
             if ":" not in line:
                 continue
@@ -437,7 +458,14 @@ def parse_ics_events(raw_ics: str, target_tz: str = "Asia/Shanghai") -> list[dic
                 dt_end = _parse_ics_dt(val, tzid, zone)
             elif key == "SUMMARY":
                 summary = val.replace("\\,", ",").replace("\\;", ";").strip()[:120] or summary
+            elif key == "UID":
+                uid = val.strip()[:160]
+            elif key == "STATUS":
+                cancelled = val.strip().upper() == "CANCELLED"
+        if not dt_start and not (cancelled and uid):
+            continue
         if not dt_start:
+            events.append({"uid": uid, "cancelled": True, "date": "", "start": "", "end": "", "title": summary})
             continue
         if not dt_end or dt_end <= dt_start:
             dt_end = dt_start + timedelta(minutes=60)
@@ -445,7 +473,10 @@ def parse_ics_events(raw_ics: str, target_tz: str = "Asia/Shanghai") -> list[dic
         end_s = dt_end.strftime("%H:%M") if dt_end.date() == dt_start.date() else "23:30"
         if minutes(end_s) <= minutes(start_s):
             end_s = clock(min(minutes(start_s) + 60, 23 * 60 + 30))
-        events.append({"date": dt_start.date().isoformat(), "start": start_s, "end": end_s, "title": summary})
+        events.append({
+            "uid": uid, "cancelled": cancelled,
+            "date": dt_start.date().isoformat(), "start": start_s, "end": end_s, "title": summary,
+        })
     return events
 
 

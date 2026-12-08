@@ -1,9 +1,13 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.5.3";
+export const CURRENT_VERSION = "v0.6.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "trips_radar_ledger"
+  | "copilot_omni_crud"
+  | "schedule_drag_ics"
+  | "proactive_heartbeat"
   | "smart_booking_llm"
   | "booking_editor"
   | "flight_schedule"
@@ -35,6 +39,116 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.6.0",
+    date: "2026-12-09",
+    headline: {
+      zh: "全舱深度进化 · 硬核中转雷达 · ⌘K 全局穿透 · 日程拖拽与主动值守心跳",
+      en: "Deep-Cabin Upgrade: Transfer Radar, Omni-Search, Interactive Timeline & Proactive Heartbeat",
+    },
+    intro: {
+      zh: "Orbit 一次打通出行、协作、日程、工作、生活与后台值守四大深水区：航班转机预警与按人分摊账本、全舱可撤回 Copilot 读写与 ⌘K 全局穿透、日程拖拽缩放与双向 ICS 订阅、以及 6 席伙伴的后台主动巡检心跳。",
+      en: "A four-wave capability leap across Orbit: transfer-risk radar and custom-split trip ledgers, reversible full-cabin Copilot CRUD and Omni-Search, drag-to-move/resize timelines with persistent ICS sync, and proactive background companion heartbeats.",
+    },
+    features: [
+      {
+        id: "trips-radar-ledger",
+        tag: { zh: "出行深水区", en: "Trips Deep Loop" },
+        title: { zh: "硬核中转排雷雷达 · 小票智能记账 · 按人分摊与 .ics 导出", en: "Transfer-Risk Radar, Smart Receipt Ledger & Trip .ics Export" },
+        summary: {
+          zh: "自动识别同日紧迫转机（<90m）、跨机场中转（<240m）与多日行程漏订酒店；账本支持按同行人自由分摊、小票一键解析，并支持一键导出整趟行程 .ics 日历。",
+          en: "Flags tight (<90m) and cross-airport (<240m) connections plus missing hotel stays; adds per-member expense splits, smart receipt parsing, session-scoped offline trip cache, and full .ics calendar export.",
+        },
+        points: {
+          zh: [
+            "出行雷达自动检测同日短转机、跨机场转机与未录入住宿风险，并移除固定模板文案",
+            "同行账本新增消费分类、按指定同行人自定义分摊及 Roam 小票智能识别记账",
+            "支持一键导出整趟行程 .ics 日历，并在当前会话内提供出行信息离线缓存（登出即清除）",
+          ],
+          en: [
+            "Trip Radar detects tight transfers (<90m), cross-airport swaps (<240m), and missing hotel stays",
+            "Trip Ledger adds category selection, per-member custom splits, and Roam Smart Receipt parsing",
+            "One-click itinerary .ics calendar export plus session-scoped offline trip pack cache (wiped on sign-out)",
+          ],
+        },
+        visual: "trips_radar_ledger",
+        animated: true,
+        jumpCabin: "trips",
+      },
+      {
+        id: "copilot-omni-crud",
+        tag: { zh: "全局与生活", en: "Copilot & Life" },
+        title: { zh: "⌘K 全舱穿透搜索 · Copilot 全量可撤回读写 · 订阅成本与分席模型路由", en: "⌘K Omni-Search, Full-Cabin Reversible Copilot CRUD & Subscription Cost Strip" },
+        summary: {
+          zh: "⌘K 一次检索任务、航班、日程、证照、习惯、复盘与伙伴记忆并直达高亮；对话助手新增 6 项可撤回读写动作；生活金库支持月度/年化订阅统计、编辑删除与账单智能识别。",
+          en: "⌘K searches tasks, trip items, blocks, vault entries, habits, journal, and memories with jump-and-focus; Copilot gains 6 reversible CRUD actions; Life Vault tracks monthly/annual subscription burn with full CRUD and smart bill parsing.",
+        },
+        points: {
+          zh: [
+            "⌘K 全局指令面板支持跨舱实时搜索与键盘上下键直达对应条目",
+            "Copilot 新增改/删行程项、删日程块、记旅行账单、习惯打卡、更新生活金库 6 项可撤回动作",
+            "生活金库新增月均/年化订阅看板、智能账单解析、编辑删除与按周期续期，FinOps 支持按席位配置模型覆盖与月预算",
+          ],
+          en: [
+            "⌘K Omni-Search indexes all cabins with keyboard navigation and jump-and-focus",
+            "Copilot adds 6 reversible actions: update/delete trip items, delete blocks, log expenses, toggle habits, update vault",
+            "Life Vault gains monthly/annual subscription strip, Smart Parse, edit/delete, and cycle-aware renew; Agents FinOps adds per-seat model & budget overrides",
+          ],
+        },
+        visual: "copilot_omni_crud",
+        animated: true,
+        jumpCabin: "life",
+      },
+      {
+        id: "schedule-drag-ics",
+        tag: { zh: "日程与工作", en: "Schedule & Work" },
+        title: { zh: "日程拖拽缩放 · Tempo 重排预览 · 持久 ICS 订阅与 Forge 周报", en: "Drag-to-Move/Resize Timeline, Reflow Diff Preview, Persistent ICS & Forge Weekly Report" },
+        summary: {
+          zh: "日视图支持自适应早晚时段、15 分钟吸附拖拽平移/拉伸时长及点击时段快建；Tempo 重排先预览前后对照；任务抽屉联动实际专注耗时并支持一键生成 Forge 周报。",
+          en: "Day timeline adapts to early/late blocks with 15-min snap drag-move/resize and click-gutter quick add; Tempo Reflow previews Before/After diffs; Task Drawer tracks actual focus minutes and Work Cabin generates Forge Weekly Reports.",
+        },
+        points: {
+          zh: [
+            "日程时间轴自动扩展早晚航班时段，支持指针拖拽平移、底边拉伸改时长与点击小时快建",
+            "Tempo 重排升级为先预览变更对照再确认应用；ICS 订阅支持 UID 增量更新、取消同步、刷新与删除",
+            "工作舱任务卡片与抽屉展示实际专注/预估耗时，支持一键排入今日、启动番茄钟与生成 Forge Markdown 周报",
+          ],
+          en: [
+            "Adaptive early/late timeline hours with 15-min snap pointer drag-move, bottom-edge resize, and gutter click-to-add",
+            "Tempo Reflow previews Before/After diffs before applying; persistent ICS subscriptions support UID upsert, cancellation sync, refresh, and delete",
+            "Work cards and Task Drawer roll up actual vs estimated focus minutes with 1-click Timebox, Start Focus, and Forge Weekly Reports",
+          ],
+        },
+        visual: "schedule_drag_ics",
+        animated: true,
+        jumpCabin: "schedule",
+      },
+      {
+        id: "proactive-heartbeat",
+        tag: { zh: "主动值守", en: "Proactive Heartbeat" },
+        title: { zh: "六席伙伴后台巡检心跳 · 自动晨报与真实 Prism 桥接", en: "Background Companion Heartbeat, Auto Morning Briefing & Live Prism Bridge" },
+        summary: {
+          zh: "生产环境正式启用 10 分钟后台心跳，六席伙伴按专长主动监测中转风险、停滞任务与疲劳节律；自动刷新外部 ICS 日历并按需推送每日晨报。",
+          en: "Production enables a 10-minute background heartbeat: all 6 companions monitor domain signals (transfer risks, stalled tasks, focus fatigue), auto-refresh external ICS feeds, and deliver once-daily morning briefings.",
+        },
+        points: {
+          zh: [
+            "新增 Roam/Scout 行程风险信号、Forge 停滞任务信号与 Iggy 疲劳/晚间打卡信号",
+            "后台心跳每 10 分钟巡检一次，自动刷新超 6 小时的外部 ICS 订阅并在早间窗口自动推送晨报",
+            "生产模式 Prism 同步改用真实状态检查，不再注入测试用模拟行情卡片",
+          ],
+          en: [
+            "Adds Roam/Scout trip-risk signals, Forge stalled-task signals, and Iggy focus-fatigue/evening habit cues",
+            "10-minute background heartbeat auto-refreshes stale ICS feeds (>6h) and sends once-daily morning briefings",
+            "Production Prism sync reports live webhook bridge readiness without injecting synthetic demo cards",
+          ],
+        },
+        visual: "proactive_heartbeat",
+        animated: true,
+        jumpCabin: "agents",
+      },
+    ],
+  },
   {
     version: "v0.5.3",
     date: "2026-12-08",

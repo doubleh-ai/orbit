@@ -1,8 +1,8 @@
-import { Archive, ArchiveRestore, Check, Moon, Pencil, Plus, Shield, Sunrise, Trash2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { Archive, ArchiveRestore, Check, Moon, Pencil, Plus, Shield, Sparkles, Sunrise, Trash2 } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../api";
 import { useApp } from "../ctx";
-import type { Habit, JournalEntry } from "../types";
+import type { Habit, JournalEntry, VaultItem } from "../types";
 import { Empty, Modal, Seg, Select } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import "../styles/life.css";
@@ -13,6 +13,18 @@ const MOODS: JournalEntry["mood"][] = ["energized", "calm", "focused", "tired", 
 export function LifeView() {
   const { t } = useApp();
   const [tab, setTab] = useState<"routines" | "habits" | "vault">("routines");
+
+  useEffect(() => {
+    try {
+      const f = sessionStorage.getItem("orbit.focus_life_tab");
+      if (f) {
+        sessionStorage.removeItem("orbit.focus_life_tab");
+        if (f === "habits") setTab("habits");
+        else if (f === "vault" || f === "journal") setTab("vault");
+        else if (f === "routines") setTab("routines");
+      }
+    } catch { /* ignore */ }
+  }, []);
 
   return (
     <div className="stack-lg life-view">
@@ -119,27 +131,91 @@ function Rhythm() {
 }
 
 function Vault() {
-  const { state, t, b, run, toast } = useApp();
+  const { state, t, b, locale, run, toast } = useApp();
   const [kind, setKind] = useState<"document" | "subscription" | "routine">("document");
   const [title, setTitle] = useState("");
   const [expiry, setExpiry] = useState(state.today);
   const [note, setNote] = useState("");
+  const [amount, setAmount] = useState("");
+  const [currency, setCurrency] = useState("CNY");
+  const [billingCycle, setBillingCycle] = useState<"once" | "monthly" | "quarterly" | "yearly">("once");
+  const [editing, setEditing] = useState<VaultItem | null>(null);
+  const [deleting, setDeleting] = useState<VaultItem | null>(null);
+  const [parseOpen, setParseOpen] = useState(false);
+  const [parseText, setParseText] = useState("");
+  const [parsing, setParsing] = useState(false);
+
+  const monthlySubCny = state.life_vault.reduce((acc, v) => acc + (v.monthly_cny ?? 0), 0);
+  const annualSubCny = monthlySubCny * 12;
+  const urgentCount = state.life_vault.filter((v) => v.days_left <= 30).length;
 
   async function addVault() {
     if (!title.trim() || !expiry) return;
+    const amt = Math.max(0, Number(amount) || 0);
+    const cycle = kind === "subscription" && billingCycle === "once" ? "monthly" : billingCycle;
+    const cadence = cycle === "monthly" ? 30 : cycle === "quarterly" ? 90 : cycle === "yearly" ? 365 : (kind === "document" ? 0 : 365);
     const result = await run(() => api("/api/life/vault", "POST", {
-      kind, title: title.trim(), expiry_date: expiry, note: note.trim(), cadence_days: kind === "document" ? 0 : 365,
+      kind, title: title.trim(), expiry_date: expiry, note: note.trim(), cadence_days: cadence,
+      amount: amt, currency, billing_cycle: cycle,
     }));
     if (result !== undefined) {
       setTitle("");
       setNote("");
+      setAmount("");
       toast(t("vaultAddBtn"));
     }
   }
 
+  async function parseBill() {
+    if (!parseText.trim() || parsing) return;
+    setParsing(true);
+    try {
+      const res = await api<{ draft?: { title_zh: string; title_en: string; kind: "document" | "subscription" | "routine"; expiry_date: string; amount: number; currency: string; billing_cycle: "once" | "monthly" | "quarterly" | "yearly" } }>("/api/life/vault/parse", "POST", { text: parseText.trim() });
+      if (res.draft) {
+        setTitle(locale === "en" ? res.draft.title_en : res.draft.title_zh);
+        setKind(res.draft.kind || "subscription");
+        if (res.draft.expiry_date) setExpiry(res.draft.expiry_date);
+        if (res.draft.amount > 0) setAmount(String(res.draft.amount));
+        if (res.draft.currency) setCurrency(res.draft.currency);
+        if (res.draft.billing_cycle) setBillingCycle(res.draft.billing_cycle);
+        setParseOpen(false);
+        setParseText("");
+        toast(t("vaultParseFilled"));
+      } else {
+        toast(t("actionFailed"));
+      }
+    } catch {
+      toast(t("actionFailed"));
+    } finally {
+      setParsing(false);
+    }
+  }
+
+  const renewDaysFor = (v: VaultItem) => (v.billing_cycle === "monthly" ? 30 : v.billing_cycle === "quarterly" ? 90 : 365);
+  const renewLabelFor = (v: VaultItem) => (v.billing_cycle === "monthly" ? t("vaultRenew1m") : v.billing_cycle === "quarterly" ? t("vaultRenew1q") : t("vaultRenew1y"));
+
   return (
     <section className="card pad stack life-vault">
-      <h2>{t("lifeTabVault")}</h2>
+      <div className="row-gap wrap">
+        <h2 className="grow">{t("lifeTabVault")}</h2>
+        <button type="button" className="btn sm" onClick={() => setParseOpen(true)}>
+          <Sparkles size={14} strokeWidth={ICON_STROKE} aria-hidden="true" /> {t("vaultSmartParse")}
+        </button>
+      </div>
+      <div className="card metric-strip metric-strip-3">
+        <div className="metric-cell">
+          <div className="metric-lbl"><span>{t("vaultSubMonthly")}</span></div>
+          <div className="metric-val tnum">¥{monthlySubCny.toFixed(0)}</div>
+        </div>
+        <div className="metric-cell">
+          <div className="metric-lbl"><span>{t("vaultSubAnnual")}</span></div>
+          <div className="metric-val tnum">¥{annualSubCny.toFixed(0)}</div>
+        </div>
+        <div className="metric-cell">
+          <div className="metric-lbl"><span>{t("vaultExpiring30")}</span></div>
+          <div className="metric-val tnum">{urgentCount}</div>
+        </div>
+      </div>
       <div className="notice life-vault-notice"><Shield size={15} strokeWidth={ICON_STROKE} aria-hidden="true" /> {t("vaultCrossHint")}</div>
       <form className="stack" onSubmit={(e) => { e.preventDefault(); void addVault(); }}>
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("vaultAddTitlePh")} aria-label={t("vaultAddTitlePh")} maxLength={100} required />
@@ -147,7 +223,11 @@ function Vault() {
           <Select
             ariaLabel={t("lifeTabVault")}
             value={kind}
-            onChange={(v) => setKind(v as typeof kind)}
+            onChange={(v) => {
+              const nk = v as typeof kind;
+              setKind(nk);
+              if (nk === "subscription" && billingCycle === "once") setBillingCycle("monthly");
+            }}
             options={[
               { value: "document", label: t("vaultKindDoc") },
               { value: "subscription", label: t("vaultKindSub") },
@@ -156,6 +236,20 @@ function Vault() {
           />
           <input type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} aria-label={t("end")} required />
         </div>
+        <div className="life-fields">
+          <input type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder={t("vaultAmountPh")} aria-label={t("vaultAmountPh")} />
+          <Select
+            ariaLabel={t("vaultCycleLabel")}
+            value={billingCycle}
+            onChange={(v) => setBillingCycle(v as typeof billingCycle)}
+            options={[
+              { value: "once", label: t("vaultCycle_once") },
+              { value: "monthly", label: t("vaultCycle_monthly") },
+              { value: "quarterly", label: t("vaultCycle_quarterly") },
+              { value: "yearly", label: t("vaultCycle_yearly") },
+            ]}
+          />
+        </div>
         <input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("vaultNotePh")} aria-label={t("vaultNotePh")} maxLength={160} />
         <div className="toolbar"><button className="btn primary">{t("vaultAddBtn")}</button></div>
       </form>
@@ -163,25 +257,114 @@ function Vault() {
         <div className="life-list stack">
           {state.life_vault.map((v) => (
             <article key={v.id} data-vault-id={v.id} className="life-entry stack">
-              <div className="toolbar">
-                <span className="badge">{v.kind === "document" ? t("vaultKindDoc") : v.kind === "subscription" ? t("vaultKindSub") : t("vaultKindRoutine")}</span>
-                <span className={`badge tnum ${v.status === "ok" ? "shield" : "pin"}`}>
-                  {v.days_left >= 0 ? t("vaultDaysLeft", { n: v.days_left }) : t("vaultExpired")}
-                </span>
+              <div className="life-entry-head">
+                <div className="toolbar">
+                  <span className="badge">{v.kind === "document" ? t("vaultKindDoc") : v.kind === "subscription" ? t("vaultKindSub") : t("vaultKindRoutine")}</span>
+                  <span className={`badge tnum ${v.status === "ok" ? "shield" : "pin"}`}>
+                    {v.days_left >= 0 ? t("vaultDaysLeft", { n: v.days_left }) : t("vaultExpired")}
+                  </span>
+                  {(v.amount ?? 0) > 0 && (
+                    <span className="badge tnum">
+                      {v.currency || "CNY"} {v.amount} / {t(`vaultCycle_${v.billing_cycle || "once"}`)}
+                    </span>
+                  )}
+                </div>
+                <div className="toolbar">
+                  <button type="button" className="icon-btn" title={t("vaultEdit")} aria-label={t("vaultEdit")} onClick={() => setEditing(v)}>
+                    <Pencil size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                  </button>
+                  <button type="button" className="icon-btn life-delete" title={t("vaultDelete")} aria-label={t("vaultDelete")} onClick={() => setDeleting(v)}>
+                    <Trash2 size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                  </button>
+                </div>
               </div>
               <h3>{b(v.title)}</h3>
               {b(v.note) && <p className="small muted">{b(v.note)}</p>}
               <div className="life-entry-footer toolbar">
                 <time dateTime={v.expiry_date} className="tnum small muted">{v.expiry_date}</time>
-                <button type="button" className="btn sm" onClick={() => void run(() => api(`/api/life/vault/${v.id}`, "PATCH", { renew_days: 365 }))}>
-                  {t("vaultRenew1y")}
+                <button type="button" className="btn sm" onClick={() => void run(() => api(`/api/life/vault/${v.id}`, "PATCH", { renew_days: renewDaysFor(v) }))}>
+                  {renewLabelFor(v)}
                 </button>
               </div>
             </article>
           ))}
         </div>
       )}
+      {editing && <VaultEditModal item={editing} onClose={() => setEditing(null)} />}
+      {deleting && (
+        <DeleteLifeRecord
+          title={t("vaultDelete")}
+          hint={t("vaultDeleteHint", { title: b(deleting.title) })}
+          onClose={() => setDeleting(null)}
+          onDelete={async () => await run(() => api(`/api/life/vault/${deleting.id}`, "DELETE")) !== undefined}
+        />
+      )}
+      {parseOpen && (
+        <Modal title={t("vaultSmartParse")} closeLabel={t("close")} onClose={() => setParseOpen(false)}>
+          <div className="stack">
+            <p className="muted small">{t("vaultSmartParseHint")}</p>
+            <textarea className="area" rows={4} value={parseText} onChange={(e) => setParseText(e.target.value)} placeholder={t("vaultSmartParsePh")} />
+            <div className="row-gap end">
+              <button type="button" className="btn" onClick={() => setParseOpen(false)}>{t("cancel")}</button>
+              <button type="button" className="btn primary" disabled={parsing || !parseText.trim()} onClick={() => void parseBill()}>
+                {parsing ? t("parsing") : t("vaultParseRun")}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </section>
+  );
+}
+
+function VaultEditModal({ item, onClose }: { item: VaultItem; onClose: () => void }) {
+  const { t, b, run, toast } = useApp();
+  const [title, setTitle] = useState(b(item.title));
+  const [kind, setKind] = useState<VaultItem["kind"]>(item.kind);
+  const [expiry, setExpiry] = useState(item.expiry_date);
+  const [amount, setAmount] = useState(item.amount ? String(item.amount) : "");
+  const [currency, setCurrency] = useState(item.currency || "CNY");
+  const [cycle, setCycle] = useState<"once" | "monthly" | "quarterly" | "yearly">(item.billing_cycle || "once");
+  const [note, setNote] = useState(b(item.note));
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    const ok = await run(() => api(`/api/life/vault/${item.id}`, "PATCH", {
+      title: title.trim(), kind, expiry_date: expiry, note: note.trim(),
+      amount: Math.max(0, Number(amount) || 0), currency, billing_cycle: cycle,
+    }));
+    if (ok) { toast(t("workSave")); onClose(); }
+  }
+
+  return (
+    <Modal title={t("vaultEdit")} closeLabel={t("close")} onClose={onClose}>
+      <form className="stack" onSubmit={(e) => void save(e)}>
+        <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={100} required />
+        <div className="life-fields">
+          <Select ariaLabel={t("lifeTabVault")} value={kind} onChange={(v) => setKind(v as VaultItem["kind"])} options={[
+            { value: "document", label: t("vaultKindDoc") },
+            { value: "subscription", label: t("vaultKindSub") },
+            { value: "routine", label: t("vaultKindRoutine") },
+          ]} />
+          <input type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} required />
+        </div>
+        <div className="life-fields">
+          <input type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder={t("vaultAmountPh")} />
+          <Select ariaLabel={t("vaultCycleLabel")} value={cycle} onChange={(v) => setCycle(v as typeof cycle)} options={[
+            { value: "once", label: t("vaultCycle_once") },
+            { value: "monthly", label: t("vaultCycle_monthly") },
+            { value: "quarterly", label: t("vaultCycle_quarterly") },
+            { value: "yearly", label: t("vaultCycle_yearly") },
+          ]} />
+        </div>
+        <Select ariaLabel="Currency" value={currency} onChange={setCurrency} options={["CNY", "USD", "JPY", "EUR", "GBP", "HKD"].map((c) => ({ value: c, label: c }))} />
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("vaultNotePh")} maxLength={160} />
+        <div className="row-gap end">
+          <button type="button" className="btn" onClick={onClose}>{t("cancel")}</button>
+          <button className="btn primary">{t("workSave")}</button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

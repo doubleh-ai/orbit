@@ -7,15 +7,18 @@ import csv
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import logging
 import os
 import queue
 import re
 import secrets
+import socket
 import threading
 import time
 import unicodedata
+import urllib.parse
 import urllib.request
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -388,8 +391,14 @@ class TripExpenseCreate(Body):
     payer: str = Field(min_length=1, max_length=32)
     amount: float = Field(gt=0, le=10_000_000)
     currency: str = Field(default="JPY", pattern="^(CNY|JPY|USD|EUR|GBP|HKD|SGD)$")
-    category: str = Field(default="dining", pattern="^(stay|transit|dining|tickets|other)$")
+    category: str = Field(default="dining", pattern="^(stay|transit|dining|tickets|shopping|other)$")
     title: str = Field(min_length=1, max_length=100)
+    beneficiaries: list[str] = Field(default_factory=list, max_length=16)
+
+
+class ReceiptParseReq(Body):
+    text: str = Field(default="", max_length=6000)
+    image_data_url: str = Field(default="", max_length=2_800_000)
 
 
 class VaultCreate(Body):
@@ -398,12 +407,31 @@ class VaultCreate(Body):
     expiry_date: str = Field(pattern=DATE_RE)
     cadence_days: int = Field(default=0, ge=0, le=3650)
     note: str = Field(default="", max_length=160)
+    amount: float = Field(default=0.0, ge=0.0, le=10_000_000)
+    currency: str = Field(default="CNY", pattern="^(CNY|JPY|USD|EUR|GBP|HKD|SGD)$")
+    billing_cycle: str = Field(default="once", pattern="^(once|monthly|quarterly|yearly)$")
 
 
 class VaultPatch(Body):
+    title: str | None = Field(default=None, min_length=1, max_length=100)
+    kind: str | None = Field(default=None, pattern="^(document|subscription|routine)$")
     expiry_date: str | None = Field(default=None, pattern=DATE_RE)
     note: str | None = Field(default=None, max_length=160)
     renew_days: int | None = Field(default=None, ge=1, le=3650)
+    cadence_days: int | None = Field(default=None, ge=0, le=3650)
+    amount: float | None = Field(default=None, ge=0.0, le=10_000_000)
+    currency: str | None = Field(default=None, pattern="^(CNY|JPY|USD|EUR|GBP|HKD|SGD)$")
+    billing_cycle: str | None = Field(default=None, pattern="^(once|monthly|quarterly|yearly)$")
+
+
+class VaultParseReq(Body):
+    text: str = Field(default="", max_length=6000)
+    image_data_url: str = Field(default="", max_length=2_800_000)
+
+
+class WeeklyReportReq(Body):
+    days: int = Field(default=7, ge=1, le=30)
+    project_id: int | None = None
 
 
 class KickoffReq(Body):
@@ -461,6 +489,9 @@ class AgentPatch(Body):
     autonomy_gear: str | None = Field(default=None, pattern="^(shadow|copilot|autopilot)$")
     animal_id: str | None = None
     avatar_style: str | None = Field(default=None, pattern="^(cel|matte|print|planar)$")
+    primary_model: str | None = Field(default=None, max_length=80)
+    fallback_model: str | None = Field(default=None, max_length=80)
+    monthly_budget_cny: float | None = Field(default=None, ge=0.0, le=100_000.0)
 
     @field_validator("animal_id")
     @classmethod
@@ -569,18 +600,147 @@ def _need_role(db, project_id: int, user_id: int, write: bool) -> str:
     return role
 
 
+def _validate_ics_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(422, "invalid url")
+    host = parsed.hostname.strip().lower()
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        raise HTTPException(422, "private or loopback ICS host is not allowed")
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise HTTPException(502, f"could not resolve ICS host: {exc}") from exc
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise HTTPException(422, "private or loopback ICS host is not allowed")
+    return url.strip()
+
+
+def _sync_ics_subscription(db, uid: int, home_tz: str, label: str, url: str, raw: str, *, sub_id: int | None = None) -> dict:
+    events = schedule.parse_ics_events(raw, home_tz)
+    now_ts = int(time.time())
+    if sub_id is None and url:
+        existing_sub = db.execute(
+            "SELECT id FROM ics_subscriptions WHERE user_id=? AND url=? ORDER BY id DESC LIMIT 1",
+            (uid, url),
+        ).fetchone()
+        if existing_sub:
+            sub_id = existing_sub["id"]
+    if sub_id is None:
+        cur = db.execute(
+            "INSERT INTO ics_subscriptions(user_id,label,url,last_synced_at,imported_count,created_at) VALUES(?,?,?,?,?,?)",
+            (uid, label, url, now_ts, 0, now_ts),
+        )
+        sub_id = int(cur.lastrowid)
+    imported = 0
+    updated = 0
+    removed = 0
+    touched_days: set[str] = set()
+    for ev in events[:200]:
+        ev_uid = (ev.get("uid") or "").strip()[:160]
+        if ev.get("cancelled"):
+            if ev_uid:
+                old = db.execute(
+                    "SELECT id,date FROM schedule_blocks WHERE user_id=? AND external_uid=?",
+                    (uid, ev_uid),
+                ).fetchone()
+                if old:
+                    db.execute("DELETE FROM schedule_blocks WHERE id=? AND user_id=?", (old["id"], uid))
+                    touched_days.add(old["date"])
+                    removed += 1
+            continue
+        existing = None
+        if ev_uid:
+            existing = db.execute(
+                "SELECT id,date,start_time,end_time,title_en FROM schedule_blocks WHERE user_id=? AND external_uid=?",
+                (uid, ev_uid),
+            ).fetchone()
+        if existing:
+            if (existing["date"], existing["start_time"], existing["end_time"], existing["title_en"]) != (
+                ev["date"], ev["start"], ev["end"], ev["title"],
+            ):
+                touched_days.add(existing["date"])
+                db.execute(
+                    "UPDATE schedule_blocks SET date=?,start_time=?,end_time=?,title_zh=?,title_en=?,subscription_id=? WHERE id=?",
+                    (ev["date"], ev["start"], ev["end"], ev["title"], ev["title"], sub_id, existing["id"]),
+                )
+                touched_days.add(ev["date"])
+                updated += 1
+            continue
+        dup = db.execute(
+            "SELECT id FROM schedule_blocks WHERE user_id=? AND date=? AND start_time=? AND end_time=? AND title_en=?",
+            (uid, ev["date"], ev["start"], ev["end"], ev["title"]),
+        ).fetchone()
+        if not dup:
+            bid = seed.add_block(db, uid, ev["date"], ev["start"], ev["end"], ev["title"], ev["title"],
+                                 "human", "external_cal", source=label)
+            db.execute("UPDATE schedule_blocks SET external_uid=?, subscription_id=? WHERE id=?",
+                       (ev_uid, sub_id, bid))
+            imported += 1
+            touched_days.add(ev["date"])
+    for d in touched_days:
+        schedule.recompute_conflicts(db, uid, d)
+    db.execute(
+        "UPDATE ics_subscriptions SET label=?, last_synced_at=?, imported_count=? WHERE id=? AND user_id=?",
+        (label, now_ts, imported + updated, sub_id, uid),
+    )
+    return {"subscription_id": sub_id, "imported": imported, "updated": updated, "removed": removed,
+            "parsed": len(events), "days": sorted(touched_days)}
+
+
 # ---------- app ----------
 def _heartbeat_pass() -> bool:
     with get_db() as db:
-        users = db.execute("SELECT id,locale FROM users WHERE is_active=1").fetchall()
+        users = db.execute("SELECT * FROM users WHERE is_active=1").fetchall()
     changed = False
+    now_ts = int(time.time())
     for user in users:
+        uid = user["id"]
         try:
             with get_db() as db:
-                runs = heartbeat.run_user_duties(db, user["id"], user["locale"])
+                runs = heartbeat.run_user_duties(db, uid, user["locale"])
             changed = bool(runs) or changed
         except Exception:
             logger.exception("Could not complete a user's scheduled duty check")
+        # Auto-refresh stale URL-backed ICS subscriptions (>6h)
+        try:
+            with get_db() as db:
+                stale_subs = db.execute(
+                    "SELECT * FROM ics_subscriptions WHERE user_id=? AND url!='' AND last_synced_at<? LIMIT 4",
+                    (uid, now_ts - 6 * 3600),
+                ).fetchall()
+            for sub in stale_subs:
+                try:
+                    safe_url = _validate_ics_url(sub["url"])
+                    with urllib.request.urlopen(safe_url, timeout=4.0) as resp:
+                        raw = resp.read(250_000).decode("utf-8", errors="replace")
+                    with get_db() as db:
+                        res = _sync_ics_subscription(db, uid, user["home_timezone"], sub["label"], safe_url, raw, sub_id=sub["id"])
+                    if res["imported"] or res["updated"] or res["removed"]:
+                        changed = True
+                except Exception:
+                    logger.debug("Skipped background ICS refresh for sub %s", sub["id"])
+        except Exception:
+            logger.exception("Could not check ICS subscriptions in heartbeat")
+        # Once-per-day auto morning briefing (08:00-10:30 local, enabled webhook)
+        try:
+            local_now = datetime.now(ZoneInfo(user["home_timezone"]))
+            today_str = local_now.date().isoformat()
+            mins = local_now.hour * 60 + local_now.minute
+            if 8 * 60 <= mins <= 10 * 60 + 30 and (user["last_briefing_date"] or "") != today_str:
+                with get_db() as db:
+                    has_wh = db.execute(
+                        "SELECT 1 FROM notification_channels WHERE user_id=? AND enabled=1 AND webhook_url!='' LIMIT 1",
+                        (uid,),
+                    ).fetchone()
+                    if has_wh:
+                        notify.build_morning_briefing(db, dict(user), force=False)
+                        db.execute("UPDATE users SET last_briefing_date=? WHERE id=?", (today_str, uid))
+                        changed = True
+        except Exception:
+            logger.exception("Could not send scheduled morning briefing")
     try:
         with get_db() as db:
             changed = bool(agent_brain.prune_chat_attachments(db)) or changed
@@ -802,7 +962,8 @@ _TASK_WITH_COUNTS = """
     SELECT t.*,
         (SELECT COUNT(*) FROM task_subtasks WHERE task_id=CAST(t.id AS TEXT) AND user_id=:user_id) AS subtasks_total,
         (SELECT COUNT(*) FROM task_subtasks WHERE task_id=CAST(t.id AS TEXT) AND user_id=:user_id AND done=1) AS subtasks_done,
-        (SELECT COUNT(*) FROM task_comments WHERE task_id=CAST(t.id AS TEXT) AND user_id=:user_id) AS comments_count
+        (SELECT COUNT(*) FROM task_comments WHERE task_id=CAST(t.id AS TEXT) AND user_id=:user_id) AS comments_count,
+        (SELECT COALESCE(SUM(actual_min),0) FROM focus_sessions WHERE task_id=CAST(t.id AS TEXT) AND user_id=CAST(:user_id AS TEXT) AND status='completed') AS actual_focus_min
     FROM tasks t
 """
 
@@ -813,6 +974,7 @@ def _task_row(r) -> dict:
             "assignee": r["assignee"], "appetite_blocks": r["appetite_blocks"], "due_date": r["due_date"],
             "artifact": {"zh": r["artifact_label_zh"], "en": r["artifact_label_en"]} if r["artifact_label_zh"] else None,
             "is_milestone": bool(r["is_milestone"]), "notes_md": r["notes_md"], "estimate_min": r["estimate_min"],
+            "actual_focus_min": int(r["actual_focus_min"] or 0),
             "subtasks_total": r["subtasks_total"], "subtasks_done": r["subtasks_done"], "comments_count": r["comments_count"]}
 
 
@@ -952,10 +1114,12 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
             "AND created_at>=? AND created_at<? GROUP BY agent_slug",
             (uid, int(local_midnight.timestamp()), int((local_midnight + timedelta(days=1)).timestamp())),
         ).fetchall())
+        gw_cfg = ops.get_llm_config(db)
         agents = [{"id": a["id"], "slug": a["slug"], "name": a["name"], "animal_id": a["animal_id"], "avatar_style": a["avatar_style"],
                    "avatar_url": mascots.avatar_url(a["animal_id"], a["avatar_style"]),
                    "role": {"zh": a["role_zh"], "en": a["role_en"]}, "charter": {"zh": a["charter_zh"], "en": a["charter_en"]},
                    "gear": a["autonomy_gear"], "primary_model": a["primary_model"], "fallback_model": a["fallback_model"],
+                   "effective_model": ops.resolve_model_for_provider(gw_cfg["provider"], gw_cfg["base_url"], gw_cfg["model"], a["primary_model"]) if gw_cfg["api_key"] else "orbit-local",
                    "connectors": json.loads(a["connectors_json"]), "today_cost_cny": costs_today.get(a["slug"], 0.0),
                    "monthly_budget_cny": a["monthly_budget_cny"]}
                   for a in db.execute("SELECT * FROM personal_agents WHERE user_id=? ORDER BY id", (uid,))]
@@ -982,10 +1146,16 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
             days_left = (date.fromisoformat(v["expiry_date"]) - ref_today).days
             is_passport = "护照" in v["title_zh"] or "passport" in v["title_en"].lower()
             vstatus = "urgent" if days_left <= 30 else ("warn" if (is_passport and days_left < 180) or days_left <= 60 else "ok")
+            amt = float(v["amount"] or 0.0)
+            cur = v["currency"] or "CNY"
+            cyc = v["billing_cycle"] or "once"
+            cny = amt * travel.FX_TO_CNY.get(cur, 1.0)
+            monthly_cny = round(cny if cyc == "monthly" else (cny / 3.0 if cyc == "quarterly" else (cny / 12.0 if cyc == "yearly" else 0.0)), 2)
             vault_items.append({
                 "id": v["id"], "kind": v["kind"], "title": {"zh": v["title_zh"], "en": v["title_en"]},
                 "expiry_date": v["expiry_date"], "cadence_days": v["cadence_days"],
                 "note": {"zh": v["note_zh"], "en": v["note_en"]}, "days_left": days_left, "status": vstatus,
+                "amount": amt, "currency": cur, "billing_cycle": cyc, "monthly_cny": monthly_cny,
             })
         ledger = [
             {"id": r["id"], "agent_slug": r["agent_slug"], "model": r["model"], "mode": r["mode"],
@@ -1592,6 +1762,89 @@ def commit_trip_booking(project_id: int, body: BookingCommitReq, ctx=Depends(aut
     return {"id": iid}
 
 
+@app.post("/api/work/weekly-report")
+def work_weekly_report(body: WeeklyReportReq, ctx=Depends(auth)):
+    uid, user = ctx["user"]["id"], ctx["user"]
+    lang = "en" if user["locale"] == "en" else "zh"
+    since_iso = (datetime.now(UTC) - timedelta(days=body.days)).isoformat()
+    today = _today(user)
+    with get_db() as db:
+        db.execute("BEGIN")
+        tasks = [_task_row(r) for r in db.execute(
+            _TASK_WITH_COUNTS + "WHERE ((t.project_id IS NULL AND t.owner_id=:user_id AND :project_id IS NULL) "
+            "OR t.project_id IN (SELECT project_id FROM project_members WHERE user_id=:user_id "
+            "AND (:project_id IS NULL OR project_id=:project_id))) ORDER BY t.updated_at DESC, t.id",
+            {"user_id": uid, "project_id": body.project_id},
+        )]
+        focus_total = int(db.execute(
+            "SELECT COALESCE(SUM(actual_min),0) FROM focus_sessions WHERE user_id=? AND status='completed' AND started_at>=?",
+            (str(uid), since_iso),
+        ).fetchone()[0] or 0)
+        forge = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='forge'", (uid,)).fetchone()
+    done_tasks = [t for t in tasks if t["status"] == "done"]
+    active_tasks = [t for t in tasks if t["status"] in ("in_progress", "review")]
+    overdue_tasks = [t for t in tasks if t["status"] != "done" and t["due_date"] and t["due_date"] < today]
+    stats = {
+        "days": body.days,
+        "today": today,
+        "done_count": len(done_tasks),
+        "active_count": len(active_tasks),
+        "overdue_count": len(overdue_tasks),
+        "focus_min": focus_total,
+        "done_titles": [t["title"][lang] for t in done_tasks[:8]],
+        "active_titles": [f"{t['title'][lang]} ({t['actual_focus_min']}/{t['estimate_min'] or 60}m)" for t in active_tasks[:8]],
+        "overdue_titles": [f"{t['title'][lang]} (due {t['due_date']})" for t in overdue_tasks[:6]],
+    }
+    llm.reset_call_diagnostic()
+    live = None
+    with get_db() as db:
+        live = llm.try_live_weekly_report(db, uid, forge, stats=stats, lang=lang)
+        if live and live.get("report"):
+            llm.record_usage(db, uid, "forge", live["model"], "weekly_report",
+                             live["prompt_tokens"], live["completion_tokens"], "Forge weekly report")
+            return {"report": live["report"], "stats": stats, "engine": llm.last_call_diagnostic()}
+    if lang == "zh":
+        lines = [
+            f"## Forge 周报（近 {body.days} 天 · 截至 {today}）",
+            "",
+            f"- **已完成**：{len(done_tasks)} 项任务",
+            f"- **推进中 / 待评审**：{len(active_tasks)} 项任务",
+            f"- **逾期风险**：{len(overdue_tasks)} 项任务",
+            f"- **累计深度专注**：{focus_total} 分钟（{focus_total / 60:.1f} 小时）",
+            "",
+            "### 本周交付",
+            *([f"- {t}" for t in stats["done_titles"]] or ["- 暂无标记完成的任务"]),
+            "",
+            "### 下周优先推进",
+            *([f"- {t}" for t in stats["active_titles"][:5]] or ["- 暂无进行中任务"]),
+        ]
+    else:
+        lines = [
+            f"## Forge Weekly Report (Last {body.days}d · as of {today})",
+            "",
+            f"- **Completed**: {len(done_tasks)} tasks",
+            f"- **In Progress / Review**: {len(active_tasks)} tasks",
+            f"- **Overdue Risks**: {len(overdue_tasks)} tasks",
+            f"- **Deep Focus Logged**: {focus_total} min ({focus_total / 60:.1f}h)",
+            "",
+            "### Shipped",
+            *([f"- {t}" for t in stats["done_titles"]] or ["- No completed tasks yet"]),
+            "",
+            "### Next Week Focus",
+            *([f"- {t}" for t in stats["active_titles"][:5]] or ["- No active tasks"]),
+        ]
+    return {
+        "report": {
+            "markdown": "\n".join(lines),
+            "highlights": stats["done_titles"][:4],
+            "next_week_focus": stats["active_titles"][:4],
+            "engine": "orbit-local",
+        },
+        "stats": stats,
+        "engine": llm.last_call_diagnostic(),
+    }
+
+
 @app.get("/api/trips/{project_id}/radar")
 def get_trip_radar(project_id: int, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
@@ -1599,7 +1852,7 @@ def get_trip_radar(project_id: int, ctx=Depends(auth)):
         db.execute("BEGIN")
         project = _need_trip(db, project_id, uid)
         items = db.execute(
-            "SELECT * FROM trip_items WHERE project_id=? AND kind IN ('transit','activity') ORDER BY day_index,start_time,id", (project_id,),
+            "SELECT * FROM trip_items WHERE project_id=? AND kind IN ('transit','stay','activity') ORDER BY day_index,start_time,id", (project_id,),
         ).fetchall()
         vault = db.execute("SELECT * FROM life_vault WHERE user_id=?", (uid,)).fetchall()
     return travel.trip_radar(dict(project), [dict(r) for r in items], [dict(v) for v in vault])
@@ -1624,16 +1877,69 @@ def add_trip_expense_api(project_id: int, body: TripExpenseCreate, ctx=Depends(a
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         _need_trip(db, project_id, uid, write=True)
-        if not db.execute(
-            "SELECT 1 FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=? AND u.username=?",
-            (project_id, body.payer),
-        ).fetchone():
+        member_rows = db.execute(
+            "SELECT u.username FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=?",
+            (project_id,),
+        ).fetchall()
+        member_set = {r["username"] for r in member_rows}
+        if body.payer not in member_set:
             raise HTTPException(422, "payer must be a trip member")
+        beneficiaries = [b for b in dict.fromkeys(body.beneficiaries) if b in member_set]
+        if body.beneficiaries and len(beneficiaries) != len(dict.fromkeys(body.beneficiaries)):
+            raise HTTPException(422, "beneficiaries must be trip members")
         eid = seed.add_trip_expense(
             db, project_id, body.payer, body.amount, body.currency, body.category, body.title, body.title, user_id=uid,
         )
+        if beneficiaries:
+            db.execute(
+                "UPDATE trip_expenses SET beneficiaries_json=? WHERE id=?",
+                (json.dumps(beneficiaries, ensure_ascii=False), eid),
+            )
     bump()
     return {"id": eid}
+
+
+@app.post("/api/trips/{project_id}/expenses/parse")
+def parse_trip_expense_receipt(project_id: int, body: ReceiptParseReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    if not body.text.strip() and not body.image_data_url.strip():
+        raise HTTPException(422, "provide receipt text or image")
+    with get_db() as db:
+        db.execute("BEGIN")
+        project = _need_trip(db, project_id, uid)
+        roam = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='roam'", (uid,)).fetchone()
+    llm.reset_call_diagnostic()
+    with get_db() as db:
+        live = llm.try_live_receipt_parse(
+            db, uid, roam, text=body.text, image_data_url=body.image_data_url, trip=dict(project),
+        )
+        if live and live.get("draft"):
+            llm.record_usage(db, uid, "roam", live["model"], "receipt_parse",
+                             live["prompt_tokens"], live["completion_tokens"], "Receipt parse")
+            return {"draft": live["draft"], "engine": llm.last_call_diagnostic()}
+    local = travel.parse_receipt_local(body.text)
+    return {"draft": local, "engine": llm.last_call_diagnostic()}
+
+
+@app.get("/api/trips/{project_id}/itinerary.ics")
+def export_trip_itinerary_ics(project_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN")
+        project = _need_trip(db, project_id, uid)
+        items = [dict(r) for r in db.execute(
+            "SELECT * FROM trip_items WHERE project_id=? AND packing_category='' ORDER BY day_index,start_time,id",
+            (project_id,),
+        ).fetchall()]
+    ics_text = travel.trip_itinerary_ics(dict(project), items, _today(ctx["user"]))
+    return PlainTextResponse(
+        ics_text,
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="orbit-trip-{project_id}.ics"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.delete("/api/trips/{project_id}/expenses/{expense_id}")
@@ -1908,39 +2214,59 @@ def timebox_task(body: TimeboxReq, ctx=Depends(auth)):
 def sync_inbound_ics(body: IcsSyncReq, ctx=Depends(auth)):
     uid, user = ctx["user"]["id"], ctx["user"]
     raw = body.raw_ics.strip()
+    safe_url = ""
     if not raw and body.url:
-        if not body.url.startswith(("http://", "https://")):
-            raise HTTPException(422, "invalid url")
+        safe_url = _validate_ics_url(body.url)
         try:
-            with urllib.request.urlopen(body.url, timeout=3.0) as resp:
-                raw = resp.read(200_000).decode("utf-8", errors="replace")
+            with urllib.request.urlopen(safe_url, timeout=4.0) as resp:
+                raw = resp.read(250_000).decode("utf-8", errors="replace")
         except Exception as exc:
             raise HTTPException(502, f"could not fetch ICS: {exc}") from exc
     if not raw:
         raise HTTPException(422, "provide url or raw_ics")
-    events = schedule.parse_ics_events(raw, user["home_timezone"])
-    imported = 0
-    touched_days: set[str] = set()
     with get_db() as db:
-        for ev in events[:30]:
-            exists = db.execute(
-                "SELECT 1 FROM schedule_blocks WHERE user_id=? AND date=? AND start_time=? AND end_time=? AND title_en=?",
-                (uid, ev["date"], ev["start"], ev["end"], ev["title"]),
-            ).fetchone()
-            if not exists:
-                seed.add_block(db, uid, ev["date"], ev["start"], ev["end"], ev["title"], ev["title"],
-                               "human", "external_cal", source=body.label)
-                imported += 1
-                touched_days.add(ev["date"])
-        for d in touched_days:
-            schedule.recompute_conflicts(db, uid, d)
-        now_ts = int(time.time())
-        db.execute(
-            "INSERT INTO ics_subscriptions(user_id,label,url,last_synced_at,imported_count,created_at) VALUES(?,?,?,?,?,?)",
-            (uid, body.label, body.url, now_ts, imported, now_ts),
-        )
+        res = _sync_ics_subscription(db, uid, user["home_timezone"], body.label, safe_url, raw)
     bump()
-    return {"imported": imported, "parsed": len(events), "days": sorted(touched_days)}
+    return res
+
+
+@app.post("/api/schedule/ics-subscriptions/{sub_id}/refresh")
+def refresh_ics_subscription(sub_id: int, ctx=Depends(auth)):
+    uid, user = ctx["user"]["id"], ctx["user"]
+    with get_db() as db:
+        sub = db.execute("SELECT * FROM ics_subscriptions WHERE id=? AND user_id=?", (sub_id, uid)).fetchone()
+        if not sub:
+            raise HTTPException(404, "subscription not found")
+        if not sub["url"]:
+            raise HTTPException(422, "subscription has no remote URL")
+        safe_url = _validate_ics_url(sub["url"])
+    try:
+        with urllib.request.urlopen(safe_url, timeout=4.0) as resp:
+            raw = resp.read(250_000).decode("utf-8", errors="replace")
+    except Exception as exc:
+        raise HTTPException(502, f"could not fetch ICS: {exc}") from exc
+    with get_db() as db:
+        res = _sync_ics_subscription(db, uid, user["home_timezone"], sub["label"], safe_url, raw, sub_id=sub_id)
+    bump()
+    return res
+
+
+@app.delete("/api/schedule/ics-subscriptions/{sub_id}")
+def delete_ics_subscription(sub_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        sub = db.execute("SELECT id FROM ics_subscriptions WHERE id=? AND user_id=?", (sub_id, uid)).fetchone()
+        if not sub:
+            raise HTTPException(404, "subscription not found")
+        days = [r["date"] for r in db.execute(
+            "SELECT DISTINCT date FROM schedule_blocks WHERE user_id=? AND subscription_id=?", (uid, sub_id),
+        ).fetchall()]
+        db.execute("DELETE FROM schedule_blocks WHERE user_id=? AND subscription_id=?", (uid, sub_id))
+        db.execute("DELETE FROM ics_subscriptions WHERE id=? AND user_id=?", (sub_id, uid))
+        for d in days:
+            schedule.recompute_conflicts(db, uid, d)
+    bump()
+    return {"ok": True}
 
 
 @app.post("/api/schedule/booking-links", status_code=201)
@@ -2572,8 +2898,30 @@ def create_vault_item(body: VaultCreate, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     with get_db() as db:
         vid = seed.add_vault_item(db, uid, body.kind, body.title, body.title, body.expiry_date, body.cadence_days, body.note, body.note)
+        db.execute(
+            "UPDATE life_vault SET amount=?, currency=?, billing_cycle=? WHERE id=?",
+            (body.amount, body.currency, body.billing_cycle, vid),
+        )
     bump()
     return {"id": vid}
+
+
+@app.post("/api/life/vault/parse")
+def parse_vault_item(body: VaultParseReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    if not body.text.strip() and not body.image_data_url.strip():
+        raise HTTPException(422, "provide text or image")
+    with get_db() as db:
+        iggy = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='iggy'", (uid,)).fetchone()
+    llm.reset_call_diagnostic()
+    with get_db() as db:
+        live = llm.try_live_vault_parse(db, uid, iggy, text=body.text, image_data_url=body.image_data_url)
+        if live and live.get("draft"):
+            llm.record_usage(db, uid, "iggy", live["model"], "vault_parse",
+                             live["prompt_tokens"], live["completion_tokens"], "Life Vault parse")
+            return {"draft": live["draft"], "engine": llm.last_call_diagnostic()}
+    local = travel.parse_vault_local(body.text)
+    return {"draft": local, "engine": llm.last_call_diagnostic()}
 
 
 @app.patch("/api/life/vault/{item_id}")
@@ -2587,11 +2935,20 @@ def patch_vault_item(item_id: int, body: VaultPatch, ctx=Depends(auth)):
         if body.renew_days:
             base = max(date.fromisoformat(row["expiry_date"]), date.fromisoformat(_today(ctx["user"])))
             new_expiry = (base + timedelta(days=body.renew_days)).isoformat()
+        new_title_zh = body.title if body.title is not None else row["title_zh"]
+        new_title_en = body.title if body.title is not None else row["title_en"]
+        new_kind = body.kind if body.kind is not None else row["kind"]
         new_note_zh = body.note if body.note is not None else row["note_zh"]
         new_note_en = body.note if body.note is not None else row["note_en"]
+        new_cadence = body.cadence_days if body.cadence_days is not None else row["cadence_days"]
+        new_amount = body.amount if body.amount is not None else row["amount"]
+        new_currency = body.currency if body.currency is not None else row["currency"]
+        new_cycle = body.billing_cycle if body.billing_cycle is not None else row["billing_cycle"]
         db.execute(
-            "UPDATE life_vault SET expiry_date=?, note_zh=?, note_en=?, updated_at=? WHERE id=?",
-            (new_expiry, new_note_zh, new_note_en, int(time.time()), item_id),
+            "UPDATE life_vault SET title_zh=?, title_en=?, kind=?, expiry_date=?, cadence_days=?, "
+            "note_zh=?, note_en=?, amount=?, currency=?, billing_cycle=?, updated_at=? WHERE id=?",
+            (new_title_zh, new_title_en, new_kind, new_expiry, new_cadence,
+             new_note_zh, new_note_en, new_amount, new_currency, new_cycle, int(time.time()), item_id),
         )
     bump()
     return {"ok": True, "expiry_date": new_expiry}
@@ -2740,12 +3097,37 @@ def bridge_prism_demo_sync(ctx=Depends(auth)):
     return {"ok": True, "created": [tid1, tid2]}
 
 
-@app.post("/api/schedule/reflow")
-def reflow(ctx=Depends(auth)):
+@app.post("/api/bridge/prism/sync")
+def bridge_prism_sync(ctx=Depends(auth)):
+    if config.demo_enabled():
+        return bridge_prism_demo_sync(ctx=ctx)
     uid = ctx["user"]["id"]
     with get_db() as db:
-        result = schedule.reflow(db, uid, _today(ctx["user"]))
-    bump()
+        configured = bool(ops.get_bridge_key(db))
+        recent = db.execute(
+            "SELECT COUNT(*) FROM triage_items WHERE user_id=? AND kind='prism_bridge' AND status='pending'",
+            (uid,),
+        ).fetchone()[0]
+    return {
+        "ok": True,
+        "mode": "live_webhook",
+        "configured": configured,
+        "pending_events": int(recent or 0),
+        "created": [],
+        "message": {
+            "zh": f"Prism 实时桥接已就绪（当前 {recent} 条待处理事件；外部事件通过 /api/bridge/prism 推送）。" if configured else "尚未在 Ops 控制台配置 Prism Bridge Key，不会注入模拟行情事件。",
+            "en": f"Prism live bridge ready ({recent} pending events; external feeds push to /api/bridge/prism)." if configured else "Prism Bridge Key is not configured in Ops; no synthetic events injected.",
+        },
+    }
+
+
+@app.post("/api/schedule/reflow")
+def reflow(dry_run: bool = False, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        result = schedule.reflow(db, uid, _today(ctx["user"]), dry_run=dry_run)
+    if not dry_run:
+        bump()
     return result
 
 
@@ -2860,8 +3242,14 @@ def undo_duty(run_id: str, ctx=Depends(auth)):
 
 @app.patch("/api/agents/{agent_id}")
 def patch_agent(agent_id: int, body: AgentPatch, ctx=Depends(auth)):
-    changes = {k: v for k, v in {"autonomy_gear": body.autonomy_gear, "animal_id": body.animal_id,
-                                 "avatar_style": body.avatar_style}.items() if v is not None}
+    changes = {k: v for k, v in {
+        "autonomy_gear": body.autonomy_gear,
+        "animal_id": body.animal_id,
+        "avatar_style": body.avatar_style,
+        "primary_model": body.primary_model,
+        "fallback_model": body.fallback_model,
+        "monthly_budget_cny": body.monthly_budget_cny,
+    }.items() if v is not None}
     if not changes:
         raise HTTPException(422, "nothing to update")
     with get_db() as db:
@@ -2871,6 +3259,7 @@ def patch_agent(agent_id: int, body: AgentPatch, ctx=Depends(auth)):
         for key, value in changes.items():
             db.execute(f"UPDATE personal_agents SET {key}=? WHERE id=?", (value, agent_id))
         agent = db.execute("SELECT * FROM personal_agents WHERE id=?", (agent_id,)).fetchone()
+    bump()
     return {"ok": True, "avatar_url": mascots.avatar_url(agent["animal_id"], agent["avatar_style"])}
 
 
