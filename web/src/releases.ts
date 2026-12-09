@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.11.0";
+export const CURRENT_VERSION = "v0.11.1";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "task_detail_two_column"
   | "minimal_geist_skin"
   | "work_linear_workspace"
   | "project_exec_portal"
@@ -63,6 +64,49 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.11.1",
+    date: "2026-12-09",
+    headline: {
+      zh: "任务详情重做：居中宽屏两栏视图 · 点击即改自动保存 · J/K 连续切换任务",
+      en: "Task Detail Redesign: Centered Two-Column View, Click-to-Edit Autosave & J/K Navigation",
+    },
+    intro: {
+      zh: "参考 Linear、Jira、Notion、Plane 等主流项目管理工具，把原来 460px 窄右侧抽屉 + 表单式字段 + 手动保存的任务详情，重做为桌面端居中宽屏两栏视图：左侧专注正文与协作，右侧集中属性，所有修改即时自动保存，并保留右侧快速浏览可选模式。",
+      en: "Inspired by Linear, Jira, Notion and Plane, the narrow 460px form-style drawer with manual Save buttons becomes a centered two-column view: content and collaboration on the left, properties on the right, every edit autosaved, with an optional side-peek mode kept for quick triage.",
+    },
+    features: [
+      {
+        id: "task-detail-two-column",
+        tag: { zh: "任务详情", en: "Task Detail" },
+        title: {
+          zh: "居中宽屏两栏任务详情：左正文右属性、点击即改自动保存、连续切换与任务链接",
+          en: "Centered Two-Column Task Detail: Content Left, Properties Right, Autosave, Navigation & Deep Links",
+        },
+        summary: {
+          zh: "桌面端默认在屏幕中央以约 1040px 宽屏打开：大标题、描述、子任务与动态评论在左，状态 / 优先级 / 项目 / 里程碑 / 截止日 / 预估 / 专注在右；去掉所有「保存」按钮，改完即存。",
+          en: "Opens as a ~1040px centered view on desktop with title, description, subtasks and activity on the left and status / priority / project / milestone / due / estimate / focus on the right. All Save buttons are gone; every change persists instantly.",
+        },
+        points: {
+          zh: [
+            "左右两栏布局：左侧大标题可直接点击修改，描述点击即编辑 Markdown；右侧紧凑属性栏一行一项，点一下弹出选择，选完即保存",
+            "全程自动保存：去掉「保存 / 保存笔记」按钮与「编辑 / 预览」切换，失焦、回车或 ⌘↵ 即存，关闭或切换任务时自动补存未提交的草稿",
+            "顶部面包屑显示「项目 / 里程碑 / #编号」，支持 ↑↓ 按钮或 J / K 键直接切换上一个 / 下一个任务，并可一键全屏展开与复制任务链接（打开链接直达该任务）",
+            "右侧快速浏览作为可选模式保留在「⋯ 更多」菜单，并记住你的偏好；手机与折叠屏切换为全屏单栏，删除收进更多菜单并仍先进垃圾站",
+          ],
+          en: [
+            "Two-column layout: inline-editable title and click-to-edit Markdown description on the left; compact one-row properties with popover pickers on the right",
+            "Autosave everywhere: no more Save / Save notes buttons or Edit / Preview toggle; saves on blur, Enter or Cmd+Enter, and flushes drafts on close or navigation",
+            "Breadcrumb header (project / milestone / #id), Up / Down buttons and J / K keys to move between tasks, one-click expand and copy-link that opens the task directly",
+            "Side peek kept as an optional mode in the More menu and remembered per user; mobile and foldables use a full-screen single column; delete lives in More and still goes to Trash",
+          ],
+        },
+        visual: "task_detail_two_column",
+        animated: true,
+        jumpCabin: "work",
+      },
+    ],
+  },
   {
     version: "v0.11.0",
     date: "2026-12-09",

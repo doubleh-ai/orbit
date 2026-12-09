@@ -134,6 +134,7 @@ html[data-skin="minimal"] .btn.primary {
   box-shadow: none;
 }
 html[data-skin="minimal"] .btn.primary:hover { background: var(--cta-hover); border-color: var(--cta-hover); }
+html.dark[data-skin="minimal"] .btn.primary:disabled { background: var(--bg3); border-color: var(--border); color: var(--text3); opacity: 1; }
 html[data-skin="minimal"] h1, html[data-skin="minimal"] h2, html[data-skin="minimal"] .greet { letter-spacing: -0.022em; }
 html[data-skin="minimal"] .sec-hd h3.warn { color: var(--text); }
 .mascot-minimal {

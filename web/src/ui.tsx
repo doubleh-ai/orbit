@@ -216,7 +216,11 @@ export function useModalFocus(onClose: () => void) {
     const focusable = () => Array.from(modal.querySelectorAll<HTMLElement>(
       'button, input:not([type="hidden"]), textarea, a[href], [tabindex]',
     )).filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length);
-    if (!modal.contains(document.activeElement)) focusable()[0]?.focus({ preventScroll: true });
+    if (!modal.contains(document.activeElement)) {
+      // Dialogs that opt in with tabIndex={-1} take focus themselves (keyboard shortcuts work, no stray focus ring).
+      if (modal.tabIndex === -1) modal.focus({ preventScroll: true });
+      else focusable()[0]?.focus({ preventScroll: true });
+    }
 
     function handleKey(event: globalThis.KeyboardEvent) {
       if (event.defaultPrevented || !modal) return;

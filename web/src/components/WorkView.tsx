@@ -92,6 +92,17 @@ export function WorkView() {
         if (Number.isFinite(num) && num > 0) setTaskId(num);
       }
     } catch { /* ignore */ }
+    // Deep link: /?task=<id>#work opens that task directly.
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const linked = Number(params.get("task"));
+      if (Number.isFinite(linked) && linked > 0) {
+        setTaskId(linked);
+        params.delete("task");
+        const rest = params.toString();
+        window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
+      }
+    } catch { /* ignore */ }
   }, []);
 
   const projectIds = new Set(projects.map((p) => p.id));
@@ -298,6 +309,8 @@ export function WorkView() {
 
   // Timeline items: milestones + dated tasks sorted chronologically
   const timelineTasks = [...tasks].filter((tk) => tk.due_date || tk.milestone_id).sort((a, z) => (a.due_date || "9999").localeCompare(z.due_date || "9999"));
+  // Display order used for J / K navigation inside the task detail view.
+  const orderedTasks = COLS.flatMap((col) => tasks.filter((x) => x.status === col.id));
 
   return (
     <div className="stack-lg work-view">
@@ -751,7 +764,17 @@ export function WorkView() {
         </section>
       )}
 
-      {activeTask && <TaskDrawer key={activeTask.id} task={activeTask} canWrite={canWrite(activeTask)} projects={projects} onClose={() => setTaskId(null)} />}
+      {activeTask && (
+        <TaskDrawer
+          key={activeTask.id}
+          task={activeTask}
+          canWrite={canWrite(activeTask)}
+          projects={projects}
+          siblings={orderedTasks}
+          onNavigate={setTaskId}
+          onClose={() => setTaskId(null)}
+        />
+      )}
 
       {healthOpen && project && (
         <Modal title={t("workHealthUpdates")} closeLabel={t("close")} onClose={() => setHealthOpen(false)}>

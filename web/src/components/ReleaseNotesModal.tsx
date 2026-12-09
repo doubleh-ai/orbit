@@ -19,6 +19,35 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "task_detail_two_column":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="10" className="rn-panel" />
+          <rect x="24" y="18" width="312" height="16" rx="4" className="rn-card-tint" />
+          <text x="32" y="29" className="rn-mono-sm">{zh ? "Prism V2 / M1 / #128" : "Prism V2 / M1 / #128"}</text>
+          <text x="328" y="29" textAnchor="end" className="rn-mono-sm">{zh ? "3/9  ↑ ↓  全屏  链接  ⋯" : "3/9  ↑ ↓  Expand  Link  ⋯"}</text>
+          <g className="rn-slide-a">
+            <rect x="24" y="40" width="206" height="98" rx="6" className="rn-card-surface" />
+            <text x="34" y="57" className="rn-txt-bold">{zh ? "写下本周最重要的一件事" : "Write this week's top priority"}</text>
+            <text x="34" y="73" className="rn-mono-sm">{zh ? "描述 · 点击即编辑 · 自动保存" : "Description · click to edit · autosave"}</text>
+            <rect x="34" y="82" width="186" height="5" rx="2.5" className="rn-card-tint" />
+            <rect x="34" y="82" width="74" height="5" rx="2.5" fill="var(--accent)" />
+            <text x="34" y="101" className="rn-mono-sm">{zh ? "子任务 2/5   + 添加 · AI 拆解" : "Subtasks 2/5   + Add · AI"}</text>
+            <rect x="34" y="110" width="186" height="20" rx="5" className="rn-card-tint" />
+            <text x="42" y="123" className="rn-mono-sm">{zh ? "写评论…            ⌘↵ 发送" : "Write a comment…      ⌘↵ send"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="236" y="40" width="100" height="98" rx="6" className="rn-card-tint" />
+            <text x="244" y="56" className="rn-mono-sm">{zh ? "状态  ● 进行中" : "Status  ● Doing"}</text>
+            <text x="244" y="71" className="rn-mono-sm">{zh ? "优先级  P0" : "Priority  P0"}</text>
+            <text x="244" y="86" className="rn-mono-sm">{zh ? "里程碑  ◆ M1" : "Milestone  ◆ M1"}</text>
+            <text x="244" y="101" className="rn-mono-sm">{zh ? "截止  12月18日" : "Due  Dec 18"}</text>
+            <rect x="244" y="112" width="84" height="18" rx="5" className="rn-pill-accent" />
+            <text x="286" y="125" textAnchor="middle" className="rn-pill-txt">{zh ? "开始专注" : "Focus"}</text>
+          </g>
+        </svg>
+      );
+
     case "minimal_geist_skin":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

@@ -12,6 +12,6 @@ createRoot(document.getElementById("root")!).render(
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js?v=0110").catch(() => undefined);
+    navigator.serviceWorker.register("/sw.js?v=0111").catch(() => undefined);
   });
 }
