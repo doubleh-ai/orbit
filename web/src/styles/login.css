@@ -864,3 +864,54 @@ html.dark .login-submit {
     animation: none;
   }
 }
+
+.login-skin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 560;
+  white-space: nowrap;
+  flex: none;
+}
+.login-skin-btn:hover,
+.login-skin-btn[data-minimal="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+@media (max-width: 560px) {
+  .login-skin-btn { width: 30px; padding: 0; }
+  .login-skin-btn span { display: none; }
+}
+html[data-skin="minimal"] .login-shell {
+  background: var(--bg);
+}
+html[data-skin="minimal"] .login-stage-card {
+  max-width: 440px;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 28px 26px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-raised);
+}
+html[data-skin="minimal"] .login-topbar-logo {
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+html[data-skin="minimal"] .login-topbar-badge {
+  border-radius: 6px;
+  background: var(--bg2);
+  border-color: var(--border);
+  color: var(--text2);
+}

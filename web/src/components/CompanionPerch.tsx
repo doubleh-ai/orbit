@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Maximize2, Minimize2, Sparkles } from "lucide-react";
+import { Maximize2, MessageSquare, Minimize2, Sparkles } from "lucide-react";
+import { useSkin } from "../skin";
 import type { Agent, Cabin } from "../types";
 import type { ArtStyle } from "../vendor/dh-companion/types";
 import { MascotAvatar } from "./MascotAvatar";
@@ -19,6 +20,7 @@ interface Props {
 const COMPACT_MQ = "(max-width: 767px)";
 
 export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, overlayOpen = false, onOpenDock, t }: Props) {
+  const skin = useSkin();
   const [celebrating, setCelebrating] = useState(false);
   const [patted, setPatted] = useState(false);
   const [compact, setCompact] = useState(() => {
@@ -97,6 +99,31 @@ export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, overl
   const artStyle: ArtStyle = "cel";
 
   const isHidden = dockOpen || overlayOpen;
+
+  if (skin === "minimal") {
+    return (
+      <div
+        className="companion-perch is-minimal"
+        data-hidden={isHidden}
+        data-compact={compact}
+        aria-hidden={isHidden}
+      >
+        <button
+          type="button"
+          className="perch-stage perch-minimal-btn"
+          onClick={onOpenDock}
+          title={`${agent.name} · ${t("perchOpenDock")}`}
+          aria-label={`${agent.name} · ${t("perchOpenDock")}`}
+          tabIndex={isHidden ? -1 : 0}
+        >
+          <MessageSquare size={compact ? 18 : 15} strokeWidth={1.85} aria-hidden="true" />
+          {!compact && <span className="perch-minimal-lbl">{t("minimalCopilotBtn")}</span>}
+          {!compact && <span className="perch-minimal-agent">{agent.name}</span>}
+          {pending > 0 && <i className={compact ? "perch-float-dot tnum" : "perch-badge tnum"}>{pending}</i>}
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div

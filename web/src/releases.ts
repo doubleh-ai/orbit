@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.7.2";
+export const CURRENT_VERSION = "v0.8.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "minimal_skin_ios_dock"
   | "web_search_ios_kbd"
   | "mobile_fold_island"
   | "pwa_push_ingest"
@@ -47,6 +48,49 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.8.0",
+    date: "2026-12-09",
+    headline: {
+      zh: "简约办公皮肤与多端同步 · 移动端交流舱零虚化/零空白重构",
+      en: "Minimal Office Skin with Multi-Device Sync & Mobile Copilot Native Redesign",
+    },
+    intro: {
+      zh: "推出专为职场办公电脑打造的「简约办公」中性极简皮肤（全面隐藏卡通宠物、切换现代无衬线中性灰蓝配色、支持云端多端同步保存与单台设备独立固定），同时彻底重构移动端交流舱，消除 iOS 状态栏顶部虚化与底部大块空白。",
+      en: "Introduces the work-safe Minimal Office skin (zero cartoon mascots, crisp slate/graphite palette, cloud-synced across devices with optional per-workstation pinning) and redesigns the mobile Copilot dock to eliminate iOS top status-bar blur and bottom blank voids.",
+    },
+    features: [
+      {
+        id: "minimal-skin-ios-dock",
+        tag: { zh: "简约皮肤 & 移动端重构", en: "Minimal Skin & iOS Dock" },
+        title: {
+          zh: "职场「简约办公」皮肤 · 多端云保存与本机固定 · iOS 交流舱精修",
+          en: "Minimal Office Skin, Cross-Device Persistence & Redesigned Mobile Copilot",
+        },
+        summary: {
+          zh: "顶栏、登录页、指令面板与设置页一键切换「经典灵动 / 简约办公」，默认写入云端账号并在所有登录设备间实时同步；也可在公司电脑单独勾选「仅固定当前设备」；手机端交流舱重构为单行对齐顶栏、全宽三栏模式条与贴底输入框。",
+          en: "Toggle between Companion and Minimal Office from the topbar, login screen, Command Palette, or Settings—synced to your account across devices or pinned per workstation—while mobile Copilot adopts a crisp single-row header and bottom-flush composer.",
+        },
+        points: {
+          zh: [
+            "职场「简约办公」皮肤：采用现代中性灰白 / 碳黑配色与无衬线字体，移除背景光晕与全站卡通动物形象，伙伴头像转为极简字母徽标，右下角悬浮宠物切换为低调「AI 助手」胶囊，登录页精简为居中单栏登录卡",
+            "多端配置云端保存 + 本机独立固定：皮肤偏好存入账号数据库并通过 SSE 在所有已登录设备间实时同步；也可在「六席伙伴 → 时区与通知」将办公电脑独立固定为简约皮肤，不影响个人手机端",
+            "消除 iOS 顶部虚化：PWA 状态栏切换为标准主题色模式，移动端交流舱重构为 32px 单行水平导航头并预留安全区上边距，彻底避开 iOS 26 顶部状态栏渐进虚化带",
+            "消除交流舱底部大片空白：仅在键盘真正弹出时绑定 `visualViewport` 高度，常态下原生 `top: 0; bottom: 0` 满屏贴底，搭配全宽三栏模式条与清晰分割线",
+          ],
+          en: [
+            "Work-safe Minimal Office skin: clean neutral slate/graphite palette, sans-serif headings, zero ambient glows, zero cartoon mascots (replaced by crisp geometric monograms and a discreet Copilot pill), and a focused single-card login screen",
+            "Multi-device cloud sync + optional workstation pin: persists `skin` in your account with live SSE sync across devices, plus a 1-click per-device pin option in Settings so your office PC stays Minimal independently of your phone",
+            "Eliminates iOS top status-bar blur: uses standard theme-color PWA status bar and a redesigned compact single-row mobile Copilot header positioned cleanly below the Dynamic Island feather zone",
+            "Eliminates bottom blank void: pins Copilot flush to `top: 0; bottom: 0` when the keyboard is closed and only applies `visualViewport` height when an input is actively focused with the virtual keyboard open",
+          ],
+        },
+        visual: "minimal_skin_ios_dock",
+        animated: true,
+        jumpCabin: "agents",
+      },
+    ],
+  },
   {
     version: "v0.7.2",
     date: "2026-12-09",

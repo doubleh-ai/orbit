@@ -341,3 +341,48 @@ html.dark .perch-shadow {
     .perch-stage:hover { translate: 0 -4px; }
   }
 }
+
+.companion-perch.is-minimal {
+  right: 20px;
+  bottom: 20px;
+}
+.companion-perch.is-minimal .perch-minimal-btn {
+  pointer-events: auto;
+  width: auto;
+  height: 40px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border2);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: var(--shadow-raised);
+  animation: none;
+}
+.companion-perch.is-minimal .perch-minimal-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  translate: 0 -1px;
+}
+.perch-minimal-agent {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text3);
+}
+.companion-perch.is-minimal[data-compact="true"] .perch-minimal-btn {
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border-radius: 12px;
+  justify-content: center;
+}
+@media (max-width: 900px) {
+  .companion-perch.is-minimal {
+    right: max(12px, calc(10px + var(--safe-right)));
+    bottom: calc(74px + var(--safe-bottom));
+  }
+}

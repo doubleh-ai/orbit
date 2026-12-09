@@ -84,6 +84,7 @@ class Credentials(Body):
 class Preferences(Body):
     locale: str | None = Field(default=None, pattern="^(zh|en)$")
     theme: str | None = Field(default=None, pattern="^(light|dark)$")
+    skin: str | None = Field(default=None, pattern="^(companion|minimal)$")
     focus_dnd: bool | None = None
     home_timezone: str | None = None
     secondary_timezone: str | None = None
@@ -577,8 +578,9 @@ def _start_session(db, response: Response, user_id: int) -> str:
 
 
 def _public_user(u) -> dict:
+    skin = u["skin"] if "skin" in u.keys() and u["skin"] in ("companion", "minimal") else "companion"
     return {"id": u["id"], "username": u["username"], "display_name": u["display_name"], "locale": u["locale"],
-            "theme": u["theme"], "focus_dnd": bool(u["focus_dnd"]), "daily_capacity_hours": u["daily_capacity_hours"],
+            "theme": u["theme"], "skin": skin, "focus_dnd": bool(u["focus_dnd"]), "daily_capacity_hours": u["daily_capacity_hours"],
             "home_timezone": u["home_timezone"], "secondary_timezone": u["secondary_timezone"],
             "quiet_hours": u["quiet_hours"], "ics_path": f"/api/calendar/{u['ics_token']}.ics"}
 
@@ -922,7 +924,7 @@ def export_my_data(ctx=Depends(auth)):
     with get_db() as db:
         db.execute("BEGIN")
         user = db.execute(
-            "SELECT id,username,display_name,locale,theme,focus_dnd,daily_capacity_hours,home_timezone,secondary_timezone,"
+            "SELECT id,username,display_name,locale,theme,skin,focus_dnd,daily_capacity_hours,home_timezone,secondary_timezone,"
             "quiet_hours,created_at,is_owner,is_active FROM users WHERE id=?", (uid,),
         ).fetchone()
         if user is None or not user["is_active"]:
@@ -955,6 +957,8 @@ def preferences(body: Preferences, ctx=Depends(auth)):
         for key, value in changes.items():
             db.execute(f"UPDATE users SET {key}=? WHERE id=?", (value, uid))  # keys come from the closed model
         user = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    if changes:
+        bump()
     return {"user": _public_user(user)}
 
 

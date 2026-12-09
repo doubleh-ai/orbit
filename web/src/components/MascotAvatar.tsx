@@ -1,3 +1,4 @@
+import { useSkin } from "../skin";
 import type { DhCompanionAttributes } from "../vendor/dh-companion/react";
 import type { ArtStyle, CompanionPose, CompanionVariant, ContainerShape, EngineMode } from "../vendor/dh-companion/types";
 
@@ -57,6 +58,21 @@ export function MascotAvatar({
   status = "idle",
   ring = true,
 }: Props) {
+  const skin = useSkin();
+  if (skin === "minimal") {
+    const fontSize = Math.max(10, Math.round(size * 0.4));
+    return (
+      <span
+        className="mascot-minimal"
+        data-status={status}
+        style={{ width: size, height: size, fontSize }}
+        aria-label={name}
+        title={name}
+      >
+        {name.slice(0, 1).toUpperCase()}
+      </span>
+    );
+  }
   const parsed = parseCompanionFromUrl(url);
   const resolvedAnimal = animal ?? parsed.animal;
   const resolvedStyle: ArtStyle = "cel";

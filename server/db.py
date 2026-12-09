@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   locale TEXT NOT NULL DEFAULT 'zh' CHECK(locale IN ('zh','en')),
   theme TEXT NOT NULL DEFAULT 'light' CHECK(theme IN ('light','dark')),
+  skin TEXT NOT NULL DEFAULT 'companion' CHECK(skin IN ('companion','minimal')),
   focus_dnd INTEGER NOT NULL DEFAULT 1,
   daily_capacity_hours REAL NOT NULL DEFAULT 5,
   home_timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
@@ -530,6 +531,7 @@ def init_db() -> None:
         _ensure_column(db, "agent_messages", "meta_json", "TEXT NOT NULL DEFAULT '{}'")
         _ensure_column(db, "users", "is_owner", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "users", "is_active", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(db, "users", "skin", "TEXT NOT NULL DEFAULT 'companion'")
         _ensure_column(db, "autopilot_runs", "title_zh", "TEXT")
         _ensure_column(db, "autopilot_runs", "title_en", "TEXT")
         _ensure_column(db, "autopilot_runs", "summary_zh", "TEXT")

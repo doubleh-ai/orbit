@@ -13,9 +13,10 @@ import { PwaCenterCard } from "./PwaCenterCard";
 type Tab = "seats" | "finops" | "time" | "memory";
 
 function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; onToggle: () => void }) {
-  const { state, t, b, run } = useApp();
+  const { state, t, b, run, skin } = useApp();
   const patch = (body: Record<string, string>) => run(() => api(`/api/agents/${agent.id}`, "PATCH", body));
   const curAnimal = state.mascots.animals.find((a) => a.id === agent.animal_id);
+  const minimal = skin === "minimal";
   return (
     <article className="card seat">
       <header>
@@ -26,13 +27,13 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
           variant="full"
           pose="sit"
           name={agent.name}
-          size={82}
+          size={minimal ? 42 : 82}
           status="idle"
         />
         <div className="grow seat-meta">
           <div className="row-gap wrap">
             <h3>{agent.name}</h3>
-            {curAnimal && <span className="badge">{b(curAnimal.name)}</span>}
+            {!minimal && curAnimal && <span className="badge">{b(curAnimal.name)}</span>}
           </div>
           <p className="muted small">{b(agent.role)}</p>
           <p className="small">{b(agent.charter)}</p>
@@ -43,30 +44,34 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
         <Seg value={agent.gear} label={t("gear")} onChange={(g) => patch({ autonomy_gear: g })}
           options={(["shadow", "copilot", "autopilot"] as const).map((g) => ({ id: g, label: t(`gear_${g}`) }))} />
       </div>
-      <button type="button" className="seat-toggle" aria-expanded={expanded} onClick={onToggle}>
-        <span>{expanded ? t("collapseMascot") : t("customizeMascot")}</span>
-        <span className="select-chev"><ChevronDownIcon size={14} /></span>
-      </button>
-      {expanded && (
-        <div className="seat-drawer stack">
-          <div className="field">{t("pickAnimal")}
-            <div className="animals" role="listbox" aria-label={t("pickAnimal")}>
-              {state.mascots.animals.map((a) => (
-                <button type="button" key={a.id} role="option" aria-selected={agent.animal_id === a.id} title={b(a.name)} className="animal" data-on={agent.animal_id === a.id}
-                  onClick={() => patch({ animal_id: a.id })}>
-                  <img src={companionThumbUrl(a.id, "cel")} alt={b(a.name)} width={40} height={40} loading="lazy" />
-                </button>
-              ))}
+      {!minimal && (
+        <>
+          <button type="button" className="seat-toggle" aria-expanded={expanded} onClick={onToggle}>
+            <span>{expanded ? t("collapseMascot") : t("customizeMascot")}</span>
+            <span className="select-chev"><ChevronDownIcon size={14} /></span>
+          </button>
+          {expanded && (
+            <div className="seat-drawer stack">
+              <div className="field">{t("pickAnimal")}
+                <div className="animals" role="listbox" aria-label={t("pickAnimal")}>
+                  {state.mascots.animals.map((a) => (
+                    <button type="button" key={a.id} role="option" aria-selected={agent.animal_id === a.id} title={b(a.name)} className="animal" data-on={agent.animal_id === a.id}
+                      onClick={() => patch({ animal_id: a.id })}>
+                      <img src={companionThumbUrl(a.id, "cel")} alt={b(a.name)} width={40} height={40} loading="lazy" />
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
+          )}
+        </>
       )}
     </article>
   );
 }
 
 export function AgentsView() {
-  const { state, t, b, locale, run, setHome, setSecondary, openQuickImport, toast } = useApp();
+  const { state, t, b, locale, run, setHome, setSecondary, openQuickImport, toast, skin, setSkin, deviceSkinPin, setDeviceSkinPin } = useApp();
   const [tab, setTab] = useState<Tab>("seats");
   const [openSeat, setOpenSeat] = useState<number | null>(null);
   const [editRouteSeat, setEditRouteSeat] = useState<Agent | null>(null);
@@ -190,6 +195,32 @@ export function AgentsView() {
       {tab === "time" && (
         <div className="grid-2">
           <div className="stack-lg">
+            <section className="card pad stack">
+              <h3>{t("skinSyncTitle")}</h3>
+              <p className="muted small">{t("skinSyncHint")}</p>
+              <div className="field"><span>{t("skinLabel")}</span>
+                <Seg
+                  value={skin}
+                  label={t("skinLabel")}
+                  onChange={setSkin}
+                  options={[
+                    { id: "companion", label: t("skinCompanion") },
+                    { id: "minimal", label: t("skinMinimal") },
+                  ]}
+                />
+              </div>
+              <div className="field"><span>{t("skinScopeLabel")}</span>
+                <Seg
+                  value={deviceSkinPin ? "device" : "account"}
+                  label={t("skinScopeLabel")}
+                  onChange={(scope) => setDeviceSkinPin(scope === "device" ? skin : null)}
+                  options={[
+                    { id: "account", label: t("skinScopeAccount") },
+                    { id: "device", label: t("skinScopeDevice") },
+                  ]}
+                />
+              </div>
+            </section>
             <section className="card pad stack">
               <h3>{t("zonesTitle")}</h3>
               <div className="field"><span>{t("homeZone")}</span>

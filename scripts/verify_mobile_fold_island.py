@@ -87,7 +87,7 @@ def run_suite() -> dict:
             # Sign in via Demo account
             page.evaluate("""async () => {
                 await fetch('/api/auth/demo', { method: 'POST' });
-                localStorage.setItem('orbit.seen_release', 'v0.7.2');
+                localStorage.setItem('orbit.seen_release', 'v0.8.0');
             }""")
             page.reload(wait_until="networkidle")
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
@@ -115,24 +115,32 @@ def run_suite() -> dict:
                 errors.append(f"[DI shell] perch not compact/in-bounds: {shell_metrics}")
             passed.append("dynamic_island_shell_393x852")
 
-            # Copilot dock safe-area, iOS standalone floor, web toggle, keyboard lock & swipe-right dismiss
+            # Copilot dock safe-area, unblurred single-row header, flush bottom (0 blank void), web toggle, keyboard lock & swipe-right dismiss
             page.evaluate("() => { document.documentElement.dataset.iosStandalone = 'true'; }")
             page.locator(".perch-stage").click()
             page.wait_for_timeout(200)
             dock_m = page.evaluate("""() => {
+                const shell = document.querySelector('.copilot-shell')?.getBoundingClientRect();
                 const backBtn = document.querySelector('.copilot-shell .dock-back-btn')?.getBoundingClientRect();
+                const titleEl = document.querySelector('.copilot-shell .dock-identity strong')?.getBoundingClientRect();
                 const closeBtn = document.querySelector('.copilot-shell .dock-close-btn')?.getBoundingClientRect();
+                const cp = document.querySelector('.copilot-shell .dock-composer')?.getBoundingClientRect();
                 const cpBox = document.querySelector('.copilot-shell .dock-composer-box')?.getBoundingClientRect();
                 const webBtn = document.querySelector('.copilot-shell .dock-web-btn')?.getBoundingClientRect();
                 return {
+                    shellBottom: shell ? Math.round(shell.bottom) : 0,
                     backTop: backBtn ? Math.round(backBtn.top) : -1,
+                    titleTop: titleEl ? Math.round(titleEl.top) : -1,
                     closeTop: closeBtn ? Math.round(closeBtn.top) : -1,
+                    cpBottomEdge: cp ? Math.round(cp.bottom) : 0,
                     cpBottom: cpBox ? Math.round(cpBox.bottom) : 9999,
                     hasWebBtn: Boolean(webBtn && webBtn.width > 20),
                 };
             }""")
-            if dock_m["backTop"] < 54 or dock_m["closeTop"] < 54:
-                errors.append(f"[DI copilot] header back/close top {dock_m} < 54")
+            if dock_m["backTop"] < 65 or dock_m["titleTop"] < 65 or dock_m["closeTop"] < 65:
+                errors.append(f"[DI copilot] header elements too close to Dynamic Island blur zone: {dock_m}")
+            if dock_m["shellBottom"] < 850 or dock_m["cpBottomEdge"] < 850:
+                errors.append(f"[DI copilot] bottom blank void detected (expected flush 852): {dock_m}")
             if dock_m["cpBottom"] > 818:
                 errors.append(f"[DI copilot] composer box bottom {dock_m['cpBottom']} > 818")
             if not dock_m["hasWebBtn"]:
@@ -372,6 +380,39 @@ def run_suite() -> dict:
                 errors.append(f"[DualFold resize 768->344] expected perch data-compact=true, got {fold_perch}")
             check_no_overflow(page, "DualFold resize 768->344", errors)
             passed.append("dualfold_unfolded_and_live_resize")
+
+            # 5. Minimal Office Skin verification (zero cartoon dh-companion, 0px overflow on desktop & mobile)
+            page.set_viewport_size({"width": 1280, "height": 800})
+            page.goto(f"{base_url}/#triage", wait_until="networkidle")
+            page.locator(".topbar .skin-btn").click()
+            page.wait_for_timeout(250)
+            min_desktop = page.evaluate("""() => ({
+                skin: document.documentElement.dataset.skin,
+                mascots: document.querySelectorAll('dh-companion').length,
+                monograms: document.querySelectorAll('.mascot-minimal').length,
+                hasMinimalPerch: Boolean(document.querySelector('.companion-perch.is-minimal .perch-minimal-btn')),
+            })""")
+            if min_desktop["skin"] != "minimal" or min_desktop["mascots"] != 0 or min_desktop["monograms"] < 4 or not min_desktop["hasMinimalPerch"]:
+                errors.append(f"[Minimal skin desktop] unexpected state: {min_desktop}")
+            check_no_overflow(page, "Minimal desktop 1280x800", errors)
+
+            page.set_viewport_size({"width": 393, "height": 852})
+            page.wait_for_timeout(160)
+            min_mobile = page.evaluate("""() => {
+                const btn = document.querySelector('.companion-perch.is-minimal .perch-stage')?.getBoundingClientRect();
+                return {
+                    mascots: document.querySelectorAll('dh-companion').length,
+                    perchW: btn ? Math.round(btn.width) : 999,
+                    perchRight: btn ? Math.round(btn.right) : 999,
+                };
+            }""")
+            if min_mobile["mascots"] != 0 or min_mobile["perchW"] > 64 or min_mobile["perchRight"] > 393:
+                errors.append(f"[Minimal skin mobile] unexpected state: {min_mobile}")
+            check_no_overflow(page, "Minimal mobile 393x852", errors)
+            # Toggle back to companion
+            page.locator(".topbar .skin-btn").click()
+            page.wait_for_timeout(180)
+            passed.append("minimal_office_skin_desktop_and_mobile")
 
             browser.close()
     finally:

@@ -19,6 +19,48 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "minimal_skin_ios_dock":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          {/* Left: Minimal Office Desktop */}
+          <rect x="12" y="12" width="182" height="132" rx="10" className="rn-panel" />
+          <text x="24" y="30" className="rn-label">{zh ? "简约办公 · 多端同步" : "MINIMAL OFFICE · SYNC"}</text>
+          <rect x="22" y="38" width="162" height="20" rx="5" className="rn-card-surface" />
+          <rect x="28" y="43" width="10" height="10" rx="3" className="rn-accent-fill" />
+          <text x="44" y="52" className="rn-txt-bold">{zh ? "无卡通 · 中性灰蓝" : "Clean Slate · 0 Mascots"}</text>
+          <g className="rn-slide-a">
+            <rect x="22" y="65" width="78" height="36" rx="6" className="rn-card-surface" />
+            <rect x="29" y="73" width="18" height="18" rx="5" className="rn-card-tint" />
+            <text x="38" y="85" textAnchor="middle" className="rn-mono-accent">N</text>
+            <text x="53" y="81" className="rn-txt-bold">Navi</text>
+            <text x="53" y="93" className="rn-mono-sm">{zh ? "总管" : "Lead"}</text>
+            <rect x="106" y="65" width="78" height="36" rx="6" className="rn-card-surface" />
+            <rect x="113" y="73" width="18" height="18" rx="5" className="rn-card-tint" />
+            <text x="122" y="85" textAnchor="middle" className="rn-mono-accent">F</text>
+            <text x="137" y="81" className="rn-txt-bold">Forge</text>
+            <text x="137" y="93" className="rn-mono-sm">{zh ? "研发" : "Dev"}</text>
+          </g>
+          <rect x="22" y="109" width="162" height="24" rx="6" className="rn-pill-accent" />
+          <text x="103" y="124" textAnchor="middle" className="rn-pill-txt">{zh ? "云端多端保存 · 支持本机固定" : "Cloud Sync + Workstation Pin"}</text>
+
+          {/* Right: Redesigned Mobile Copilot (Zero Top Blur, Zero Bottom Void) */}
+          <rect x="206" y="12" width="142" height="132" rx="16" className="rn-panel" />
+          <rect x="256" y="18" width="42" height="8" rx="4" fill="var(--text)" opacity="0.86" />
+          <rect x="214" y="34" width="126" height="20" rx="5" className="rn-card-surface" />
+          <text x="221" y="47" className="rn-mono-accent">{zh ? "返回" : "Back"}</text>
+          <text x="277" y="47" textAnchor="middle" className="rn-txt-bold">Navi · sol</text>
+          <path d="M 328 41 L 334 47 M 334 41 L 328 47" stroke="var(--text)" strokeWidth="1.4" strokeLinecap="round" />
+          <rect x="214" y="58" width="126" height="16" rx="4" className="rn-card-tint" />
+          <text x="277" y="69" textAnchor="middle" className="rn-mono-sm">{zh ? "全宽三栏模式 · 零虚化" : "Full-Width Modes · Crisp"}</text>
+          <g className="rn-slide-b">
+            <rect x="214" y="80" width="96" height="18" rx="5" className="rn-card-surface" />
+            <rect x="248" y="102" width="92" height="16" rx="5" className="rn-accent-fill" />
+          </g>
+          <rect x="214" y="122" width="126" height="16" rx="5" className="rn-card-surface" />
+          <text x="277" y="133" textAnchor="middle" className="rn-mono-accent">{zh ? "贴底输入 · 零空白" : "Bottom-Flush · 0 Gap"}</text>
+        </svg>
+      );
+
     case "web_search_ios_kbd":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

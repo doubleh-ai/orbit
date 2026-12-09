@@ -350,7 +350,8 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     return () => previous?.focus({ preventScroll: true });
   }, [open]);
 
-  // Sync iOS Safari / standalone PWA VisualViewport & lock background body scroll on full-screen mobile
+  // Sync iOS Safari / standalone PWA VisualViewport ONLY when virtual keyboard is open,
+  // and lock background scroll without triggering Safari's top progressive scroll-blur pocket.
   useEffect(() => {
     const el = dockRef.current;
     if (!open || !el || window.innerWidth > 1080) {
@@ -364,43 +365,63 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     const isFullMobile = window.innerWidth < 600;
     const savedScrollY = window.scrollY;
     if (isFullMobile) {
-      document.body.style.position = "fixed";
-      document.body.style.top = `-${savedScrollY}px`;
-      document.body.style.left = "0";
-      document.body.style.right = "0";
-      document.body.style.width = "100%";
+      if (savedScrollY > 0) window.scrollTo(0, 0);
+      document.documentElement.style.overflow = "hidden";
+      document.body.style.overflow = "hidden";
     }
+    let baseVvHeight = Math.max(Math.round(window.visualViewport?.height ?? 0), window.innerHeight);
+    let focusTimers: number[] = [];
     const syncViewport = () => {
       const vv = window.visualViewport;
       const vh = Math.round(vv ? vv.height : window.innerHeight);
       const vt = Math.round(vv ? vv.offsetTop : 0);
-      el.style.setProperty("--vv-height", `${vh}px`);
-      el.style.setProperty("--vv-top", `${vt}px`);
-      const nextKbd = window.innerHeight - vh > 110;
+      const activeEl = document.activeElement;
+      const inputFocused = Boolean(
+        activeEl && el.contains(activeEl) && (activeEl.tagName === "TEXTAREA" || activeEl.tagName === "INPUT"),
+      );
+      if (!inputFocused && vh > baseVvHeight) {
+        baseVvHeight = vh;
+      }
+      const nextKbd = inputFocused && (baseVvHeight - vh > 90 || window.innerHeight - vh > 110);
+      if (nextKbd) {
+        el.style.setProperty("--vv-height", `${vh}px`);
+        el.style.setProperty("--vv-top", `${vt}px`);
+      } else {
+        el.style.removeProperty("--vv-height");
+        el.style.removeProperty("--vv-top");
+      }
       setKbdOpen((prev) => {
         if (nextKbd && !prev) window.requestAnimationFrame(() => scrollToEnd(true));
         return nextKbd;
       });
+    };
+    const scheduleSync = () => {
+      syncViewport();
+      focusTimers.push(window.setTimeout(syncViewport, 60));
+      focusTimers.push(window.setTimeout(syncViewport, 220));
     };
     syncViewport();
     const vv = window.visualViewport;
     vv?.addEventListener("resize", syncViewport);
     vv?.addEventListener("scroll", syncViewport);
     window.addEventListener("resize", syncViewport);
+    el.addEventListener("focusin", scheduleSync);
+    el.addEventListener("focusout", scheduleSync);
     return () => {
+      for (const tid of focusTimers) window.clearTimeout(tid);
+      focusTimers = [];
       vv?.removeEventListener("resize", syncViewport);
       vv?.removeEventListener("scroll", syncViewport);
       window.removeEventListener("resize", syncViewport);
+      el.removeEventListener("focusin", scheduleSync);
+      el.removeEventListener("focusout", scheduleSync);
       el.style.removeProperty("--vv-height");
       el.style.removeProperty("--vv-top");
       setKbdOpen(false);
       if (isFullMobile) {
-        document.body.style.position = "";
-        document.body.style.top = "";
-        document.body.style.left = "";
-        document.body.style.right = "";
-        document.body.style.width = "";
-        window.scrollTo(0, savedScrollY);
+        document.documentElement.style.overflow = "";
+        document.body.style.overflow = "";
+        if (savedScrollY > 0) window.scrollTo(0, savedScrollY);
       }
     };
   }, [open]);
@@ -655,11 +676,11 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
             url={lead.avatar_url}
             animal={lead.animal_id}
             artStyle="cel"
-            variant="full"
+            variant="bust"
             pose={busy ? "work" : "sit"}
-            shape="floating"
+            shape="medallion"
             name={lead.name}
-            size={46}
+            size={32}
             ring={false}
             status={busy ? "working" : "idle"}
           />

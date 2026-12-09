@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Eye, EyeOff, Sparkles } from "lucide-react";
+import { ArrowRight, Briefcase, Eye, EyeOff, Sparkles } from "lucide-react";
 import { api, ApiError, setCsrf } from "../api";
 import { CURRENT_VERSION } from "../releases";
-import type { Locale, Theme, UserInfo } from "../types";
+import type { Locale, Skin, Theme, UserInfo } from "../types";
 import type { CompanionPose } from "../vendor/dh-companion/types";
 import { LoginAmbientCanvas } from "./LoginAmbientCanvas";
 import { companionThumbUrl, MascotAvatar } from "./MascotAvatar";
@@ -34,12 +34,14 @@ interface Props {
   t: (key: string, vars?: Record<string, string | number>) => string;
   locale: Locale;
   theme: Theme;
+  skin: Skin;
   toggleLang: () => void;
   toggleTheme: () => void;
+  toggleSkin: () => void;
   onAuthed: (user: UserInfo, csrf: string) => void;
 }
 
-export function LoginView({ t, locale, theme, toggleLang, toggleTheme, onAuthed }: Props) {
+export function LoginView({ t, locale, theme, skin, toggleLang, toggleTheme, toggleSkin, onAuthed }: Props) {
   const urlInvite = new URLSearchParams(window.location.search).get("invite") || "";
   const [mode, setMode] = useState<"login" | "register">(urlInvite ? "register" : "login");
   const [invite, setInvite] = useState(urlInvite);
@@ -160,8 +162,8 @@ export function LoginView({ t, locale, theme, toggleLang, toggleTheme, onAuthed 
   const heroStatus = celebrating ? "celebrate" : pose === "work" ? "working" : pose === "rest" ? "resting" : "idle";
 
   return (
-    <div className="login-shell">
-      <LoginAmbientCanvas theme={theme} />
+    <div className="login-shell" data-skin={skin}>
+      {skin !== "minimal" && <LoginAmbientCanvas theme={theme} />}
 
       <header className="login-topbar">
         <div className="login-topbar-brand">
@@ -172,6 +174,17 @@ export function LoginView({ t, locale, theme, toggleLang, toggleTheme, onAuthed 
           <em className="login-topbar-badge">{t("loginBadge")}</em>
         </div>
         <div className="login-topbar-controls">
+          <button
+            type="button"
+            className="login-skin-btn"
+            data-minimal={skin === "minimal" || undefined}
+            onClick={toggleSkin}
+            title={t(skin === "minimal" ? "skinSwitchToCompanion" : "skinSwitchToMinimal")}
+            aria-label={t(skin === "minimal" ? "skinSwitchToCompanion" : "skinSwitchToMinimal")}
+          >
+            {skin === "minimal" ? <Briefcase size={14} aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
+            <span>{t(skin === "minimal" ? "skinShortMinimal" : "skinShortCompanion")}</span>
+          </button>
           <div className="login-pill-seg" role="group" aria-label={t("language")}>
             <button
               type="button"
@@ -213,6 +226,7 @@ export function LoginView({ t, locale, theme, toggleLang, toggleTheme, onAuthed 
 
       <main className="login-stage-main">
         <div className="login-stage-card">
+          {skin !== "minimal" && (
           <section className="login-playground" aria-label={t("crewStandby")}>
             <div className="login-speech" aria-live="polite">
               <div className="login-speech-head">
@@ -287,6 +301,7 @@ export function LoginView({ t, locale, theme, toggleLang, toggleTheme, onAuthed 
               ))}
             </div>
           </section>
+          )}
 
           <section className="login-form-pane">
             <div className="login-card-head">

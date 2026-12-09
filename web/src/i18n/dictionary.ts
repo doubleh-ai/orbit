@@ -965,6 +965,21 @@ const D: Record<string, Entry> = {
   chatWebSearch: { zh: "联网", en: "Web" },
   chatWebSearchOnHint: { zh: "实时联网搜索已开启（可查天气、航班动态、网页资讯）", en: "Live Web Search enabled (weather, flights, live web)" },
   chatWebSearchOffHint: { zh: "联网搜索已关闭（仅使用舱内本地数据）", en: "Live Web Search off (workspace data only)" },
+  skinLabel: { zh: "界面风格", en: "Interface Skin" },
+  skinCompanion: { zh: "经典灵动", en: "Companion" },
+  skinMinimal: { zh: "简约办公", en: "Minimal Office" },
+  skinShortCompanion: { zh: "灵动", en: "Companion" },
+  skinShortMinimal: { zh: "简约", en: "Minimal" },
+  skinSwitchToMinimal: { zh: "切换至简约办公皮肤", en: "Switch to Minimal Office skin" },
+  skinSwitchToCompanion: { zh: "切换至经典灵动皮肤", en: "Switch to Companion skin" },
+  skinSyncTitle: { zh: "界面皮肤与多端同步", en: "Appearance & Multi-Device Sync" },
+  skinSyncHint: { zh: "默认跟随账号在多端自动保存并实时同步；也可将公司电脑单独固定为「简约办公」，不影响手机端风格。", en: "Saved to your account and synced across all devices by default; optionally pin this work computer to Minimal Office without changing your phone." },
+  skinScopeLabel: { zh: "保存范围", en: "Persistence Scope" },
+  skinScopeAccount: { zh: "跟随账号多端同步", en: "Sync across all devices" },
+  skinScopeDevice: { zh: "仅固定当前设备", en: "Pin on this device" },
+  skinSavedAccount: { zh: "皮肤已保存并同步至多端", en: "Skin saved & synced across devices" },
+  skinSavedDevice: { zh: "皮肤已固定在当前设备", en: "Skin pinned on this device" },
+  minimalCopilotBtn: { zh: "AI 助手", en: "Copilot" },
 };
 
 export function makeT(locale: Locale) {

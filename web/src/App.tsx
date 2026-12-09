@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, Sparkles } from "lucide-react";
+import { Briefcase, ChevronLeft, Sparkles } from "lucide-react";
 import { api, ApiError, setCsrf } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { CompanionPerch } from "./components/CompanionPerch";
@@ -24,9 +24,10 @@ import { AgentsView } from "./components/AgentsView";
 import { AppContext, type Ctx } from "./ctx";
 import { makeT } from "./i18n/dictionary";
 import { CURRENT_VERSION, SEEN_RELEASE_KEY } from "./releases";
+import { applySkinDom, getDeviceSkinPin, themeColorFor, useDeviceSkinPin, useSkin, writeDeviceSkinPin } from "./skin";
 import { isInsideHorizontalScroller } from "./swipeBack";
 import { tzCity } from "./time";
-import type { AppState, Bi, BookingDraft, Cabin, Locale, Theme, UserInfo } from "./types";
+import type { AppState, Bi, BookingDraft, Cabin, Locale, Skin, Theme, UserInfo } from "./types";
 import { Modal, TzDot } from "./ui";
 
 const NAV: { id: Cabin; icon: (p: { size?: number }) => JSX.Element; key: string; group: "global" | "areas" | "crew" }[] = [
@@ -53,6 +54,8 @@ export default function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
   const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("orbit.theme") as Theme) || "light");
+  const skin = useSkin();
+  const deviceSkinPin = useDeviceSkinPin();
   const [cabin, setCabin] = useState<Cabin>(readCabin);
   const [scheduleDate, setScheduleDateState] = useState<string>("");
   const [dockOpen, setDockOpen] = useState(false);
@@ -87,10 +90,12 @@ export default function App() {
   }, [locale]);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.dataset.skin = skin;
+    document.documentElement.style.backgroundColor = "";
     localStorage.setItem("orbit.theme", theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "dark" ? "#131917" : "#faf8f3");
-  }, [theme]);
+    if (meta) meta.setAttribute("content", themeColorFor(theme, skin));
+  }, [theme, skin]);
   useEffect(() => {
     registerPwaInstallListener();
     localStorage.removeItem("orbit.offline_snapshot");
@@ -218,6 +223,9 @@ export default function App() {
       rev.current = next.revision;
       setOffline(false);
       setState(next);
+      if (next.user.skin && !getDeviceSkinPin()) {
+        applySkinDom(next.user.skin, next.user.theme);
+      }
     } catch (e) {
       if (request !== stateRequest.current) return;
       if (e instanceof ApiError && e.status === 401) {
@@ -250,6 +258,9 @@ export default function App() {
     userId.current = user.id;
     setLocale(user.locale);
     setTheme(user.theme);
+    if (user.skin && !getDeviceSkinPin()) {
+      applySkinDom(user.skin, user.theme);
+    }
     if (window.location.search.includes("invite=")) {
       const clean = new URL(window.location.href);
       clean.searchParams.delete("invite");
@@ -326,6 +337,33 @@ export default function App() {
     setTheme(next);
     void savePrefs({ theme: next });
   }, [theme, savePrefs]);
+  const setSkin = useCallback((next: Skin) => {
+    if (getDeviceSkinPin() !== null) {
+      writeDeviceSkinPin(next);
+      applySkinDom(next, theme);
+      if (userId.current !== null) toast(t("skinSavedDevice"));
+    } else {
+      applySkinDom(next, theme);
+      if (userId.current !== null) {
+        void savePrefs({ skin: next });
+        toast(t("skinSavedAccount"));
+      }
+    }
+  }, [theme, savePrefs, toast, t]);
+  const toggleSkin = useCallback(() => {
+    setSkin(skin === "minimal" ? "companion" : "minimal");
+  }, [skin, setSkin]);
+  const setDeviceSkinPin = useCallback((pin: Skin | null) => {
+    writeDeviceSkinPin(pin);
+    if (pin !== null) {
+      applySkinDom(pin, theme);
+      toast(t("skinSavedDevice"));
+    } else {
+      applySkinDom(skin, theme);
+      void savePrefs({ skin });
+      toast(t("skinSavedAccount"));
+    }
+  }, [skin, theme, savePrefs, toast, t]);
   const go = useCallback((c: Cabin) => {
     setCabin((prev) => {
       if (prev !== c) {
@@ -471,10 +509,10 @@ export default function App() {
   }
   if (boot === "loading") return <div className="boot"><OrbitMark size={34} /></div>;
   if (boot === "login" || !state) {
-    return <LoginView t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} onAuthed={enter} />;
+    return <LoginView t={t} locale={locale} theme={theme} skin={skin} toggleLang={toggleLang} toggleTheme={toggleTheme} toggleSkin={toggleSkin} onAuthed={enter} />;
   }
 
-  const ctx: Ctx = { locale, t, b, state, reload, run, go, cabin, scheduleDate: scheduleDate || state.schedule_date || state.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, setSecondary, setHome, toast, toggleLang, toggleTheme, dockMode, offline };
+  const ctx: Ctx = { locale, t, b, state, reload, run, go, cabin, scheduleDate: scheduleDate || state.schedule_date || state.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, deviceSkinPin, setDeviceSkinPin, dockMode, offline };
   const lead = state.agents.find((a) => a.slug === LEAD[cabin]) ?? state.agents[0];
   const perchAgent = dockMode === "direct" ? (state.agents.find((a) => a.slug === dockTarget) ?? lead) : lead;
   const pending = state.triage.filter((i) => i.tier === "action").length;
@@ -555,6 +593,17 @@ export default function App() {
               </div>
               <div className="grow" />
               <button type="button" className="top-pill cmd-btn" onClick={() => setPalette(true)} aria-label={t("cmdk")}><SearchIcon size={14} /><span>{t("cmdkShort")}</span></button>
+              <button
+                type="button"
+                className="top-pill skin-btn"
+                data-minimal={skin === "minimal" || undefined}
+                onClick={toggleSkin}
+                title={t(skin === "minimal" ? "skinSwitchToCompanion" : "skinSwitchToMinimal")}
+                aria-label={t(skin === "minimal" ? "skinSwitchToCompanion" : "skinSwitchToMinimal")}
+              >
+                {skin === "minimal" ? <Briefcase size={14} strokeWidth={1.75} /> : <Sparkles size={14} strokeWidth={1.75} />}
+                <span>{t(skin === "minimal" ? "skinShortMinimal" : "skinShortCompanion")}</span>
+              </button>
               <button type="button" className="top-pill lang" onClick={toggleLang} title="Alt+L" aria-label={t("language")}>
                 <span data-on={locale === "zh"}>中</span><i>/</i><span data-on={locale === "en"}>EN</span>
               </button>

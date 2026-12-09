@@ -1,12 +1,16 @@
 (function () {
   try {
-    var saved = localStorage.getItem("orbit.theme");
-    if (saved === "dark") {
-      document.documentElement.classList.add("dark");
-      document.documentElement.style.backgroundColor = "#131917";
-      var m = document.querySelector('meta[name="theme-color"]');
-      if (m) m.setAttribute("content", "#131917");
-    }
+    var savedTheme = localStorage.getItem("orbit.theme");
+    var isDark = savedTheme === "dark";
+    var pin = localStorage.getItem("orbit.skin_device_pin");
+    var savedSkin = pin === "minimal" || pin === "companion" ? pin : localStorage.getItem("orbit.skin");
+    var isMinimal = savedSkin === "minimal";
+    document.documentElement.dataset.skin = isMinimal ? "minimal" : "companion";
+    document.documentElement.classList.toggle("dark", isDark);
+    var bg = isMinimal ? (isDark ? "#0f1115" : "#f6f7f9") : (isDark ? "#131917" : "#faf8f3");
+    document.documentElement.style.backgroundColor = bg;
+    var m = document.querySelector('meta[name="theme-color"]');
+    if (m) m.setAttribute("content", bg);
     var ua = navigator.userAgent || "";
     var isIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     var syncStandalone = function () {

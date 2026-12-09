@@ -8,7 +8,7 @@ import type { Cabin } from "../types";
 import { CloseIcon, SearchIcon } from "./Icons";
 
 export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose: () => void; onReflow: () => void; onOpenReleases: () => void }) {
-  const { state, t, b, locale, go, toggleLang, toggleTheme, openDock, openRitual, openQuickImport, setSecondary, setScheduleDate, run } = useApp();
+  const { state, t, b, locale, go, toggleLang, toggleTheme, skin, toggleSkin, openDock, openRitual, openQuickImport, setSecondary, setScheduleDate, run } = useApp();
   const [q, setQ] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const ref = useRef<HTMLInputElement>(null);
@@ -114,9 +114,10 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
       { id: "reflow", label: t("reflow"), badge: t("cmdGroupAction"), keywords: "reflow 重排 conflict", run: onReflow },
       { id: "lang", label: t("cmdLang"), badge: t("cmdGroupAction"), keywords: "language 语言 中文 english", run: toggleLang },
       { id: "theme", label: t("cmdTheme"), badge: t("cmdGroupAction"), keywords: "theme dark light 主题 深色", run: toggleTheme },
+      { id: "skin", label: t(skin === "minimal" ? "skinSwitchToCompanion" : "skinSwitchToMinimal"), badge: t("cmdGroupAction"), keywords: "skin minimal office companion 皮肤 简约 办公 灵动", run: toggleSkin },
       { id: "whatsNew", label: t("cmdWhatsNew", { v: CURRENT_VERSION }), badge: CURRENT_VERSION, keywords: "version release changelog whats new 版本 更新 日志 新功能", run: onOpenReleases },
     ];
-  }, [t, go, openDock, openRitual, onReflow, onOpenReleases, toggleLang, toggleTheme]);
+  }, [t, go, openDock, openRitual, onReflow, onOpenReleases, toggleLang, toggleTheme, skin, toggleSkin]);
 
   const needle = q.trim().toLowerCase();
 

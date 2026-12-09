@@ -1,5 +1,6 @@
 export type Locale = "zh" | "en";
 export type Theme = "light" | "dark";
+export type Skin = "companion" | "minimal";
 export type Cabin = "triage" | "schedule" | "work" | "trips" | "life" | "agents";
 export type Bi = { zh: string; en: string };
 export type TzState = "work" | "evening" | "quiet";
@@ -196,7 +197,7 @@ export type ChatStreamPacket =
   | ChatStreamDone;
 export interface Overlap { start: string; end: string }
 export interface UserInfo {
-  id: number; username: string; display_name: string; locale: Locale; theme: Theme; focus_dnd: boolean;
+  id: number; username: string; display_name: string; locale: Locale; theme: Theme; skin?: Skin; focus_dnd: boolean;
   daily_capacity_hours: number; home_timezone: string; secondary_timezone: string; quiet_hours: string; ics_path: string;
 }
 export interface Shield {

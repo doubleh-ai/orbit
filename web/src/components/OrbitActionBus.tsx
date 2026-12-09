@@ -131,7 +131,7 @@ function nextFrames(count = 2): Promise<void> {
 }
 
 export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
-  const { go, cabin, setScheduleDate, openRitual, t, b } = useApp();
+  const { go, cabin, setScheduleDate, openRitual, t, b, skin } = useApp();
   const [execMode, setExecModeState] = useState<ExecMode>(() => {
     try { return localStorage.getItem(EXEC_MODE_KEY) === "fast" ? "fast" : "guided"; } catch { return "guided"; }
   });
@@ -151,6 +151,7 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
   const execModeRef = useRef<ExecMode>(execMode);
   const followRef = useRef<boolean>(followEnabled);
   const cabinRef = useRef(cabin);
+  const skinRef = useRef(skin);
   const bannerTimer = useRef<number>(0);
   const bannerFadeTimer = useRef<number>(0);
   const rippleSeq = useRef(0);
@@ -158,6 +159,7 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
   execModeRef.current = execMode;
   followRef.current = followEnabled;
   cabinRef.current = cabin;
+  skinRef.current = skin;
 
   const isCompact = () => window.innerWidth < 600;
 
@@ -258,7 +260,7 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const mode = compact ? "fast" : (overrideMode ?? execModeRef.current);
+    const mode = compact ? "fast" : (overrideMode ?? (skinRef.current === "minimal" ? "fast" : execModeRef.current));
     const run: ActiveRun = {
       stopped: false, controlling: false, fast: mode === "fast",
       wake: null, badgeFrame: null, highlight: null, intent, speaker,
