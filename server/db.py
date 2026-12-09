@@ -439,6 +439,58 @@ CREATE TABLE IF NOT EXISTS user_delegation_grants (
   CHECK (host_user_id != grantee_user_id)
 );
 CREATE INDEX IF NOT EXISTS delegation_grants_grantee ON user_delegation_grants(grantee_user_id);
+CREATE TABLE IF NOT EXISTS ledgers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  project_id INTEGER UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+  name_zh TEXT NOT NULL,
+  name_en TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'personal' CHECK(kind IN ('personal','shared','trip','household','work')),
+  base_currency TEXT NOT NULL DEFAULT 'CNY',
+  monthly_budget REAL NOT NULL DEFAULT 0,
+  share_token TEXT NOT NULL UNIQUE,
+  share_enabled INTEGER NOT NULL DEFAULT 0 CHECK(share_enabled IN (0,1)),
+  share_allow_write INTEGER NOT NULL DEFAULT 1 CHECK(share_allow_write IN (0,1)),
+  share_passcode_hash TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ledgers_owner ON ledgers(owner_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS ledger_participants (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ledger_id INTEGER NOT NULL REFERENCES ledgers(id) ON DELETE CASCADE,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  member_key TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'editor' CHECK(role IN ('owner','editor','viewer')),
+  is_virtual INTEGER NOT NULL DEFAULT 0 CHECK(is_virtual IN (0,1)),
+  created_at INTEGER NOT NULL,
+  UNIQUE(ledger_id, member_key)
+);
+CREATE INDEX IF NOT EXISTS ledger_participants_user ON ledger_participants(user_id, ledger_id);
+CREATE TABLE IF NOT EXISTS ledger_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ledger_id INTEGER NOT NULL REFERENCES ledgers(id) ON DELETE CASCADE,
+  entry_type TEXT NOT NULL DEFAULT 'expense' CHECK(entry_type IN ('expense','settlement')),
+  payer_key TEXT NOT NULL,
+  amount REAL NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'CNY',
+  fx_rate_to_base REAL NOT NULL DEFAULT 1.0,
+  amount_base REAL NOT NULL DEFAULT 0,
+  category TEXT NOT NULL DEFAULT 'other',
+  split_mode TEXT NOT NULL DEFAULT 'equal' CHECK(split_mode IN ('equal','shares','exact','reimburse')),
+  splits_json TEXT NOT NULL DEFAULT '{}',
+  beneficiaries_json TEXT NOT NULL DEFAULT '[]',
+  title_zh TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  spent_date TEXT NOT NULL DEFAULT '',
+  source_trip_expense_id INTEGER,
+  created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_by_label TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ledger_entries_ledger_created ON ledger_entries(ledger_id, spent_date DESC, id DESC);
 """
 
 

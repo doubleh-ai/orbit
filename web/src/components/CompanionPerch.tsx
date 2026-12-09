@@ -10,6 +10,7 @@ interface Props {
   agent: Agent;
   cabin: Cabin;
   pending: number;
+  unreadChat?: number;
   isQuiet: boolean;
   dockOpen: boolean;
   overlayOpen?: boolean;
@@ -19,7 +20,7 @@ interface Props {
 
 const COMPACT_MQ = "(max-width: 767px)";
 
-export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, overlayOpen = false, onOpenDock, t }: Props) {
+export function CompanionPerch({ agent, cabin, pending, unreadChat = 0, isQuiet, dockOpen, overlayOpen = false, onOpenDock, t }: Props) {
   const skin = useSkin();
   const [celebrating, setCelebrating] = useState(false);
   const [patted, setPatted] = useState(false);
@@ -119,7 +120,7 @@ export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, overl
           <MessageSquare size={compact ? 18 : 15} strokeWidth={1.85} aria-hidden="true" />
           {!compact && <span className="perch-minimal-lbl">{t("minimalCopilotBtn")}</span>}
           {!compact && <span className="perch-minimal-agent">{agent.name}</span>}
-          {pending > 0 && <i className={compact ? "perch-float-dot tnum" : "perch-badge tnum"}>{pending}</i>}
+          {unreadChat > 0 && <i className={compact ? "perch-float-dot tnum" : "perch-badge tnum"}>{unreadChat}</i>}
         </button>
       </div>
     );
@@ -138,7 +139,7 @@ export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, overl
             <span className="perch-dot" aria-hidden="true" />
             <strong>{agent.name}</strong>
             <span className="perch-tag">{t("agentDock")}</span>
-            {pending > 0 && <i className="perch-badge tnum">{pending}</i>}
+            {unreadChat > 0 && <i className="perch-badge tnum">{unreadChat}</i>}
             <div className="perch-acts">
               <button
                 type="button"
@@ -203,7 +204,7 @@ export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, overl
             name={agent.name}
           />
           <span className="perch-shadow" aria-hidden="true" />
-          {compact && pending > 0 && <i className="perch-float-dot tnum">{pending}</i>}
+          {compact && unreadChat > 0 && <i className="perch-float-dot tnum">{unreadChat}</i>}
         </button>
       </div>
     </div>

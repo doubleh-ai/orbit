@@ -1,9 +1,10 @@
 import { useState, type ClipboardEvent } from "react";
-import { Camera, ClipboardPaste, Sparkles, X } from "lucide-react";
+import { Camera, ClipboardPaste, ImagePlus, Sparkles, X } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import type { Cabin } from "../types";
 import { Modal, Select } from "../ui";
+import { VoiceMicButton } from "./VoiceMicButton";
 
 export interface QuickIngestInitial {
   text?: string;
@@ -53,7 +54,7 @@ export function QuickIngestModal({
   initial?: QuickIngestInitial | null;
   onClose: () => void;
 }) {
-  const { state, t, b, run, go, toast } = useApp();
+  const { state, locale, t, b, run, go, toast } = useApp();
   const trips = state.projects.filter((p) => p.domain === "trip" && p.role !== "viewer");
   const [target, setTarget] = useState<IngestTarget>("auto");
   const [tripId, setTripId] = useState<string>(trips[0] ? String(trips[0].id) : "");
@@ -224,13 +225,30 @@ export function QuickIngestModal({
         )}
         <div className="row-gap wrap">
           <label className="btn sm upload-btn">
-            <Camera size={14} strokeWidth={1.75} /> {t("pwaPickPhoto")}
+            <Camera size={14} strokeWidth={1.75} /> {t("cameraCapture")}
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={(e) => { void onPickFile(e.target.files?.[0]); e.target.value = ""; }}
+            />
+          </label>
+          <label className="btn sm upload-btn">
+            <ImagePlus size={14} strokeWidth={1.75} /> {t("photoLibrary")}
             <input
               type="file"
               accept="image/png,image/jpeg,image/webp"
               onChange={(e) => { void onPickFile(e.target.files?.[0]); e.target.value = ""; }}
             />
           </label>
+          <VoiceMicButton
+            locale={locale}
+            contextHint="ingest"
+            label={t("voiceStart")}
+            t={t}
+            onTranscript={(tr) => setText((cur) => (cur ? `${cur}\n${tr}` : tr))}
+            onError={(msg) => toast(msg)}
+          />
           <button type="button" className="btn sm" onClick={() => void readFromClipboard()}>
             <ClipboardPaste size={14} strokeWidth={1.75} /> {t("pwaReadClipboard")}
           </button>

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, Check, ChevronLeft, Globe, ImagePlus, MousePointer2, Play, SendHorizontal, Square, TriangleAlert, Zap } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Camera, Check, ChevronLeft, Globe, ImagePlus, MousePointer2, Play, Square, TriangleAlert, Zap } from "lucide-react";
 import { ApiError, api, apiStream } from "../api";
 import { useApp } from "../ctx";
 import { useSwipeDismiss } from "../swipeBack";
@@ -7,9 +7,10 @@ import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, ChatStreamPacket, Manif
 import { Seg, Select } from "../ui";
 import { MascotAvatar } from "./MascotAvatar";
 import { useActionBus } from "./OrbitActionBus";
-import { AgentsIcon, ArrowRightIcon, CloseIcon, LifeIcon, ScheduleIcon, TripIcon, UndoIcon, WorkIcon } from "./Icons";
+import { VoiceMicButton } from "./VoiceMicButton";
+import { AgentsIcon, ArrowRightIcon, CloseIcon, LedgerIcon, LifeIcon, ScheduleIcon, TripIcon, UndoIcon, WorkIcon } from "./Icons";
 
-export const LEAD: Record<Cabin, string> = { triage: "navi", schedule: "tempo", work: "forge", trips: "roam", life: "iggy", agents: "navi" };
+export const LEAD: Record<Cabin, string> = { triage: "navi", schedule: "tempo", work: "forge", trips: "roam", ledger: "iggy", life: "iggy", agents: "navi" };
 
 const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
   triage: [
@@ -28,6 +29,10 @@ const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
     { title: { zh: "查大阪飞上海返程航班", en: "Search KIX → PVG return flights" }, body: { zh: "双时区班次比选 + 一键入舱", en: "Dual-zone options + 1-click add" }, prompt: { zh: "帮我查大阪 KIX 飞上海 PVG 的返程航班", en: "Search return flights from Osaka KIX to Shanghai PVG" } },
     { title: { zh: "粘贴订单一键入舱", en: "Import a booking confirmation" }, body: { zh: "自动识别航班号与时区", en: "Auto-parses flight & timezones" }, prompt: { zh: "返程预订确认：NH959 KIX 14:10 → PVG 16:00 经济舱 23A 行李 23kg", en: "Booking confirmed: NH959 KIX 14:10 -> PVG 16:00 Economy 23A 23kg" } },
     { title: { zh: "天气与动线排雷", en: "Weather & itinerary audit" }, body: { zh: "Scout 检查降温与店休风险", en: "Scout checks weather & pacing" }, prompt: { zh: "查一下京都这几天天气和行程动线有没有坑", en: "Check Kyoto weather and audit our itinerary" } },
+  ],
+  ledger: [
+    { title: { zh: "语音或一句话记一笔", en: "Log an expense in one line" }, body: { zh: "自动识别币种与分摊人", en: "Auto-detects currency & split" }, prompt: { zh: "帮我记一笔：札幌拉面晚餐 6800 日元，我和同行人均摊", en: "Log an expense: Sapporo ramen dinner 6800 JPY, split equally" } },
+    { title: { zh: "核对多币种结清方案", en: "Review multi-currency settlements" }, body: { zh: "汇总原币种与折算净额", en: "Summarize native & base balances" }, prompt: { zh: "帮我看看当前账本的支出构成和待结清金额", en: "Summarize current ledger spending and pending settlements" } },
   ],
   life: [
     { title: { zh: "开启专注冲刺与打卡", en: "Focus sprint & habit check" }, body: { zh: "Iggy 陪跑今日节律与习惯", en: "Iggy coaches focus & streaks" }, prompt: { zh: "帮我看看今天还有哪些习惯没打卡，顺便安排一段专注时间", en: "Check today's remaining habits and suggest a focus block" } },
@@ -234,6 +239,8 @@ function StepIcon({ kind }: { kind: string }) {
     case "update_trip_item":
     case "delete_trip_item":
     case "add_trip_expense":
+    case "add_ledger_expense":
+      return <LedgerIcon size={13} />;
     case "create_booking":
       return <TripIcon size={13} />;
     case "create_block":
@@ -764,13 +771,17 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         {messages.map((m) => {
           const agent = state.agents.find((a) => a.slug === m.speaker);
           return m.sender === "user" ? (
-            <div key={m.id} className="msg user">
-              {m.content[locale] && <p>{m.content[locale]}</p>}
+            <div key={m.id} className="msg-user-turn">
               {!!m.attachments?.length && (
-                <div className="msg-images">
+                <div className="msg-user-images">
                   {m.attachments.map((image) => (
                     <AttachmentThumb key={image.id} image={image} onOpen={() => setPreview(image)} />
                   ))}
+                </div>
+              )}
+              {m.content[locale] && (
+                <div className="msg user">
+                  <p>{m.content[locale]}</p>
                 </div>
               )}
             </div>
@@ -940,13 +951,17 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           );
         })}
         {optimisticUser && (
-          <div className="msg user">
-            {optimisticUser.text && <p>{optimisticUser.text}</p>}
+          <div className="msg-user-turn">
             {!!optimisticUser.attachments.length && (
-              <div className="msg-images">
+              <div className="msg-user-images">
                 {optimisticUser.attachments.map((image) => (
                   <AttachmentThumb key={image.id} image={image} onOpen={() => setPreview(image)} />
                 ))}
+              </div>
+            )}
+            {optimisticUser.text && (
+              <div className="msg user">
+                <p>{optimisticUser.text}</p>
               </div>
             )}
           </div>
@@ -1048,6 +1063,26 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                 }}
               />
             </label>
+            <label
+              className="icon-btn dock-attach-btn dock-camera-btn"
+              data-disabled={(disabled || attachments.length >= MAX_IMAGES) || undefined}
+              aria-label={t("cameraCapture")}
+              title={t("cameraCapture")}
+            >
+              <Camera size={17} strokeWidth={1.65} aria-hidden="true" />
+              <input
+                className="dock-file-overlay"
+                type="file"
+                accept="image/*"
+                capture="environment"
+                disabled={disabled || attachments.length >= MAX_IMAGES}
+                onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? []);
+                  event.currentTarget.value = "";
+                  void addImages(files);
+                }}
+              />
+            </label>
             <button
               type="button"
               className="dock-web-btn"
@@ -1068,28 +1103,40 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
             </button>
             {uploading && <span className="muted small" role="status">{t("chatUploading")}</span>}
             {dragging && <span className="muted small">{t("chatDropImages")}</span>}
-            {busy ? (
-              <button type="button" className="btn sm dock-stop-btn" onMouseDown={(event) => event.preventDefault()} onClick={stopStream}>
-                <Square size={11} strokeWidth={1.8} fill="currentColor" aria-hidden="true" />
-                <span>{t("stopGen")}</span>
-              </button>
-            ) : (
-              <button
-                type="submit"
-                className="btn sm primary dock-send-btn"
-                disabled={uploading || (!text.trim() && !attachments.length)}
-                onMouseDown={(event) => event.preventDefault()}
-                onTouchEnd={(event) => {
-                  if (!uploading && !busy && (text.trim() || attachments.length)) {
-                    event.preventDefault();
-                    void send(text);
-                  }
-                }}
-              >
-                <span>{t("send")}</span>
-                <SendHorizontal size={13} strokeWidth={1.9} aria-hidden="true" />
-              </button>
-            )}
+            <div className="dock-composer-right">
+              <VoiceMicButton
+                compact
+                locale={locale}
+                contextHint="chat"
+                disabled={disabled}
+                t={t}
+                onTranscript={(tr) => setText((cur) => (cur ? `${cur} ${tr}` : tr))}
+                onError={(msg) => toast(msg)}
+              />
+              {busy ? (
+                <button type="button" className="btn sm dock-stop-btn" onMouseDown={(event) => event.preventDefault()} onClick={stopStream}>
+                  <Square size={11} strokeWidth={1.8} fill="currentColor" aria-hidden="true" />
+                  <span>{t("stopGen")}</span>
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="dock-send-circle"
+                  aria-label={t("send")}
+                  title={t("send")}
+                  disabled={uploading || (!text.trim() && !attachments.length)}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onTouchEnd={(event) => {
+                    if (!uploading && !busy && (text.trim() || attachments.length)) {
+                      event.preventDefault();
+                      void send(text);
+                    }
+                  }}
+                >
+                  <ArrowUp size={16} strokeWidth={2.2} aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </form>

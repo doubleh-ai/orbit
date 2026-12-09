@@ -5,10 +5,12 @@ import { CommandPalette } from "./components/CommandPalette";
 import { CompanionPerch } from "./components/CompanionPerch";
 import { CopilotDock, LEAD } from "./components/CopilotDock";
 import { DailyRitualModal } from "./components/DailyRitualModal";
+import { GuestLedgerView } from "./components/GuestLedgerView";
 import { GuestMeetView } from "./components/GuestMeetView";
 import { GuestPortalView } from "./components/GuestPortalView";
 import { GuestTripView } from "./components/GuestTripView";
-import { AgentsIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
+import { AgentsIcon, LedgerIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
+import { LedgerView } from "./components/LedgerView";
 import { LifeView } from "./components/LifeView";
 import { LoginView } from "./components/LoginView";
 import { Monogram } from "./components/MascotAvatar";
@@ -35,6 +37,7 @@ const NAV: { id: Cabin; icon: (p: { size?: number }) => JSX.Element; key: string
   { id: "schedule", icon: ScheduleIcon, key: "navSchedule", group: "global" },
   { id: "work", icon: WorkIcon, key: "navWork", group: "areas" },
   { id: "trips", icon: TripIcon, key: "navTrips", group: "areas" },
+  { id: "ledger", icon: LedgerIcon, key: "navLedger", group: "areas" },
   { id: "life", icon: LifeIcon, key: "navLife", group: "areas" },
   { id: "agents", icon: AgentsIcon, key: "navAgents", group: "crew" },
 ];
@@ -50,6 +53,7 @@ export default function App() {
   const meetToken = query.get("meet");
   const tripToken = query.get("trip");
   const portalToken = query.get("portal");
+  const ledgerToken = query.get("ledger");
   const [boot, setBoot] = useState<"loading" | "login" | "ready">("loading");
   const [state, setState] = useState<AppState | null>(null);
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
@@ -70,6 +74,12 @@ export default function App() {
   const [releasesOpen, setReleasesOpen] = useState(false);
   const [seenRelease, setSeenRelease] = useState<string>(() => {
     try { return localStorage.getItem(SEEN_RELEASE_KEY) || ""; } catch { return ""; }
+  });
+  const [seenMsgId, setSeenMsgId] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem("orbit.seen_msg_id");
+      return raw !== null ? Number(raw) || 0 : -1;
+    } catch { return -1; }
   });
   const [toastMsg, setToastMsg] = useState("");
   const [desktop, setDesktop] = useState(() => window.matchMedia(DESKTOP).matches);
@@ -272,11 +282,20 @@ export default function App() {
   }, [reload]);
 
   useEffect(() => {
-    if (tripToken !== null || meetToken || portalToken !== null) return;
+    if (!state) return;
+    const maxId = state.messages.reduce((mx, m) => (m.id > mx ? m.id : mx), 0);
+    if (seenMsgId < 0 || (dockOpen && maxId > seenMsgId)) {
+      setSeenMsgId(maxId);
+      try { localStorage.setItem("orbit.seen_msg_id", String(maxId)); } catch { /* ignore */ }
+    }
+  }, [state, dockOpen, seenMsgId]);
+
+  useEffect(() => {
+    if (tripToken !== null || meetToken || portalToken !== null || ledgerToken !== null) return;
     api<{ user: UserInfo; csrf: string }>("/api/me")
       .then((me) => enter(me.user, me.csrf))
       .catch(() => setBoot("login"));
-  }, [enter, meetToken, tripToken, portalToken]);
+  }, [enter, meetToken, tripToken, portalToken, ledgerToken]);
 
   useEffect(() => {
     if (boot !== "ready") return;
@@ -511,6 +530,9 @@ export default function App() {
     return () => window.removeEventListener("paste", onPaste);
   }, [boot, state]);
 
+  if (ledgerToken !== null) {
+    return <GuestLedgerView token={ledgerToken} locale={locale} t={t} />;
+  }
   if (portalToken !== null) {
     return <GuestPortalView token={portalToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
   }
@@ -529,10 +551,13 @@ export default function App() {
   const lead = state.agents.find((a) => a.slug === LEAD[cabin]) ?? state.agents[0];
   const perchAgent = dockMode === "direct" ? (state.agents.find((a) => a.slug === dockTarget) ?? lead) : lead;
   const pending = state.triage.filter((i) => i.tier === "action").length;
+  const unreadChat = dockOpen || seenMsgId < 0
+    ? 0
+    : state.messages.filter((m) => m.sender === "agent" && m.id > seenMsgId).length;
   const group = NAV.find((n) => n.id === cabin)!.group;
   const tz = state.timezones;
   const shield = state.travel_shield;
-  const View = { triage: TriageView, schedule: ScheduleView, work: WorkView, trips: TripsView, life: LifeView, agents: AgentsView }[cabin];
+  const View = { triage: TriageView, schedule: ScheduleView, work: WorkView, trips: TripsView, ledger: LedgerView, life: LifeView, agents: AgentsView }[cabin];
 
   return (
     <AppContext.Provider value={ctx}>
@@ -622,6 +647,16 @@ export default function App() {
                 <span data-on={locale === "zh"}>中</span><i>/</i><span data-on={locale === "en"}>EN</span>
               </button>
               <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>{theme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}</button>
+              <button
+                type="button"
+                className="icon-btn mobile-agents-btn"
+                data-active={cabin === "agents" || undefined}
+                onClick={() => go("agents")}
+                aria-label={t("navAgents")}
+                title={t("navAgents")}
+              >
+                <AgentsIcon size={16} />
+              </button>
               <button type="button" className="icon-btn mobile-signout" onClick={logout} aria-label={t("signOut")} title={`${state.user.display_name} · ${t("signOut")}`}><LogoutIcon size={16} /></button>
             </header>
             <OrbitFollowBar />
@@ -636,6 +671,7 @@ export default function App() {
             agent={perchAgent}
             cabin={cabin}
             pending={pending}
+            unreadChat={unreadChat}
             isQuiet={tz.home.state === "quiet"}
             dockOpen={dockOpen}
             overlayOpen={palette || releasesOpen || Boolean(ritual) || quickImportOpen || Boolean(pasteDraft)}
@@ -645,7 +681,7 @@ export default function App() {
         )}
 
         <nav className="bottom-dock" aria-label={t("navMain")}>
-          {NAV.map((n) => (
+          {NAV.filter((n) => n.id !== "agents").map((n) => (
             <button type="button" key={n.id} data-cabin={n.id} aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)}>
               <n.icon size={22} /><span>{t(n.key)}</span>
               {n.id === "triage" && pending > 0 && <i className="dot tnum">{pending}</i>}

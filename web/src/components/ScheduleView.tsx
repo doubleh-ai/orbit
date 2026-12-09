@@ -709,20 +709,20 @@ export function ScheduleView() {
             </div>
           </div>
         </div>
-        <div className="row-gap wrap schedule-tools">
-          <button type="button" className="chip pick" data-on={drawer === "access"} onClick={() => toggleDrawer("access")}>
+        <div className="schedule-tools" data-compact={view !== "day" || undefined}>
+          <button type="button" className="chip pick span-2" data-on={drawer === "access"} onClick={() => toggleDrawer("access")}>
             <ShieldCheck size={13} strokeWidth={1.65} /> {t("delegationAccessBtn")}
           </button>
-          <button type="button" className="chip pick" data-on={drawer === "peers"} onClick={() => toggleDrawer("peers")}>
+          <button type="button" className="chip pick span-2" data-on={drawer === "peers"} onClick={() => toggleDrawer("peers")}>
             <Users size={13} strokeWidth={1.65} /> {t("delegationPeersBtn")}{sharedPeerCount > 0 ? ` (${sharedPeerCount})` : ""}
           </button>
           {view === "day" && (
             <>
-              <button type="button" className="chip pick" data-on={drawer === "pool"} onClick={() => toggleDrawer("pool")}><ClockIcon size={13} /> {t("taskPool")} ({poolTasks.length})</button>
-              <button type="button" className="chip pick" data-on={drawer === "scrubber"} onClick={() => toggleDrawer("scrubber")}><GlobeIcon size={13} /> {t("worldScrubber")}</button>
-              <button type="button" className="chip pick" data-on={drawer === "ics"} onClick={() => toggleDrawer("ics")}>{t("icsImport")}</button>
-              <button type="button" className="btn sm" onClick={() => setAdding(!adding)}><PlusIcon size={14} /> {t("addBlock")}</button>
-              <button type="button" className="btn sm primary" onClick={() => void previewReflow()}>
+              <button type="button" className="chip pick span-2" data-on={drawer === "pool"} onClick={() => toggleDrawer("pool")}><ClockIcon size={13} /> {t("taskPool")} ({poolTasks.length})</button>
+              <button type="button" className="chip pick span-3" data-on={drawer === "scrubber"} onClick={() => toggleDrawer("scrubber")}><GlobeIcon size={13} /> {t("worldScrubber")}</button>
+              <button type="button" className="chip pick span-3" data-on={drawer === "ics"} onClick={() => toggleDrawer("ics")}>{t("icsImport")}</button>
+              <button type="button" className="btn sm span-3" onClick={() => setAdding(!adding)}><PlusIcon size={14} /> {t("addBlock")}</button>
+              <button type="button" className="btn sm primary span-3" onClick={() => void previewReflow()}>
                 <RefreshIcon size={14} /> {t("reflow")}
               </button>
             </>

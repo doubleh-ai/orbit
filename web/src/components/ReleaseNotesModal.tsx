@@ -19,6 +19,73 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "ledger_collab_multicurrency":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          {/* Left: Multi-Currency Collaborative Ledger Cabin */}
+          <rect x="14" y="10" width="166" height="136" rx="14" className="rn-panel" />
+          <text x="26" y="30" className="rn-label">{zh ? "独立账本舱 · 15 币种" : "LEDGER CABIN · 15 FX"}</text>
+          <g className="rn-slide-a">
+            <rect x="24" y="38" width="146" height="36" rx="8" className="rn-card-surface" />
+            <text x="34" y="54" className="rn-txt-bold">{zh ? "日常 + 行程双向同步" : "Daily + Trip 2-Way Sync"}</text>
+            <text x="34" y="67" className="rn-mono-accent">CNY · JPY · USD · EUR · GBP</text>
+          </g>
+          <rect x="24" y="82" width="70" height="24" rx="6" className="rn-card-tint" />
+          <text x="59" y="97" textAnchor="middle" className="rn-txt-sm">{zh ? "语音记一笔" : "Voice Log"}</text>
+          <rect x="100" y="82" width="70" height="24" rx="6" className="rn-card-tint" />
+          <text x="135" y="97" textAnchor="middle" className="rn-txt-sm">{zh ? "拍小票记账" : "Snap Receipt"}</text>
+          <rect x="24" y="112" width="146" height="24" rx="6" className="rn-pill-accent" />
+          <text x="97" y="127" textAnchor="middle" className="rn-pill-txt">{zh ? "AA / 份数 / 金额 / 代付" : "Equal / Shares / Exact"}</text>
+
+          {/* Right: Hybrid Members & Settle Up */}
+          <rect x="192" y="10" width="154" height="136" rx="14" className="rn-panel" />
+          <text x="204" y="30" className="rn-label">{zh ? "混合协作与一键结清" : "HYBRID COLLAB & SETTLE"}</text>
+          <g className="rn-slide-b">
+            <rect x="202" y="40" width="134" height="44" rx="8" className="rn-card-surface" />
+            <text x="212" y="57" className="rn-txt-bold">{zh ? "免注册同行人 + 共享链接" : "Virtual + ?ledger= Link"}</text>
+            <text x="212" y="72" className="rn-mono-sm">{zh ? "可选口令 · 访客可记账" : "Passcode · Guest write"}</text>
+          </g>
+          <rect x="202" y="94" width="134" height="42" rx="8" className="rn-card-tint" />
+          <text x="269" y="112" textAnchor="middle" className="rn-txt-bold">{zh ? "最小转账路径" : "Min-Transfer Settle"}</text>
+          <text x="269" y="126" textAnchor="middle" className="rn-mono-accent">Alex -&gt; Avery · CNY 240</text>
+        </svg>
+      );
+
+    case "voice_camera_composer":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          {/* Left: Screenshot 3 style Chat Image & Voice/Camera Composer */}
+          <rect x="14" y="10" width="164" height="136" rx="14" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="122" y="18" width="44" height="36" rx="8" className="rn-card-tint" />
+            <text x="144" y="40" textAnchor="middle" className="rn-mono-sm">74x74</text>
+            <rect x="52" y="58" width="114" height="24" rx="10" className="rn-pill-accent" />
+            <text x="109" y="73" textAnchor="middle" className="rn-pill-txt">{zh ? "图片在气泡上方" : "Thumb above bubble"}</text>
+          </g>
+          <rect x="22" y="90" width="148" height="48" rx="10" className="rn-card-surface" />
+          <rect x="28" y="96" width="24" height="20" rx="5" className="rn-card-tint" />
+          <circle cx="52" cy="96" r="5" fill="var(--text)" opacity="0.85" />
+          <text x="28" y="130" className="rn-mono-sm">{zh ? "相册 · 相机 · 联网" : "Photo · Cam · Web"}</text>
+          <circle cx="142" cy="126" r="7" className="rn-card-tint" />
+          <circle cx="160" cy="126" r="8" className="rn-pill-accent" />
+          <text x="160" y="129" textAnchor="middle" className="rn-pill-txt">^</text>
+
+          {/* Right: Symmetric 6-Col Grid & Unread-Only Badge */}
+          <rect x="190" y="10" width="156" height="136" rx="14" className="rn-panel" />
+          <text x="202" y="30" className="rn-label">{zh ? "6 列等宽 · 徽标去重" : "6-COL GRID · CLEAN BADGE"}</text>
+          <g className="rn-slide-b">
+            <rect x="200" y="38" width="42" height="18" rx="5" className="rn-card-surface" />
+            <rect x="247" y="38" width="42" height="18" rx="5" className="rn-card-surface" />
+            <rect x="294" y="38" width="42" height="18" rx="5" className="rn-card-surface" />
+            <rect x="200" y="61" width="65" height="18" rx="5" className="rn-card-tint" />
+            <rect x="271" y="61" width="65" height="18" rx="5" className="rn-card-tint" />
+          </g>
+          <rect x="200" y="88" width="136" height="48" rx="8" className="rn-card-surface" />
+          <text x="210" y="106" className="rn-txt-bold">{zh ? "gpt-4o-transcribe" : "gpt-4o-transcribe"}</text>
+          <text x="210" y="122" className="rn-mono-accent">{zh ? "语音转写 + 零重复红点" : "Voice STT + Unread-Only"}</text>
+        </svg>
+      );
+
     case "ios26_simulator_zero_blur":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

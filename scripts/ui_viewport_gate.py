@@ -33,7 +33,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_ORBIT_CABINS = ("login", "triage", "schedule", "work", "trips", "life", "agents")
+DEFAULT_ORBIT_CABINS = ("login", "triage", "schedule", "work", "trips", "ledger", "life", "agents")
 
 PROFILES: dict[str, dict[str, Any]] = {
     "orbit": {

@@ -19,6 +19,7 @@ export const TriageIcon = ({ size }: P) => <Svg size={size}><path d="M4 13l2.2-7
 export const ScheduleIcon = ({ size }: P) => <Svg size={size}><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></Svg>;
 export const WorkIcon = ({ size }: P) => <Svg size={size}><rect x="3.5" y="4" width="4.6" height="16" rx="1.2" /><rect x="9.7" y="4" width="4.6" height="10" rx="1.2" /><rect x="15.9" y="4" width="4.6" height="13" rx="1.2" /></Svg>;
 export const TripIcon = ({ size }: P) => <Svg size={size}><path d="M3 12.2l17.5-7.4-4.8 14.4-4-5.2z" /><path d="M11.7 14l-.5 4" /></Svg>;
+export const LedgerIcon = ({ size }: P) => <Svg size={size}><rect x="4" y="5" width="16" height="14" rx="2.2" /><path d="M4 9.5h16" /><path d="M14.5 14h2.5" /></Svg>;
 export const LifeIcon = ({ size }: P) => <Svg size={size}><path d="M12 20s-7-4.4-7-10a4 4 0 017-2.6A4 4 0 0119 10c0 5.6-7 10-7 10z" /></Svg>;
 export const AgentsIcon = ({ size }: P) => <Svg size={size}><circle cx="8" cy="9" r="3" /><circle cx="17" cy="10" r="2.4" /><path d="M2.8 19c.5-3 2.6-4.8 5.2-4.8s4.7 1.8 5.2 4.8M15 14.6c2.7-.5 5.3.8 6.2 4" /></Svg>;
 export const SearchIcon = ({ size }: P) => <Svg size={size}><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4 4" /></Svg>;

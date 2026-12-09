@@ -87,7 +87,7 @@ def run_suite() -> dict:
             # Sign in via Demo account
             page.evaluate("""async () => {
                 await fetch('/api/auth/demo', { method: 'POST' });
-                localStorage.setItem('orbit.seen_release', 'v0.8.3');
+                localStorage.setItem('orbit.seen_release', 'v0.9.0');
             }""")
             page.reload(wait_until="networkidle")
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
@@ -113,6 +113,11 @@ def run_suite() -> dict:
                 errors.append(f"[DI shell] bottom-dock button bottom {shell_metrics['maxDockBtnBottom']} > 818")
             if shell_metrics["perchCompact"] != "true" or shell_metrics["perchRight"] > 393 or shell_metrics["perchWidth"] > 64:
                 errors.append(f"[DI shell] perch not compact/in-bounds: {shell_metrics}")
+            perch_dup_badge = page.evaluate("""() => {
+                return Boolean(document.querySelector('.companion-perch .perch-float-dot, .companion-perch .perch-badge'));
+            }""")
+            if perch_dup_badge:
+                errors.append("[DI shell] CompanionPerch showed duplicate triage badge when no unread chat messages")
             passed.append("dynamic_island_shell_393x852")
 
             # App-Shell root viewport lock + zero backdrop-filter blur + zero history growth on tab switches
@@ -313,6 +318,7 @@ def run_suite() -> dict:
                 ("schedule", "月视图"),
                 ("work", None),
                 ("trips", "动线地图"),
+                ("ledger", None),
                 ("trips", "同行账本"),
                 ("life", "习惯打卡"),
                 ("agents", "用量与成本"),
@@ -453,7 +459,7 @@ def run_suite() -> dict:
                 wpage.goto(base_url, wait_until="networkidle")
                 wpage.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.8.3');
+                    localStorage.setItem('orbit.seen_release', 'v0.9.0');
                     localStorage.setItem('orbit.theme', 'dark');
                 }""")
                 wpage.reload(wait_until="networkidle")

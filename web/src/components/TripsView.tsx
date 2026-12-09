@@ -110,7 +110,7 @@ async function prepareBookingImage(file: File): Promise<string> {
 }
 
 export function TripsView() {
-  const { state, t, b, locale, run, toast } = useApp();
+  const { state, t, b, locale, run, go, toast } = useApp();
   const trips = state.projects.filter((p) => p.domain === "trip");
   const [pid, setPid] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
@@ -978,6 +978,19 @@ export function TripsView() {
               <section className="card pad stack">
                 <div className="row-gap wrap">
                   <strong className="grow">{t("addExpense")}</strong>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => {
+                      const linked = state.ledgers?.find((l) => l.project_id === trip.id);
+                      if (linked) {
+                        try { sessionStorage.setItem("orbit.focus_ledger_id", String(linked.id)); } catch { /* ignore */ }
+                      }
+                      go("ledger");
+                    }}
+                  >
+                    {t("ledgerOpenInCabin")}
+                  </button>
                   <button type="button" className="btn sm" onClick={() => setReceiptOpen(true)}>
                     <Sparkles size={13} strokeWidth={1.65} aria-hidden="true" /> {t("receiptSmartParse")}
                   </button>

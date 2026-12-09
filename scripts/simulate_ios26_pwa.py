@@ -339,10 +339,10 @@ def run_simulator(out_dir: Path | None) -> dict:
     tasks: list[dict] = []
 
     preview_map = {
-        "release_notes_dark": "orbit_v083_ios26_sim_release_notes.png",
-        "triage_scrolled_dark": "orbit_v083_ios26_sim_triage_topbar.png",
-        "copilot_open_dark": "orbit_v083_ios26_sim_copilot.png",
-        "triage_minimal_light": "orbit_v083_ios26_sim_minimal_light.png",
+        "release_notes_dark": "orbit_v090_ios26_sim_release_notes.png",
+        "ledger_dark": "orbit_v090_ios26_sim_ledger.png",
+        "schedule_grid_dark": "orbit_v090_ios26_sim_schedule_grid.png",
+        "copilot_open_dark": "orbit_v090_ios26_sim_copilot_composer.png",
     }
 
     def record(name: str, page: Page, selectors: list[str], dark_status: bool) -> None:
@@ -382,7 +382,7 @@ def run_simulator(out_dir: Path | None) -> dict:
                 # Sign in as demo
                 page.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.8.3');
+                    localStorage.setItem('orbit.seen_release', 'v0.9.0');
                     localStorage.setItem('orbit.theme', 'dark');
                     localStorage.setItem('orbit.skin', 'companion');
                 }""")
@@ -397,14 +397,39 @@ def run_simulator(out_dir: Path | None) -> dict:
                 page.wait_for_timeout(140)
                 record("triage_scrolled_dark", page, [".topbar .page-title h1", ".topbar .mobile-signout"], dark_status=True)
 
-                # 3. Copilot Open Dark
+                # 3. Copilot Open Dark (verify camera + mic + circular send button)
                 page.locator(".perch-stage").click()
                 page.wait_for_timeout(260)
+                has_composer_controls = page.evaluate("""() => ({
+                    camera: Boolean(document.querySelector('.copilot-shell .dock-camera-btn')),
+                    mic: Boolean(document.querySelector('.copilot-shell .dock-mic-btn')),
+                    sendCircle: Boolean(document.querySelector('.copilot-shell .dock-send-circle')),
+                })""")
+                if not all(has_composer_controls.values()):
+                    errors.append(f"[copilot_open_dark] missing v0.9.0 composer controls: {has_composer_controls}")
                 record("copilot_open_dark", page, [".copilot-shell .dock-back-btn", ".copilot-shell .dock-identity strong", ".copilot-shell .dock-close-btn"], dark_status=True)
                 page.locator(".copilot-shell .dock-close-btn").click()
                 page.wait_for_timeout(200)
 
-                # 4. Release Notes Modal Dark (v0.8.3)
+                # 3b. Standalone Ledger Cabin Dark
+                page.goto(f"{base_url}/#ledger", wait_until="networkidle")
+                page.locator(".ledger-cabin").wait_for(state="visible", timeout=10000)
+                page.evaluate("() => { document.documentElement.classList.add('dark'); }")
+                setup_ios26_env(page)
+                record("ledger_dark", page, [".topbar .page-title h1", ".topbar .mobile-signout"], dark_status=True)
+
+                # 3c. Schedule Symmetric 6-Column Grid Dark
+                page.goto(f"{base_url}/#schedule", wait_until="networkidle")
+                page.locator(".schedule-tools").wait_for(state="visible", timeout=10000)
+                page.evaluate("() => { document.documentElement.classList.add('dark'); }")
+                setup_ios26_env(page)
+                record("schedule_grid_dark", page, [".topbar .page-title h1", ".topbar .mobile-signout"], dark_status=True)
+
+                page.goto(f"{base_url}/#triage", wait_until="networkidle")
+                page.evaluate("() => { document.documentElement.classList.add('dark'); }")
+                setup_ios26_env(page)
+
+                # 4. Release Notes Modal Dark (v0.9.0)
                 page.locator(".top-version-pill").click()
                 page.locator(".modal.rn-modal").wait_for(state="visible", timeout=10000)
                 page.wait_for_timeout(240)

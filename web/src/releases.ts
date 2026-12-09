@@ -1,9 +1,11 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.8.3";
+export const CURRENT_VERSION = "v0.9.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "ledger_collab_multicurrency"
+  | "voice_camera_composer"
   | "ios26_simulator_zero_blur"
   | "webkit_solid_topbar"
   | "ios_appshell_polish"
@@ -51,6 +53,80 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.9.0",
+    date: "2026-12-09",
+    headline: {
+      zh: "独立多币种协作账本舱 · 语音转写与相机直拍 · 通知徽标去重与多屏等宽排布",
+      en: "Standalone Multi-Currency Collaborative Ledger, Voice STT + Camera Capture & Multi-Screen UI Polish",
+    },
+    intro: {
+      zh: "记账能力正式升级为独立一级「账本舱」，支持多账本、15 种货币锁定汇率、免注册同行人与外部共享链接；交流舱与记账全面接入语音转写（gpt-4o-transcribe）与后置相机直拍；同步修复双重提醒红点、日程工具栏多屏按钮等宽对齐及聊天图片缩略图展示。",
+      en: "Upgrades expense tracking into a first-class Ledger Cabin with multi-book support, 15 currencies, zero-signup companions, and shareable guest links; adds gpt-4o-transcribe voice clips and direct rear-camera capture across Chat and Ledger; plus fixes duplicate badges, symmetric multi-screen Schedule controls, and user image thumbnail display.",
+    },
+    features: [
+      {
+        id: "ledger-collab-multicurrency",
+        tag: { zh: "独立账本舱", en: "Ledger Cabin" },
+        title: {
+          zh: "多账本 · 15 币种锁定汇率 · 混合多人协作与外部共享链接",
+          en: "Multi-Book, 15-Currency Locked FX & Hybrid Collaborative Splitting",
+        },
+        summary: {
+          zh: "超越单次行程的独立记账空间：自动创建日常总账本并与所有出行舱账本双向实时同步，支持语音记一笔、拍小票识别、4 种分摊模式与一键结清。",
+          en: "A dedicated finance workspace beyond single trips: auto-syncs a Daily Ledger plus 1:1 Trip Books with voice logging, receipt camera OCR, 4 split modes, and 1-tap Settle Up.",
+        },
+        points: {
+          zh: [
+            "多账本与双向同步：默认提供「日常总账本」，可自由新建家庭/多人/报销账本，并与出行舱「同行账本」实时双向同步",
+            "15 种货币自动折算与汇率锁定：覆盖 CNY/JPY/USD/EUR/GBP/HKD/SGD/TWD/KRW/THB/AUD/CAD/CHF/MYR/NZD，记账时锁定当笔汇率且支持手动微调与一键刷新实时汇率",
+            "混合多人协作：支持直接输入姓名添加免注册同行人（如 Alex、爸妈）或邀请已注册 Orbit 账号，并可生成带可选口令与读写开关的外部协作链接（?ledger=...）",
+            "4 种专业分摊与最小转账结清：支持平均 AA、按份数、按精确金额、全额代付，自动计算成员净额与最少转账结清路径，一键记为已结清并支持导出 CSV",
+          ],
+          en: [
+            "Multi-book & 2-way Trip sync: starts with a Daily Ledger, supports custom Household/Shared/Work books, and stays 2-way synced with Trip expenses",
+            "15 currencies with locked FX rates: converts CNY, JPY, USD, EUR, GBP, HKD, SGD, TWD, KRW, THB, AUD, CAD, CHF, MYR, NZD with editable per-entry rate locks and live FX refresh",
+            "Hybrid collaboration: add zero-signup virtual companions or registered Orbit users, and share a guest ledger link (?ledger=...) with optional passcode and write toggle",
+            "4 split modes & minimum transfers: Equal, Shares, Exact, and Reimburse modes with net balance bars, 1-tap Settle Up, and CSV export",
+          ],
+        },
+        visual: "ledger_collab_multicurrency",
+        animated: true,
+        jumpCabin: "ledger",
+      },
+      {
+        id: "voice-camera-ui-polish",
+        tag: { zh: "语音 · 相机 · 排布", en: "Voice & UI Polish" },
+        title: {
+          zh: "语音片段转写（gpt-4o-transcribe）· 相机直拍 · 红点去重 · 多屏等宽与图片气泡优化",
+          en: "Voice Clip STT, Direct Camera, Unread-Only Badge, Symmetric Grid & Chat Thumbnails",
+        },
+        summary: {
+          zh: "录完语音自动转写进输入框供确认，点相机直接调起后置摄像头拍图；右下角伙伴徽标与分诊台待办彻底解耦，日程按钮采用 6 列对称网格适配全尺寸显示器。",
+          en: "Record voice clips directly into editable transcripts, snap photos with the rear camera, decouple the bottom-right companion badge from Triage counts, align Schedule buttons in a 6-column grid, and render user images cleanly above chat bubbles.",
+        },
+        points: {
+          zh: [
+            "语音片段转写确认：接入已实测可用的 OpenAI gpt-4o-transcribe（自动回退 gpt-4o-mini-transcribe / whisper-1），支持中英混说，交流舱转写进输入框确认后发送，账本舱自动解析成待确认草稿卡",
+            "后置相机直拍：交流舱、账本舱与快捷导入均新增独立相机按钮（capture=environment），手机端一键直拍小票、订单或界面问题",
+            "消除双重红点误解：左下角「分诊台」专责显示待确认决策数；右下角伙伴浮标彻底解耦，仅在对话舱关闭且收到伙伴新回复时才提示未读数",
+            "全显示器等宽按钮网格：日程工具栏重构为 6 列最小公倍数对称网格，双时区卡片严格等宽不再截断（彻底告别「东京 · UT...」与参差不齐的按钮宽度）",
+            "聊天图片展示升级：已发送图片以 74x74 圆角缩略图卡片独立呈现于用户气泡上方右对齐；待发附件在输入框顶部以 46x46 缩略图配右上角深色圆形关闭角标展示，右下角升级为圆形向上箭头发送键",
+          ],
+          en: [
+            "Voice clip transcription: powered by live-verified gpt-4o-transcribe (fallback gpt-4o-mini-transcribe / whisper-1) with bilingual support — review transcripts before sending or committing",
+            "Direct rear-camera capture: dedicated camera triggers across CopilotDock, Ledger Cabin, and Quick Import alongside Photo Library pickers",
+            "No duplicate red badges: bottom-left Triage shows pending decisions while bottom-right CompanionPerch shows only genuinely unread agent replies",
+            "Symmetric 6-column Schedule grid: every toolbar row fills 100% width cleanly across phones, foldables, laptops, and ultrawide displays with equal-width timezone cards",
+            "Refined chat image thumbnails: sent images render as 74x74 rounded cards above right-aligned bubbles; pending composer thumbnails sit at top-left with dark circular X badges and a circular ArrowUp send button",
+          ],
+        },
+        visual: "voice_camera_composer",
+        animated: true,
+        jumpCabin: "schedule",
+      },
+    ],
+  },
   {
     version: "v0.8.3",
     date: "2026-12-09",

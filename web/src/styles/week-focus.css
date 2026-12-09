@@ -1,22 +1,115 @@
 .toolbar.schedule-toolbar {
-  flex-wrap: wrap;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  width: 100%;
 }
 
 .schedule-navline {
   display: flex;
-  flex: 1 1 100%;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 14px;
+  gap: 8px 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.schedule-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
 }
 
 .schedule-navigation .date-nav { max-width: 100%; }
 .schedule-navigation .date-nav .btn.ghost { padding-inline: 6px; }
+.schedule-focus {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 .schedule-focus .badge svg,
 .schedule-focus .btn svg { flex: none; }
+
+.schedule-toolbar .tz-pair {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.schedule-toolbar .tz-cards {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.schedule-toolbar .tz-card {
+  width: 100%;
+  min-width: 0;
+}
+
+.schedule-toolbar .tz-card .select-btn.inline {
+  max-width: 100%;
+  justify-content: center;
+}
+
+/* 6-column LCM symmetric grid: every row sums to 6 cols (100% width) across all displays */
+.schedule-tools {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.schedule-tools > button {
+  width: 100%;
+  min-width: 0;
+  justify-content: center;
+  padding-inline: 8px;
+}
+
+.schedule-tools > button.span-2 {
+  grid-column: span 2;
+}
+
+.schedule-tools > button.span-3 {
+  grid-column: span 3;
+}
+
+.schedule-tools[data-compact="true"] > button {
+  grid-column: span 3;
+}
+
+@media (max-width: 720px) {
+  .schedule-navigation {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .schedule-focus {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .schedule-focus > * {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 420px) {
+  .schedule-tools > button {
+    font-size: 11.5px;
+    padding-inline: 6px;
+    gap: 4px;
+  }
+}
 
 .week-matrix {
   display: grid;

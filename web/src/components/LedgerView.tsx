@@ -1,0 +1,923 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../api";
+import { useApp } from "../ctx";
+import type {
+  LedgerBook,
+  LedgerDraft,
+  LedgerKind,
+  LedgerSplitMode,
+} from "../types";
+import { Modal } from "../ui";
+import { CloseIcon, CopyIcon, PlusIcon, RefreshIcon, UsersIcon } from "./Icons";
+import { VoiceMicButton } from "./VoiceMicButton";
+import "../styles/ledger.css";
+
+const CURRENCIES = [
+  "CNY", "JPY", "USD", "EUR", "GBP", "HKD", "SGD",
+  "TWD", "KRW", "THB", "AUD", "CAD", "CHF", "MYR", "NZD",
+] as const;
+
+const CATEGORIES = [
+  "dining", "transit", "stay", "tickets", "shopping", "groceries", "utilities", "other",
+] as const;
+
+const SPLIT_MODES: LedgerSplitMode[] = ["equal", "shares", "exact", "reimburse"];
+const LEDGER_KINDS: LedgerKind[] = ["personal", "shared", "household", "work"];
+
+function computeCross(fromCur: string, toCur: string, rates?: Record<string, number>): number {
+  const fc = (fromCur || "CNY").toUpperCase();
+  const tc = (toCur || "CNY").toUpperCase();
+  if (fc === tc) return 1;
+  const f = rates?.[fc] ?? 1;
+  const to = rates?.[tc] ?? 1;
+  return to > 0 ? Number((f / to).toFixed(4)) : 1;
+}
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(new Error("read failed"));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function LedgerView() {
+  const { state, locale, t, reload, toast } = useApp();
+  const books = state.ledgers ?? [];
+  const fxRates = state.fx_rates?.rates;
+
+  const [activeId, setActiveId] = useState<number | null>(() => {
+    try {
+      const saved = sessionStorage.getItem("orbit.focus_ledger_id");
+      if (saved) {
+        sessionStorage.removeItem("orbit.focus_ledger_id");
+        const num = Number(saved);
+        if (Number.isFinite(num) && num > 0) return num;
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+    return books[0]?.id ?? null;
+  });
+
+  useEffect(() => {
+    if (!books.some((b) => b.id === activeId) && books.length > 0) {
+      setActiveId(books[0].id);
+    }
+  }, [books, activeId]);
+
+  const book: LedgerBook | undefined = useMemo(
+    () => books.find((b) => b.id === activeId) ?? books[0],
+    [books, activeId],
+  );
+
+  // Entry form state
+  const [title, setTitle] = useState("");
+  const [amount, setAmount] = useState("");
+  const [currency, setCurrency] = useState("CNY");
+  const [fxInput, setFxInput] = useState("1");
+  const [category, setCategory] = useState<string>("dining");
+  const [payerKey, setPayerKey] = useState(state.user.username);
+  const [splitMode, setSplitMode] = useState<LedgerSplitMode>("equal");
+  const [beneficiaries, setBeneficiaries] = useState<string[]>([]);
+  const [splits, setSplits] = useState<Record<string, string>>({});
+  const [spentDate, setSpentDate] = useState(state.today);
+  const [submitting, setSubmitting] = useState(false);
+
+  // AI Draft state (from voice or receipt camera/gallery)
+  const [parsing, setParsing] = useState(false);
+  const [draft, setDraft] = useState<LedgerDraft | null>(null);
+  const [lastTranscript, setLastTranscript] = useState("");
+
+  // Filters & modals
+  const [catFilter, setCatFilter] = useState<string>("all");
+  const [newBookOpen, setNewBookOpen] = useState(false);
+  const [newBookName, setNewBookName] = useState("");
+  const [newBookKind, setNewBookKind] = useState<LedgerKind>("shared");
+  const [newBookBaseCur, setNewBookBaseCur] = useState("CNY");
+  const [newBookBudget, setNewBookBudget] = useState("0");
+
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [virtualName, setVirtualName] = useState("");
+  const [orbitUsername, setOrbitUsername] = useState("");
+  const [passcodeInput, setPasscodeInput] = useState("");
+
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const galleryRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!book) return;
+    setCurrency(book.base_currency);
+    setFxInput("1");
+    const keys = book.participants.map((p) => p.member_key);
+    setBeneficiaries(keys);
+    const me = keys.includes(state.user.username) ? state.user.username : keys[0] ?? "";
+    setPayerKey(me);
+    const initSplits: Record<string, string> = {};
+    keys.forEach((k) => { initSplits[k] = "1"; });
+    setSplits(initSplits);
+  }, [book?.id]);
+
+  useEffect(() => {
+    if (!book) return;
+    setFxInput(String(computeCross(currency, book.base_currency, fxRates)));
+  }, [currency, book?.base_currency, fxRates]);
+
+  const applyDraftToForm = (d: LedgerDraft) => {
+    setTitle(d.title || "");
+    setAmount(d.amount > 0 ? String(d.amount) : "");
+    setCurrency(d.currency || book?.base_currency || "CNY");
+    setCategory(d.category || "other");
+    setSplitMode(d.split_mode || "equal");
+    if (d.spent_date) setSpentDate(d.spent_date);
+    if (d.payer_key) setPayerKey(d.payer_key);
+    if (d.beneficiaries && d.beneficiaries.length > 0) {
+      setBeneficiaries(d.beneficiaries);
+    }
+    setDraft(d);
+  };
+
+  const handleVoiceTranscript = async (text: string) => {
+    if (!book || !text.trim()) return;
+    setLastTranscript(text);
+    setParsing(true);
+    try {
+      const res = await api<{ draft: LedgerDraft }>(`/api/ledgers/${book.id}/parse`, "POST", { text });
+      if (res.draft) applyDraftToForm(res.draft);
+    } catch {
+      setTitle(text.slice(0, 60));
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const handleReceiptFile = async (file: File | undefined) => {
+    if (!book || !file) return;
+    setParsing(true);
+    try {
+      const dataUrl = await fileToDataUrl(file);
+      const res = await api<{ draft: LedgerDraft }>(`/api/ledgers/${book.id}/parse`, "POST", {
+        text: "",
+        image_data_url: dataUrl,
+      });
+      if (res.draft) applyDraftToForm(res.draft);
+    } catch {
+      toast(t("voiceFailed"));
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const handleAddEntry = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!book || submitting) return;
+    const amtNum = Number(amount);
+    if (!title.trim() || !Number.isFinite(amtNum) || amtNum <= 0) return;
+    const fxNum = Number(fxInput);
+    const parsedSplits: Record<string, number> = {};
+    if (splitMode === "shares" || splitMode === "exact") {
+      for (const k of beneficiaries) {
+        const v = Number(splits[k] || "0");
+        if (Number.isFinite(v) && v > 0) parsedSplits[k] = v;
+      }
+    }
+    setSubmitting(true);
+    try {
+      await api(`/api/ledgers/${book.id}/entries`, "POST", {
+        entry_type: "expense",
+        payer_key: payerKey,
+        amount: amtNum,
+        currency,
+        fx_rate_to_base: Number.isFinite(fxNum) && fxNum > 0 ? fxNum : undefined,
+        category,
+        split_mode: splitMode,
+        splits: parsedSplits,
+        beneficiaries,
+        title: title.trim(),
+        spent_date: spentDate || state.today,
+      });
+      setTitle("");
+      setAmount("");
+      setDraft(null);
+      setLastTranscript("");
+      toast(t("ledgerSavedToast"));
+      await reload();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSettle = async (fromKey: string, fromName: string, toKey: string, toName: string, amtBase: number) => {
+    if (!book) return;
+    await api(`/api/ledgers/${book.id}/entries`, "POST", {
+      entry_type: "settlement",
+      payer_key: fromKey,
+      amount: amtBase,
+      currency: book.base_currency,
+      fx_rate_to_base: 1,
+      category: "other",
+      split_mode: "reimburse",
+      beneficiaries: [toKey],
+      title: `${fromName} -> ${toName}`,
+      spent_date: state.today,
+    });
+    toast(t("ledgerSettledToast"));
+    await reload();
+  };
+
+  const handleDeleteEntry = async (entryId: number) => {
+    if (!book) return;
+    await api(`/api/ledgers/${book.id}/entries/${entryId}`, "DELETE");
+    await reload();
+  };
+
+  const handleRefreshFx = async () => {
+    await api("/api/ledgers/fx/refresh", "POST");
+    toast(t("ledgerFxUpdatedToast"));
+    await reload();
+  };
+
+  const handleCreateBook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newBookName.trim()) return;
+    const res = await api<{ id: number }>("/api/ledgers", "POST", {
+      name: newBookName.trim(),
+      kind: newBookKind,
+      base_currency: newBookBaseCur,
+      monthly_budget: Math.max(0, Number(newBookBudget) || 0),
+    });
+    setNewBookName("");
+    setNewBookBudget("0");
+    setNewBookOpen(false);
+    setActiveId(res.id);
+    await reload();
+  };
+
+  const handleDeleteBook = async () => {
+    if (!book || book.project_id !== null) return;
+    await api(`/api/ledgers/${book.id}`, "DELETE");
+    setShareModalOpen(false);
+    setActiveId(null);
+    await reload();
+  };
+
+  const handleAddParticipant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!book || (!virtualName.trim() && !orbitUsername.trim())) return;
+    await api(`/api/ledgers/${book.id}/participants`, "POST", {
+      username: orbitUsername.trim(),
+      display_name: virtualName.trim(),
+      role: "editor",
+    });
+    setVirtualName("");
+    setOrbitUsername("");
+    await reload();
+  };
+
+  const handleRemoveParticipant = async (memberKey: string) => {
+    if (!book) return;
+    await api(`/api/ledgers/${book.id}/participants/${encodeURIComponent(memberKey)}`, "DELETE");
+    await reload();
+  };
+
+  const handlePatchShare = async (patch: Record<string, unknown>) => {
+    if (!book) return;
+    await api(`/api/ledgers/${book.id}`, "PATCH", patch);
+    await reload();
+  };
+
+  const copyShareLink = async () => {
+    if (!book?.share_token) return;
+    const url = `${window.location.origin}/?ledger=${book.share_token}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast(t("ledgerShareCopied"));
+    } catch {
+      toast(url);
+    }
+  };
+
+  const toggleBeneficiary = (key: string) => {
+    setBeneficiaries((prev) =>
+      prev.includes(key)
+        ? (prev.length > 1 ? prev.filter((k) => k !== key) : prev)
+        : [...prev, key],
+    );
+  };
+
+  const filteredEntries = useMemo(() => {
+    if (!book) return [];
+    if (catFilter === "all") return book.entries;
+    return book.entries.filter((en) => en.category === catFilter);
+  }, [book, catFilter]);
+
+  if (!book) {
+    return (
+      <section className="ledger-cabin">
+        <div className="empty">{t("ledgerEmptyEntries")}</div>
+      </section>
+    );
+  }
+
+  const nativePairs = Object.entries(book.by_currency);
+
+  return (
+    <section className="ledger-cabin">
+      <input
+        ref={cameraRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          void handleReceiptFile(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={galleryRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          void handleReceiptFile(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
+
+      <div className="ledger-book-strip">
+        {books.map((b) => (
+          <button
+            key={b.id}
+            type="button"
+            className={`ledger-book-pill${b.id === book.id ? " is-active" : ""}`}
+            onClick={() => setActiveId(b.id)}
+          >
+            <span>{b.name[locale]}</span>
+            <span className="ledger-book-kind">{t(`ledgerKind_${b.kind}`)}</span>
+            <span className="tnum">{b.base_currency}</span>
+          </button>
+        ))}
+        <button type="button" className="btn sm" onClick={() => setNewBookOpen(true)}>
+          <PlusIcon size={14} /> {t("ledgerNewBook")}
+        </button>
+      </div>
+
+      <div className="ledger-kpi-grid">
+        <div className="ledger-kpi-card">
+          <div className="ledger-kpi-label">
+            <span>{t("ledgerTotalSpend")}</span>
+            <span className="tnum">{book.base_currency}</span>
+          </div>
+          <div className="ledger-kpi-value tnum">
+            {book.base_currency} {book.total_base.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          </div>
+          <div className="ledger-kpi-sub">
+            {nativePairs.length > 0 ? nativePairs.map(([cur, val]) => (
+              <span key={cur} className="ledger-cur-pill tnum">{cur} {val.toLocaleString()}</span>
+            )) : <span>{t("ledgerNativeTotals")}: 0</span>}
+          </div>
+        </div>
+
+        <div className="ledger-kpi-card">
+          <div className="ledger-kpi-label">
+            <span>{t("ledgerMonthBudget")}</span>
+            {book.monthly_budget > 0 && <span className="tnum">{book.budget_pct}%</span>}
+          </div>
+          <div className="ledger-kpi-value tnum">
+            {book.monthly_budget > 0
+              ? `${book.month_total_base.toLocaleString()} / ${book.monthly_budget.toLocaleString()}`
+              : `${book.base_currency} ${book.month_total_base.toLocaleString()}`}
+          </div>
+          {book.monthly_budget > 0 ? (
+            <div className="ledger-budget-bar">
+              <div
+                className={`ledger-budget-fill${book.budget_pct >= 100 ? " is-over" : book.budget_pct >= 80 ? " is-warn" : ""}`}
+                style={{ width: `${Math.min(100, book.budget_pct)}%` }}
+              />
+            </div>
+          ) : (
+            <div className="ledger-kpi-sub">{t("ledgerNoBudget")}</div>
+          )}
+        </div>
+
+        <div className="ledger-kpi-card">
+          <div className="ledger-kpi-label">
+            <span>{t("ledgerPendingSettle")}</span>
+            <span className="tnum">{book.participants.length}P</span>
+          </div>
+          <div className="ledger-kpi-value tnum">
+            {book.settlements.length === 0 ? t("ledgerAllSettled") : `${book.settlements.length}`}
+          </div>
+          <div className="ledger-kpi-sub">
+            {book.project_id ? t("ledgerTripSyncedHint") : `${book.entries.length} ${t("ledgerEntriesTitle")}`}
+          </div>
+        </div>
+
+        <div className="ledger-kpi-card">
+          <div className="ledger-kpi-label">
+            <span>{t("ledgerFxRate")}</span>
+            <button type="button" className="btn sm ghost" onClick={() => void handleRefreshFx()}>
+              <RefreshIcon size={12} /> {t("ledgerFxRefresh")}
+            </button>
+          </div>
+          <div className="ledger-kpi-value tnum" style={{ fontSize: 15 }}>
+            1 USD = {computeCross("USD", book.base_currency, fxRates)} {book.base_currency}
+          </div>
+          <div className="ledger-kpi-sub tnum">
+            100 JPY = {(computeCross("JPY", book.base_currency, fxRates) * 100).toFixed(2)} {book.base_currency}
+          </div>
+        </div>
+      </div>
+
+      <div className="ledger-action-bar">
+        <VoiceMicButton
+          locale={locale}
+          contextHint="ledger"
+          label={t("ledgerVoiceLog")}
+          t={t}
+          onTranscript={(txt) => void handleVoiceTranscript(txt)}
+          onError={(msg) => toast(msg)}
+        />
+        <button type="button" className="btn" onClick={() => cameraRef.current?.click()} disabled={parsing}>
+          <svg viewBox="0 0 24 24" width={15} height={15} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M4 7h3l2-2h6l2 2h3a1.5 1.5 0 011.5 1.5v10A1.5 1.5 0 0120 20H4a1.5 1.5 0 01-1.5-1.5v-10A1.5 1.5 0 014 7z" />
+            <circle cx="12" cy="13.5" r="3.2" />
+          </svg>
+          <span>{t("ledgerSnapReceipt")}</span>
+        </button>
+        <button type="button" className="btn" onClick={() => galleryRef.current?.click()} disabled={parsing}>
+          <span>{t("ledgerGalleryReceipt")}</span>
+        </button>
+        <button type="button" className="btn" onClick={() => setShareModalOpen(true)}>
+          <UsersIcon size={15} /> <span>{t("ledgerMembersShare")}</span>
+        </button>
+      </div>
+
+      {(parsing || draft) && (
+        <div className="ledger-draft-card">
+          <div className="ledger-draft-head">
+            <strong>{parsing ? t("ledgerParsing") : t("ledgerConfirmDraft")}</strong>
+            {!parsing && (
+              <button type="button" className="icon-btn" onClick={() => { setDraft(null); setLastTranscript(""); }} aria-label={t("close")}>
+                <CloseIcon size={14} />
+              </button>
+            )}
+          </div>
+          {lastTranscript && <div className="ledger-entry-meta">“{lastTranscript}”</div>}
+          {!parsing && draft && (
+            <div className="ledger-chip-row">
+              <span className="ledger-cur-pill">{draft.title}</span>
+              <span className="ledger-cur-pill tnum">{draft.currency} {draft.amount}</span>
+              <span className="ledger-cur-pill">{t(`ledgerCat_${draft.category}`)}</span>
+              <span className="ledger-cur-pill">{t(`ledgerSplit_${draft.split_mode}`)}</span>
+              <button type="button" className="btn sm primary" onClick={() => void handleAddEntry()}>
+                {t("ledgerConfirmDraft")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="ledger-main-grid">
+        <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
+          <form className="ledger-panel" onSubmit={(e) => void handleAddEntry(e)}>
+            <div className="ledger-panel-head">
+              <h3 className="ledger-panel-title">{t("ledgerQuickAdd")}</h3>
+              <a
+                className="btn sm ghost"
+                href={`/api/ledgers/${book.id}/export.csv`}
+                download={`orbit-ledger-${book.id}.csv`}
+              >
+                {t("ledgerExportCsv")}
+              </a>
+            </div>
+
+            <div className="ledger-form-grid">
+              <div className="ledger-field span-2">
+                <label>{t("ledgerItemTitle")}</label>
+                <input
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder={t("ledgerItemTitlePh")}
+                  required
+                />
+              </div>
+
+              <div className="ledger-field">
+                <label>{t("ledgerAmount")}</label>
+                <input
+                  className="tnum"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  placeholder="0.00"
+                  required
+                />
+              </div>
+
+              <div className="ledger-field">
+                <label>{t("ledgerFxRate")} (1 {currency} = ? {book.base_currency})</label>
+                <input
+                  className="tnum"
+                  type="number"
+                  step="0.0001"
+                  min="0.0001"
+                  value={fxInput}
+                  onChange={(e) => setFxInput(e.target.value)}
+                />
+              </div>
+
+              <div className="ledger-field span-2">
+                <label>{t("ledgerCurrency")}</label>
+                <div className="ledger-chip-row">
+                  {CURRENCIES.map((cur) => (
+                    <button
+                      key={cur}
+                      type="button"
+                      className={`ledger-chip tnum${currency === cur ? " is-active" : ""}`}
+                      onClick={() => setCurrency(cur)}
+                    >
+                      {cur}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="ledger-field span-2">
+                <label>{t("ledgerPayer")}</label>
+                <div className="ledger-chip-row">
+                  {book.participants.map((p) => (
+                    <button
+                      key={p.member_key}
+                      type="button"
+                      className={`ledger-chip${payerKey === p.member_key ? " is-active" : ""}`}
+                      onClick={() => setPayerKey(p.member_key)}
+                    >
+                      {p.display_name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="ledger-field span-2">
+                <label>{t("ledgerSplitMode")}</label>
+                <div className="ledger-chip-row">
+                  {SPLIT_MODES.map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`ledger-chip${splitMode === mode ? " is-active" : ""}`}
+                      onClick={() => setSplitMode(mode)}
+                    >
+                      {t(`ledgerSplit_${mode}`)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="ledger-field span-2">
+                <label>{t("ledgerParticipants")}</label>
+                <div className="ledger-chip-row">
+                  {book.participants.map((p) => (
+                    <button
+                      key={p.member_key}
+                      type="button"
+                      className={`ledger-chip${beneficiaries.includes(p.member_key) ? " is-active" : ""}`}
+                      onClick={() => toggleBeneficiary(p.member_key)}
+                    >
+                      {p.display_name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {(splitMode === "shares" || splitMode === "exact") && (
+                <div className="ledger-field span-2">
+                  <div className="ledger-split-inputs">
+                    {book.participants
+                      .filter((p) => beneficiaries.includes(p.member_key))
+                      .map((p) => (
+                        <div key={p.member_key} className="ledger-split-row">
+                          <span>{p.display_name}</span>
+                          <input
+                            className="tnum"
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={splits[p.member_key] ?? "1"}
+                            onChange={(e) => setSplits((prev) => ({ ...prev, [p.member_key]: e.target.value }))}
+                          />
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="ledger-field span-2">
+                <div className="ledger-chip-row">
+                  {CATEGORIES.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`ledger-chip${category === cat ? " is-active" : ""}`}
+                      onClick={() => setCategory(cat)}
+                    >
+                      {t(`ledgerCat_${cat}`)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="row-gap" style={{ justifyContent: "space-between" }}>
+              <input
+                className="tnum"
+                type="date"
+                value={spentDate}
+                onChange={(e) => setSpentDate(e.target.value)}
+                style={{ maxWidth: 160 }}
+              />
+              <button type="submit" className="btn primary" disabled={submitting}>
+                {t("ledgerQuickAdd")}
+              </button>
+            </div>
+          </form>
+
+          <div className="ledger-panel">
+            <div className="ledger-panel-head">
+              <h3 className="ledger-panel-title">{t("ledgerEntriesTitle")} ({filteredEntries.length})</h3>
+              <div className="ledger-chip-row">
+                <button
+                  type="button"
+                  className={`ledger-chip${catFilter === "all" ? " is-active" : ""}`}
+                  onClick={() => setCatFilter("all")}
+                >
+                  All
+                </button>
+                {CATEGORIES.filter((c) => book.by_category[c] > 0).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    className={`ledger-chip${catFilter === cat ? " is-active" : ""}`}
+                    onClick={() => setCatFilter(cat)}
+                  >
+                    {t(`ledgerCat_${cat}`)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {filteredEntries.length === 0 ? (
+              <div className="empty">{t("ledgerEmptyEntries")}</div>
+            ) : (
+              <div className="ledger-entry-list">
+                {filteredEntries.map((en) => (
+                  <div
+                    key={en.id}
+                    className={`ledger-entry-row${en.entry_type === "settlement" ? " is-settlement" : ""}`}
+                  >
+                    <div className="ledger-entry-main">
+                      <div className="ledger-entry-title">
+                        <span>{en.title[locale]}</span>
+                        <span className="ledger-cur-pill">
+                          {en.entry_type === "settlement" ? t("ledgerSettlementTag") : t(`ledgerCat_${en.category}`)}
+                        </span>
+                      </div>
+                      <div className="ledger-entry-meta">
+                        <span className="tnum">{en.spent_date}</span>
+                        <span>· {en.payer_name}</span>
+                        <span>· {t(`ledgerSplit_${en.split_mode}`)}</span>
+                        {en.currency !== book.base_currency && (
+                          <span className="tnum">· FX {en.fx_rate_to_base}</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="ledger-entry-amt">
+                      <span className="ledger-entry-native tnum">
+                        {en.currency} {en.amount.toLocaleString()}
+                      </span>
+                      {en.currency !== book.base_currency && (
+                        <span className="ledger-entry-base tnum">
+                          ≈ {book.base_currency} {en.amount_base.toLocaleString()}
+                        </span>
+                      )}
+                      {en.can_delete && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          onClick={() => void handleDeleteEntry(en.id)}
+                          aria-label={t("close")}
+                        >
+                          <CloseIcon size={12} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="ledger-panel">
+          <div className="ledger-panel-head">
+            <h3 className="ledger-panel-title">{t("ledgerBalancesTitle")}</h3>
+            <span className="tnum muted small">{book.base_currency}</span>
+          </div>
+
+          <div className="ledger-balance-list">
+            {book.participants.map((p) => (
+              <div key={p.member_key} className="ledger-balance-row">
+                <div className="ledger-balance-name">
+                  <span>{p.display_name}</span>
+                  {p.is_virtual && <span className="ledger-book-kind">Guest</span>}
+                </div>
+                <div style={{ textAlign: "right" }}>
+                  <div className={`tnum ${p.net_base >= 0 ? "ledger-net-pos" : "ledger-net-neg"}`}>
+                    {p.net_base >= 0 ? "+" : ""}{p.net_base.toFixed(2)}
+                  </div>
+                  <div className="ledger-entry-base tnum">
+                    {p.paid_base.toFixed(0)} / {p.owed_base.toFixed(0)}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {book.settlements.length > 0 && (
+            <div className="stack" style={{ marginTop: 4 }}>
+              {book.settlements.map((s) => (
+                <div key={`${s.from_key}-${s.to_key}`} className="ledger-settle-card">
+                  <div className="small">
+                    <strong>{s.from_name}</strong> → <strong>{s.to_name}</strong>
+                    <div className="tnum muted">
+                      {book.base_currency} {s.amount_base.toFixed(2)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    onClick={() => void handleSettle(s.from_key, s.from_name, s.to_key, s.to_name, s.amount_base)}
+                  >
+                    {t("ledgerSettleNow")}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {newBookOpen && (
+        <Modal title={t("ledgerNewBook")} closeLabel={t("close")} onClose={() => setNewBookOpen(false)}>
+          <form className="stack" onSubmit={(e) => void handleCreateBook(e)}>
+            <input
+              value={newBookName}
+              onChange={(e) => setNewBookName(e.target.value)}
+              placeholder={t("ledgerBookNamePh")}
+              required
+            />
+            <div className="ledger-chip-row">
+              {LEDGER_KINDS.map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={`ledger-chip${newBookKind === k ? " is-active" : ""}`}
+                  onClick={() => setNewBookKind(k)}
+                >
+                  {t(`ledgerKind_${k}`)}
+                </button>
+              ))}
+            </div>
+            <div className="ledger-field">
+              <label>{t("ledgerBaseCurrency")}</label>
+              <div className="ledger-chip-row">
+                {CURRENCIES.slice(0, 10).map((cur) => (
+                  <button
+                    key={cur}
+                    type="button"
+                    className={`ledger-chip tnum${newBookBaseCur === cur ? " is-active" : ""}`}
+                    onClick={() => setNewBookBaseCur(cur)}
+                  >
+                    {cur}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="ledger-field">
+              <label>{t("ledgerMonthlyBudgetOpt")}</label>
+              <input
+                className="tnum"
+                type="number"
+                min="0"
+                step="100"
+                value={newBookBudget}
+                onChange={(e) => setNewBookBudget(e.target.value)}
+              />
+            </div>
+            <div className="row-gap end">
+              <button type="button" className="btn" onClick={() => setNewBookOpen(false)}>{t("voiceCancel")}</button>
+              <button type="submit" className="btn primary">{t("ledgerNewBook")}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {shareModalOpen && (
+        <Modal title={`${t("ledgerMembersShare")} · ${book.name[locale]}`} closeLabel={t("close")} onClose={() => setShareModalOpen(false)}>
+          <div className="stack">
+            <form className="stack" onSubmit={(e) => void handleAddParticipant(e)}>
+              <input
+                value={virtualName}
+                onChange={(e) => setVirtualName(e.target.value)}
+                placeholder={t("ledgerAddVirtualPh")}
+              />
+              <div className="row-gap">
+                <input
+                  value={orbitUsername}
+                  onChange={(e) => setOrbitUsername(e.target.value)}
+                  placeholder={t("ledgerAddOrbitPh")}
+                />
+                <button type="submit" className="btn primary" style={{ flex: "none" }}>{t("ledgerAddMemberBtn")}</button>
+              </div>
+            </form>
+
+            <div className="ledger-balance-list">
+              {book.participants.map((p) => (
+                <div key={p.member_key} className="ledger-balance-row">
+                  <span>{p.display_name} {p.is_virtual ? "(Guest)" : `(@${p.member_key})`}</span>
+                  {book.is_owner && p.role !== "owner" && (
+                    <button type="button" className="icon-btn" onClick={() => void handleRemoveParticipant(p.member_key)} aria-label={t("close")}>
+                      <CloseIcon size={13} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {book.is_owner && (
+              <div className="ledger-panel" style={{ padding: 12 }}>
+                <strong>{t("ledgerShareLinkTitle")}</strong>
+                <div className="ledger-chip-row">
+                  <button
+                    type="button"
+                    className={`ledger-chip${book.share_enabled ? " is-active" : ""}`}
+                    onClick={() => void handlePatchShare({ share_enabled: !book.share_enabled })}
+                  >
+                    {t("ledgerShareEnable")}: {book.share_enabled ? "ON" : "OFF"}
+                  </button>
+                  <button
+                    type="button"
+                    className={`ledger-chip${book.share_allow_write ? " is-active" : ""}`}
+                    onClick={() => void handlePatchShare({ share_allow_write: !book.share_allow_write })}
+                  >
+                    {t("ledgerShareAllowWrite")}: {book.share_allow_write ? "ON" : "OFF"}
+                  </button>
+                </div>
+                <div className="row-gap">
+                  <input
+                    value={passcodeInput}
+                    onChange={(e) => setPasscodeInput(e.target.value)}
+                    placeholder={t("ledgerSharePasscodePh")}
+                  />
+                  <button
+                    type="button"
+                    className="btn sm"
+                    style={{ flex: "none" }}
+                    onClick={() => {
+                      if (passcodeInput.trim().length >= 4) {
+                        void handlePatchShare({ passcode: passcodeInput.trim() });
+                        setPasscodeInput("");
+                      } else if (book.share_has_passcode) {
+                        void handlePatchShare({ clear_passcode: true });
+                      }
+                    }}
+                  >
+                    {passcodeInput.trim().length >= 4 ? "Set" : (book.share_has_passcode ? "Clear" : "Set")}
+                  </button>
+                </div>
+                {book.share_enabled && book.share_token && (
+                  <button type="button" className="btn primary" onClick={() => void copyShareLink()}>
+                    <CopyIcon size={14} /> {t("ledgerShareCopy")}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {book.is_owner && book.project_id === null && books.length > 1 && (
+              <div className="row-gap end">
+                <button type="button" className="btn" style={{ color: "var(--danger)" }} onClick={() => void handleDeleteBook()}>
+                  {t("ledgerDeleteBook")}
+                </button>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
+    </section>
+  );
+}

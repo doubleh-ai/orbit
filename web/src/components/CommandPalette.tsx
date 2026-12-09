@@ -90,7 +90,7 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
     const nav = (cabin: Cabin, key: string): PaletteRow => ({ id: cabin, label: t(key), badge: t("cmdGroupNav"), keywords: `${key} ${cabin}`, run: () => go(cabin) });
     return [
       nav("triage", "navTriage"), nav("schedule", "navSchedule"), nav("work", "navWork"), nav("trips", "navTrips"),
-      nav("life", "navLife"), nav("agents", "navAgents"),
+      nav("ledger", "navLedger"), nav("life", "navLife"), nav("agents", "navAgents"),
       {
         id: "pwa-quick-import",
         label: t("pwaQuickImportTitle"),

@@ -32,13 +32,13 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from . import agent_brain, config, heartbeat, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, travel, webpush
+from . import agent_brain, config, heartbeat, ledger, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, travel, webpush
 from .db import get_db, init_db
 from .security import hash_password, new_token, throttled, token_hash, verify_password
 
 ROLES_WRITE = ("owner", "editor")
 _revision = {"n": 0}
-LEAD = {"triage": "navi", "schedule": "tempo", "work": "forge", "trips": "roam", "life": "iggy", "agents": "navi"}
+LEAD = {"triage": "navi", "schedule": "tempo", "work": "forge", "trips": "roam", "ledger": "iggy", "life": "iggy", "agents": "navi"}
 AGENT_NAMES = {"navi": "Navi", "tempo": "Tempo", "forge": "Forge", "roam": "Roam", "iggy": "Iggy", "scout": "Scout"}
 DATE_RE = r"^\d{4}-\d{2}-\d{2}$"
 TIME_RE = r"^([01]\d|2[0-3]):[0-5]\d$"
@@ -530,7 +530,7 @@ class ChannelPatch(Body):
 class ChatSend(Body):
     message: str = Field(default="", max_length=2000)
     mode: str = Field(default="router", pattern="^(router|direct|roundtable)$")
-    cabin: str = Field(default="triage", pattern="^(triage|schedule|work|trips|life|agents)$")
+    cabin: str = Field(default="triage", pattern="^(triage|schedule|work|trips|ledger|life|agents)$")
     project_id: int | None = None
     target: str = Field(default="scout", pattern=f"^({'|'.join(sorted(agent_brain.AGENT_KEYS))})$")
     attachment_ids: list[str] = Field(default_factory=list, max_length=agent_brain.MAX_ATTACHMENTS_PER_MESSAGE)
@@ -1162,7 +1162,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                 "note": {"zh": v["note_zh"], "en": v["note_en"]}, "days_left": days_left, "status": vstatus,
                 "amount": amt, "currency": cur, "billing_cycle": cyc, "monthly_cny": monthly_cny,
             })
-        ledger = [
+        llm_ledger_rows = [
             {"id": r["id"], "agent_slug": r["agent_slug"], "model": r["model"], "mode": r["mode"],
              "prompt_tokens": r["prompt_tokens"], "completion_tokens": r["completion_tokens"],
              "cost_cny": r["cost_cny"], "summary": r["summary"], "created_at": r["created_at"]}
@@ -1179,6 +1179,9 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
         habits = _habits(db, uid, ref_today)
         journal_entries = _journal_entries(db, uid, limit=30)
         delegation = _delegation_state(db, uid, now_utc)
+        ledger.ensure_ledgers_synced(db, user)
+        fx_map, fx_source, fx_updated_at = ledger.get_fx_to_cny(db)
+        ledger_books = _user_ledgers_state(db, uid, today)
     peers = [m["timezone"]["tz"] for m in team.values()]
     shield = None
     for p in projects:
@@ -1191,7 +1194,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
     return {"user": _public_user(user), "today": today, "schedule_date": view_date, "version": ops.app_version(), "projects": projects, "tasks": tasks,
             "trip_items": trip_items, "trip_expenses": expense_summaries, "schedule": blocks, "tz_jump": tz_jump,
             "free_slots": free_slots, "booking_links": booking_links, "ics_subscriptions": ics_subs,
-            "life_vault": vault_items, "llm_gateway": gw_status, "llm_ledger": ledger, "notification_logs": notif_logs,
+            "life_vault": vault_items, "llm_gateway": gw_status, "llm_ledger": llm_ledger_rows, "notification_logs": notif_logs,
             "capacity": {"planned": planned, "limit": user["daily_capacity_hours"]},
             "timezones": {"home": timezones.tz_snapshot(home, now_utc),
                           "secondary": timezones.tz_snapshot(user["secondary_timezone"], now_utc),
@@ -1203,7 +1206,8 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
             "travel_shield": shield, "mascots": mascots.catalog(),
             "triage": triage, "agents": agents, "channels": channels, "messages": messages, "revision": _revision["n"],
             "memories": memories, "autopilot_runs": autopilot_runs, "focus_summary": focus_summary,
-            "habits": habits, "journal_entries": journal_entries, "delegation": delegation}
+            "habits": habits, "journal_entries": journal_entries, "delegation": delegation,
+            "ledgers": ledger_books, "fx_rates": {"rates": fx_map, "source": fx_source, "updated_at": fx_updated_at}}
 
 
 # ---- projects ----
@@ -1915,6 +1919,7 @@ def add_trip_expense_api(project_id: int, body: TripExpenseCreate, ctx=Depends(a
                 "UPDATE trip_expenses SET beneficiaries_json=? WHERE id=?",
                 (json.dumps(beneficiaries, ensure_ascii=False), eid),
             )
+        ledger.sync_trip_expense_to_ledger(db, project_id, eid, uid)
     bump()
     return {"id": eid}
 
@@ -1971,6 +1976,7 @@ def delete_trip_expense_api(project_id: int, expense_id: int, ctx=Depends(auth))
         cur = db.execute("DELETE FROM trip_expenses WHERE id=? AND project_id=? AND user_id=?", (expense_id, project_id, uid))
         if cur.rowcount == 0:
             raise HTTPException(404, "expense not found")
+        ledger.delete_trip_expense_from_ledger(db, expense_id)
     bump()
     return {"ok": True}
 
@@ -4393,6 +4399,501 @@ def chat_action(message_id: int, body: Decision, ctx=Depends(auth)):
                        (json.dumps(cur_meta, ensure_ascii=False), message_id, uid))
     bump()
     return {"action_state": state_name, "action_results": results, "ui_intents": ui_intents}
+
+
+# ---- multi-book collaborative ledger & voice transcription ----
+class LedgerCreate(Body):
+    name: str = Field(min_length=1, max_length=80)
+    kind: Literal["personal", "shared", "trip", "household", "work"] = "shared"
+    base_currency: str = Field(default="CNY", min_length=3, max_length=4)
+    monthly_budget: float = Field(default=0.0, ge=0.0, le=100_000_000.0)
+
+
+class LedgerPatch(Body):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    base_currency: str | None = Field(default=None, min_length=3, max_length=4)
+    monthly_budget: float | None = Field(default=None, ge=0.0, le=100_000_000.0)
+    share_enabled: bool | None = None
+    share_allow_write: bool | None = None
+    passcode: str | None = Field(default=None, max_length=40)
+    clear_passcode: bool = False
+
+
+class LedgerParticipantCreate(Body):
+    username: str = Field(default="", max_length=60)
+    display_name: str = Field(default="", max_length=60)
+    role: Literal["editor", "viewer"] = "editor"
+
+
+class LedgerEntryCreate(Body):
+    entry_type: Literal["expense", "settlement"] = "expense"
+    payer_key: str = Field(default="", max_length=48)
+    amount: float = Field(gt=0, le=100_000_000)
+    currency: str = Field(default="CNY", min_length=3, max_length=4)
+    fx_rate_to_base: float | None = Field(default=None, gt=0, le=1_000_000)
+    category: Literal["dining", "transit", "stay", "tickets", "shopping", "groceries", "utilities", "other"] = "other"
+    split_mode: Literal["equal", "shares", "exact", "reimburse"] = "equal"
+    splits: dict[str, float] = Field(default_factory=dict)
+    beneficiaries: list[str] = Field(default_factory=list, max_length=30)
+    title: str = Field(min_length=1, max_length=100)
+    note: str = Field(default="", max_length=300)
+    spent_date: str = Field(default="", max_length=10)
+    guest_name: str = Field(default="", max_length=60)
+
+
+class LedgerParseReq(Body):
+    text: str = Field(default="", max_length=4000)
+    image_data_url: str = Field(default="", max_length=4_500_000)
+
+
+class AudioTranscribeReq(Body):
+    model_config = ConfigDict(str_strip_whitespace=False)
+    audio_base64: str = Field(min_length=16, max_length=14_000_000)
+    mime_type: str = Field(default="audio/webm", max_length=80)
+    filename: str = Field(default="voice.webm", max_length=120)
+    locale: str = Field(default="zh", max_length=12)
+    context_hint: Literal["chat", "ledger", "ingest"] = "chat"
+
+
+def _need_ledger(db, ledger_id: int, uid: int, *, write: bool = False, owner_only: bool = False):
+    row = db.execute("SELECT * FROM ledgers WHERE id=?", (ledger_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "ledger not found")
+    is_owner = int(row["owner_id"]) == int(uid)
+    if owner_only and not is_owner:
+        raise HTTPException(403, "ledger owner required")
+    if is_owner:
+        return row
+    part = db.execute(
+        "SELECT role FROM ledger_participants WHERE ledger_id=? AND user_id=?",
+        (ledger_id, uid),
+    ).fetchone()
+    if not part:
+        raise HTTPException(404, "ledger not found")
+    if write and part["role"] not in ROLES_WRITE:
+        raise HTTPException(403, "read-only ledger member")
+    return row
+
+
+def _user_ledgers_state(db, uid: int, today_str: str) -> list[dict]:
+    rows = db.execute(
+        "SELECT DISTINCT l.* FROM ledgers l "
+        "LEFT JOIN ledger_participants lp ON lp.ledger_id=l.id "
+        "WHERE l.owner_id=? OR lp.user_id=? "
+        "ORDER BY (l.project_id IS NOT NULL), l.updated_at DESC, l.id ASC",
+        (uid, uid),
+    ).fetchall()
+    out: list[dict] = []
+    for r in rows:
+        parts = [dict(p) for p in db.execute(
+            "SELECT * FROM ledger_participants WHERE ledger_id=? ORDER BY (role='owner') DESC, id ASC",
+            (r["id"],),
+        ).fetchall()]
+        entries = [dict(e) for e in db.execute(
+            "SELECT * FROM ledger_entries WHERE ledger_id=? ORDER BY spent_date DESC, id DESC LIMIT 200",
+            (r["id"],),
+        ).fetchall()]
+        out.append(ledger.summarize_ledger(r, parts, entries, viewer_uid=uid, today_str=today_str))
+    return out
+
+
+def _insert_ledger_entry(db, lrow, body: LedgerEntryCreate, *, creator_uid: int | None, creator_label: str, default_payer_key: str, today_str: str) -> dict:
+    cur_code = body.currency.upper()
+    if cur_code not in ledger.SUPPORTED_CURRENCIES:
+        raise HTTPException(422, f"unsupported currency: {cur_code}")
+    parts = db.execute("SELECT * FROM ledger_participants WHERE ledger_id=?", (lrow["id"],)).fetchall()
+    valid_keys = {p["member_key"] for p in parts}
+    payer_key = body.payer_key.strip() or default_payer_key
+    if payer_key not in valid_keys:
+        if body.guest_name.strip():
+            # Auto-register guest contributor as a virtual participant
+            new_key = ledger.make_member_key(body.guest_name.strip(), valid_keys)
+            db.execute(
+                "INSERT INTO ledger_participants(ledger_id,user_id,member_key,display_name,role,is_virtual,created_at) "
+                "VALUES(?,NULL,?,?,'editor',1,?)",
+                (lrow["id"], new_key, body.guest_name.strip(), int(time.time())),
+            )
+            payer_key = new_key
+            valid_keys.add(new_key)
+        elif valid_keys:
+            payer_key = next(iter(valid_keys))
+        else:
+            raise HTTPException(422, "payer must be a ledger participant")
+    fx, _, _ = ledger.get_fx_to_cny(db)
+    rate = float(body.fx_rate_to_base) if body.fx_rate_to_base else ledger.compute_cross_rate(cur_code, lrow["base_currency"], fx)
+    amt_base = round(float(body.amount) * rate, 2)
+    bens = [b for b in dict.fromkeys(body.beneficiaries) if b in valid_keys]
+    splits = {k: round(float(v), 4) for k, v in body.splits.items() if k in valid_keys and float(v) > 0}
+    spent_date = body.spent_date.strip() if re.fullmatch(DATE_RE, body.spent_date.strip()) else today_str
+    now_ts = int(time.time())
+    cur = db.execute(
+        "INSERT INTO ledger_entries(ledger_id,entry_type,payer_key,amount,currency,fx_rate_to_base,amount_base,"
+        "category,split_mode,splits_json,beneficiaries_json,title_zh,title_en,note,spent_date,"
+        "created_by_user_id,created_by_label,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            lrow["id"], body.entry_type, payer_key, float(body.amount), cur_code, rate, amt_base,
+            body.category, body.split_mode,
+            json.dumps(splits, ensure_ascii=False),
+            json.dumps(bens, ensure_ascii=False),
+            body.title, body.title, body.note, spent_date,
+            creator_uid, creator_label, now_ts,
+        ),
+    )
+    entry_id = int(cur.lastrowid)
+    db.execute("UPDATE ledgers SET updated_at=? WHERE id=?", (now_ts, lrow["id"]))
+    entry_row = db.execute("SELECT * FROM ledger_entries WHERE id=?", (entry_id,)).fetchone()
+    ledger.sync_ledger_entry_to_trip_expense(db, lrow, entry_row, creator_uid)
+    return {"id": entry_id, "amount_base": amt_base, "fx_rate_to_base": rate}
+
+
+@app.post("/api/ledgers", status_code=201)
+def create_ledger_api(body: LedgerCreate, ctx=Depends(auth)):
+    user = ctx["user"]
+    uid = user["id"]
+    base_cur = body.base_currency.upper()
+    if base_cur not in ledger.SUPPORTED_CURRENCIES:
+        raise HTTPException(422, "unsupported base_currency")
+    now_ts = int(time.time())
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        cur = db.execute(
+            "INSERT INTO ledgers(owner_id,project_id,name_zh,name_en,kind,base_currency,monthly_budget,"
+            "share_token,share_enabled,share_allow_write,share_passcode_hash,created_at,updated_at) "
+            "VALUES(?,NULL,?,?,?,?,?,?,0,1,'',?,?)",
+            (uid, body.name, body.name, body.kind, base_cur, body.monthly_budget, secrets.token_urlsafe(16), now_ts, now_ts),
+        )
+        lid = int(cur.lastrowid)
+        db.execute(
+            "INSERT INTO ledger_participants(ledger_id,user_id,member_key,display_name,role,is_virtual,created_at) "
+            "VALUES(?,?,?,?, 'owner', 0, ?)",
+            (lid, uid, user["username"], user["display_name"] or user["username"], now_ts),
+        )
+    bump()
+    return {"id": lid}
+
+
+@app.patch("/api/ledgers/{ledger_id}")
+def patch_ledger_api(ledger_id: int, body: LedgerPatch, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = _need_ledger(db, ledger_id, uid, owner_only=True)
+        changes: dict = {}
+        if body.name is not None:
+            changes["name_zh"] = body.name
+            changes["name_en"] = body.name
+        if body.base_currency is not None:
+            bc = body.base_currency.upper()
+            if bc not in ledger.SUPPORTED_CURRENCIES:
+                raise HTTPException(422, "unsupported base_currency")
+            changes["base_currency"] = bc
+        if body.monthly_budget is not None:
+            changes["monthly_budget"] = body.monthly_budget
+        if body.share_enabled is not None:
+            changes["share_enabled"] = int(body.share_enabled)
+        if body.share_allow_write is not None:
+            changes["share_allow_write"] = int(body.share_allow_write)
+        if body.clear_passcode:
+            changes["share_passcode_hash"] = ""
+        elif body.passcode is not None and body.passcode != "":
+            if len(body.passcode) < 4:
+                raise HTTPException(422, "passcode must be at least 4 characters")
+            changes["share_passcode_hash"] = hash_password(body.passcode)
+        if changes:
+            changes["updated_at"] = int(time.time())
+            cols = ", ".join(f"{k}=?" for k in changes)
+            db.execute(f"UPDATE ledgers SET {cols} WHERE id=?", (*changes.values(), ledger_id))
+        updated = db.execute("SELECT * FROM ledgers WHERE id=?", (ledger_id,)).fetchone()
+    bump()
+    return {
+        "id": updated["id"],
+        "share_enabled": bool(updated["share_enabled"]),
+        "share_allow_write": bool(updated["share_allow_write"]),
+        "share_has_passcode": bool(updated["share_passcode_hash"]),
+        "share_token": updated["share_token"],
+    }
+
+
+@app.delete("/api/ledgers/{ledger_id}")
+def delete_ledger_api(ledger_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = _need_ledger(db, ledger_id, uid, owner_only=True)
+        if row["project_id"] is not None:
+            raise HTTPException(409, "trip-linked ledger cannot be deleted directly")
+        db.execute("DELETE FROM ledgers WHERE id=?", (ledger_id,))
+    bump()
+    return {"ok": True}
+
+
+@app.post("/api/ledgers/{ledger_id}/participants", status_code=201)
+def add_ledger_participant_api(ledger_id: int, body: LedgerParticipantCreate, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_ledger(db, ledger_id, uid, write=True)
+        existing = {
+            r["member_key"]
+            for r in db.execute("SELECT member_key FROM ledger_participants WHERE ledger_id=?", (ledger_id,)).fetchall()
+        }
+        now_ts = int(time.time())
+        if body.username:
+            u = db.execute("SELECT id, username, display_name FROM users WHERE username=? AND is_active=1", (body.username,)).fetchone()
+            if not u:
+                raise HTTPException(404, "user not found")
+            if u["username"] in existing:
+                return {"member_key": u["username"], "display_name": u["display_name"] or u["username"], "is_virtual": False}
+            db.execute(
+                "INSERT INTO ledger_participants(ledger_id,user_id,member_key,display_name,role,is_virtual,created_at) "
+                "VALUES(?,?,?,?,?,0,?)",
+                (ledger_id, u["id"], u["username"], u["display_name"] or u["username"], body.role, now_ts),
+            )
+            res = {"member_key": u["username"], "display_name": u["display_name"] or u["username"], "is_virtual": False}
+        else:
+            dn = body.display_name.strip()
+            if not dn:
+                raise HTTPException(422, "provide username or display_name")
+            mk = ledger.make_member_key(dn, existing)
+            db.execute(
+                "INSERT INTO ledger_participants(ledger_id,user_id,member_key,display_name,role,is_virtual,created_at) "
+                "VALUES(?,NULL,?,?,?,1,?)",
+                (ledger_id, mk, dn, body.role, now_ts),
+            )
+            res = {"member_key": mk, "display_name": dn, "is_virtual": True}
+        db.execute("UPDATE ledgers SET updated_at=? WHERE id=?", (now_ts, ledger_id))
+    bump()
+    return res
+
+
+@app.delete("/api/ledgers/{ledger_id}/participants/{member_key}")
+def remove_ledger_participant_api(ledger_id: int, member_key: str, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_ledger(db, ledger_id, uid, owner_only=True)
+        part = db.execute(
+            "SELECT role FROM ledger_participants WHERE ledger_id=? AND member_key=?",
+            (ledger_id, member_key),
+        ).fetchone()
+        if not part:
+            raise HTTPException(404, "participant not found")
+        if part["role"] == "owner":
+            raise HTTPException(409, "cannot remove ledger owner")
+        db.execute("DELETE FROM ledger_participants WHERE ledger_id=? AND member_key=?", (ledger_id, member_key))
+    bump()
+    return {"ok": True}
+
+
+@app.post("/api/ledgers/{ledger_id}/entries", status_code=201)
+def add_ledger_entry_api(ledger_id: int, body: LedgerEntryCreate, ctx=Depends(auth)):
+    user = ctx["user"]
+    uid = user["id"]
+    today_str = _today(user)
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        lrow = _need_ledger(db, ledger_id, uid, write=True)
+        res = _insert_ledger_entry(
+            db, lrow, body,
+            creator_uid=uid,
+            creator_label=user["display_name"] or user["username"],
+            default_payer_key=user["username"],
+            today_str=today_str,
+        )
+    bump()
+    return res
+
+
+@app.delete("/api/ledgers/{ledger_id}/entries/{entry_id}")
+def delete_ledger_entry_api(ledger_id: int, entry_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        lrow = _need_ledger(db, ledger_id, uid, write=True)
+        entry = db.execute("SELECT * FROM ledger_entries WHERE id=? AND ledger_id=?", (entry_id, ledger_id)).fetchone()
+        if not entry:
+            raise HTTPException(404, "entry not found")
+        if int(lrow["owner_id"]) != int(uid) and entry["created_by_user_id"] != uid:
+            raise HTTPException(403, "cannot delete another member's entry")
+        ledger.delete_ledger_entry_from_trip_expense(db, entry)
+        db.execute("DELETE FROM ledger_entries WHERE id=?", (entry_id,))
+    bump()
+    return {"ok": True}
+
+
+@app.post("/api/ledgers/{ledger_id}/parse")
+def parse_ledger_entry_api(ledger_id: int, body: LedgerParseReq, ctx=Depends(auth)):
+    user = ctx["user"]
+    uid = user["id"]
+    today_str = _today(user)
+    if not body.text.strip() and not body.image_data_url.strip():
+        raise HTTPException(422, "provide text or image")
+    with get_db() as db:
+        db.execute("BEGIN")
+        lrow = _need_ledger(db, ledger_id, uid, write=True)
+        parts = [dict(p) for p in db.execute("SELECT * FROM ledger_participants WHERE ledger_id=?", (ledger_id,)).fetchall()]
+        agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='iggy'", (uid,)).fetchone()
+    llm.reset_call_diagnostic()
+    with get_db() as db:
+        live = llm.try_live_ledger_parse(
+            db, uid, agent,
+            text=body.text, image_data_url=body.image_data_url,
+            ledger_info=dict(lrow), participants=parts, today_str=today_str,
+        )
+        if live and live.get("draft"):
+            llm.record_usage(db, uid, "iggy", live["model"], "ledger_parse",
+                             live["prompt_tokens"], live["completion_tokens"], "Ledger smart parse")
+            return {"draft": live["draft"], "engine": llm.last_call_diagnostic()}
+    local = ledger.parse_ledger_text_local(body.text, lrow["base_currency"], parts, today_str)
+    return {"draft": local, "engine": llm.last_call_diagnostic()}
+
+
+@app.get("/api/ledgers/{ledger_id}/export.csv")
+def export_ledger_csv_api(ledger_id: int, ctx=Depends(auth)):
+    user = ctx["user"]
+    with get_db() as db:
+        db.execute("BEGIN")
+        lrow = _need_ledger(db, ledger_id, user["id"])
+        rows = db.execute("SELECT * FROM ledger_entries WHERE ledger_id=? ORDER BY spent_date, id", (ledger_id,)).fetchall()
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(("Date", "Type", "Category", "Title", "Payer", "Amount", "Currency", "FX Rate", f"Base ({lrow['base_currency']})", "Split Mode"))
+    for row in rows:
+        title = row["title_zh"] if user["locale"] == "zh" else row["title_en"]
+        if unicodedata.normalize("NFKC", title).lstrip().startswith(("=", "+", "-", "@")):
+            title = "'" + title
+        writer.writerow((
+            row["spent_date"], row["entry_type"], row["category"], title, row["payer_key"],
+            row["amount"], row["currency"], row["fx_rate_to_base"], row["amount_base"], row["split_mode"],
+        ))
+    return Response(stream.getvalue(), media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="orbit-ledger-{ledger_id}.csv"',
+        "Cache-Control": "no-store",
+    })
+
+
+@app.post("/api/ledgers/fx/refresh")
+def refresh_fx_rates_api(ctx=Depends(auth)):
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rates, source, updated_at = ledger.get_fx_to_cny(db, force_refresh=True)
+    bump()
+    return {"rates": rates, "source": source, "updated_at": updated_at}
+
+
+@app.post("/api/audio/transcribe")
+def transcribe_audio_api(body: AudioTranscribeReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    raw_b64 = body.audio_base64.strip()
+    if "," in raw_b64 and raw_b64.startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1]
+    try:
+        audio_bytes = base64.b64decode(raw_b64, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(422, "invalid base64 audio payload") from exc
+    if not audio_bytes or len(audio_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(422, "audio payload must be between 1 byte and 10 MB")
+    llm.reset_call_diagnostic()
+    with get_db() as db:
+        result = llm.transcribe_audio(
+            db, uid,
+            audio_bytes=audio_bytes,
+            filename=body.filename or "voice.webm",
+            mime_type=body.mime_type or "audio/webm",
+            locale=body.locale or ctx["user"]["locale"],
+            context_hint=body.context_hint,
+        )
+    if result.get("error"):
+        status_code = 503 if result["error"] in ("no_api_key", "global_budget_cap") else 502
+        raise HTTPException(status_code, f"transcription unavailable: {result['error']}")
+    return {
+        "text": result["text"],
+        "model": result["model"],
+        "engine": llm.last_call_diagnostic(),
+    }
+
+
+def _public_ledger_row(db, token: str):
+    row = db.execute("SELECT * FROM ledgers WHERE share_token=? AND share_enabled=1", (token,)).fetchone()
+    if not row:
+        raise HTTPException(404, "shared ledger not found", headers=PUBLIC_LINK_HEADERS)
+    return row
+
+
+def _check_public_ledger_passcode(row, token: str, request: Request) -> bool:
+    if not row["share_passcode_hash"]:
+        return True
+    supplied = (request.headers.get("x-ledger-passcode") or "").strip()
+    if not supplied:
+        return False
+    if not verify_password(supplied, row["share_passcode_hash"]):
+        if throttled(f"ledger-pin:{token}", limit=8, window=60):
+            raise HTTPException(429, "too many attempts", headers=PUBLIC_LINK_HEADERS)
+        raise HTTPException(401, "invalid passcode", headers=PUBLIC_LINK_HEADERS)
+    return True
+
+
+@app.get("/api/public/ledger/{token}")
+def public_ledger_view(token: str, request: Request):
+    with get_db() as db:
+        row = _public_ledger_row(db, token)
+        if not _check_public_ledger_passcode(row, token, request):
+            return JSONResponse(
+                {"locked": True, "name": {"zh": row["name_zh"], "en": row["name_en"]}},
+                headers=PUBLIC_LINK_HEADERS,
+            )
+        parts = [dict(p) for p in db.execute(
+            "SELECT * FROM ledger_participants WHERE ledger_id=? ORDER BY (role='owner') DESC, id ASC",
+            (row["id"],),
+        ).fetchall()]
+        entries = [dict(e) for e in db.execute(
+            "SELECT * FROM ledger_entries WHERE ledger_id=? ORDER BY spent_date DESC, id DESC LIMIT 200",
+            (row["id"],),
+        ).fetchall()]
+        fx_map, fx_source, fx_updated_at = ledger.get_fx_to_cny(db)
+        summary = ledger.summarize_ledger(row, parts, entries, viewer_uid=None)
+        summary["locked"] = False
+        summary["fx_rates"] = {"rates": fx_map, "source": fx_source, "updated_at": fx_updated_at}
+    return JSONResponse(summary, headers=PUBLIC_LINK_HEADERS)
+
+
+@app.post("/api/public/ledger/{token}/entries", status_code=201)
+def public_ledger_add_entry(token: str, body: LedgerEntryCreate, request: Request):
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = _public_ledger_row(db, token)
+        if not _check_public_ledger_passcode(row, token, request):
+            raise HTTPException(401, "passcode required", headers=PUBLIC_LINK_HEADERS)
+        if not row["share_allow_write"]:
+            raise HTTPException(403, "guest editing disabled", headers=PUBLIC_LINK_HEADERS)
+        if throttled(f"ledger-write:{token}", limit=20, window=60):
+            raise HTTPException(429, "too many attempts", headers=PUBLIC_LINK_HEADERS)
+        guest_label = body.guest_name.strip() or body.payer_key.strip() or "Guest"
+        res = _insert_ledger_entry(
+            db, row, body,
+            creator_uid=None,
+            creator_label=guest_label,
+            default_payer_key=body.payer_key.strip(),
+            today_str=datetime.now(UTC).date().isoformat(),
+        )
+    bump()
+    return JSONResponse(res, status_code=201, headers=PUBLIC_LINK_HEADERS)
+
+
+@app.post("/api/public/ledger/{token}/parse")
+def public_ledger_parse(token: str, body: LedgerParseReq, request: Request):
+    with get_db() as db:
+        row = _public_ledger_row(db, token)
+        if not _check_public_ledger_passcode(row, token, request):
+            raise HTTPException(401, "passcode required", headers=PUBLIC_LINK_HEADERS)
+        if not row["share_allow_write"]:
+            raise HTTPException(403, "guest editing disabled", headers=PUBLIC_LINK_HEADERS)
+        if throttled(f"ledger-parse:{token}", limit=12, window=60):
+            raise HTTPException(429, "too many attempts", headers=PUBLIC_LINK_HEADERS)
+        parts = [dict(p) for p in db.execute("SELECT * FROM ledger_participants WHERE ledger_id=?", (row["id"],)).fetchall()]
+    today_str = datetime.now(UTC).date().isoformat()
+    local = ledger.parse_ledger_text_local(body.text, row["base_currency"], parts, today_str)
+    return JSONResponse({"draft": local}, headers=PUBLIC_LINK_HEADERS)
 
 
 # ---- live sync ----

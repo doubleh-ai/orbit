@@ -1,7 +1,7 @@
 export type Locale = "zh" | "en";
 export type Theme = "light" | "dark";
 export type Skin = "companion" | "minimal";
-export type Cabin = "triage" | "schedule" | "work" | "trips" | "life" | "agents";
+export type Cabin = "triage" | "schedule" | "work" | "trips" | "ledger" | "life" | "agents";
 export type Bi = { zh: string; en: string };
 export type TzState = "work" | "evening" | "quiet";
 export interface TzSnap { tz: string; city: string; city_name?: Bi; offset: string; local_time: string; date: string; state: TzState }
@@ -83,7 +83,7 @@ export interface AutopilotRun {
 }
 export interface Channel { id: number; provider: string; label: string; enabled: boolean; min_tier: string; respect_focus_dnd: boolean; webhook_url?: string }
 export interface ManifestStep { kind: string; title: string; title_en?: string; start?: string; end?: string; date?: string; [k: string]: unknown }
-export type ChatActionKind = "create_trip" | "create_task" | "update_task" | "create_trip_item" | "update_trip_item" | "delete_trip_item" | "add_trip_expense" | "create_booking" | "create_block" | "move_block" | "delete_block" | "toggle_habit" | "create_vault_item" | "update_vault_item" | "save_memory" | "manifest";
+export type ChatActionKind = "create_trip" | "create_task" | "update_task" | "create_trip_item" | "update_trip_item" | "delete_trip_item" | "add_trip_expense" | "add_ledger_expense" | "create_booking" | "create_block" | "move_block" | "delete_block" | "toggle_habit" | "create_vault_item" | "update_vault_item" | "save_memory" | "manifest";
 export interface ChatAction { kind: ChatActionKind; title: string; steps?: ManifestStep[]; [k: string]: unknown }
 export interface ChatActionResult {
   type: ChatActionKind; status: "applied" | "queued" | "observed" | "skipped" | "undone"; id?: string | number; title?: string;
@@ -106,6 +106,90 @@ export interface JournalEntry {
 }
 export interface TripExpenseItem { id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi; can_delete: boolean; beneficiaries?: string[] }
 export interface ExpenseSummary { total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
+export type LedgerKind = "personal" | "shared" | "trip" | "household" | "work";
+export type LedgerSplitMode = "equal" | "shares" | "exact" | "reimburse";
+export interface LedgerParticipant {
+  id: number;
+  member_key: string;
+  display_name: string;
+  role: "owner" | "editor" | "viewer";
+  is_virtual: boolean;
+  user_id: number | null;
+  paid_base: number;
+  owed_base: number;
+  net_base: number;
+}
+export interface LedgerEntryItem {
+  id: number;
+  ledger_id: number;
+  entry_type: "expense" | "settlement";
+  payer_key: string;
+  payer_name: string;
+  amount: number;
+  currency: string;
+  fx_rate_to_base: number;
+  amount_base: number;
+  category: string;
+  split_mode: LedgerSplitMode;
+  splits: Record<string, number>;
+  beneficiaries: string[];
+  title: Bi;
+  note: string;
+  spent_date: string;
+  created_by_label: string;
+  created_at: number;
+  can_delete: boolean;
+}
+export interface LedgerSettlement {
+  from_key: string;
+  from_name: string;
+  to_key: string;
+  to_name: string;
+  amount_base: number;
+}
+export interface LedgerBook {
+  id: number;
+  owner_id: number;
+  project_id: number | null;
+  name: Bi;
+  kind: LedgerKind;
+  base_currency: string;
+  monthly_budget: number;
+  month_total_base: number;
+  budget_pct: number;
+  total_base: number;
+  by_currency: Record<string, number>;
+  by_category: Record<string, number>;
+  participants: LedgerParticipant[];
+  settlements: LedgerSettlement[];
+  entries: LedgerEntryItem[];
+  share_enabled: boolean;
+  share_allow_write: boolean;
+  share_has_passcode: boolean;
+  share_token: string;
+  is_owner: boolean;
+}
+export interface LedgerDraft {
+  title: string;
+  amount: number;
+  currency: string;
+  category: string;
+  spent_date: string;
+  payer_key?: string;
+  split_mode: LedgerSplitMode;
+  beneficiaries: string[];
+  splits?: Record<string, number>;
+  engine?: string;
+}
+export interface FxRatesInfo {
+  rates: Record<string, number>;
+  source: string;
+  updated_at: number;
+}
+export interface PublicLedgerData extends LedgerBook {
+  locked?: boolean;
+  fx_rates?: FxRatesInfo;
+}
 export interface GeoBbox {
   min_lat: number; max_lat: number; min_lon: number; max_lon: number;
   cos_lat: number; pad_x: number; pad_y: number; width: number; height: number;
@@ -315,5 +399,7 @@ export interface OrbitState {
   triage: TriageItem[]; agents: Agent[]; channels: Channel[]; messages: Message[]; revision: number;
   memories: CompanionMemory[]; autopilot_runs: AutopilotRun[];
   delegation: DelegationState;
+  ledgers?: LedgerBook[];
+  fx_rates?: FxRatesInfo;
 }
 export type AppState = OrbitState;

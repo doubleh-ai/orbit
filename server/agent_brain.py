@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from . import config, timezones
+from . import config, timezones, travel
 
 AGENT_ALIASES = {
     "orbit": "navi", "atlas": "tempo", "forge": "forge",
@@ -667,6 +667,7 @@ def intents_for_results(results: list[dict]) -> list[dict]:
         "update_trip_item": ("trips", "trip_item", "trips.focus_item", "定位至行程", "Focus trip item"),
         "delete_trip_item": ("trips", "trip_item", "trips.focus_item", "已删除行程", "Deleted trip item"),
         "add_trip_expense": ("trips", "trip_expense", "trips.focus_expense", "定位至账本", "Focus trip expense"),
+        "add_ledger_expense": ("ledger", "ledger_entry", "ledger.focus_entry", "定位至账本舱", "Focus ledger entry"),
         "create_booking": ("trips", "trip_item", "trips.focus_item", "定位至票务", "Focus booking"),
         "toggle_habit": ("life", "habit", "life.focus_habit", "定位至习惯打卡", "Focus habit"),
         "create_vault_item": ("life", "vault", "life.focus_vault", "定位至生活金库", "Focus vault item"),
@@ -983,7 +984,7 @@ def explicit_chat_action(text: str, agent_key: str) -> dict | None:
 
 _ACTION_TYPES = frozenset((
     "create_trip", "create_task", "update_task", "create_block", "move_block", "delete_block",
-    "create_trip_item", "update_trip_item", "delete_trip_item", "add_trip_expense",
+    "create_trip_item", "update_trip_item", "delete_trip_item", "add_trip_expense", "add_ledger_expense",
     "toggle_habit", "create_vault_item", "update_vault_item", "save_memory",
 ))
 # Gateway categories are normalized to the existing Work, Schedule, Trip and Life Vault schemas.
@@ -1135,7 +1136,7 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         category = _text(action, "category", 20).lower() or "other"
         if category not in ("dining", "transit", "stay", "tickets", "shopping", "other"):
             category = "other"
-        if currency not in ("CNY", "JPY", "USD", "EUR", "GBP", "HKD"):
+        if currency not in travel.FX_TO_CNY:
             currency = "CNY"
         trip = db.execute(
             "SELECT 1 FROM projects p JOIN project_members m ON p.id=m.project_id "
@@ -1147,6 +1148,36 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         if trip and title and 0 < amount <= 1_000_000:
             return {**clean, "trip_id": trip_id, "title": title, "amount": amount,
                     "currency": currency, "category": category, "beneficiaries": beneficiaries}
+        return None
+    if kind == "add_ledger_expense":
+        ledger_id = _ref(action, "ledger_id")
+        title = _text(action, "title", 100)
+        try:
+            amount = round(float(action.get("amount") or 0), 2)
+        except (TypeError, ValueError):
+            amount = 0.0
+        currency = _text(action, "currency", 8).upper() or "CNY"
+        if currency not in travel.FX_TO_CNY:
+            currency = "CNY"
+        category = _text(action, "category", 20).lower() or "other"
+        if category not in ("dining", "transit", "stay", "tickets", "shopping", "groceries", "utilities", "other"):
+            category = "other"
+        split_mode = _text(action, "split_mode", 16).lower() or "equal"
+        if split_mode not in ("equal", "shares", "exact", "reimburse"):
+            split_mode = "equal"
+        lrow = db.execute(
+            "SELECT l.id FROM ledgers l LEFT JOIN ledger_participants lp ON lp.ledger_id=l.id AND lp.user_id=? "
+            "WHERE l.id=? AND (l.owner_id=? OR lp.role IN ('owner','editor'))",
+            (user_id, ledger_id, user_id),
+        ).fetchone() if ledger_id else db.execute(
+            "SELECT id FROM ledgers WHERE owner_id=? ORDER BY project_id IS NOT NULL, id LIMIT 1",
+            (user_id,),
+        ).fetchone()
+        raw_ben = action.get("beneficiaries")
+        beneficiaries = [str(b).strip()[:40] for b in raw_ben if isinstance(b, str) and b.strip()][:12] if isinstance(raw_ben, list) else []
+        if lrow and title and 0 < amount <= 10_000_000:
+            return {**clean, "ledger_id": int(lrow["id"]), "title": title, "amount": amount,
+                    "currency": currency, "category": category, "split_mode": split_mode, "beneficiaries": beneficiaries}
         return None
     if kind == "toggle_habit":
         habit_id = _text(action, "habit_id", 64)
@@ -1361,6 +1392,30 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
         if action.get("beneficiaries"):
             db.execute("UPDATE trip_expenses SET beneficiaries_json=? WHERE id=?", (ben_json, eid))
         return eid, {"kind": "delete_trip_expense", "expense_id": eid}
+    if kind == "add_ledger_expense":
+        from . import ledger as ledger_mod
+        user_row = db.execute("SELECT username, display_name, home_timezone FROM users WHERE id=?", (user_id,)).fetchone()
+        payer_key = user_row["username"] if user_row else "me"
+        lrow = db.execute("SELECT * FROM ledgers WHERE id=?", (action["ledger_id"],)).fetchone()
+        fx, _, _ = ledger_mod.get_fx_to_cny(db)
+        rate = ledger_mod.compute_cross_rate(action["currency"], lrow["base_currency"], fx)
+        amt_base = round(float(action["amount"]) * rate, 2)
+        today = timezones.today_in(user_row["home_timezone"] if user_row else "UTC")
+        cur = db.execute(
+            "INSERT INTO ledger_entries(ledger_id,entry_type,payer_key,amount,currency,fx_rate_to_base,amount_base,"
+            "category,split_mode,splits_json,beneficiaries_json,title_zh,title_en,note,spent_date,"
+            "created_by_user_id,created_by_label,created_at) VALUES(?, 'expense', ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, '', ?, ?, ?, ?)",
+            (
+                action["ledger_id"], payer_key, action["amount"], action["currency"], rate, amt_base,
+                action["category"], action.get("split_mode", "equal"),
+                json.dumps(action.get("beneficiaries") or [], ensure_ascii=False),
+                title, title, today, user_id, (user_row["display_name"] if user_row else payer_key), int(time.time()),
+            ),
+        )
+        entry_id = int(cur.lastrowid)
+        entry_row = db.execute("SELECT * FROM ledger_entries WHERE id=?", (entry_id,)).fetchone()
+        ledger_mod.sync_ledger_entry_to_trip_expense(db, lrow, entry_row, user_id)
+        return entry_id, {"kind": "delete_ledger_entry", "entry_id": entry_id}
     if kind == "toggle_habit":
         user_row = db.execute("SELECT home_timezone FROM users WHERE id=?", (user_id,)).fetchone()
         today = timezones.today_in(user_row["home_timezone"] if user_row else "UTC")

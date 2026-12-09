@@ -543,8 +543,18 @@ html:not(.dark) .memory-duty { --memory-paper: #faf9f6; --memory-row: #f3f1ec; }
 :is(.crew-chip, .starter, .metric-btn):focus-visible { border-color: var(--edge-hover); }
 :is(.crew-chip, .starter, .metric-btn):focus-visible::before { opacity: 1; }
 
+.msg-user-turn {
+  justify-self: end; display: grid; justify-items: end; gap: 6px; max-width: 84%; min-width: 0;
+}
+.msg-user-images {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 100%;
+}
+.msg-user-images .chat-thumb {
+  width: 74px; height: 74px; border-radius: 12px; border: 1px solid var(--border2);
+  box-shadow: var(--shadow); flex: none;
+}
 .msg.user {
-  justify-self: end; max-width: 84%; min-width: 0; padding: 9px 14px; display: grid; gap: 6px;
+  justify-self: end; max-width: 100%; min-width: 0; padding: 9px 14px; display: grid; gap: 6px;
   border-radius: 16px 16px 4px 16px; background: var(--accent); color: var(--accent-ink);
   font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap;
   box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 22%, transparent);
@@ -655,18 +665,28 @@ html.dark .dock-composer-box {
   font: inherit; line-height: 1.5; outline: none;
 }
 .dock-composer-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-.dock-composer-actions > .btn { margin-inline-start: auto; border-radius: 999px; padding-inline: 12px; }
+.dock-composer-right { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.dock-send-circle {
+  width: 32px; height: 32px; border-radius: 50%; border: 0;
+  background: var(--accent); color: var(--accent-ink);
+  display: inline-grid; place-items: center; flex: none;
+  transition: opacity 140ms ease, transform 120ms ease, background-color 140ms ease;
+}
+.dock-send-circle:hover:not(:disabled) { background: var(--accent-hover); }
+.dock-send-circle:disabled { opacity: 0.42; cursor: not-allowed; }
 .dock-attach-btn { position: relative; width: 32px; height: 32px; border-radius: 8px; overflow: hidden; cursor: pointer; }
 .dock-attach-btn[data-disabled] { opacity: 0.55; cursor: not-allowed; pointer-events: none; }
 .dock-file-overlay { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 0; }
 .dock-composer .icon-btn:disabled { opacity: 0.55; cursor: not-allowed; }
-.dock-attachments { display: flex; flex-wrap: wrap; gap: 9px; list-style: none; padding: 2px 5px; margin: 0; }
+.dock-attachments { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 2px 4px; margin: 0; }
 .dock-attachments li { position: relative; }
-.dock-attachments .chat-thumb { width: 56px; height: 56px; }
+.dock-attachments .chat-thumb { width: 46px; height: 46px; border-radius: 10px; }
 .chat-remove.icon-btn {
-  position: absolute; inset: -4px -4px auto auto; width: 22px; height: 22px; border-radius: 50%;
-  border: 1px solid var(--border2); background: var(--surface-raised);
+  position: absolute; inset: -5px -5px auto auto; width: 18px; height: 18px; border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.28); background: rgba(18, 24, 21, 0.84); color: #fff;
 }
+.icon-btn.mobile-agents-btn { display: none; }
+.icon-btn.mobile-agents-btn[data-active="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); }
 .chat-error { color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
 .chat-preview {
   width: min(720px, calc(100vw - 28px)); max-height: calc(100dvh - max(28px, calc(var(--safe-top) + var(--safe-bottom) + 16px))); padding: 0;
@@ -907,7 +927,7 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
 @media (max-width: 900px) {
   .app, .app[data-dock="split"] { grid-template-columns: minmax(0, 1fr); }
   .rail { display: none; }
-  .icon-btn.mobile-signout { display: inline-grid; }
+  .icon-btn.mobile-agents-btn, .icon-btn.mobile-signout { display: inline-grid; }
   .col-main { padding-top: calc(48px + var(--safe-top-ui)); }
   .col-main::before, .col-main::after { top: calc(48px + var(--safe-top-ui)); }
   .topbar { position: fixed; top: 0; left: 0; right: 0; width: 100%; z-index: 50; height: calc(48px + var(--safe-top-ui)); padding: var(--safe-top-ui) max(14px, calc(10px + var(--safe-right))) 0 max(16px, calc(12px + var(--safe-left))); gap: 4px; overflow: hidden; background-color: var(--surface-raised); border-bottom: 1px solid var(--border); }
