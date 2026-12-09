@@ -11,19 +11,25 @@ interface Props {
   pending: number;
   isQuiet: boolean;
   dockOpen: boolean;
+  overlayOpen?: boolean;
   onOpenDock: () => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
-export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, onOpenDock, t }: Props) {
+const COMPACT_MQ = "(max-width: 767px)";
+
+export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, overlayOpen = false, onOpenDock, t }: Props) {
   const [celebrating, setCelebrating] = useState(false);
   const [patted, setPatted] = useState(false);
   const [compact, setCompact] = useState(() => {
     try {
-      return localStorage.getItem("orbit.perch.compact") === "1";
+      const saved = localStorage.getItem("orbit.perch.compact");
+      if (saved === "1") return true;
+      if (saved === "0") return false;
     } catch {
-      return false;
+      /* ignore storage error */
     }
+    return typeof window !== "undefined" && window.matchMedia(COMPACT_MQ).matches;
   });
   const prevPending = useRef(pending);
   const celebrateTimer = useRef<number>(0);
@@ -39,7 +45,19 @@ export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, onOpe
   }, [pending]);
 
   useEffect(() => {
+    const mq = window.matchMedia(COMPACT_MQ);
+    const onMqChange = () => {
+      try {
+        const saved = localStorage.getItem("orbit.perch.compact");
+        if (saved === "1" || saved === "0") return;
+      } catch {
+        /* ignore */
+      }
+      setCompact(mq.matches);
+    };
+    mq.addEventListener("change", onMqChange);
     return () => {
+      mq.removeEventListener("change", onMqChange);
       window.clearTimeout(celebrateTimer.current);
       window.clearTimeout(patTimer.current);
     };
@@ -78,12 +96,14 @@ export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, onOpe
   const status = celebrating ? "celebrate" : isQuiet ? "resting" : "idle";
   const artStyle: ArtStyle = "cel";
 
+  const isHidden = dockOpen || overlayOpen;
+
   return (
     <div
       className="companion-perch"
-      data-hidden={dockOpen}
+      data-hidden={isHidden}
       data-compact={compact}
-      aria-hidden={dockOpen}
+      aria-hidden={isHidden}
     >
       {!compact && (
         <div className="perch-card">
@@ -139,7 +159,7 @@ export function CompanionPerch({ agent, cabin, pending, isQuiet, dockOpen, onOpe
           onClick={onOpenDock}
           title={`${agent.name} · ${t("perchOpenDock")}`}
           aria-label={`${agent.name} · ${t("perchOpenDock")}`}
-          tabIndex={dockOpen ? -1 : 0}
+          tabIndex={isHidden ? -1 : 0}
         >
           <span className="perch-halo" aria-hidden="true" />
           <MascotAvatar

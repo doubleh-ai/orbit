@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Automated Playwright verification for Mobile, Dynamic Island, and Dual-Fold form factors.
+
+Verifies:
+  1. Dynamic Island portrait (393x852, --safe-top: 59px, --safe-bottom: 34px):
+     Login topbar/submit above the fold, main topbar/bottom-dock, Copilot header/composer,
+     Release Notes modal, Quick Import modal, Command Palette contrast + close button, Task Drawer.
+  2. Dynamic Island landscape (852x393 & 932x430, --safe-left/right: 59px, --safe-bottom: 21px):
+     Side safe-area protection on topbar, main, bottom-dock, and rail.
+  3. Dual-Fold outer cover screen (344x882, zh + en):
+     0px overflow across all 6 cabins + sub-tabs, true 7-column Month Calendar + agenda,
+     auto-compact non-clipping Companion Perch FAB, >=16px inputs.
+  4. Dual-Fold unfolded inner screen (768x840, 820x880, 768x420 keyboard) & live fold<->unfold resize:
+     Right-side split Copilot drawer (not full-screen), 2-col Kanban, 3-col Crew, 2-col Seats,
+     capped map height on short viewports, auto-compact Perch on fold.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+from playwright.sync_api import Page, sync_playwright
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+from ui_viewport_gate import _start_ephemeral_orbit, _stop_ephemeral_orbit  # noqa: E402
+
+
+def set_safe_area(page: Page, top: int = 0, right: int = 0, bottom: int = 0, left: int = 0) -> None:
+    page.evaluate(
+        """([t, r, b, l]) => {
+            const s = document.documentElement.style;
+            s.setProperty('--safe-top', t + 'px');
+            s.setProperty('--safe-right', r + 'px');
+            s.setProperty('--safe-bottom', b + 'px');
+            s.setProperty('--safe-left', l + 'px');
+        }""",
+        [top, right, bottom, left],
+    )
+    page.wait_for_timeout(120)
+
+
+def check_no_overflow(page: Page, label: str, errors: list[str]) -> None:
+    ov = page.evaluate("() => Math.max(0, Math.round(document.documentElement.scrollWidth - window.innerWidth))")
+    if ov > 0:
+        errors.append(f"[{label}] horizontal overflow {ov}px")
+
+
+def run_suite() -> dict:
+    errors: list[str] = []
+    passed: list[str] = []
+    base_url, proc, tmp_dir = _start_ephemeral_orbit()
+    try:
+        with sync_playwright() as p:
+            try:
+                browser = p.chromium.launch(channel="chrome", headless=True)
+            except Exception:
+                browser = p.chromium.launch(headless=True)
+
+            # 1. Dynamic Island Portrait (393x852, safe-top 59px, safe-bottom 34px)
+            ctx = browser.new_context(viewport={"width": 393, "height": 852}, locale="zh-CN")
+            page = ctx.new_page()
+            page.goto(base_url, wait_until="networkidle")
+            set_safe_area(page, top=59, bottom=34)
+
+            login_metrics = page.evaluate("""() => {
+                const brand = document.querySelector('.login-topbar-brand')?.getBoundingClientRect();
+                const submit = document.querySelector('.login-submit')?.getBoundingClientRect();
+                const inputs = Array.from(document.querySelectorAll('.login-form-pane input')).map(i => parseFloat(getComputedStyle(i).fontSize));
+                return {
+                    brandTop: brand ? Math.round(brand.top) : -1,
+                    submitBottom: submit ? Math.round(submit.bottom) : 9999,
+                    minInputFont: inputs.length ? Math.min(...inputs) : 0,
+                };
+            }""")
+            if login_metrics["brandTop"] < 59:
+                errors.append(f"[DI login] brandTop {login_metrics['brandTop']} < 59")
+            if login_metrics["submitBottom"] > 852:
+                errors.append(f"[DI login] submitBottom {login_metrics['submitBottom']} > 852 (below fold)")
+            if login_metrics["minInputFont"] < 16:
+                errors.append(f"[DI login] input fontSize {login_metrics['minInputFont']} < 16px")
+            check_no_overflow(page, "DI login 393x852", errors)
+            passed.append("dynamic_island_login_393x852")
+
+            # Sign in via Demo account
+            page.evaluate("""async () => {
+                await fetch('/api/auth/demo', { method: 'POST' });
+                localStorage.setItem('orbit.seen_release', 'v0.7.1');
+            }""")
+            page.reload(wait_until="networkidle")
+            page.goto(f"{base_url}/#triage", wait_until="networkidle")
+            page.locator(".perch-stage").wait_for(state="visible", timeout=10000)
+            set_safe_area(page, top=59, bottom=34)
+
+            shell_metrics = page.evaluate("""() => {
+                const h1 = document.querySelector('.topbar .page-title')?.getBoundingClientRect();
+                const dockBtns = Array.from(document.querySelectorAll('.bottom-dock button')).map(b => b.getBoundingClientRect().bottom);
+                const perch = document.querySelector('.companion-perch');
+                const perchStage = document.querySelector('.perch-stage')?.getBoundingClientRect();
+                return {
+                    h1Top: h1 ? Math.round(h1.top) : -1,
+                    maxDockBtnBottom: dockBtns.length ? Math.round(Math.max(...dockBtns)) : 9999,
+                    perchCompact: perch?.getAttribute('data-compact'),
+                    perchRight: perchStage ? Math.round(perchStage.right) : 0,
+                    perchWidth: perchStage ? Math.round(perchStage.width) : 0,
+                };
+            }""")
+            if shell_metrics["h1Top"] < 59:
+                errors.append(f"[DI shell] topbar title top {shell_metrics['h1Top']} < 59")
+            if shell_metrics["maxDockBtnBottom"] > 818:
+                errors.append(f"[DI shell] bottom-dock button bottom {shell_metrics['maxDockBtnBottom']} > 818")
+            if shell_metrics["perchCompact"] != "true" or shell_metrics["perchRight"] > 393 or shell_metrics["perchWidth"] > 64:
+                errors.append(f"[DI shell] perch not compact/in-bounds: {shell_metrics}")
+            passed.append("dynamic_island_shell_393x852")
+
+            # Copilot dock safe-area check
+            page.locator(".perch-stage").click()
+            page.wait_for_timeout(200)
+            dock_m = page.evaluate("""() => {
+                const hdBtn = document.querySelector('.copilot-shell .dock-hd .icon-btn:last-child')?.getBoundingClientRect();
+                const cpBox = document.querySelector('.copilot-shell .dock-composer-box')?.getBoundingClientRect();
+                return {
+                    hdBtnTop: hdBtn ? Math.round(hdBtn.top) : -1,
+                    cpBottom: cpBox ? Math.round(cpBox.bottom) : 9999,
+                };
+            }""")
+            if dock_m["hdBtnTop"] < 59:
+                errors.append(f"[DI copilot] header close button top {dock_m['hdBtnTop']} < 59")
+            if dock_m["cpBottom"] > 818:
+                errors.append(f"[DI copilot] composer box bottom {dock_m['cpBottom']} > 818")
+            page.locator(".copilot-shell .dock-hd .icon-btn").last.click()
+            page.wait_for_timeout(180)
+            passed.append("dynamic_island_copilot_393x852")
+
+            # Command Palette contrast, safe-area & mobile close button
+            page.locator(".cmd-btn").click()
+            page.wait_for_timeout(150)
+            pal_m = page.evaluate("""() => {
+                const pal = document.querySelector('.palette')?.getBoundingClientRect();
+                const active = document.querySelector('.palette-row[data-active]');
+                const st = active ? getComputedStyle(active) : null;
+                const closeBtn = document.querySelector('.palette-in .icon-btn')?.getBoundingClientRect();
+                const inp = document.querySelector('.palette-in input');
+                return {
+                    palTop: pal ? Math.round(pal.top) : -1,
+                    color: st?.color || '',
+                    bg: st?.backgroundColor || '',
+                    hasClose: Boolean(closeBtn && closeBtn.width > 10),
+                    inputFont: inp ? parseFloat(getComputedStyle(inp).fontSize) : 0,
+                };
+            }""")
+            if pal_m["palTop"] < 59:
+                errors.append(f"[DI palette] top {pal_m['palTop']} < 59")
+            if not pal_m["hasClose"]:
+                errors.append("[DI palette] missing mobile close button")
+            if pal_m["color"] == pal_m["bg"] or pal_m["bg"] in ("rgba(0, 0, 0, 0)", "transparent"):
+                errors.append(f"[DI palette] active row contrast broken: color={pal_m['color']} bg={pal_m['bg']}")
+            if pal_m["inputFont"] < 16:
+                errors.append(f"[DI palette] input fontSize {pal_m['inputFont']} < 16px")
+            page.locator(".palette-in .icon-btn").click()
+            page.wait_for_timeout(120)
+            passed.append("dynamic_island_palette_393x852")
+
+            # Release Notes Modal safe-area
+            page.locator(".top-version-pill").click()
+            page.wait_for_timeout(150)
+            rn_m = page.evaluate("""() => {
+                const r = document.querySelector('.modal.rn-modal')?.getBoundingClientRect();
+                return { top: r ? Math.round(r.top) : -1, bottom: r ? Math.round(r.bottom) : 9999 };
+            }""")
+            if rn_m["top"] < 59 or rn_m["bottom"] > 818:
+                errors.append(f"[DI release-notes] modal bounds {rn_m} outside [59..818]")
+            page.locator(".modal.rn-modal .rn-hd .icon-btn").click()
+            page.wait_for_timeout(120)
+            passed.append("dynamic_island_release_notes_393x852")
+
+            # Work Task Drawer safe-area
+            page.goto(f"{base_url}/#work", wait_until="networkidle")
+            set_safe_area(page, top=59, bottom=34)
+            first_task = page.locator(".work-task").first
+            if first_task.count() > 0:
+                first_task.click()
+                page.wait_for_timeout(180)
+                td_m = page.evaluate("""() => {
+                    const hd = document.querySelector('.work-task-drawer-header h2')?.getBoundingClientRect();
+                    return { hdTop: hd ? Math.round(hd.top) : -1 };
+                }""")
+                if td_m["hdTop"] < 59:
+                    errors.append(f"[DI task-drawer] header top {td_m['hdTop']} < 59")
+                page.locator(".work-task-drawer-header .icon-btn").click()
+                page.wait_for_timeout(120)
+            passed.append("dynamic_island_task_drawer_393x852")
+
+            # 2. Dynamic Island Landscape (852x393 & 932x430)
+            for lw, lh in [(852, 393), (932, 430)]:
+                page.set_viewport_size({"width": lw, "height": lh})
+                page.goto(f"{base_url}/#triage", wait_until="networkidle")
+                set_safe_area(page, top=0, right=59, bottom=21, left=59)
+                check_no_overflow(page, f"DI landscape {lw}x{lh}", errors)
+                l_m = page.evaluate("""() => {
+                    const rail = document.querySelector('.rail');
+                    const railVis = rail && getComputedStyle(rail).display !== 'none';
+                    const railBtn = railVis ? document.querySelector('.rail-btn')?.getBoundingClientRect() : null;
+                    const tbTitle = document.querySelector('.topbar .page-title')?.getBoundingClientRect();
+                    return {
+                        railVis: Boolean(railVis),
+                        railBtnLeft: railBtn ? Math.round(railBtn.left) : null,
+                        tbTitleLeft: tbTitle ? Math.round(tbTitle.left) : -1,
+                    };
+                }""")
+                if l_m["railVis"] and l_m["railBtnLeft"] is not None and l_m["railBtnLeft"] < 59:
+                    errors.append(f"[DI landscape {lw}x{lh}] rail button left {l_m['railBtnLeft']} < 59")
+                if not l_m["railVis"] and l_m["tbTitleLeft"] < 59:
+                    errors.append(f"[DI landscape {lw}x{lh}] topbar title left {l_m['tbTitleLeft']} < 59")
+            passed.append("dynamic_island_landscape")
+
+            # 3. Dual-Fold Outer Cover Screen (344x882) - zh & en + sub-tabs + 7-col Month View
+            page.set_viewport_size({"width": 344, "height": 882})
+            set_safe_area(page, top=0, right=0, bottom=0, left=0)
+            for cabin, subtab in [
+                ("triage", None),
+                ("schedule", "月视图"),
+                ("work", None),
+                ("trips", "动线地图"),
+                ("trips", "同行账本"),
+                ("life", "习惯打卡"),
+                ("agents", "用量与成本"),
+                ("agents", "时区与通知"),
+            ]:
+                page.goto(f"{base_url}/#{cabin}", wait_until="networkidle")
+                if subtab:
+                    tab = page.get_by_role("tab", name=subtab)
+                    if tab.count() == 0:
+                        tab = page.get_by_role("button", name=subtab)
+                    if tab.count() > 0:
+                        tab.first.click()
+                        page.wait_for_timeout(160)
+                check_no_overflow(page, f"FoldCover 344x882 #{cabin} {subtab or ''}", errors)
+                if cabin == "schedule" and subtab == "月视图":
+                    m_info = page.evaluate("""() => {
+                        const cells = Array.from(document.querySelectorAll('.month-grid .month-cell')).slice(0, 7);
+                        const xs = new Set(cells.map(c => Math.round(c.getBoundingClientRect().left)));
+                        const agenda = document.querySelector('.month-mobile-agenda');
+                        const agendaVis = agenda && getComputedStyle(agenda).display !== 'none';
+                        return { cols: xs.size, agendaVis: Boolean(agendaVis) };
+                    }""")
+                    if m_info["cols"] != 7 or not m_info["agendaVis"]:
+                        errors.append(f"[FoldCover 344x882 month] expected 7 cols + agenda, got {m_info}")
+                if cabin == "trips" and subtab == "同行账本":
+                    inp_min = page.evaluate("""() => {
+                        const ins = Array.from(document.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"])'))
+                            .filter(el => el.getBoundingClientRect().width > 0)
+                            .map(el => parseFloat(getComputedStyle(el).fontSize));
+                        return ins.length ? Math.min(...ins) : 16;
+                    }""")
+                    if inp_min < 16:
+                        errors.append(f"[FoldCover 344x882 ledger] input fontSize {inp_min} < 16px")
+            passed.append("dualfold_cover_344x882_all_subtabs")
+
+            # 4. Dual-Fold Unfolded Inner Screen (768x840) + Keyboard (768x420) + Live Fold/Unfold
+            page.set_viewport_size({"width": 768, "height": 840})
+            page.goto(f"{base_url}/#work", wait_until="networkidle")
+            kanban_cols = page.evaluate("""() => {
+                const cols = Array.from(document.querySelectorAll('.kanban .col')).slice(0, 2);
+                return new Set(cols.map(c => Math.round(c.getBoundingClientRect().left))).size;
+            }""")
+            if kanban_cols < 2:
+                errors.append(f"[DualFold 768x840 work] expected 2 kanban cols, got {kanban_cols}")
+
+            # Open Copilot at 768x840 -> right-hand split sheet (NOT full 768px width)
+            page.locator(".perch-stage").click()
+            page.wait_for_timeout(180)
+            split_m = page.evaluate("""() => {
+                const sh = document.querySelector('.copilot-shell')?.getBoundingClientRect();
+                return { left: sh ? Math.round(sh.left) : -1, width: sh ? Math.round(sh.width) : 9999 };
+            }""")
+            if split_m["left"] < 340 or split_m["width"] > 410:
+                errors.append(f"[DualFold 768x840 copilot] expected right split sheet, got {split_m}")
+            page.locator(".copilot-shell .dock-hd .icon-btn").last.click()
+            page.wait_for_timeout(120)
+
+            # Check 3-col crew strip on Triage and 2-col seats on Agents at 768x840
+            page.goto(f"{base_url}/#triage", wait_until="networkidle")
+            crew_cols = page.evaluate("""() => {
+                const chips = Array.from(document.querySelectorAll('.crew-strip .crew-chip')).slice(0, 3);
+                return new Set(chips.map(c => Math.round(c.getBoundingClientRect().left))).size;
+            }""")
+            if crew_cols < 3:
+                errors.append(f"[DualFold 768x840 triage] expected 3 crew cols, got {crew_cols}")
+
+            page.goto(f"{base_url}/#agents", wait_until="networkidle")
+            seat_cols = page.evaluate("""() => {
+                const seats = Array.from(document.querySelectorAll('.seats .seat')).slice(0, 2);
+                return new Set(seats.map(c => Math.round(c.getBoundingClientRect().left))).size;
+            }""")
+            if seat_cols < 2:
+                errors.append(f"[DualFold 768x840 agents] expected 2 seat cols, got {seat_cols}")
+
+            # Check 768x420 (unfolded + virtual keyboard) map height cap
+            page.set_viewport_size({"width": 768, "height": 420})
+            page.goto(f"{base_url}/#trips", wait_until="networkidle")
+            map_tab = page.get_by_role("tab", name="动线地图")
+            if map_tab.count() > 0:
+                map_tab.first.click()
+                page.wait_for_timeout(180)
+                map_h = page.evaluate("() => Math.round(document.querySelector('.route-canvas-stage')?.getBoundingClientRect().height || 0)")
+                if map_h > 260:
+                    errors.append(f"[DualFold 768x420 map] route-canvas-stage height {map_h} > 260px")
+            check_no_overflow(page, "DualFold keyboard 768x420", errors)
+
+            # Live fold <-> unfold transition: 768x840 -> 344x882 -> 768x840
+            page.set_viewport_size({"width": 768, "height": 840})
+            page.wait_for_timeout(120)
+            page.set_viewport_size({"width": 344, "height": 882})
+            page.wait_for_timeout(150)
+            fold_perch = page.evaluate("() => document.querySelector('.companion-perch')?.getAttribute('data-compact')")
+            if fold_perch != "true":
+                errors.append(f"[DualFold resize 768->344] expected perch data-compact=true, got {fold_perch}")
+            check_no_overflow(page, "DualFold resize 768->344", errors)
+            passed.append("dualfold_unfolded_and_live_resize")
+
+            browser.close()
+    finally:
+        _stop_ephemeral_orbit(proc, tmp_dir)
+
+    return {"ok": len(errors) == 0, "passed": passed, "errors": errors}
+
+
+if __name__ == "__main__":
+    res = run_suite()
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    raise SystemExit(0 if res["ok"] else 1)

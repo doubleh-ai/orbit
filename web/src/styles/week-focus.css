@@ -203,6 +203,7 @@ html.dark .blk-trip-ic {
   margin: auto;
   gap: 15px;
   max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - max(32px, calc(var(--safe-top) + var(--safe-bottom) + 16px)));
   color: var(--text);
 }
 
@@ -334,10 +335,10 @@ html.dark .blk-trip-ic {
 .shared-block strong { overflow-wrap: anywhere; }
 .shared-free-wrap { display: grid; gap: 5px; margin-top: auto; }
 .portal-screen {
-  min-height: 100vh;
+  min-height: 100dvh;
   background: var(--bg);
   color: var(--text);
-  padding: 18px 20px 48px;
+  padding: max(18px, calc(var(--safe-top) + 10px)) max(20px, calc(12px + var(--safe-right))) max(48px, calc(20px + var(--safe-bottom))) max(20px, calc(12px + var(--safe-left)));
 }
 .portal-header {
   max-width: 1120px;
@@ -393,7 +394,7 @@ html.dark .blk-trip-ic {
   .portal-main .shared-week-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
-  .portal-screen { padding: 14px 12px 36px; }
+  .portal-screen { padding: max(14px, calc(var(--safe-top) + 8px)) max(12px, calc(10px + var(--safe-right))) max(36px, calc(16px + var(--safe-bottom))) max(12px, calc(10px + var(--safe-left))); }
   .portal-main .shared-week-grid,
   .portal-main .delegation-form-grid,
   .portal-main .delegation-time-grid { grid-template-columns: minmax(0, 1fr); }
@@ -536,13 +537,45 @@ html.dark .month-pill[data-kind="trip"] { border-left-color: #6bc4d8; }
   text-align: left;
   cursor: pointer;
 }
-@container main-area (max-width: 780px) {
-  .month-weekdays { display: none; }
-  .month-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .month-cell { min-height: 82px; }
-  .month-cell[data-outside="true"] { display: none; }
+.mw-full { font-weight: 600; }
+.mw-short, .month-dots, .month-mobile-agenda { display: none; }
+.month-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: inline-block;
 }
-@container main-area (max-width: 520px) {
-  .month-grid { grid-template-columns: minmax(0, 1fr); }
-  .month-cell { min-height: 0; padding: 8px 10px; }
+.month-dot[data-kind="meeting"] { background: var(--amber); }
+.month-dot[data-kind="trip"] { background: #2c8a9e; }
+html.dark .month-dot[data-kind="trip"] { background: #6bc4d8; }
+@container main-area (max-width: 780px) {
+  .month-weekdays { gap: 4px; }
+  .month-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+  .month-cell { min-height: 82px; padding: 5px; gap: 4px; }
+  .month-pill span { display: none; }
+}
+@container main-area (max-width: 560px) {
+  .month-weekdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; padding: 0 2px; }
+  .mw-full { display: none; }
+  .mw-short { display: inline; font-weight: 600; }
+  .month-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+  .month-cell {
+    min-height: 48px;
+    padding: 4px 2px;
+    gap: 4px;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    border-radius: 10px;
+  }
+  .month-cell-head { justify-content: center; width: 100%; }
+  .month-day-num { padding: 2px 5px; font-size: 12px; }
+  .month-cell[data-picked="true"] { border-color: var(--accent); background: var(--accent-bg); }
+  .month-cell[data-has-trip="true"]:not([data-picked="true"]) {
+    border-color: color-mix(in srgb, #2c8a9e 35%, var(--border));
+  }
+  .month-busy-tag, .month-trip-bar, .month-pills, .month-more { display: none; }
+  .month-dots { display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-height: 6px; }
+  .month-mobile-agenda { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 }

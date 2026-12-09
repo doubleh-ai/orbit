@@ -4,7 +4,7 @@ import { useApp } from "../ctx";
 import { CURRENT_VERSION } from "../releases";
 import { clockIn, tzCity } from "../time";
 import type { Cabin } from "../types";
-import { SearchIcon } from "./Icons";
+import { CloseIcon, SearchIcon } from "./Icons";
 
 export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose: () => void; onReflow: () => void; onOpenReleases: () => void }) {
   const { state, t, b, locale, go, toggleLang, toggleTheme, openDock, openRitual, openQuickImport, setSecondary, setScheduleDate, run } = useApp();
@@ -272,14 +272,17 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
   return (
     <div className="scrim top" onMouseDown={onClose}>
       <div className="palette" role="dialog" aria-modal="true" aria-label={t("cmdk")} onMouseDown={(e) => e.stopPropagation()}>
-        <label className="palette-in"><SearchIcon size={18} />
-          <input ref={ref} value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("cmdPh")}
+        <div className="palette-in"><SearchIcon size={18} />
+          <input ref={ref} value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("cmdPh")} aria-label={t("cmdk")}
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") { e.preventDefault(); setActiveIdx((i) => Math.min(shown.length - 1, i + 1)); }
               else if (e.key === "ArrowUp") { e.preventDefault(); setActiveIdx((i) => Math.max(0, i - 1)); }
               else if (e.key === "Enter" && shown[activeIdx]) { e.preventDefault(); execAt(activeIdx); }
             }} />
-        </label>
+          <button type="button" className="icon-btn sm" onClick={onClose} aria-label={t("close")} title={t("close")}>
+            <CloseIcon size={16} />
+          </button>
+        </div>
         <div className="palette-list">
           {shown.map((i, idx) => (
             <button type="button" key={i.id} className="palette-row" data-active={idx === activeIdx || undefined}

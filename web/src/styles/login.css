@@ -44,7 +44,7 @@ html.dark .login-shell {
   width: 100%;
   max-width: 1080px;
   margin: 0 auto;
-  padding: 18px 28px;
+  padding: max(18px, calc(var(--safe-top) + 8px)) max(28px, calc(16px + var(--safe-right))) 12px max(28px, calc(16px + var(--safe-left)));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -161,7 +161,7 @@ html.dark .login-pill-seg {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 12px 24px 40px;
+  padding: 12px max(24px, calc(12px + var(--safe-right))) max(40px, calc(20px + var(--safe-bottom))) max(24px, calc(12px + var(--safe-left)));
 }
 
 .login-stage-card {
@@ -721,7 +721,7 @@ html.dark .login-submit {
 
 @media (max-width: 560px) {
   .login-topbar {
-    padding: 12px 14px;
+    padding: max(12px, calc(var(--safe-top) + 6px)) max(14px, calc(12px + var(--safe-right))) 8px max(14px, calc(12px + var(--safe-left)));
     gap: 8px;
   }
 
@@ -739,16 +739,122 @@ html.dark .login-submit {
   }
 
   .login-stage-main {
-    padding: 6px 12px 24px;
+    justify-content: flex-start;
+    padding: 4px max(12px, var(--safe-right)) max(24px, calc(16px + var(--safe-bottom))) max(12px, var(--safe-left));
+  }
+
+  .login-stage-card {
+    gap: 10px;
+    padding: 12px;
+    border-radius: 20px;
+  }
+
+  .login-playground {
+    padding: 10px 10px 8px;
+    gap: 7px;
+  }
+
+  .login-speech {
+    padding: 7px 10px;
+  }
+
+  .login-speech p {
+    font-size: 12px;
+    line-height: 1.38;
+  }
+
+  .login-pet-stage {
+    width: 104px;
+    height: 96px;
+  }
+
+  .login-pet-stage .mascot-host {
+    width: 94px !important;
+    height: 94px !important;
+  }
+
+  .login-pet-stage dh-companion {
+    --dh-size: 94px;
+  }
+
+  .login-pose-bar {
+    gap: 5px;
+  }
+
+  .login-pose-btn {
+    padding: 3px 8px;
+    font-size: 11px;
   }
 
   .login-cast {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 4px;
+  }
+
+  .login-cast-btn {
+    padding: 4px 1px;
+    font-size: 9.5px;
   }
 
   .login-cast-btn img {
-    width: 36px;
-    height: 36px;
+    width: 30px;
+    height: 30px;
+  }
+
+  .login-form-pane {
+    gap: 11px;
+    padding: 4px 4px 6px;
+  }
+
+  .login-card-head {
+    gap: 10px;
+  }
+
+  .login-mark {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+  }
+
+  .login-form-pane h1 {
+    font-size: 19px;
+  }
+
+  .login-form {
+    gap: 10px;
+  }
+
+  .login-form-pane input {
+    height: 42px;
+    font-size: 16px;
+  }
+}
+
+@media (max-height: 520px) and (min-width: 620px) {
+  .login-stage-card {
+    max-width: 820px;
+    grid-template-columns: minmax(220px, 0.85fr) minmax(0, 1.15fr);
+    padding: 12px;
+    gap: 14px;
+  }
+
+  .login-playground {
+    padding: 10px;
+    gap: 8px;
+  }
+
+  .login-pet-stage {
+    width: 108px;
+    height: 100px;
+  }
+
+  .login-pet-stage .mascot-host {
+    width: 96px !important;
+    height: 96px !important;
+  }
+
+  .login-pet-stage dh-companion {
+    --dh-size: 96px;
   }
 }
 

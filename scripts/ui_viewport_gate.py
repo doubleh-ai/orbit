@@ -38,7 +38,7 @@ DEFAULT_ORBIT_CABINS = ("login", "triage", "schedule", "work", "trips", "life", 
 PROFILES: dict[str, dict[str, Any]] = {
     "orbit": {
         "urls": ["http://127.0.0.1:8097/"],
-        "viewports": ["1440x900", "1120x860", "430x860", "390x844"],
+        "viewports": ["1440x900", "1120x860", "768x840", "430x860", "390x844", "344x882"],
     },
     "prism": {
         "urls": [

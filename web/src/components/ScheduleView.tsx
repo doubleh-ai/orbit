@@ -43,6 +43,11 @@ function MonthMatrix({ month, onDay, onBlock, onTrip }: {
   const [result, setResult] = useState<ScheduleMonth | { month: string; failed: true } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const { revision, today } = state;
+  const [pickedDate, setPickedDate] = useState<string>(() => (today.startsWith(month) ? today : `${month}-01`));
+
+  useEffect(() => {
+    setPickedDate((cur) => (cur.startsWith(month) ? cur : today.startsWith(month) ? today : `${month}-01`));
+  }, [month, today]);
 
   useEffect(() => {
     let active = true;
@@ -62,16 +67,33 @@ function MonthMatrix({ month, onDay, onBlock, onTrip }: {
       </section>
     );
   }
-  const weekdayFmt = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
+  const weekdayShortFmt = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
+  const weekdayNarrowFmt = new Intl.DateTimeFormat(locale, { weekday: "narrow", timeZone: "UTC" });
   const weekdayHeaders = Array.from({ length: 7 }, (_, idx) => {
     const d = new Date(Date.UTC(2026, 0, 5 + idx)); // 2026-01-05 is Monday
-    return weekdayFmt.format(d);
+    return { full: weekdayShortFmt.format(d), narrow: weekdayNarrowFmt.format(d) };
   });
+  const selDay = data.days.find((d) => d.date === pickedDate) ?? data.days.find((d) => d.date === today) ?? data.days.find((d) => d.in_month) ?? data.days[0];
+  const fullDayFmt = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", weekday: "short", timeZone: "UTC" });
+
+  function handleDaySelect(date: string) {
+    if (window.innerWidth <= 560) {
+      if (pickedDate === date) onDay(date);
+      else setPickedDate(date);
+    } else {
+      onDay(date);
+    }
+  }
 
   return (
     <section className="month-wrap" aria-label={t("scheduleMonth")}>
       <div className="month-weekdays" aria-hidden="true">
-        {weekdayHeaders.map((w) => <span key={w}>{w}</span>)}
+        {weekdayHeaders.map((w, idx) => (
+          <span key={idx}>
+            <b className="mw-full">{w.full}</b>
+            <b className="mw-short">{w.narrow}</b>
+          </span>
+        ))}
       </div>
       <div className="month-grid">
         {data.days.map((day) => {
@@ -80,25 +102,43 @@ function MonthMatrix({ month, onDay, onBlock, onTrip }: {
           const dayLabel = dayNum === 1 ? `${dt.getUTCMonth() + 1}/${dayNum}` : String(dayNum);
           const visible = day.blocks.slice(0, 3);
           const extra = day.blocks.length - visible.length;
+          const isPicked = selDay?.date === day.date;
           return (
             <article
               key={day.date}
               className="card month-cell"
               data-today={day.date === today}
               data-outside={!day.in_month}
+              data-picked={isPicked || undefined}
+              data-has-trip={Boolean(day.trip) || undefined}
+              onClick={() => { if (window.innerWidth <= 560) handleDaySelect(day.date); }}
             >
               <header className="month-cell-head">
-                <button type="button" className="month-day-num tnum" onClick={() => onDay(day.date)} title={day.date}>
+                <button
+                  type="button"
+                  className="month-day-num tnum"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleDaySelect(day.date);
+                  }}
+                  title={day.date}
+                >
                   {dayLabel}
                 </button>
                 {day.total_busy_min > 0 && <span className="month-busy-tag tnum">{day.total_busy_min}m</span>}
               </header>
+              <span className="month-dots" aria-hidden="true">
+                {day.trip && <i className="month-dot" data-kind="trip" />}
+                {day.blocks.slice(0, day.trip ? 2 : 3).map((blk) => (
+                  <i key={blk.id} className="month-dot" data-kind={blk.kind} />
+                ))}
+              </span>
               {day.trip && (
                 <button
                   type="button"
                   className="month-trip-bar"
                   title={t("openInTrips")}
-                  onClick={() => onTrip(day.trip!.trip_id)}
+                  onClick={(e) => { e.stopPropagation(); onTrip(day.trip!.trip_id); }}
                 >
                   <TripIcon size={10} />
                   <span>{b(day.trip.destination)}</span>
@@ -116,7 +156,7 @@ function MonthMatrix({ month, onDay, onBlock, onTrip }: {
                           className="month-pill"
                           data-kind={blk.kind}
                           title={`${blk.start}–${blk.end} ${b(blk.title)}`}
-                          onClick={() => (isTrip ? onTrip(blk.trip_id) : onBlock(blk))}
+                          onClick={(e) => { e.stopPropagation(); (isTrip ? onTrip(blk.trip_id) : onBlock(blk)); }}
                         >
                           <span className="tnum">{blk.start}</span>
                           <strong>{b(blk.title)}</strong>
@@ -127,7 +167,7 @@ function MonthMatrix({ month, onDay, onBlock, onTrip }: {
                 </ul>
               )}
               {extra > 0 && (
-                <button type="button" className="month-more" onClick={() => onDay(day.date)}>
+                <button type="button" className="month-more" onClick={(e) => { e.stopPropagation(); onDay(day.date); }}>
                   {t("monthMoreN", { n: extra })}
                 </button>
               )}
@@ -135,6 +175,52 @@ function MonthMatrix({ month, onDay, onBlock, onTrip }: {
           );
         })}
       </div>
+      {selDay && (
+        <section className="card pad month-mobile-agenda" aria-label={selDay.date}>
+          <div className="row-gap wrap">
+            <strong className="grow tnum">{fullDayFmt.format(new Date(`${selDay.date}T00:00:00Z`))}</strong>
+            {selDay.total_busy_min > 0 && <span className="badge tnum">{t("weekBusy", { n: selDay.total_busy_min })}</span>}
+            <button type="button" className="btn sm" onClick={() => onDay(selDay.date)}>
+              {t("monthOpenDayView")} <ArrowUpRight size={13} strokeWidth={1.7} />
+            </button>
+          </div>
+          {selDay.trip && (
+            <button
+              type="button"
+              className="week-trip-banner"
+              onClick={() => onTrip(selDay.trip!.trip_id)}
+            >
+              <TripIcon size={12} />
+              <span className="week-trip-dest">{b(selDay.trip.destination)}</span>
+              <em className="tnum">D{selDay.trip.day_index}</em>
+            </button>
+          )}
+          {selDay.blocks.length > 0 ? (
+            <ul className="week-blocks">
+              {selDay.blocks.map((blk) => {
+                const isTrip = blk.kind === "trip";
+                return (
+                  <li key={blk.id}>
+                    <button
+                      type="button"
+                      className="week-block"
+                      data-kind={blk.kind}
+                      onClick={() => (isTrip ? onTrip(blk.trip_id) : onBlock(blk))}
+                    >
+                      <span className="week-block-time tnum">{blk.start}–{blk.end}</span>
+                      <strong>{b(blk.title)}</strong>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <button type="button" className="week-empty week-trip-empty muted small" onClick={() => onDay(selDay.date)}>
+              {t("monthSelectedEmpty")}
+            </button>
+          )}
+        </section>
+      )}
     </section>
   );
 }

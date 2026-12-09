@@ -896,6 +896,8 @@ const D: Record<string, Entry> = {
   monthLoading: { zh: "正在加载月历视图…", en: "Loading monthly calendar…" },
   monthLoadFailed: { zh: "月历加载失败，请重试", en: "Failed to load monthly calendar" },
   monthMoreN: { zh: "+{n} 更多", en: "+{n} more" },
+  monthOpenDayView: { zh: "查看当日时间轴", en: "Open day timeline" },
+  monthSelectedEmpty: { zh: "当日暂无排程，点击可进入日视图新建", en: "No blocks scheduled — tap to open day timeline" },
   workCopyPlain: { zh: "复制文本", en: "Copy text" },
   workCopyMd: { zh: "复制 Markdown", en: "Copy Markdown" },
   workSaveToJournal: { zh: "存入复盘", en: "Save to Journal" },

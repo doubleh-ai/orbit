@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.7.0";
+export const CURRENT_VERSION = "v0.7.1";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "mobile_fold_island"
   | "pwa_push_ingest"
   | "clean_companion_triage"
   | "hybrid_arrow_map"
@@ -45,6 +46,46 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.7.1",
+    date: "2026-12-09",
+    headline: {
+      zh: "灵动岛全场景安全区避让 · 双折叠内外屏双形态适配 · 移动端 7 列月历与核心交互精修",
+      en: "Dynamic Island Full Safe-Area Polish, Dual-Fold Cover & Inner Split Adaptation, and 7-Column Mobile Month View",
+    },
+    intro: {
+      zh: "针对标准全面屏、iPhone 灵动岛独立 PWA、横屏挖孔以及双折叠手机（344px 窄外屏 + 712–880px 展开内屏 + 动态开合）完成了 22 屏全链路深度验证与精修，全面消除遮挡、缩放抖动与信息折叠问题。",
+      en: "Completes a 22-screen mobile audit across standard phones, iPhone Dynamic Island standalone PWAs (portrait & landscape), and bi-fold devices (344px outer cover, 712-880px unfolded inner square screens, and live fold transitions).",
+    },
+    features: [
+      {
+        id: "mobile-fold-island",
+        tag: { zh: "灵动岛 & 双折叠", en: "Island & Dual-Fold" },
+        title: { zh: "灵动岛全界面安全区 · 双折叠展开分屏 · 移动端 7 列月历与防遮挡", en: "Dynamic Island Safe-Area, Dual-Fold Split Drawer & Mobile UX Overhaul" },
+        summary: {
+          zh: "登录页、顶栏、交流舱、任务抽屉、更新日志、指令面板与访客页全面避让灵动岛与底部手势条；双折叠展开内屏自动启用右侧分屏交流舱与双列看板；移动端月视图升级为真正的 7 列日历 + 当日议程卡。",
+          en: "Every header, drawer, modal, toast, and guest surface respects Dynamic Island & Home Indicator insets with 16px zero-zoom iOS inputs; unfolded dual-fold screens unlock side-by-side Copilot drawers and 2-column grids; mobile Month View becomes a true 7-column calendar.",
+        },
+        points: {
+          zh: [
+            "灵动岛与横屏全避让：登录顶栏、主顶栏、交流舱头尾、任务抽屉、更新日志与 Toast 统一接入安全区变量，全站移动端输入框升级至 16px 杜绝 iOS 点击自动放大",
+            "双折叠内外屏双形态：344px 窄外屏优化登机牌、顶栏与 2 列记账表单；712–880px 展开内屏保留右侧分屏交流舱、2×2 看板、三列伙伴栏与双列席位卡，支持动态开合实时切换",
+            "移动端体验精修：月视图升级为 7 列紧凑日历 + 底部选中日议程卡；悬浮伙伴小屏默认收起不遮挡地图缩放与按钮；修复指令面板高亮隐身字并补充触摸关闭按钮",
+            "细节补齐：首屏登录按钮一屏直达，修复三列 KPI 缺失分割线与平账建议截断，FinOps 表格支持横向顺滑滑动，移除链接按钮多余下划线",
+          ],
+          en: [
+            "Full Dynamic Island & landscape safe-area protection across Login, Topbar, Copilot, Task Drawer, Release Notes, Modals, and Toasts, plus 16px touch inputs to eliminate iOS auto-zoom",
+            "Dual-Fold ergonomics: 344px outer cover adapts boarding passes, topbar, and 2-up expense inputs; 712-880px unfolded inner screens keep right-side split Copilot, 2x2 Kanban, 3-col Crew, and 2-col Companion Seats with live fold transitions",
+            "Mobile UX polish: true 7-column Month Calendar with interactive day agenda, auto-compact non-obstructing Companion Perch FAB, high-contrast Command Palette with tap close button",
+            "Visual fixes: above-the-fold mobile Login, restored 3-column KPI dividers and full-width Ledger settlements, swipeable FinOps table, and clean borderless-underline link buttons",
+          ],
+        },
+        visual: "mobile_fold_island",
+        animated: true,
+        jumpCabin: "schedule",
+      },
+    ],
+  },
   {
     version: "v0.7.0",
     date: "2026-12-09",

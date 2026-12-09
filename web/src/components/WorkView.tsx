@@ -300,7 +300,7 @@ export function WorkView() {
                 </button>
                 <button
                   type="button"
-                  className="btn ghost sm"
+                  className="btn sm"
                   onClick={() => { void navigator.clipboard.writeText(reportData.report.markdown).then(() => toast(t("copied"))); }}
                 >
                   {t("workCopyMd")}

@@ -159,7 +159,7 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
   followRef.current = followEnabled;
   cabinRef.current = cabin;
 
-  const isCompact = () => window.innerWidth <= 900;
+  const isCompact = () => window.innerWidth < 600;
 
   const clearBannerTimers = () => {
     window.clearTimeout(bannerTimer.current);
@@ -347,7 +347,8 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
 
       if (needsCabinSwitch) {
         const railBtn = document.querySelector<HTMLElement>(`.rail-btn[data-cabin="${intent.cabin}"]`);
-        await animateClick(railBtn, b(intent.label), true);
+        const navBtn = rectFor(railBtn) ? railBtn : document.querySelector<HTMLElement>(`.bottom-dock button[data-cabin="${intent.cabin}"]`);
+        await animateClick(navBtn, b(intent.label), true);
         if (run.stopped) return;
         executeNav();
         await nextFrames(3);

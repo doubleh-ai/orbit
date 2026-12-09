@@ -261,8 +261,8 @@ html.dark .perch-shadow {
 
 @media (max-width: 900px) {
   .companion-perch {
-    right: 12px;
-    bottom: calc(74px + env(safe-area-inset-bottom));
+    right: max(12px, calc(10px + var(--safe-right)));
+    bottom: calc(72px + var(--safe-bottom));
     gap: 6px;
   }
 
@@ -298,6 +298,22 @@ html.dark .perch-shadow {
     max-width: 210px;
     margin-bottom: 8px;
     padding: 8px 11px;
+  }
+}
+
+@media (max-width: 767px) {
+  .companion-perch[data-compact="true"] .perch-stage {
+    width: 56px;
+    height: 56px;
+  }
+
+  .companion-perch[data-compact="true"] .perch-stage .mascot-host {
+    width: 52px !important;
+    height: 52px !important;
+  }
+
+  .companion-perch[data-compact="true"] .perch-stage dh-companion {
+    --dh-size: 52px;
   }
 }
 

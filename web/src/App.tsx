@@ -487,6 +487,7 @@ export default function App() {
             pending={pending}
             isQuiet={tz.home.state === "quiet"}
             dockOpen={dockOpen}
+            overlayOpen={palette || releasesOpen || Boolean(ritual) || quickImportOpen || Boolean(pasteDraft)}
             onOpenDock={() => setDockOpen(true)}
             t={t}
           />

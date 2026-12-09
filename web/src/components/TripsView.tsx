@@ -724,7 +724,7 @@ export function TripsView() {
   }
 
   return (
-    <div className="stack-lg">
+    <div className="stack-lg trips-stage" data-subtab={subTab}>
       <section className="toolbar wrap">
         <div className="chips">
           {trips.map((p) => <button type="button" key={p.id} data-trip-id={p.id} className="chip pick" data-on={p.id === trip.id} onClick={() => setPid(p.id)}><TripIcon size={14} /> {b(p.name)}</button>)}
@@ -775,7 +775,7 @@ export function TripsView() {
             )}
           </div>
           <p className="muted"><MapPinIcon size={14} /> {b(trip.destination)} · <span className="tnum">{shortDate(trip.start_date, locale)} – {shortDate(trip.end_date, locale)}</span></p>
-          <div className="row-gap wrap">
+          <div className="row-gap wrap trip-head-badges">
             <span className="badge pin">{t("pinned")} {trip.timezone} · {offsetLabel(Date.now(), trip.timezone)}</span>
             {shield && <span className="badge shield"><ShieldIcon size={13} /> {t("shieldOn")}</span>}
             {trip.visibility === "shared" && <span className="badge">{t("sharedLive")}</span>}
@@ -847,18 +847,22 @@ export function TripsView() {
                 {visibleLegs.length > 0 ? ` · ${t("mapLegFocusHint")}` : ""}
               </small>
             </div>
-            <div className="chips">
-              <button type="button" className="chip pick" data-on={mapStyle === "real"} onClick={() => pickMapStyle("real")}>{t("mapStyleReal")}</button>
-              <button type="button" className="chip pick" data-on={mapStyle === "amap"} onClick={() => pickMapStyle("amap")}>{t("mapStyleAmap")}</button>
-              <button type="button" className="chip pick" data-on={mapStyle === "vector"} onClick={() => pickMapStyle("vector")}>{t("mapStyleVector")}</button>
-              {hasDual && (
-                <>
-                  <button type="button" className="chip pick" data-on={!useTransit} onClick={() => { setMapScope("local"); setActiveLegSeq(null); }}>{t("mapScopeLocal")}</button>
-                  <button type="button" className="chip pick" data-on={useTransit} onClick={() => { setMapScope("transit"); setActiveLegSeq(null); }}>{t("mapScopeTransit")}</button>
-                </>
-              )}
-              <button type="button" className="chip pick" data-on={mapDay === 0} onClick={() => { setMapDay(0); setActiveLegSeq(null); }}>{t("allDays")}</button>
-              {days.map((d) => <button type="button" key={d} className="chip pick" data-on={mapDay === d} onClick={() => { setMapDay(d); setActiveLegSeq(null); }}>{t("dayN", { n: d })}</button>)}
+            <div className="map-filter-groups">
+              <div className="chips">
+                <button type="button" className="chip pick" data-on={mapStyle === "real"} onClick={() => pickMapStyle("real")}>{t("mapStyleReal")}</button>
+                <button type="button" className="chip pick" data-on={mapStyle === "amap"} onClick={() => pickMapStyle("amap")}>{t("mapStyleAmap")}</button>
+                <button type="button" className="chip pick" data-on={mapStyle === "vector"} onClick={() => pickMapStyle("vector")}>{t("mapStyleVector")}</button>
+                {hasDual && (
+                  <>
+                    <button type="button" className="chip pick" data-on={!useTransit} onClick={() => { setMapScope("local"); setActiveLegSeq(null); }}>{t("mapScopeLocal")}</button>
+                    <button type="button" className="chip pick" data-on={useTransit} onClick={() => { setMapScope("transit"); setActiveLegSeq(null); }}>{t("mapScopeTransit")}</button>
+                  </>
+                )}
+              </div>
+              <div className="chips">
+                <button type="button" className="chip pick" data-on={mapDay === 0} onClick={() => { setMapDay(0); setActiveLegSeq(null); }}>{t("allDays")}</button>
+                {days.map((d) => <button type="button" key={d} className="chip pick" data-on={mapDay === d} onClick={() => { setMapDay(d); setActiveLegSeq(null); }}>{t("dayN", { n: d })}</button>)}
+              </div>
             </div>
           </div>
           {!useTransit && routeMap.warnings.map((w, idx) => (
@@ -938,7 +942,7 @@ export function TripsView() {
         const payer = payerOptions.some((option) => option.value === expPayer) ? expPayer : state.user.username;
         return (
           <div className="stack-lg">
-            <section className="card metric-strip metric-strip-3">
+            <section className="card metric-strip metric-strip-3 trip-ledger-metrics">
               <div className="metric-cell">
                 <div className="metric-lbl"><span>{t("ledgerTotal")}</span></div>
                 <div className="metric-val tnum">¥{(expSum?.total_cny ?? 0).toFixed(0)}</div>
@@ -1286,7 +1290,7 @@ export function TripsView() {
               <div className="driver-big">{driverStop.local_name}</div>
               <div className="driver-addr">{driverStop.local_address}</div>
               <p className="muted small">{driverStop.local_note}{driverStop.badge ? ` · ${driverStop.badge}` : ""}</p>
-              <div className="row-gap wrap end">
+              <div className="row-gap wrap end driver-actions">
                 <a className="btn sm" href={ext.googleUrl} target="_blank" rel="noopener noreferrer">
                   <ExternalIcon size={13} /> {t("openGoogleMaps")}
                 </a>

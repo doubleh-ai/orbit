@@ -80,7 +80,7 @@ html.dark .work-view {
   to { transform: none; opacity: 1; }
 }
 .work-task-drawer-header {
-  padding: 13px 20px;
+  padding: max(13px, calc(var(--safe-top) + 8px)) max(20px, calc(14px + var(--safe-right))) 13px 20px;
   background: var(--surface);
 }
 .work-task-drawer-header h2 { flex: 1 1 140px; }
@@ -149,7 +149,7 @@ html.dark .work-view {
 .work-comment-heading time { font-size: 11px; color: var(--text3); }
 .work-comment-heading .icon-btn { margin-inline-start: auto; }
 .work-comment-form { display: grid; gap: 8px; }
-.work-delete-footer { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+.work-delete-footer { padding-bottom: max(16px, calc(12px + var(--safe-bottom))); }
 .work-delete-footer .work-delete-button { color: var(--danger); }
 .work-delete-footer .work-delete-button:not(.ghost) { border-color: var(--danger); background: var(--danger-bg); }
 
@@ -157,9 +157,13 @@ html.dark .work-view {
   .work-filter-select { flex: 1 1 136px; }
 }
 
-@media (max-width: 540px) {
+@media (max-width: 599px) {
   .modal.work-task-drawer { width: 100%; border-radius: 0; border: 0; }
-  .work-drawer-section, .work-task-drawer-header { padding-inline: 16px; }
+  .work-drawer-section, .work-task-drawer-header { padding-inline: max(16px, calc(12px + var(--safe-left))) max(16px, calc(12px + var(--safe-right))); }
+}
+
+@media (max-width: 900px), (pointer: coarse) {
+  .work-task-drawer .work-notes { font-size: 16px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

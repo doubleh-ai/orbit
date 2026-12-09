@@ -62,7 +62,7 @@
   align-content: start;
   min-height: 100dvh;
   gap: 24px;
-  padding: clamp(16px, 4vw, 48px);
+  padding: max(clamp(16px, 4vw, 48px), calc(var(--safe-top) + 10px)) max(clamp(16px, 4vw, 48px), calc(12px + var(--safe-right))) max(clamp(16px, 4vw, 48px), calc(var(--safe-bottom) + 14px)) max(clamp(16px, 4vw, 48px), calc(12px + var(--safe-left)));
   background: var(--pass-paper);
 }
 

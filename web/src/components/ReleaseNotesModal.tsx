@@ -18,6 +18,47 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "mobile_fold_island":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          {/* Left: iPhone Dynamic Island standalone screen */}
+          <rect x="12" y="10" width="124" height="136" rx="18" className="rn-panel" />
+          <rect x="52" y="16" width="44" height="10" rx="5" fill="var(--text)" opacity="0.88" />
+          <rect x="20" y="32" width="108" height="16" rx="5" className="rn-card-tint" />
+          <text x="27" y="43" className="rn-txt-bold">{zh ? "日程 · 7 列月历" : "7-Col Month"}</text>
+          <g className="rn-slide-a">
+            {[0, 1, 2, 3, 4, 5, 6].map((c) => (
+              <rect key={c} x={20 + c * 15.4} y="54" width="13" height="14" rx="3" className={c === 3 ? "rn-accent-fill" : "rn-card-surface"} />
+            ))}
+            {[0, 1, 2, 3, 4, 5, 6].map((c) => (
+              <rect key={`r2-${c}`} x={20 + c * 15.4} y="72" width="13" height="14" rx="3" className={c === 5 ? "rn-trip-block" : "rn-card-surface"} />
+            ))}
+          </g>
+          <rect x="20" y="92" width="108" height="28" rx="6" className="rn-card-surface" />
+          <text x="27" y="104" className="rn-mono-accent">{zh ? "当日议程" : "Day Agenda"}</text>
+          <text x="27" y="115" className="rn-mono-sm">09:30 · Deep Focus</text>
+          <rect x="52" y="136" width="44" height="4" rx="2" fill="var(--border2)" />
+
+          {/* Right: Dual-Fold unfolded inner split screen */}
+          <rect x="148" y="10" width="200" height="136" rx="14" className="rn-panel" />
+          <line x1="248" y1="12" x2="248" y2="144" stroke="var(--border2)" strokeWidth="1" strokeDasharray="3 3" />
+          <text x="158" y="28" className="rn-label">{zh ? "双折叠 · 展开内屏" : "DUAL-FOLD INNER"}</text>
+          <rect x="156" y="36" width="40" height="42" rx="6" className="rn-card-surface" />
+          <rect x="200" y="36" width="40" height="42" rx="6" className="rn-card-surface" />
+          <rect x="156" y="84" width="84" height="48" rx="6" className="rn-card-tint" />
+          <text x="164" y="102" className="rn-txt-sm">{zh ? "双列看板" : "2-Col Grid"}</text>
+          <text x="164" y="118" className="rn-mono-sm">{zh ? "三列伙伴" : "3-Col Crew"}</text>
+          <g className="rn-slide-b">
+            <rect x="256" y="20" width="84" height="114" rx="8" className="rn-card-surface" />
+            <rect x="263" y="28" width="70" height="16" rx="4" className="rn-pill-accent" />
+            <text x="298" y="39" textAnchor="middle" className="rn-pill-txt">{zh ? "右侧分屏交流舱" : "Split Copilot"}</text>
+            <rect x="263" y="50" width="54" height="18" rx="5" className="rn-card-tint" />
+            <rect x="279" y="74" width="54" height="18" rx="5" className="rn-accent-fill" />
+            <rect x="263" y="112" width="70" height="14" rx="5" className="rn-card-tint" />
+          </g>
+        </svg>
+      );
+
     case "pwa_push_ingest":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

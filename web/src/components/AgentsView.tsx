@@ -143,7 +143,7 @@ export function AgentsView() {
               <span className={`badge ${state.llm_gateway.mode === "live_gateway" ? "shield" : ""}`}>{state.llm_gateway.provider}</span>
             </div>
             <div className="table-wrap">
-              <table>
+              <table className="finops-table">
                 <thead><tr><th>{t("seat")}</th><th>{t("route")}</th><th>{t("costToday")}</th><th>{t("budgetMonth")}</th><th /></tr></thead>
                 <tbody>
                   {state.agents.map((a) => (
@@ -152,7 +152,7 @@ export function AgentsView() {
                       <td className="tnum">
                         <span>{a.effective_model || a.primary_model}</span>
                         {a.primary_model && a.effective_model && a.primary_model !== a.effective_model && (
-                          <small className="muted"> ({a.primary_model})</small>
+                          <small className="muted finops-route-sub">({a.primary_model})</small>
                         )}
                       </td>
                       <td className="tnum">¥{a.today_cost_cny.toFixed(3)}</td>
