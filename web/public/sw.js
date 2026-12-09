@@ -1,10 +1,9 @@
-const CACHE = "orbit-shell-v38";
+const CACHE = "orbit-shell-v39";
 const SHARE_INBOX_KEY = "/__orbit_share_inbox__";
 const SHELL = [
   "/",
   "/boot.js",
   "/favicon.svg",
-  "/manifest.webmanifest",
   "/icons/icon-192.png",
   "/icons/apple-touch-icon.png",
 ];
@@ -87,7 +86,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (req.method !== "GET") return;
-  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/") || url.pathname === "/manifest.webmanifest") return;
   const guestLink = url.searchParams.has("meet") || url.searchParams.has("trip") || url.searchParams.has("portal");
   const shellAsset =
     url.pathname === "/" ||

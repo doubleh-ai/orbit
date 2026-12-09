@@ -865,6 +865,7 @@ async def security_headers(request: Request, call_next):
     )
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("Accept-CH", "Sec-CH-UA-Model, Sec-CH-UA-Platform-Version")
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
     return response
@@ -3606,18 +3607,19 @@ def pwa_status(ctx=Depends(auth)):
     }
 
 
-def _infer_push_device_label(ua: str, requested: str = "") -> str:
+def _infer_push_device_label(ua: str, requested: str = "", model_hint: str = "") -> str:
     clean = (requested or "").strip()
+    combined = f"{ua or ''} {model_hint or ''}".lower()
+    is_oppo = any(k in combined for k in ("oppo", "coloros", "heytap", "cph", "pjd", "pgu", "pkh", "phn", "pjz", "pjh", "oneplus", "find n"))
     if clean:
-        return clean[:80]
-    low_ua = (ua or "").lower()
-    if "iphone" in low_ua or "ipad" in low_ua:
-        return "iPhone / iPad"
-    if "android" in low_ua:
-        if any(k in low_ua for k in ("oppo", "coloros", "heytap", "cph", "pjd", "pgu", "pkh", "phn", "oneplus")):
+        if clean == "Android" and is_oppo:
             return "Android · OPPO"
-        return "Android"
-    if "mac" in low_ua:
+        return clean[:80]
+    if "iphone" in combined or "ipad" in combined:
+        return "iPhone / iPad"
+    if "android" in combined:
+        return "Android · OPPO" if is_oppo else "Android"
+    if "mac" in combined:
         return "Mac"
     return "Desktop"
 
@@ -3630,7 +3632,8 @@ def pwa_push_subscribe(body: PushSubscribeReq, request: Request, ctx=Depends(aut
     if not webpush.validate_subscription_keys(body.p256dh, body.auth):
         raise HTTPException(400, "invalid push subscription keys")
     ua = (request.headers.get("user-agent") or "")[:200]
-    label = _infer_push_device_label(ua, body.device_label)
+    model_hint = (request.headers.get("sec-ch-ua-model") or "").strip('" ')[:60]
+    label = _infer_push_device_label(ua, body.device_label, model_hint)
     direct_cid = "".join(ch for ch in (body.direct_client_id or "").strip() if ch.isalnum() or ch in ("_", "-"))[:80]
     now_ts = int(time.time())
     with get_db() as db:
@@ -3660,7 +3663,8 @@ def pwa_push_subscribe(body: PushSubscribeReq, request: Request, ctx=Depends(aut
 def pwa_push_subscribe_direct(body: DirectPushSubscribeReq, request: Request, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     ua = (request.headers.get("user-agent") or "")[:200]
-    label = _infer_push_device_label(ua, body.device_label)
+    model_hint = (request.headers.get("sec-ch-ua-model") or "").strip('" ')[:60]
+    label = _infer_push_device_label(ua, body.device_label, model_hint)
     cid = body.client_id.strip()
     endpoint = f"{webpush.DIRECT_ENDPOINT_PREFIX}{cid}"
     now_ts = int(time.time())
@@ -5399,6 +5403,59 @@ async def events(request: Request, ctx=Depends(auth)):
 
 
 app.include_router(ops.router)
+
+
+_VALID_UI_BGS = {"#131917", "#101114", "#131312", "#faf8f3", "#fafafa", "#faf8f5"}
+
+
+def _theme_bg_for(theme: str | None, skin: str | None, minimal_tone: str | None) -> str:
+    is_dark = (theme or "dark") == "dark"
+    if skin == "minimal":
+        if minimal_tone == "stone":
+            return "#131312" if is_dark else "#faf8f5"
+        return "#101114" if is_dark else "#fafafa"
+    return "#131917" if is_dark else "#faf8f3"
+
+
+def _resolve_manifest_bg(request: Request) -> str:
+    raw_bg = urllib.parse.unquote(request.cookies.get("orbit_ui_bg") or "").strip().lower()
+    if raw_bg in _VALID_UI_BGS:
+        return raw_bg
+    raw_sess = request.cookies.get(config.SESSION_COOKIE)
+    if raw_sess:
+        try:
+            with get_db() as db:
+                row = db.execute(
+                    "SELECT u.theme, u.skin, u.minimal_tone FROM sessions s JOIN users u ON u.id=s.user_id "
+                    "WHERE s.token_hash=? AND s.expires_at>? AND u.is_active=1",
+                    (token_hash(raw_sess), int(time.time())),
+                ).fetchone()
+                if row:
+                    keys = row.keys()
+                    return _theme_bg_for(
+                        row["theme"],
+                        row["skin"] if "skin" in keys else "companion",
+                        row["minimal_tone"] if "minimal_tone" in keys else "graphite",
+                    )
+        except Exception:
+            pass
+    return "#131917"
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def dynamic_web_manifest(request: Request):
+    manifest_file = config.WEB_DIST / "manifest.webmanifest"
+    if not manifest_file.is_file():
+        manifest_file = config.ROOT / "web" / "public" / "manifest.webmanifest"
+    data = json.loads(manifest_file.read_text(encoding="utf-8"))
+    bg = _resolve_manifest_bg(request)
+    data["theme_color"] = bg
+    data["background_color"] = bg
+    return JSONResponse(
+        data,
+        media_type="application/manifest+json",
+        headers={"Cache-Control": "no-store, must-revalidate", "Vary": "Cookie"},
+    )
 
 
 # ---- SPA ----

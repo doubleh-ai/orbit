@@ -64,6 +64,20 @@ export function themeColorFor(theme: Theme, skin: Skin, minimalTone: MinimalTone
   return theme === "dark" ? "#131917" : "#faf8f3";
 }
 
+export function syncThemeChrome(theme: Theme, skin: Skin, minimalTone: MinimalTone = getEffectiveMinimalTone()): string {
+  const bg = themeColorFor(theme, skin, minimalTone);
+  if (typeof document !== "undefined") {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", bg);
+    try {
+      document.cookie = `orbit_ui_bg=${encodeURIComponent(bg)}; path=/; max-age=31536000; SameSite=Lax`;
+    } catch {
+      /* ignore cookie errors */
+    }
+  }
+  return bg;
+}
+
 export function applySkinDom(skin: Skin, theme?: Theme, minimalTone?: MinimalTone) {
   let changed = false;
   const resolvedTone = minimalTone ?? getEffectiveMinimalTone();
@@ -73,8 +87,7 @@ export function applySkinDom(skin: Skin, theme?: Theme, minimalTone?: MinimalTon
     document.documentElement.dataset.minimalTone = resolvedTone;
     document.documentElement.style.backgroundColor = "";
     const resolvedTheme: Theme = theme ?? (document.documentElement.classList.contains("dark") ? "dark" : "light");
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", themeColorFor(resolvedTheme, skin, resolvedTone));
+    syncThemeChrome(resolvedTheme, skin, resolvedTone);
   }
   try {
     if (!getDeviceSkinPin()) {

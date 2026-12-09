@@ -19,6 +19,36 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "android_gesture_bar_fusion":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="22" y="20" width="150" height="116" rx="10" className="rn-card-surface" />
+            <text x="97" y="40" textAnchor="middle" className="rn-txt-bold">{zh ? "外屏底栏 · 同色贴合" : "Cover Dock · Seamless"}</text>
+            <text x="97" y="56" textAnchor="middle" className="rn-mono-sm">{zh ? "告别底部残留绿条" : "No green bottom bar"}</text>
+            <rect x="32" y="70" width="130" height="32" rx="6" className="rn-card-tint" />
+            <circle cx="52" cy="86" r="4" fill="var(--accent)" />
+            <circle cx="82" cy="86" r="4" fill="currentColor" opacity="0.28" />
+            <circle cx="112" cy="86" r="4" fill="currentColor" opacity="0.28" />
+            <circle cx="142" cy="86" r="4" fill="currentColor" opacity="0.28" />
+            <rect x="32" y="104" width="130" height="20" rx="5" className="rn-card-tint" />
+            <rect x="73" y="112" width="48" height="3.5" rx="1.75" fill="currentColor" opacity="0.72" />
+          </g>
+          <g className="rn-slide-b">
+            <rect x="182" y="20" width="156" height="116" rx="10" className="rn-card-surface" />
+            <rect x="190" y="28" width="140" height="36" rx="8" fill="var(--accent)" fillOpacity="0.14" stroke="var(--accent)" strokeOpacity="0.4" />
+            <text x="260" y="43" textAnchor="middle" className="rn-txt-bold">{zh ? "动态 Manifest 主题色" : "Dynamic Manifest"}</text>
+            <text x="260" y="57" textAnchor="middle" className="rn-mono-sm">theme_color === var(--bg)</text>
+            <rect x="190" y="74" width="67" height="22" rx="6" className="rn-card-tint" />
+            <text x="223.5" y="88" textAnchor="middle" className="rn-mono-sm">#131917</text>
+            <rect x="263" y="74" width="67" height="22" rx="6" className="rn-card-tint" />
+            <text x="296.5" y="88" textAnchor="middle" className="rn-mono-sm">#101114</text>
+            <text x="260" y="118" textAnchor="middle" className="rn-mono-sm">{zh ? "重装桌面图标即可刷新底栏" : "Re-add icon refreshes OS bar"}</text>
+          </g>
+        </svg>
+      );
+
     case "four_device_oppo_push":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

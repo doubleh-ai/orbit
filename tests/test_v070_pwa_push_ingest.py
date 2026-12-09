@@ -223,6 +223,36 @@ def test_oppo_direct_push_and_fcm_unreachable_fallback(owner, monkeypatch):
     assert len(pulled2["items"]) == 1
     owner.delete(f"/api/pwa/push/subscriptions/{r_fcm.json()['id']}")
 
+    # 3. Chrome 110+ UA-reduced Android ("Android 10; K") + Sec-CH-UA-Model still recognizes OPPO
+    r_ch = owner.c.post(
+        "/api/pwa/push/subscribe/direct",
+        headers={
+            "X-Orbit-CSRF": owner.csrf,
+            "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
+            "Sec-CH-UA-Model": '"PKH110"',
+        },
+        json={"client_id": "dp_oppo_find_n5_002", "device_label": "Android"},
+    )
+    assert r_ch.status_code == 201 and r_ch.json()["device_label"] == "Android · OPPO"
+
+    # 4. Dynamic /manifest.webmanifest matches user theme & skin (eliminating #2f7a62 bottom Android gesture bar)
+    owner.patch("/api/me/preferences", {"theme": "dark", "skin": "companion"})
+    m_dark = owner.get("/manifest.webmanifest")
+    assert m_dark.status_code == 200
+    assert m_dark.json()["theme_color"] == "#131917"
+    assert m_dark.json()["background_color"] == "#131917"
+
+    owner.patch("/api/me/preferences", {"theme": "dark", "skin": "minimal", "minimal_tone": "graphite"})
+    m_min = owner.get("/manifest.webmanifest")
+    assert m_min.json()["theme_color"] == "#101114"
+    assert m_min.json()["background_color"] == "#101114"
+
+    # Device-pinned orbit_ui_bg cookie takes precedence over account skin
+    owner.c.cookies.set("orbit_ui_bg", "#faf8f5")
+    m_cookie = owner.c.get("/manifest.webmanifest")
+    owner.c.cookies.delete("orbit_ui_bg")
+    assert m_cookie.json()["theme_color"] == "#faf8f5"
+
 
 def test_pwa_quick_ingest_bearer_token_and_auto_routing(app, owner, monkeypatch):
     from fastapi.testclient import TestClient

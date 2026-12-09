@@ -15,6 +15,7 @@
     document.documentElement.style.backgroundColor = bg;
     var m = document.querySelector('meta[name="theme-color"]');
     if (m) m.setAttribute("content", bg);
+    document.cookie = "orbit_ui_bg=" + encodeURIComponent(bg) + "; path=/; max-age=31536000; SameSite=Lax";
     var ua = navigator.userAgent || "";
     var isIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     var isAndroid = !isIOS && /Android/i.test(ua);

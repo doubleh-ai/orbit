@@ -29,7 +29,7 @@ import { AgentsView } from "./components/AgentsView";
 import { AppContext, type Ctx, type ToastOpts } from "./ctx";
 import { makeT } from "./i18n/dictionary";
 import { CURRENT_VERSION, SEEN_RELEASE_KEY } from "./releases";
-import { applySkinDom, getDeviceSkinPin, themeColorFor, useDeviceSkinPin, useMinimalTone, useSkin, writeDeviceSkinPin } from "./skin";
+import { applySkinDom, getDeviceSkinPin, syncThemeChrome, useDeviceSkinPin, useMinimalTone, useSkin, writeDeviceSkinPin } from "./skin";
 import { isInsideHorizontalScroller } from "./swipeBack";
 import { dateIn, liveTzSnap, tzCity, useNowTick } from "./time";
 import type { AppState, Bi, BookingDraft, Cabin, Locale, MinimalTone, Skin, Theme, UserInfo } from "./types";
@@ -121,8 +121,7 @@ export default function App() {
     document.documentElement.dataset.minimalTone = minimalTone;
     document.documentElement.style.backgroundColor = "";
     localStorage.setItem("orbit.theme", theme);
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", themeColorFor(theme, skin, minimalTone));
+    syncThemeChrome(theme, skin, minimalTone);
   }, [theme, skin, minimalTone]);
   useEffect(() => {
     setTopMenuOpen(false);

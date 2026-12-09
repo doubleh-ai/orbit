@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.13.0";
+export const CURRENT_VERSION = "v0.13.1";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "android_gesture_bar_fusion"
   | "four_device_oppo_push"
   | "ios_scrolledge_compact"
   | "premium_details_pass"
@@ -69,6 +70,47 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.13.1",
+    date: "2026-12-09",
+    headline: {
+      zh: "安卓 / 折叠屏底部手势导航条同色零接缝融合 · 动态 Manifest 主题色同步",
+      en: "Android & Foldable Bottom Gesture Bar Seamless Color Fusion · Dynamic Theme Manifest",
+    },
+    intro: {
+      zh: "针对安卓 / ColorOS 独立桌面模式（WebAPK / WebappActivity）底部系统手势条不跟随 <meta name='theme-color'>、且省略 theme_color 时保留旧绿色底栏的底层机制，升级服务端实时动态 /manifest.webmanifest 与安卓同色底栏融合。",
+      en: "Solves Android / ColorOS standalone WebAPK bottom gesture navigation bar retaining legacy green colors by serving a live cookie-synced /manifest.webmanifest with exact theme_color & background_color parity and fusing the Android bottom dock plane.",
+    },
+    features: [
+      {
+        id: "android-gesture-bar-fusion",
+        tag: { zh: "底栏零色差融合", en: "Bottom Bar Fusion" },
+        title: {
+          zh: "动态 /manifest.webmanifest 实时返回当前深浅色与皮肤底色 · 安卓外屏与内屏底边一体贴合",
+          en: "Dynamic Cookie-Synced /manifest.webmanifest & Seamless Android Bottom Dock Plane",
+        },
+        summary: {
+          zh: "无论使用经典灵动深色（#131917）、简约石墨深色（#101114）还是浅色纸感模式，服务端都会按当前设备皮肤实时返回同色 theme_color，消除底部绿条断层。",
+          en: "Whether in Companion Dark (#131917), Minimal Graphite Dark (#101114), or light modes, the server dynamically returns exact matching theme_color and background_color values so the OS gesture bar blends invisibly.",
+        },
+        points: {
+          zh: [
+            "服务端动态 `/manifest.webmanifest`（`Cache-Control: no-store` + `crossorigin=\"use-credentials\"`）：结合前端实时写入的 `orbit_ui_bg` Cookie 与账号皮肤配置，精准输出当前界面的 `theme_color` 与 `background_color`，并从 Service Worker 离线壳缓存中剥离旧静态清单",
+            "安卓外屏与展开内屏底边零色差：为 `html[data-platform=\"android\"] .bottom-dock` 对齐同一 `var(--bg)` 底色，使外屏底部六舱导航栏、展开内屏主画布与 ColorOS 底部系统手势条融为同一深色平面",
+            "兼容 Chrome 110+ User-Agent 缩减策略：新增 `Accept-CH: Sec-CH-UA-Model` 协商头解析，即使浏览器将 UA 冻结为 `Android 10; K`，也能精准识别 OPPO / Find N 机型标签",
+          ],
+          en: [
+            "Dynamic `/manifest.webmanifest` (`Cache-Control: no-store` + `crossorigin=\"use-credentials\"`): combines live `orbit_ui_bg` cookie and account preferences to serve exact `theme_color` & `background_color` hex values while bypassing stale Service Worker manifest caching",
+            "Unified Android bottom plane: aligns `html[data-platform=\"android\"] .bottom-dock` to `var(--bg)` so outer-screen bottom tabs, unfolded main canvas, and the ColorOS bottom gesture bar form one unbroken surface",
+            "Chrome 110+ UA-Reduction support: adds `Accept-CH: Sec-CH-UA-Model` client-hint detection so OPPO / Find N devices are recognized even when UA freezes to `Android 10; K`",
+          ],
+        },
+        visual: "android_gesture_bar_fusion",
+        animated: true,
+        jumpCabin: "agents",
+      },
+    ],
+  },
   {
     version: "v0.13.0",
     date: "2026-12-09",
