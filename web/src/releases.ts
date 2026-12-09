@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.8.1";
+export const CURRENT_VERSION = "v0.8.2";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "webkit_solid_topbar"
   | "ios_appshell_polish"
   | "minimal_skin_ios_dock"
   | "web_search_ios_kbd"
@@ -49,6 +50,49 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.8.2",
+    date: "2026-12-09",
+    headline: {
+      zh: "Apple WebKit 顶栏根治 · iOS 26 实色状态栏顶帽与全端无缝顶栏 · 真机引擎级自动化门禁",
+      en: "Apple WebKit Topbar Fix, iOS 26 Solid Status-Bar Cap & Real WebKit Verification Gate",
+    },
+    intro: {
+      zh: "彻底解决 iPhone WebKit 下顶栏因容器查询塌缩成空白黑块的问题；按照 iOS 26 WebKit 顶部颜色采样规范，构建全宽实色固定状态栏顶帽与统一底色顶栏，并引入真实 Apple WebKit 引擎自动化回归门禁。",
+      en: "Eliminates the WebKit 0px-width topbar collapse on iPhone, implements an iOS 26 FixedContainerEdge solid status-bar cap with unified header chrome across views and Copilot, and adds a real Apple WebKit verification gate.",
+    },
+    features: [
+      {
+        id: "webkit-solid-topbar",
+        tag: { zh: "WebKit 顶栏根治", en: "WebKit Topbar Fix" },
+        title: {
+          zh: "消除 iPhone 顶栏消失黑块 · 实色状态栏顶帽零虚化 · 真实 WebKit 回归门禁",
+          en: "Fixed iPhone Topbar Collapse, iOS 26 Solid Status Cap & Real WebKit Gate",
+        },
+        summary: {
+          zh: "为顶栏显式声明全宽与移动端固定定位，修复 WebKit 容器查询下的 0px 塌缩；新增真实 DOM 实色状态栏顶帽，统一顶栏与交流舱头部底色，彻底关闭 iOS 26 系统顶部渐进虚化；并在测试链路中接入真实 Playwright WebKit 引擎校验。",
+          en: "Explicitly sizes and pins the mobile topbar to prevent CSS inline-size containment collapse in WebKit, adds a real fixed opaque status-bar cap matching both topbar and Copilot header surfaces for iOS 26 FixedContainerEdge sampling, and verifies every release in real Playwright WebKit.",
+        },
+        points: {
+          zh: [
+            "根治 iPhone 顶栏变空白黑块：为 `.topbar` 补齐显式 `width: 100%; align-self: stretch` 并在移动端固定吸顶（`position: fixed; top: 0`），彻底修复 WebKit 下 `container: topbar / inline-size` 内在宽度归零导致的整条顶栏消失问题",
+            "符合 iOS 26 WebKit 顶部采样机制：新增真实 DOM 实色状态栏顶帽（`.ios-status-cap`，`position: fixed; top: 0; width: 100%; height: max(var(--safe-top), 6px)`），搭配 `100%` 不透明实色底色，彻底关闭 iOS 26 顶部系统渐进虚化",
+            "顶栏与交流舱无缝一体化：统一 `.ios-status-cap`、`.topbar` 与移动端 `CopilotDock` 顶栏/模式栏使用同一 `--surface-raised` 表面色，并针对灵动岛与独立 PWA 锁定 `100vh` 视口高度，彻底告别色差接缝与裁切",
+            "新增真实 Apple WebKit 自动化门禁：在移动端验收脚本中引入真实 Playwright WebKit 引擎（iPhone 393×852 + 灵动岛安全区），自动断言顶栏宽高、滚动吸顶、状态栏实色采样与交流舱头部几何位置",
+          ],
+          en: [
+            "Fixed iPhone blank topbar collapse: explicitly sets `width: 100%` and pins mobile `.topbar` with `position: fixed; top: 0`, preventing WebKit `container: topbar / inline-size` from collapsing to 0px wide",
+            "iOS 26 FixedContainerEdge compliance: adds a real fixed opaque `.ios-status-cap` DOM element at `top: 0` spanning `100%` width and `max(var(--safe-top), 6px)` height to suppress iOS 26 progressive top blur",
+            "Seamless unified header chrome: aligns `.ios-status-cap`, `.topbar`, and mobile Copilot `.dock-hd`/`.dock-modes` onto `--surface-raised` with explicit `100vh` standalone viewport sizing",
+            "Real Apple WebKit verification gate: adds a headless Playwright WebKit pass at iPhone 393×852 with Dynamic Island safe areas asserting topbar geometry, scroll pinning, opaque cap color, and Copilot header layout",
+          ],
+        },
+        visual: "webkit_solid_topbar",
+        animated: true,
+        jumpCabin: "triage",
+      },
+    ],
+  },
   {
     version: "v0.8.1",
     date: "2026-12-09",

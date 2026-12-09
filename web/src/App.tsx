@@ -538,6 +538,7 @@ export default function App() {
     <AppContext.Provider value={ctx}>
       <OrbitActionBusProvider>
         <div className="app" data-dock={dockOpen && desktop ? "split" : "closed"}>
+          <div className="ios-status-cap" aria-hidden="true" />
           <nav className="rail" aria-label={t("navMain")}>
             <button type="button" className="rail-brand" onClick={() => go("triage")} aria-label="Orbit">
               <span className="rail-logo"><OrbitMark size={20} /></span>

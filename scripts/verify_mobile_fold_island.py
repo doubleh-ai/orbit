@@ -87,7 +87,7 @@ def run_suite() -> dict:
             # Sign in via Demo account
             page.evaluate("""async () => {
                 await fetch('/api/auth/demo', { method: 'POST' });
-                localStorage.setItem('orbit.seen_release', 'v0.8.1');
+                localStorage.setItem('orbit.seen_release', 'v0.8.2');
             }""")
             page.reload(wait_until="networkidle")
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
@@ -443,6 +443,115 @@ def run_suite() -> dict:
             passed.append("minimal_office_skin_desktop_and_mobile")
 
             browser.close()
+
+            # 6. Real Apple WebKit engine verification (iPhone 393x852, Dynamic Island, standalone PWA)
+            wb = p.webkit.launch(headless=True)
+            try:
+                wctx = wb.new_context(viewport={"width": 393, "height": 852}, locale="zh-CN")
+                wpage = wctx.new_page()
+                wpage.goto(base_url, wait_until="networkidle")
+                wpage.evaluate("""async () => {
+                    await fetch('/api/auth/demo', { method: 'POST' });
+                    localStorage.setItem('orbit.seen_release', 'v0.8.2');
+                    localStorage.setItem('orbit.theme', 'dark');
+                }""")
+                wpage.reload(wait_until="networkidle")
+                wpage.goto(f"{base_url}/#triage", wait_until="networkidle")
+                wpage.locator(".perch-stage").wait_for(state="visible", timeout=10000)
+                wpage.evaluate("""() => {
+                    document.documentElement.dataset.iosStandalone = 'true';
+                    document.documentElement.style.setProperty('--safe-top', '59px');
+                    document.documentElement.style.setProperty('--safe-bottom', '34px');
+                }""")
+                wpage.wait_for_timeout(180)
+
+                wk_top = wpage.evaluate("""() => {
+                    const tb = document.querySelector('.topbar');
+                    const tbR = tb?.getBoundingClientRect();
+                    const h1R = document.querySelector('.topbar .page-title h1')?.getBoundingClientRect();
+                    const signR = document.querySelector('.topbar .mobile-signout')?.getBoundingClientRect();
+                    const cap = document.querySelector('.ios-status-cap');
+                    const capR = cap?.getBoundingClientRect();
+                    const capCs = cap ? getComputedStyle(cap) : null;
+                    const tbCs = tb ? getComputedStyle(tb) : null;
+                    return {
+                        tbW: tbR ? Math.round(tbR.width) : 0,
+                        tbH: tbR ? Math.round(tbR.height) : 0,
+                        tbTop: tbR ? Math.round(tbR.top) : -1,
+                        h1W: h1R ? Math.round(h1R.width) : 0,
+                        signW: signR ? Math.round(signR.width) : 0,
+                        signRight: signR ? Math.round(signR.right) : 9999,
+                        capDisplay: capCs?.display || '',
+                        capPos: capCs?.position || '',
+                        capTop: capR ? Math.round(capR.top) : -1,
+                        capW: capR ? Math.round(capR.width) : 0,
+                        capH: capR ? Math.round(capR.height) : 0,
+                        capBg: capCs?.backgroundColor || '',
+                        tbBg: tbCs?.backgroundColor || '',
+                    };
+                }""")
+                if wk_top["tbW"] != 393 or wk_top["tbH"] != 111 or wk_top["tbTop"] != 0:
+                    errors.append(f"[WebKit topbar] unexpected geometry (expected 393x111 @ top 0): {wk_top}")
+                if wk_top["h1W"] <= 35 or wk_top["signW"] < 28 or wk_top["signRight"] > 393:
+                    errors.append(f"[WebKit topbar] title/signout clipped or collapsed: {wk_top}")
+                if (
+                    wk_top["capDisplay"] != "block"
+                    or wk_top["capPos"] != "fixed"
+                    or wk_top["capTop"] != 0
+                    or wk_top["capW"] != 393
+                    or wk_top["capH"] != 59
+                ):
+                    errors.append(f"[WebKit status-cap] unexpected geometry/style: {wk_top}")
+                if not wk_top["capBg"].startswith("rgb(") or wk_top["capBg"] != wk_top["tbBg"]:
+                    errors.append(f"[WebKit status-cap] non-opaque or mismatched bg: cap={wk_top['capBg']} tb={wk_top['tbBg']}")
+
+                # Scroll .main-scroll by 360px and verify .topbar remains fixed at top=0, width=393
+                wk_scroll = wpage.evaluate("""() => {
+                    const sc = document.querySelector('.main-scroll');
+                    if (sc) sc.scrollTop = 360;
+                    const tbR = document.querySelector('.topbar')?.getBoundingClientRect();
+                    return {
+                        scrollTop: sc ? Math.round(sc.scrollTop) : 0,
+                        tbTop: tbR ? Math.round(tbR.top) : -1,
+                        tbW: tbR ? Math.round(tbR.width) : 0,
+                    };
+                }""")
+                if wk_scroll["tbTop"] != 0 or wk_scroll["tbW"] != 393:
+                    errors.append(f"[WebKit scroll] topbar moved or collapsed after scroll: {wk_scroll}")
+
+                # Open CopilotDock in WebKit and verify unified header + bounds
+                wpage.locator(".perch-stage").click()
+                wpage.wait_for_timeout(240)
+                wk_dock = wpage.evaluate("""() => {
+                    const shell = document.querySelector('.copilot-shell')?.getBoundingClientRect();
+                    const hd = document.querySelector('.copilot-shell .dock-hd');
+                    const hdR = hd?.getBoundingClientRect();
+                    const hdBg = hd ? getComputedStyle(hd).backgroundColor : '';
+                    const capBg = document.querySelector('.ios-status-cap')
+                        ? getComputedStyle(document.querySelector('.ios-status-cap')).backgroundColor : '';
+                    const backR = document.querySelector('.copilot-shell .dock-back-btn')?.getBoundingClientRect();
+                    const titleR = document.querySelector('.copilot-shell .dock-identity strong')?.getBoundingClientRect();
+                    const closeR = document.querySelector('.copilot-shell .dock-close-btn')?.getBoundingClientRect();
+                    return {
+                        shellBottom: shell ? Math.round(shell.bottom) : 0,
+                        hdW: hdR ? Math.round(hdR.width) : 0,
+                        hdBg,
+                        capBg,
+                        backTop: backR ? Math.round(backR.top) : -1,
+                        titleTop: titleR ? Math.round(titleR.top) : -1,
+                        closeTop: closeR ? Math.round(closeR.top) : -1,
+                    };
+                }""")
+                if wk_dock["hdW"] != 393 or wk_dock["hdBg"] != wk_dock["capBg"]:
+                    errors.append(f"[WebKit copilot] header width/bg mismatch: {wk_dock}")
+                if wk_dock["backTop"] < 65 or wk_dock["titleTop"] < 65 or wk_dock["closeTop"] < 65:
+                    errors.append(f"[WebKit copilot] header controls too high (<65): {wk_dock}")
+                if wk_dock["shellBottom"] < 850:
+                    errors.append(f"[WebKit copilot] shell bottom void ({wk_dock['shellBottom']} < 850): {wk_dock}")
+                check_no_overflow(wpage, "WebKit iOS 393x852", errors)
+                passed.append("webkit_ios_topbar_and_copilot_393x852")
+            finally:
+                wb.close()
     finally:
         _stop_ephemeral_orbit(proc, tmp_dir)
 

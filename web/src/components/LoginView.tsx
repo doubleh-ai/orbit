@@ -163,6 +163,7 @@ export function LoginView({ t, locale, theme, skin, toggleLang, toggleTheme, tog
 
   return (
     <div className="login-shell" data-skin={skin}>
+      <div className="ios-status-cap" aria-hidden="true" />
       {skin !== "minimal" && <LoginAmbientCanvas theme={theme} />}
 
       <header className="login-topbar">

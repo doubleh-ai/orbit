@@ -18,12 +18,24 @@
   --login-cast-hover-border: rgba(47, 122, 98, 0.3);
 }
 
+.login-shell .ios-status-cap {
+  background-color: var(--bg);
+}
+
 html.dark .login-shell {
   background: #131b18;
   --login-pose-bg: rgba(20, 29, 25, 0.78);
   --login-pose-border: rgba(138, 198, 166, 0.2);
   --login-cast-bg: rgba(18, 26, 22, 0.62);
   --login-cast-hover-border: rgba(138, 198, 166, 0.34);
+}
+
+html.dark .login-shell .ios-status-cap {
+  background-color: #131b18;
+}
+
+html[data-skin="minimal"] .login-shell .ios-status-cap {
+  background-color: var(--bg);
 }
 
 .login-ambient-stage {

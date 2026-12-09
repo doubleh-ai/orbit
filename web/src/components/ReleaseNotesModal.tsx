@@ -19,6 +19,42 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "webkit_solid_topbar":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          {/* Left: iPhone Dynamic Island + Solid Status Cap + Unified Topbar */}
+          <rect x="14" y="10" width="154" height="136" rx="18" className="rn-panel" />
+          <rect x="20" y="16" width="142" height="40" rx="12" className="rn-card-surface" />
+          <rect x="68" y="20" width="46" height="8" rx="4" fill="var(--text)" opacity="0.88" />
+          <text x="30" y="48" className="rn-txt-bold">{zh ? "分诊台" : "Triage"}</text>
+          <rect x="74" y="38" width="32" height="13" rx="6" className="rn-pill-accent" />
+          <text x="90" y="47" textAnchor="middle" className="rn-mono-sm">v0.8.2</text>
+          <circle cx="132" cy="44" r="5" className="rn-card-tint" />
+          <circle cx="148" cy="44" r="5" className="rn-card-tint" />
+          <line x1="20" y1="56" x2="162" y2="56" stroke="var(--border2)" strokeWidth="1" />
+          <g className="rn-slide-a">
+            <rect x="22" y="64" width="138" height="32" rx="7" className="rn-card-tint" />
+            <text x="30" y="78" className="rn-txt-sm">{zh ? "全宽吸顶 · 实色顶帽" : "Full-Width Fixed Cap"}</text>
+            <text x="30" y="90" className="rn-mono-sm">{zh ? "width: 100% · 零塌缩" : "width: 100% · 0 blur"}</text>
+          </g>
+          <rect x="22" y="104" width="138" height="32" rx="7" className="rn-card-surface" />
+          <text x="30" y="118" className="rn-txt-sm">{zh ? "统一 --surface-raised" : "Unified Header Chrome"}</text>
+          <text x="30" y="130" className="rn-mono-accent">{zh ? "顶栏与交流舱零色差" : "Seamless across Copilot"}</text>
+
+          {/* Right: Real Apple WebKit Engine Verification */}
+          <rect x="184" y="10" width="162" height="136" rx="12" className="rn-panel" />
+          <text x="196" y="30" className="rn-label">{zh ? "真实 WEBKIT 门禁校验" : "REAL WEBKIT GATE"}</text>
+          <g className="rn-slide-b">
+            <rect x="194" y="40" width="142" height="44" rx="8" className="rn-card-surface" />
+            <text x="204" y="57" className="rn-txt-bold">{zh ? "Playwright WebKit" : "Playwright WebKit"}</text>
+            <text x="204" y="72" className="rn-mono-accent">{zh ? "393x852 · 灵动岛实测" : "393x852 · Safe-Area"}</text>
+          </g>
+          <rect x="194" y="94" width="142" height="42" rx="8" className="rn-pill-accent" />
+          <text x="265" y="112" textAnchor="middle" className="rn-pill-txt">{zh ? "iOS 26 采样规范通过" : "iOS 26 Cap Verified"}</text>
+          <text x="265" y="126" textAnchor="middle" className="rn-mono-sm">{zh ? "top:0 · alpha=1.0 · 100vh" : "top:0 · alpha=1.0 · 100vh"}</text>
+        </svg>
+      );
+
     case "ios_appshell_polish":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
