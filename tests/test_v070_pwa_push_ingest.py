@@ -171,6 +171,59 @@ def test_pwa_push_subscription_lifecycle_and_ssrf_guard(owner, monkeypatch):
     assert owner.delete(f"/api/pwa/push/subscriptions/{sub_id}").status_code == 404
 
 
+def test_oppo_direct_push_and_fcm_unreachable_fallback(owner, monkeypatch):
+    # 1. Direct zero-FCM subscription (OPPO ColorOS Chrome without Google FCM)
+    r_dir = owner.c.post(
+        "/api/pwa/push/subscribe/direct",
+        headers={
+            "X-Orbit-CSRF": owner.csrf,
+            "User-Agent": "Mozilla/5.0 (Linux; Android 15; PJD110; ColorOS) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
+        },
+        json={"client_id": "dp_oppo_find_n3_001"},
+    )
+    assert r_dir.status_code == 201, r_dir.text
+    sub_data = r_dir.json()
+    assert sub_data["mode"] == "direct"
+    assert sub_data["device_label"] == "Android · OPPO"
+
+    st = owner.get("/api/pwa/status").json()
+    assert len(st["subscriptions"]) == 1
+    assert st["subscriptions"][0]["mode"] == "direct"
+
+    # Trigger test push -> queued for direct pull
+    r_test = owner.post("/api/pwa/push/test", {})
+    assert r_test.status_code == 200 and r_test.json()["sent"] == 1
+
+    pulled = owner.get("/api/pwa/push/pull?client_id=dp_oppo_find_n3_001").json()
+    assert len(pulled["items"]) == 1
+    assert "Orbit" in pulled["items"][0]["title"]
+    # Second pull returns empty (idempotent once-only delivery)
+    assert owner.get("/api/pwa/push/pull?client_id=dp_oppo_find_n3_001").json()["items"] == []
+
+    # 2. If Android subscribed to FCM while briefly on proxy, and server->FCM later times out, auto-fallback to direct queue
+    _, ua_pub = webpush.generate_vapid_keypair()
+    auth_b64 = webpush.b64u_encode(secrets.token_bytes(16))
+    monkeypatch.setattr(webpush, "validate_push_endpoint", lambda ep, resolve_dns=True: ep.startswith("https://fcm.example/"))
+    r_fcm = owner.post("/api/pwa/push/subscribe", {
+        "endpoint": "https://fcm.example/fcm/send/tok1",
+        "p256dh": ua_pub,
+        "auth": auth_b64,
+        "device_label": "Android · OPPO",
+        "direct_client_id": "dp_oppo_find_n3_001",
+    })
+    assert r_fcm.status_code == 201
+
+    def timeout_urlopen(req, timeout=4.0):
+        raise TimeoutError("FCM unreachable")
+
+    monkeypatch.setattr("urllib.request.urlopen", timeout_urlopen)
+    r_test2 = owner.post("/api/pwa/push/test", {})
+    assert r_test2.status_code == 200 and r_test2.json()["sent"] == 1
+    pulled2 = owner.get("/api/pwa/push/pull?client_id=dp_oppo_find_n3_001").json()
+    assert len(pulled2["items"]) == 1
+    owner.delete(f"/api/pwa/push/subscriptions/{r_fcm.json()['id']}")
+
+
 def test_pwa_quick_ingest_bearer_token_and_auto_routing(app, owner, monkeypatch):
     from fastapi.testclient import TestClient
 

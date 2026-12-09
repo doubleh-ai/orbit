@@ -17,6 +17,7 @@ import { LoginView } from "./components/LoginView";
 import { Monogram } from "./components/MascotAvatar";
 import { OrbitActionBusProvider, OrbitFollowBar, useActionBus } from "./components/OrbitActionBus";
 import { registerPwaInstallListener } from "./components/PwaCenterCard";
+import { computeFormFactor, detectDeviceProfile, pullDirectNotifications } from "./directPush";
 import { QuickIngestModal, type QuickIngestInitial } from "./components/QuickIngestModal";
 import { ReleaseNotesModal } from "./components/ReleaseNotesModal";
 import { ScheduleView } from "./components/ScheduleView";
@@ -49,7 +50,7 @@ const readCabin = (): Cabin => {
   const h = window.location.hash.replace("#", "");
   return isCabin(h) ? h : "triage";
 };
-const DESKTOP = "(min-width: 1081px)";
+const SPLIT_DOCK_MQ = "(min-width: 700px)";
 
 export default function App() {
   const query = useMemo(() => new URLSearchParams(window.location.search), []);
@@ -90,7 +91,7 @@ export default function App() {
   });
   const [toastState, setToastState] = useState<{ msg: string; undoTrashId?: number } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const [desktop, setDesktop] = useState(() => window.matchMedia(DESKTOP).matches);
+  const [desktop, setDesktop] = useState(() => window.matchMedia(SPLIT_DOCK_MQ).matches);
   const suspended = useRef(false);
   const rev = useRef(-1);
   const userId = useRef<number | null>(null);
@@ -145,6 +146,14 @@ export default function App() {
   useEffect(() => {
     registerPwaInstallListener();
     localStorage.removeItem("orbit.offline_snapshot");
+    const prof = detectDeviceProfile();
+    document.documentElement.dataset.platform = prof.platform;
+    const syncForm = () => {
+      document.documentElement.dataset.form = computeFormFactor(window.innerWidth || 1280);
+    };
+    syncForm();
+    window.addEventListener("resize", syncForm, { passive: true });
+    return () => window.removeEventListener("resize", syncForm);
   }, []);
 
   const toast = useCallback((m: string, opts?: ToastOpts) => {
@@ -354,7 +363,10 @@ export default function App() {
           }
           seenBundle = msg.bundle;
         }
-        if (msg.revision !== undefined && msg.revision !== rev.current) void reload();
+        if (msg.revision !== undefined && msg.revision !== rev.current) {
+          void reload();
+          void pullDirectNotifications();
+        }
       } catch {
         /* ignore malformed frame */
       }
@@ -399,15 +411,25 @@ export default function App() {
 
   useEffect(() => {
     if (boot !== "ready") return;
-    const onResume = () => {
+    void pullDirectNotifications();
+    const timer = window.setInterval(() => {
+      void pullDirectNotifications();
+    }, 18_000);
+    const onWake = () => {
+      void pullDirectNotifications();
       if (document.visibilityState === "hidden") return;
       if (Date.now() - lastReloadAtRef.current > 45_000) void reload();
     };
-    document.addEventListener("visibilitychange", onResume);
-    window.addEventListener("pageshow", onResume);
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("pageshow", onWake);
+    window.addEventListener("focus", onWake);
+    window.addEventListener("online", onWake);
     return () => {
-      document.removeEventListener("visibilitychange", onResume);
-      window.removeEventListener("pageshow", onResume);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("pageshow", onWake);
+      window.removeEventListener("focus", onWake);
+      window.removeEventListener("online", onWake);
     };
   }, [boot, reload]);
 
@@ -417,9 +439,9 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // Desktop split suspends on narrow viewports and restores when widening again.
+  // Desktop & unfolded-foldable split dock suspends on narrow phone/outer-cover viewports and restores on unfold.
   useEffect(() => {
-    const mq = window.matchMedia(DESKTOP);
+    const mq = window.matchMedia(SPLIT_DOCK_MQ);
     const onChange = () => {
       setDesktop(mq.matches);
       if (!mq.matches) {
@@ -435,6 +457,23 @@ export default function App() {
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
+
+  // Android system edge-back gesture closes mobile CopilotDock overlay instead of exiting the PWA.
+  useEffect(() => {
+    if (document.documentElement.dataset.platform !== "android" || desktop) return;
+    if (dockOpen) {
+      if (!window.history.state?.orbitOverlay) {
+        window.history.pushState({ orbitOverlay: "dock" }, "", window.location.hash || `#${cabin}`);
+      }
+      const onPop = () => setDockOpen(false);
+      window.addEventListener("popstate", onPop);
+      return () => window.removeEventListener("popstate", onPop);
+    }
+    if (window.history.state?.orbitOverlay === "dock") {
+      window.history.replaceState(null, "", window.location.hash || `#${cabin}`);
+    }
+    return undefined;
+  }, [dockOpen, desktop, cabin]);
 
   const savePrefs = useCallback((body: Record<string, unknown>) => {
     if (userId.current === null) return Promise.resolve();

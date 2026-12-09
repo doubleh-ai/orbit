@@ -405,3 +405,44 @@ def send_web_push(db, sub_row: dict, payload_dict: dict) -> tuple[bool, int, str
         return False, exc.code, f"HTTP {exc.code}"
     except Exception as exc:
         return False, 0, str(exc)[:100]
+
+
+DIRECT_ENDPOINT_PREFIX = "orbit-direct://"
+
+
+def enqueue_direct_push(db, uid: int, client_id: str, payload_dict: dict) -> None:
+    now_ts = int(time.time())
+    db.execute("DELETE FROM direct_notification_queue WHERE created_at < ?", (now_ts - 172800,))
+    db.execute(
+        "INSERT INTO direct_notification_queue(user_id,client_id,title,body,url,badge,tag,created_at) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (
+            uid,
+            client_id,
+            str(payload_dict.get("title") or "Orbit")[:120],
+            str(payload_dict.get("body") or "")[:240],
+            str(payload_dict.get("url") or "/#triage")[:120],
+            int(payload_dict.get("badge") or 0),
+            str(payload_dict.get("tag") or "orbit-push")[:80],
+            now_ts,
+        ),
+    )
+
+
+def deliver_subscription_push(db, uid: int, sub_row: dict, payload_dict: dict) -> tuple[bool, int, str]:
+    endpoint = (sub_row.get("endpoint") or "").strip()
+    now_ts = int(time.time())
+    if endpoint.startswith(DIRECT_ENDPOINT_PREFIX):
+        client_id = endpoint[len(DIRECT_ENDPOINT_PREFIX):].strip()
+        if not client_id:
+            return False, 0, "missing direct client_id"
+        enqueue_direct_push(db, uid, client_id, payload_dict)
+        db.execute("UPDATE push_subscriptions SET last_used_at=? WHERE id=?", (now_ts, sub_row["id"]))
+        return True, 202, "queued (direct)"
+    ok, code, info = send_web_push(db, sub_row, payload_dict)
+    fallback_cid = (sub_row.get("direct_client_id") or "").strip()
+    if not ok and fallback_cid:
+        enqueue_direct_push(db, uid, fallback_cid, payload_dict)
+        db.execute("UPDATE push_subscriptions SET last_used_at=? WHERE id=?", (now_ts, sub_row["id"]))
+        return True, 202, f"direct fallback ({info})"
+    return ok, code, info

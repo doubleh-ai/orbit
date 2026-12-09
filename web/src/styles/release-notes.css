@@ -107,7 +107,7 @@ html[data-skin="minimal"] .rail-version-btn svg {
   flex: none;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 639px) {
   .top-version-pill {
     display: inline-flex;
   }

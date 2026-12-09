@@ -23,7 +23,7 @@
 .work-new-proj-btn { height: 30px; }
 .work-top-actions { align-items: center; gap: 4px 6px; }
 .work-mobile-trash { display: none; }
-@media (max-width: 900px) {
+@media (max-width: 639px) {
   .work-mobile-trash { display: inline-flex; }
 }
 .work-avatar-stack {

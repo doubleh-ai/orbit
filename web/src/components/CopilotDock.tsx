@@ -362,8 +362,12 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    if (!text) {
+      el.style.removeProperty("height");
+      return;
+    }
     el.style.height = "auto";
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 36), 156)}px`;
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 38), 156)}px`;
   }, [text]);
 
   useEffect(() => {

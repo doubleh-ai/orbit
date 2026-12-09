@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.12.2";
+export const CURRENT_VERSION = "v0.13.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "four_device_oppo_push"
   | "ios_scrolledge_compact"
   | "premium_details_pass"
   | "premium_light_motion"
@@ -68,6 +69,49 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.13.0",
+    date: "2026-12-09",
+    headline: {
+      zh: "四端形态精准解耦与安卓免 Google 本机通知：PC · iPhone · 安卓外屏 · 折叠屏展开态",
+      en: "4-Form-Factor Adaptive Shell & Zero-FCM Android Chrome Notifications: PC, iPhone, Android & Foldable",
+    },
+    intro: {
+      zh: "彻底拆分 PC、iPhone、Android 直板/外屏与折叠屏展开态四套适配逻辑：消除安卓顶部空洞与底部绿色手势条，折叠屏展开自动切换「左侧 68px 紧凑图标导航栏 + 右侧并排分屏对话」、合上外屏瞬时切回底栏；并为 OPPO 等国行安卓 Chrome 内置免 Google FCM 的本机直连系统通知。",
+      en: "Decouples PC, iPhone, Android bar/outer-cover, and Unfolded Foldable shells: eliminates Android top gaps and green gesture bars, auto-switches unfolded foldables to a 68px Compact Left Rail with side-by-side split Copilot chat, and introduces a zero-FCM direct system notification channel for OPPO / China Android Chrome.",
+    },
+    features: [
+      {
+        id: "four-device-oppo-push",
+        tag: { zh: "四端适配 · 通知", en: "4-Device & Push" },
+        title: {
+          zh: "折叠屏展开紧凑侧栏与并排分屏 · 安卓顶部/底栏贴合 · OPPO 免 FCM 本机系统通知",
+          en: "Foldable Compact Rail & Split Chat, Android Chrome Polish & Zero-FCM Direct Notifications",
+        },
+        summary: {
+          zh: "不再用同一套手机规则套用所有屏幕，让每一台设备各司其职；国行安卓无需 Google 服务即可直接开启 Chrome 系统通知。",
+          en: "Tailors navigation, safe areas, and notification delivery natively to PC, iPhone, Android, and Dual-Fold screens.",
+        },
+        points: {
+          zh: [
+            "OPPO / 国行安卓免 Google 本机系统通知：点击「开启本机推送」时若 Google FCM 不可达（2.8 秒内自动探测降级），无缝切换为 Orbit 本机直连通知，通过实时事件流与心跳直接拉起 ColorOS 原生系统通知横幅与桌面角标",
+            "折叠屏展开态（640–1080px）专属形态：展开内屏自动切换为左侧 68px 紧凑图标导航栏（单手直达全 7 舱与垃圾站）并支持右侧交流舱并排分屏对话；合上外屏（<640px）自动切回底部导航栏与清爽顶栏，解决窄外屏标题截断",
+            "Android 与 iPhone 安全区彻底解耦：Android 端完全关闭 iOS 专属状态栏顶帽并归零额外顶部留白，移除 manifest 写死的绿色 theme_color，消除底部手势条绿边；支持安卓系统侧滑返回手势直接收起交流舱",
+            "按平台智能呈现 PWA 指引：安卓端自动展示「系统分享 → Orbit」跨应用导入与后台锁定保活贴士，不再误显 iOS 快捷指令步骤",
+          ],
+          en: [
+            "Zero-FCM direct notifications for OPPO / China Android Chrome: automatically detects unreachable Google FCM within 2.8s and registers a direct notification channel that triggers native Android system banners and app badges via live event stream & heartbeat sync",
+            "Unfolded Foldable (640–1080px) layout: switches to a 68px Compact Left Icon Rail with all 7 cabins + Trash and supports side-by-side split Copilot chat; folding to the outer cover (<640px) seamlessly restores the bottom dock and compact topbar",
+            "Decoupled Android vs iPhone chrome: zeroes artificial top safe-area padding and disables .ios-status-cap on Android, removes hardcoded green manifest theme_color so system gesture bars match Dark/Light themes, and maps Android system Back to close mobile Copilot overlays",
+            "Platform-aware PWA Center: surfaces Android System Share Target and ColorOS recent-task lock tips on Android instead of iOS Shortcuts instructions",
+          ],
+        },
+        visual: "four_device_oppo_push",
+        animated: true,
+        jumpCabin: "agents",
+      },
+    ],
+  },
   {
     version: "v0.12.2",
     date: "2026-12-09",

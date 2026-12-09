@@ -421,7 +421,7 @@ def run_simulator(out_dir: Path | None) -> dict:
                 # Sign in as demo
                 page.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.12.2');
+                    localStorage.setItem('orbit.seen_release', 'v0.13.0');
                     localStorage.setItem('orbit.theme', 'dark');
                     localStorage.setItem('orbit.skin', 'companion');
                 }""")

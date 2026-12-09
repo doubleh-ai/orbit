@@ -1215,6 +1215,16 @@ const D: Record<string, Entry> = {
   topMoreMenu: { zh: "快捷设置与更多", en: "Quick settings & more" },
   topThemeToLight: { zh: "切换为浅色模式", en: "Switch to light mode" },
   topThemeToDark: { zh: "切换为深色模式", en: "Switch to dark mode" },
+  pwaDirectSubscribed: { zh: "已开启本机系统通知（免 Google 直连模式）", en: "System notifications enabled (direct mode)" },
+  pwaDirectReadyTitle: { zh: "Orbit 本机通知已就绪", en: "Orbit notifications active" },
+  pwaDirectReadyBody: { zh: "保持 Orbit 在前台或锁定后台，即可实时收到日程、分诊与导入提醒。", en: "Keep Orbit open or locked in recent tasks to receive live alerts." },
+  pwaModeDirectBadge: { zh: "本机直连", en: "Direct" },
+  pwaModePushBadge: { zh: "锁屏推送", en: "Web Push" },
+  pwaAndroidBgTipTitle: { zh: "OPPO / 安卓后台收通知小贴士", en: "OPPO / Android background tip" },
+  pwaAndroidBgTipBody: { zh: "在系统多任务界面将 Orbit 卡片下拉「锁定」，并在应用信息中开启「允许通知」与「允许后台运行」，驻留期间即可像原生应用一样弹出系统提醒。", en: "Lock Orbit in Recent Tasks and allow Notifications + Background activity in App Info for reliable system alerts." },
+  pwaAndroidShareTitle: { zh: "安卓系统「分享 → Orbit」一键导入", en: "Android System Share → Orbit" },
+  pwaAndroidShareHint: { zh: "安装到桌面后，在微信、相册、航旅或携程点击系统「分享 → Orbit」，即可直接识别机酒行程与消费小票。", en: "Once installed, tap Share → Orbit from WeChat, Gallery, or travel apps to import bookings and receipts." },
+  pwaApiAdvancedToggle: { zh: "高级 HTTP API / 跨端接入令牌", en: "Advanced HTTP API & ingest token" },
 };
 
 export function makeT(locale: Locale) {

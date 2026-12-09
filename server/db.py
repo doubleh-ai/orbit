@@ -340,11 +340,25 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   auth TEXT NOT NULL,
   device_label TEXT NOT NULL DEFAULT '',
   user_agent TEXT NOT NULL DEFAULT '',
+  direct_client_id TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   last_used_at INTEGER NOT NULL,
   UNIQUE(user_id, endpoint)
 );
 CREATE INDEX IF NOT EXISTS push_subscriptions_user ON push_subscriptions(user_id);
+CREATE TABLE IF NOT EXISTS direct_notification_queue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  url TEXT NOT NULL DEFAULT '/#triage',
+  badge INTEGER NOT NULL DEFAULT 0,
+  tag TEXT NOT NULL DEFAULT 'orbit-push',
+  created_at INTEGER NOT NULL,
+  delivered_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS direct_notif_client_pending ON direct_notification_queue(user_id, client_id, delivered_at, id);
 CREATE TABLE IF NOT EXISTS user_ingest_tokens (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   token_hash TEXT NOT NULL UNIQUE,
@@ -631,6 +645,7 @@ def init_db() -> None:
         _ensure_column(db, "autopilot_runs", "summary_zh", "TEXT")
         _ensure_column(db, "autopilot_runs", "summary_en", "TEXT")
         _ensure_column(db, "autopilot_runs", "duty_key", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "push_subscriptions", "direct_client_id", "TEXT NOT NULL DEFAULT ''")
         db.execute("CREATE INDEX IF NOT EXISTS autopilot_runs_user_duty ON autopilot_runs(user_id, duty_key)")
         _allow_unassigned_tasks(db)
         _allow_cel_avatar_style(db)

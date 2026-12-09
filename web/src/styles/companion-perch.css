@@ -259,7 +259,7 @@ html.dark .perch-shadow {
   box-shadow: 0 2px 6px rgba(180, 35, 24, 0.35);
 }
 
-@media (max-width: 900px) {
+@media (max-width: 639px) {
   .companion-perch {
     right: max(12px, calc(10px + var(--safe-right)));
     bottom: calc(72px + var(--safe-bottom));
@@ -385,7 +385,7 @@ html.dark .companion-perch.is-minimal .perch-minimal-btn {
   border-radius: 12px;
   justify-content: center;
 }
-@media (max-width: 900px) {
+@media (max-width: 639px) {
   .companion-perch.is-minimal {
     right: max(12px, calc(10px + var(--safe-right)));
     bottom: calc(74px + var(--safe-bottom));

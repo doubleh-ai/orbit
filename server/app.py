@@ -800,7 +800,11 @@ def _heartbeat_pass() -> bool:
                         "SELECT 1 FROM notification_channels WHERE user_id=? AND enabled=1 AND webhook_url!='' LIMIT 1",
                         (uid,),
                     ).fetchone()
-                    if has_wh:
+                    has_push = db.execute(
+                        "SELECT 1 FROM push_subscriptions WHERE user_id=? LIMIT 1",
+                        (uid,),
+                    ).fetchone()
+                    if has_wh or has_push:
                         notify.build_morning_briefing(db, dict(user), force=False)
                         db.execute("UPDATE users SET last_briefing_date=? WHERE id=?", (today_str, uid))
                         changed = True
@@ -3518,6 +3522,12 @@ class PushSubscribeReq(Body):
     p256dh: str = Field(min_length=40, max_length=256)
     auth: str = Field(min_length=16, max_length=128)
     device_label: str = Field(default="", max_length=80)
+    direct_client_id: str = Field(default="", max_length=80)
+
+
+class DirectPushSubscribeReq(Body):
+    client_id: str = Field(min_length=8, max_length=80, pattern="^[A-Za-z0-9_-]+$")
+    device_label: str = Field(default="", max_length=80)
 
 
 class QuickIngestReq(Body):
@@ -3574,11 +3584,17 @@ def pwa_status(ctx=Depends(auth)):
             {
                 "id": r["id"],
                 "device_label": r["device_label"] or "PWA",
+                "mode": "direct" if r["endpoint"].startswith(webpush.DIRECT_ENDPOINT_PREFIX) else "webpush",
+                "client_id": (
+                    r["endpoint"][len(webpush.DIRECT_ENDPOINT_PREFIX):]
+                    if r["endpoint"].startswith(webpush.DIRECT_ENDPOINT_PREFIX)
+                    else (r["direct_client_id"] or "")
+                ),
                 "created_at": r["created_at"],
                 "last_used_at": r["last_used_at"],
             }
             for r in db.execute(
-                "SELECT id, device_label, created_at, last_used_at FROM push_subscriptions WHERE user_id=? ORDER BY id DESC",
+                "SELECT id, endpoint, direct_client_id, device_label, created_at, last_used_at FROM push_subscriptions WHERE user_id=? ORDER BY id DESC",
                 (uid,),
             ).fetchall()
         ]
@@ -3590,6 +3606,22 @@ def pwa_status(ctx=Depends(auth)):
     }
 
 
+def _infer_push_device_label(ua: str, requested: str = "") -> str:
+    clean = (requested or "").strip()
+    if clean:
+        return clean[:80]
+    low_ua = (ua or "").lower()
+    if "iphone" in low_ua or "ipad" in low_ua:
+        return "iPhone / iPad"
+    if "android" in low_ua:
+        if any(k in low_ua for k in ("oppo", "coloros", "heytap", "cph", "pjd", "pgu", "pkh", "phn", "oneplus")):
+            return "Android · OPPO"
+        return "Android"
+    if "mac" in low_ua:
+        return "Mac"
+    return "Desktop"
+
+
 @app.post("/api/pwa/push/subscribe", status_code=201)
 def pwa_push_subscribe(body: PushSubscribeReq, request: Request, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
@@ -3598,33 +3630,85 @@ def pwa_push_subscribe(body: PushSubscribeReq, request: Request, ctx=Depends(aut
     if not webpush.validate_subscription_keys(body.p256dh, body.auth):
         raise HTTPException(400, "invalid push subscription keys")
     ua = (request.headers.get("user-agent") or "")[:200]
-    label = body.device_label.strip()
-    if not label:
-        low_ua = ua.lower()
-        if "iphone" in low_ua or "ipad" in low_ua:
-            label = "iPhone / iPad"
-        elif "android" in low_ua:
-            label = "Android"
-        elif "mac" in low_ua:
-            label = "Mac"
-        else:
-            label = "Desktop"
+    label = _infer_push_device_label(ua, body.device_label)
+    direct_cid = "".join(ch for ch in (body.direct_client_id or "").strip() if ch.isalnum() or ch in ("_", "-"))[:80]
     now_ts = int(time.time())
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
+        if direct_cid:
+            db.execute(
+                "DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?",
+                (uid, f"{webpush.DIRECT_ENDPOINT_PREFIX}{direct_cid}"),
+            )
         db.execute(
-            "INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,device_label,user_agent,created_at,last_used_at) "
-            "VALUES(?,?,?,?,?,?,?,?) "
+            "INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,device_label,user_agent,direct_client_id,created_at,last_used_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(user_id,endpoint) DO UPDATE SET p256dh=excluded.p256dh, auth=excluded.auth, "
-            "device_label=excluded.device_label, user_agent=excluded.user_agent, last_used_at=excluded.last_used_at",
-            (uid, body.endpoint.strip(), body.p256dh.strip(), body.auth.strip(), label, ua, now_ts, now_ts),
+            "device_label=excluded.device_label, user_agent=excluded.user_agent, "
+            "direct_client_id=excluded.direct_client_id, last_used_at=excluded.last_used_at",
+            (uid, body.endpoint.strip(), body.p256dh.strip(), body.auth.strip(), label, ua, direct_cid, now_ts, now_ts),
         )
         row = db.execute(
             "SELECT id, device_label, created_at, last_used_at FROM push_subscriptions WHERE user_id=? AND endpoint=?",
             (uid, body.endpoint.strip()),
         ).fetchone()
     bump()
-    return dict(row)
+    return {**dict(row), "mode": "webpush", "client_id": direct_cid}
+
+
+@app.post("/api/pwa/push/subscribe/direct", status_code=201)
+def pwa_push_subscribe_direct(body: DirectPushSubscribeReq, request: Request, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    ua = (request.headers.get("user-agent") or "")[:200]
+    label = _infer_push_device_label(ua, body.device_label)
+    cid = body.client_id.strip()
+    endpoint = f"{webpush.DIRECT_ENDPOINT_PREFIX}{cid}"
+    now_ts = int(time.time())
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,device_label,user_agent,direct_client_id,created_at,last_used_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(user_id,endpoint) DO UPDATE SET device_label=excluded.device_label, "
+            "user_agent=excluded.user_agent, direct_client_id=excluded.direct_client_id, last_used_at=excluded.last_used_at",
+            (uid, endpoint, "direct", "direct", label, ua, cid, now_ts, now_ts),
+        )
+        row = db.execute(
+            "SELECT id, device_label, created_at, last_used_at FROM push_subscriptions WHERE user_id=? AND endpoint=?",
+            (uid, endpoint),
+        ).fetchone()
+    bump()
+    return {**dict(row), "mode": "direct", "client_id": cid}
+
+
+@app.get("/api/pwa/push/pull")
+def pwa_push_pull(client_id: str, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    cid = "".join(ch for ch in (client_id or "").strip() if ch.isalnum() or ch in ("_", "-"))[:80]
+    if len(cid) < 8:
+        raise HTTPException(400, "invalid client_id")
+    now_ts = int(time.time())
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute(
+            "SELECT id, title, body, url, badge, tag, created_at FROM direct_notification_queue "
+            "WHERE user_id=? AND client_id=? AND delivered_at IS NULL AND created_at>=? "
+            "ORDER BY id ASC LIMIT 20",
+            (uid, cid, now_ts - 86400),
+        ).fetchall()
+        if rows:
+            ids = [r["id"] for r in rows]
+            marks = ",".join("?" for _ in ids)
+            db.execute(f"UPDATE direct_notification_queue SET delivered_at=? WHERE id IN ({marks})", (now_ts, *ids))
+            db.execute(
+                "UPDATE push_subscriptions SET last_used_at=? WHERE user_id=? AND (endpoint=? OR direct_client_id=?)",
+                (now_ts, uid, f"{webpush.DIRECT_ENDPOINT_PREFIX}{cid}", cid),
+            )
+        pending_count = db.execute(
+            "SELECT COUNT(*) FROM triage_items WHERE user_id=? AND tier='action' AND status='pending'",
+            (uid,),
+        ).fetchone()[0]
+    return {"items": [dict(r) for r in rows], "badge": int(pending_count)}
 
 
 @app.delete("/api/pwa/push/subscriptions/{sub_id}")
@@ -3662,17 +3746,19 @@ def pwa_push_test(ctx=Depends(auth)):
         results = []
         now_ts = int(time.time())
         for sub in subs:
-            ok, code, info = webpush.send_web_push(
+            ok, code, info = webpush.deliver_subscription_push(
                 db,
+                uid,
                 dict(sub),
                 {"title": title, "body": msg, "url": "/#triage", "badge": int(pending_count), "tag": "orbit-test"},
             )
             if ok:
                 sent += 1
             results.append({"id": sub["id"], "device_label": sub["device_label"], "ok": ok, "status": code, "detail": info})
+            log_status = "delivered_direct" if (ok and info.startswith(("queued", "direct"))) else ("delivered_webpush" if ok else "webpush_error")
             db.execute(
                 "INSERT INTO notification_logs(user_id,provider,title,status,detail,created_at) VALUES(?,?,?,?,?,?)",
-                (uid, "PWA Push", title, "delivered_webpush" if ok else "webpush_error", f"{sub['device_label']} · {info}", now_ts),
+                (uid, "PWA Push", title, log_status, f"{sub['device_label']} · {info}", now_ts),
             )
     bump()
     return {"sent": sent, "total": len(subs), "results": results}

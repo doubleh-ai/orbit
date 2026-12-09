@@ -1,11 +1,21 @@
 import { useEffect, useState } from "react";
-import { Bell, BellRing, Copy, Download, RefreshCw, Share2, Smartphone, Trash2 } from "lucide-react";
+import { Bell, BellRing, Copy, Download, RefreshCw, Share2, ShieldCheck, Smartphone, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
+import {
+  clearDirectClientId,
+  detectDeviceProfile,
+  getOrCreateDirectClientId,
+  getSavedDirectClientId,
+  pullDirectNotifications,
+  showSystemNotification,
+} from "../directPush";
 
 interface PwaSub {
   id: number;
   device_label: string;
+  mode?: "webpush" | "direct";
+  client_id?: string;
   created_at: number;
   last_used_at: number;
 }
@@ -54,14 +64,20 @@ function uint8ToBase64Url(buf: ArrayBuffer | null): string {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function detectPlatform() {
-  const ua = navigator.userAgent || "";
-  const isIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  const isAndroid = /Android/i.test(ua);
-  const isStandalone =
-    window.matchMedia("(display-mode: standalone)").matches ||
-    Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
-  return { isIOS, isAndroid, isStandalone };
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error("timeout")), ms);
+    promise.then(
+      (v) => {
+        window.clearTimeout(timer);
+        resolve(v);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }
 
 export function PwaCenterCard({ onOpenQuickImport }: { onOpenQuickImport?: () => void }) {
@@ -71,7 +87,8 @@ export function PwaCenterCard({ onOpenQuickImport }: { onOpenQuickImport?: () =>
   const [testing, setTesting] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [canInstall, setCanInstall] = useState(() => Boolean(_deferredPrompt));
-  const { isIOS, isAndroid, isStandalone } = detectPlatform();
+  const profile = detectDeviceProfile();
+  const { isIOS, isAndroid, isStandalone } = profile;
 
   async function refresh() {
     try {
@@ -86,7 +103,9 @@ export function PwaCenterCard({ onOpenQuickImport }: { onOpenQuickImport?: () =>
     void refresh();
     const onPrompt = () => setCanInstall(Boolean(_deferredPrompt));
     _promptListeners.add(onPrompt);
-    return () => { _promptListeners.delete(onPrompt); };
+    return () => {
+      _promptListeners.delete(onPrompt);
+    };
   }, []);
 
   async function triggerInstall() {
@@ -102,38 +121,66 @@ export function PwaCenterCard({ onOpenQuickImport }: { onOpenQuickImport?: () =>
     }
   }
 
+  async function registerDirectFallback(directCid: string) {
+    await api("/api/pwa/push/subscribe/direct", "POST", {
+      client_id: directCid,
+      device_label: profile.deviceLabel,
+    });
+    await showSystemNotification({
+      title: t("pwaDirectReadyTitle"),
+      body: t("pwaDirectReadyBody"),
+      url: "/#agents",
+      tag: "orbit-direct-welcome",
+    });
+    await refresh();
+    toast(t("pwaDirectSubscribed"));
+  }
+
   async function subscribePush() {
     if (!status?.vapid_public_key) return;
-    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+    if (!("Notification" in window)) {
       toast(isIOS && !isStandalone ? t("pwaIosAddHomeFirst") : t("pwaPushUnsupported"));
       return;
     }
     setBusy(true);
     try {
-      const perm = await Notification.requestPermission();
+      const perm = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
       if (perm !== "granted") {
         toast(t("pwaPushDenied"));
         return;
       }
-      const reg = await navigator.serviceWorker.ready;
-      let sub = await reg.pushManager.getSubscription();
-      if (!sub) {
-        sub = await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(status.vapid_public_key) as BufferSource,
-        });
+      const directCid = getOrCreateDirectClientId();
+      if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+        await registerDirectFallback(directCid);
+        return;
       }
-      const p256dh = uint8ToBase64Url(sub.getKey("p256dh"));
-      const auth = uint8ToBase64Url(sub.getKey("auth"));
-      const label = isIOS ? "iPhone / iPad" : isAndroid ? "Android" : "Desktop";
-      await api("/api/pwa/push/subscribe", "POST", {
-        endpoint: sub.endpoint,
-        p256dh,
-        auth,
-        device_label: label,
-      });
-      await refresh();
-      toast(t("pwaPushSubscribed"));
+      try {
+        const reg = await withTimeout(navigator.serviceWorker.ready, 2500);
+        let sub = await withTimeout(reg.pushManager.getSubscription(), 1500);
+        if (!sub) {
+          sub = await withTimeout(
+            reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(status.vapid_public_key) as BufferSource,
+            }),
+            2800,
+          );
+        }
+        const p256dh = uint8ToBase64Url(sub.getKey("p256dh"));
+        const auth = uint8ToBase64Url(sub.getKey("auth"));
+        await api("/api/pwa/push/subscribe", "POST", {
+          endpoint: sub.endpoint,
+          p256dh,
+          auth,
+          device_label: profile.deviceLabel,
+          direct_client_id: isAndroid ? directCid : "",
+        });
+        await refresh();
+        toast(t("pwaPushSubscribed"));
+      } catch {
+        // Automatic zero-FCM direct notification fallback (OPPO ColorOS / China Android Chrome)
+        await registerDirectFallback(directCid);
+      }
     } catch {
       toast(t("actionFailed"));
     } finally {
@@ -141,9 +188,12 @@ export function PwaCenterCard({ onOpenQuickImport }: { onOpenQuickImport?: () =>
     }
   }
 
-  async function removeSub(id: number) {
+  async function removeSub(sub: PwaSub) {
     try {
-      await api(`/api/pwa/push/subscriptions/${id}`, "DELETE");
+      await api(`/api/pwa/push/subscriptions/${sub.id}`, "DELETE");
+      if (sub.client_id && sub.client_id === getSavedDirectClientId()) {
+        clearDirectClientId();
+      }
       await refresh();
       toast(t("pwaPushRemoved"));
     } catch {
@@ -155,6 +205,7 @@ export function PwaCenterCard({ onOpenQuickImport }: { onOpenQuickImport?: () =>
     setTesting(true);
     try {
       const res = await api<{ sent: number; total: number }>("/api/pwa/push/test", "POST");
+      await pullDirectNotifications();
       toast(res.sent > 0 ? t("pwaPushTestSent", { n: res.sent }) : t("pwaPushTestFailed"));
       await refresh();
     } catch {
@@ -198,13 +249,19 @@ export function PwaCenterCard({ onOpenQuickImport }: { onOpenQuickImport?: () =>
         ].join("\n"))
     : "";
 
+  const hasAndroidDirect = Boolean(
+    isAndroid && status?.subscriptions.some((s) => s.mode === "direct" || (s.client_id && s.client_id === getSavedDirectClientId())),
+  );
+
   return (
     <section className="card pad stack pwa-card">
       <div className="row-gap wrap">
         <div className="grow">
           <div className="row-gap wrap">
-            <Smartphone size={16} strokeWidth={1.75} />
-            <h3>{t("pwaCenterTitle")}</h3>
+            <h3>
+              <Smartphone size={16} strokeWidth={1.75} style={{ verticalAlign: "-3px", marginInlineEnd: 6 }} />
+              {t("pwaCenterTitle")}
+            </h3>
             <span className={`badge ${isStandalone ? "shield" : ""}`}>
               {isStandalone ? t("pwaModeStandalone") : t("pwaModeBrowser")}
             </span>
@@ -234,7 +291,7 @@ export function PwaCenterCard({ onOpenQuickImport }: { onOpenQuickImport?: () =>
         </div>
       )}
 
-      {/* Web Push Notifications */}
+      {/* System Notifications (APNs Web Push + Zero-FCM Android Direct Mode) */}
       <div className="pwa-subbox stack">
         <div className="row-gap wrap">
           <strong className="grow">
@@ -251,17 +308,26 @@ export function PwaCenterCard({ onOpenQuickImport }: { onOpenQuickImport?: () =>
           )}
         </div>
         <small className="muted">{t("pwaPushHint")}</small>
+        {hasAndroidDirect && (
+          <div className="notice small">
+            <ShieldCheck size={14} strokeWidth={1.8} style={{ verticalAlign: "-2px", marginInlineEnd: 5 }} />
+            <strong>{t("pwaAndroidBgTipTitle")}</strong>
+            {" · "}
+            {t("pwaAndroidBgTipBody")}
+          </div>
+        )}
         {status && status.subscriptions.length > 0 ? (
           <div className="list">
             {status.subscriptions.map((sub) => (
               <div key={sub.id} className="list-row">
                 <span className="badge shield">{sub.device_label}</span>
+                <span className="badge">{t(sub.mode === "direct" ? "pwaModeDirectBadge" : "pwaModePushBadge")}</span>
                 <span className="grow small muted tnum">#{sub.id}</span>
                 <button
                   type="button"
                   className="icon-btn sm trip-del-btn"
                   aria-label={t("delete")}
-                  onClick={() => void removeSub(sub.id)}
+                  onClick={() => void removeSub(sub)}
                 >
                   <Trash2 size={13} strokeWidth={1.7} />
                 </button>
@@ -273,14 +339,43 @@ export function PwaCenterCard({ onOpenQuickImport }: { onOpenQuickImport?: () =>
         )}
       </div>
 
-      {/* Cross-App Share & iOS Shortcuts Quick-Ingest */}
-      {status && (
+      {/* Platform-tailored Cross-App Share & Ingest */}
+      {status && isAndroid ? (
+        <div className="pwa-subbox stack">
+          <div className="row-gap wrap">
+            <strong className="grow">{t("pwaAndroidShareTitle")}</strong>
+          </div>
+          <small className="muted">{t("pwaAndroidShareHint")}</small>
+          <details className="pwa-api-details">
+            <summary className="small muted" style={{ cursor: "pointer" }}>{t("pwaApiAdvancedToggle")}</summary>
+            <div className="stack" style={{ marginTop: 8 }}>
+              <div className="copy-row">
+                <code>{fullIngestUrl}</code>
+                <button type="button" className="btn sm" onClick={() => copyText(fullIngestUrl)}>
+                  <Copy size={13} /> {t("copy")}
+                </button>
+              </div>
+              <div className="copy-row">
+                <code>{`Bearer ${status.ingest_token.slice(0, 12)}••••••••`}</code>
+                <button type="button" className="btn sm" onClick={() => copyText(status.ingest_token)}>
+                  <Copy size={13} /> {t("pwaCopyToken")}
+                </button>
+                <button type="button" className="btn ghost sm" disabled={rotating} onClick={() => void rotateToken()}>
+                  <RefreshCw size={13} strokeWidth={1.75} />
+                </button>
+              </div>
+            </div>
+          </details>
+        </div>
+      ) : status ? (
         <div className="pwa-subbox stack">
           <div className="row-gap wrap">
             <strong className="grow">{t("pwaShareIngestTitle")}</strong>
-            <button type="button" className="btn sm" onClick={() => copyText(shortcutGuide)}>
-              <Copy size={13} strokeWidth={1.75} /> {t("pwaCopyShortcutGuide")}
-            </button>
+            {isIOS && (
+              <button type="button" className="btn sm" onClick={() => copyText(shortcutGuide)}>
+                <Copy size={13} strokeWidth={1.75} /> {t("pwaCopyShortcutGuide")}
+              </button>
+            )}
             <button type="button" className="btn ghost sm" disabled={rotating} onClick={() => void rotateToken()}>
               <RefreshCw size={13} strokeWidth={1.75} /> {t("pwaRotateToken")}
             </button>
@@ -299,7 +394,7 @@ export function PwaCenterCard({ onOpenQuickImport }: { onOpenQuickImport?: () =>
             </button>
           </div>
         </div>
-      )}
+      ) : null}
     </section>
   );
 }

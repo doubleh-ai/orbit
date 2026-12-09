@@ -105,8 +105,9 @@ def dispatch_notification(
                 status = "queued_quiet_hours"
                 detail = f"{sub['device_label'] or 'PWA'} held ({local_hhmm} {snap['city']})"
             else:
-                ok, _code, info = webpush.send_web_push(
+                ok, _code, info = webpush.deliver_subscription_push(
                     db,
+                    uid,
                     dict(sub),
                     {
                         "title": title[:120],
@@ -116,7 +117,7 @@ def dispatch_notification(
                         "tag": f"orbit-{tier}",
                     },
                 )
-                status = "delivered_webpush" if ok else "webpush_error"
+                status = "delivered_direct" if (ok and info.startswith(("queued", "direct"))) else ("delivered_webpush" if ok else "webpush_error")
                 detail = f"{sub['device_label'] or 'PWA'} · {info}"
             db.execute(
                 "INSERT INTO notification_logs(user_id,provider,title,status,detail,created_at) VALUES(?,?,?,?,?,?)",

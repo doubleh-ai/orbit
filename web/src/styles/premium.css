@@ -366,7 +366,7 @@ html:not([data-skin="minimal"]) .rail-btn[aria-current="page"] {
 .palette-list { --stagger: 14ms; }
 .palette-list > * { animation-duration: 180ms; }
 .bottom-dock .dot { right: calc(50% - 24px); top: 2px; }
-@media (max-width: 900px) {
+@media (max-width: 639px) {
   .topbar .top-pill { border-color: transparent; background: transparent; }
   .topbar .top-pill:hover { background: var(--bg2); }
 }
@@ -758,7 +758,7 @@ html[data-skin="minimal"] .topbar-more-item { border-radius: 6px; min-height: 35
   border: 0;
   border-top: 1px solid var(--border);
 }
-@media (max-width: 900px) {
+@media (max-width: 639px) {
   .col-main::before {
     -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.55) 20%, #000 42%, #000 72%, transparent 100%);
     mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.55) 20%, #000 42%, #000 72%, transparent 100%);
@@ -787,8 +787,6 @@ html[data-skin="minimal"] .topbar-more-item { border-radius: 6px; min-height: 35
   }
   .topbar .cmd-btn:hover,
   .topbar .topbar-more-btn:hover { background: var(--bg2); }
-}
-@media (max-width: 680px) {
   .topbar .clocks,
   .topbar .topbar-sep { display: none; }
 }

@@ -19,6 +19,40 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "four_device_oppo_push":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="22" y="20" width="146" height="116" rx="10" className="rn-card-surface" />
+            <rect x="22" y="20" width="24" height="116" rx="10" className="rn-card-tint" />
+            <circle cx="34" cy="34" r="4.5" fill="var(--accent)" />
+            <rect x="28" y="48" width="12" height="10" rx="3" fill="var(--accent)" fillOpacity="0.22" />
+            <rect x="28" y="64" width="12" height="10" rx="3" fill="currentColor" opacity="0.18" />
+            <rect x="28" y="80" width="12" height="10" rx="3" fill="currentColor" opacity="0.18" />
+            <rect x="124" y="20" width="44" height="116" rx="10" className="rn-card-tint" />
+            <text x="52" y="39" className="rn-txt-bold">{zh ? "折叠屏展开" : "Fold Split"}</text>
+            <text x="52" y="54" className="rn-mono-sm">{zh ? "68px 栏+分屏" : "68px + chat"}</text>
+            <rect x="52" y="66" width="66" height="24" rx="5" className="rn-card-tint" />
+            <rect x="52" y="96" width="66" height="24" rx="5" className="rn-card-tint" />
+            <text x="146" y="78" textAnchor="middle" className="rn-mono-sm">Navi</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="176" y="20" width="162" height="116" rx="10" className="rn-card-surface" />
+            <rect x="184" y="28" width="146" height="38" rx="8" fill="var(--accent)" fillOpacity="0.14" stroke="var(--accent)" strokeOpacity="0.4" />
+            <circle cx="195" cy="47" r="4.5" fill="var(--accent)" />
+            <text x="205" y="43" className="rn-txt-bold">{zh ? "OPPO 本机通知就绪" : "Direct Push Ready"}</text>
+            <text x="205" y="58" className="rn-mono-sm">{zh ? "免 FCM · 系统直连" : "Zero-FCM System"}</text>
+            <text x="257" y="83" textAnchor="middle" className="rn-mono-sm">{zh ? "PC · iPhone · 安卓 · 折叠屏" : "PC · iPhone · Android · Fold"}</text>
+            <rect x="184" y="93" width="71" height="16" rx="8" className="rn-card-tint" />
+            <text x="219.5" y="104" textAnchor="middle" className="rn-mono-sm">{zh ? "顶部 0 黑边" : "0px Top Gap"}</text>
+            <rect x="259" y="93" width="71" height="16" rx="8" className="rn-card-tint" />
+            <text x="294.5" y="104" textAnchor="middle" className="rn-mono-sm">{zh ? "底栏同色贴合" : "Matched Bar"}</text>
+            <text x="257" y="125" textAnchor="middle" className="rn-mono-sm">{zh ? "合上外屏自动切回底栏" : "Auto dock on cover"}</text>
+          </g>
+        </svg>
+      );
+
     case "ios_scrolledge_compact":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

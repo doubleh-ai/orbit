@@ -17,6 +17,14 @@
     if (m) m.setAttribute("content", bg);
     var ua = navigator.userAgent || "";
     var isIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    var isAndroid = !isIOS && /Android/i.test(ua);
+    document.documentElement.dataset.platform = isIOS ? "ios" : isAndroid ? "android" : "desktop";
+    var syncForm = function () {
+      var w = window.innerWidth || 1280;
+      document.documentElement.dataset.form = w >= 1081 ? "desktop" : w >= 640 ? "fold" : "phone";
+    };
+    syncForm();
+    window.addEventListener("resize", syncForm, { passive: true });
     var syncStandalone = function () {
       var standalone = Boolean(navigator.standalone) || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
       if (isIOS && standalone) document.documentElement.dataset.iosStandalone = "true";
