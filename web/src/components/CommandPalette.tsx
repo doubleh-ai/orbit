@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowRight,
   BellRing,
@@ -347,18 +347,28 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
           </button>
         </div>
         <div className="palette-list">
-          {shown.map((i, idx) => (
-            <button type="button" key={i.id} className="palette-row" data-active={idx === activeIdx || undefined}
-              onMouseEnter={() => setActiveIdx(idx)}
-              onClick={() => execAt(idx)}>
-              <span className="palette-ic" aria-hidden="true">{rowIcon(i.id)}</span>
-              <span className="palette-row-main">
-                <strong>{i.label}</strong>
-                {i.sub && <small className="muted tnum">{i.sub}</small>}
-              </span>
-              {i.badge && <span className="badge">{i.badge}</span>}
-            </button>
-          ))}
+          {shown.map((i, idx) => {
+            const group = NAV_ICONS[i.id] ? "nav" : i.id.startsWith("omni-") || i.id.startsWith("dyn-") ? "match" : "cmd";
+            const prevItem = idx > 0 ? shown[idx - 1] : undefined;
+            const prevGroup = prevItem ? (NAV_ICONS[prevItem.id] ? "nav" : prevItem.id.startsWith("omni-") || prevItem.id.startsWith("dyn-") ? "match" : "cmd") : "";
+            const groupLabel = group === "nav" ? t("cmdGroupNav") : group === "match" ? t("cmdGroupMatch") : t("cmdGroupAction");
+            return (
+              <Fragment key={i.id}>
+                {group !== prevGroup && <div className="palette-group" aria-hidden="true">{groupLabel}</div>}
+                <button type="button" className="palette-row" data-active={idx === activeIdx || undefined}
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onClick={() => execAt(idx)}>
+                  <span className="palette-ic" aria-hidden="true">{rowIcon(i.id)}</span>
+                  <span className="palette-row-main">
+                    <strong>{i.label}</strong>
+                    {i.sub && <small className="muted tnum">{i.sub}</small>}
+                  </span>
+                  {i.badge && i.badge !== groupLabel && <span className="badge">{i.badge}</span>}
+                  {idx === activeIdx && <kbd className="palette-enter" aria-hidden="true">↵</kbd>}
+                </button>
+              </Fragment>
+            );
+          })}
           {shown.length === 0 && <div className="empty">{t("noMatch")}</div>}
         </div>
         <div className="palette-foot" aria-hidden="true">

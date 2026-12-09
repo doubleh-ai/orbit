@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.12.0";
+export const CURRENT_VERSION = "v0.12.1";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "premium_details_pass"
   | "premium_light_motion"
   | "share_sheet_live"
   | "task_detail_two_column"
@@ -66,6 +67,49 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.12.1",
+    date: "2026-12-09",
+    headline: {
+      zh: "质感升级第二轮：导航字重与面包屑焕新 · 精致日期按钮 · 账本图标方块 · 审批退场动效",
+      en: "Premium Polish, Round Two: Harmonious Breadcrumb & Rail Typography, Date Pills, Ledger Tiles & Approval Exit Motion",
+    },
+    intro: {
+      zh: "统一顶栏与侧栏「全局 / 领域 / 伙伴」的中文无衬线字型与字号层级，消除等宽回退字体违和感；同时把系统原生日期控件换成精致的日期按钮，账本操作区与分类配上图标，分诊台审批后卡片优雅退场并配数字滚动与数量角标，左侧栏选中项滑动切换，工作舱手机端收起次要操作，命令面板按类分组。",
+      en: "Harmonizes Global / Areas / Companions typography across the topbar breadcrumb and sidebar rail; replaces native date fields with styled date pills, adds icons to ledger actions and categories, animates Triage approval exits with count-up KPIs and count chips, slides the active rail indicator, collapses secondary mobile Work actions, and groups the command palette.",
+    },
+    features: [
+      {
+        id: "premium-details-pass",
+        tag: { zh: "细节打磨", en: "Detail Polish" },
+        title: {
+          zh: "全局 / 领域排版焕新、日期按钮、账本图标方块、审批退场与侧栏滑动指示条",
+          en: "Breadcrumb & Rail Typography, Date Pills, Ledger Tiles, Approval Exit & Sliding Rail Indicator",
+        },
+        summary: {
+          zh: "把还显得粗糙或字型割裂的细节整体打磨一遍，灵动与简约两套皮肤同步生效，所有动效仍遵循「减少动态效果」。",
+          en: "A second pass over typography harmony and remaining rough edges across both Companion and Minimal skins, while honoring Reduce Motion.",
+        },
+        points: {
+          zh: [
+            "导航与顶栏字型统一：顶栏「全局 / 分诊台」「领域 / 工作舱」告别 10px 等宽回退字体，升级为同族无衬线 13.5px 面包屑与柔和斜杠分隔；左侧栏「全局 / 领域 / 伙伴」提升至 12px 清晰字级与字距，侧栏选中项平滑滑动切换",
+            "精致日期按钮：任务截止日与账本消费日期显示为「12月18日 周四」并配日历图标，点击仍唤起系统日期选择器；任务详情侧栏新增「任务概况」卡片",
+            "账本：语音 / 拍照 / 相册 / 成员四个操作变成带图标的立体方块；币种只常驻 5 个常用，其余收进「更多币种」；消费分类配上餐饮、交通、住宿等图标",
+            "分诊台与工作舱：批准后卡片亮起绿色边框再上浮退场，待审批与今日容量数字滚动出现，区块标题旁显示数量角标；工作舱手机端收起次要操作进「⋯」菜单；命令面板按「匹配结果 / 导航 / 指令」分组",
+          ],
+          en: [
+            "Unified navigation & breadcrumb typography: topbar \"Global / Triage\" and \"Areas / Work\" move from 10px monospace fallback to a harmonious 13.5px UI sans-serif breadcrumb with a slash divider; sidebar \"Global / Areas / Companions\" headings step up to a crisp 12px scale alongside a sliding active rail indicator",
+            "Date pills: task due dates and ledger spend dates read like \"Thu, Dec 18\" with a calendar glyph and still open the system picker; task detail gains an Overview card",
+            "Ledger: voice / camera / photo / members become elevated icon tiles; only 5 common currencies stay visible with the rest under More; spending categories get icons",
+            "Triage & Work: approved cards glow green then float away, approval and capacity numbers count up, and section titles show count chips; Work collapses secondary actions into a mobile More menu; command palette is grouped into Matches / Navigate / Commands",
+          ],
+        },
+        visual: "premium_details_pass",
+        animated: true,
+        jumpCabin: "ledger",
+      },
+    ],
+  },
   {
     version: "v0.12.0",
     date: "2026-12-09",

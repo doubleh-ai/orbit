@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookMarked,
@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   Diamond,
+  Ellipsis,
   FileText,
   List,
   ListChecks,
@@ -46,7 +47,17 @@ function HealthIcon({ health }: { health: ProjectHealth }) {
 }
 
 export function WorkView() {
-  const { state, t, b, locale, run, toast } = useApp();
+  const { state, t, b, locale, run, toast, openTrash } = useApp();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointer = (event: PointerEvent) => {
+      if (moreRef.current && !moreRef.current.contains(event.target as Node)) setMoreOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointer, true);
+    return () => window.removeEventListener("pointerdown", onPointer, true);
+  }, [moreOpen]);
   const uid = state.user.id;
   const projects = state.projects.filter((p) => p.domain === "work");
   const [projectFilter, setProjectFilter] = useUiState<string>(uid, "work.projectFilter", "");
@@ -335,7 +346,7 @@ export function WorkView() {
             </div>
           )}
           {project && project.role === "owner" && (
-            <button type="button" className="btn sm ghost" onClick={() => setInvite(true)} title={t("invite")}>
+            <button type="button" className="btn sm ghost work-act-2nd" onClick={() => setInvite(true)} title={t("invite")}>
               <PlusIcon size={13} /> {t("invite")}
             </button>
           )}
@@ -351,13 +362,13 @@ export function WorkView() {
               {project.share?.enabled && <i className="work-live-dot" aria-hidden="true" />}
             </button>
           )}
-          <button type="button" className="btn sm ghost" onClick={() => void openWeeklyReport()}>
+          <button type="button" className="btn sm ghost work-act-2nd" onClick={() => void openWeeklyReport()}>
             <FileText size={14} strokeWidth={1.65} aria-hidden="true" /> {t("workWeeklyReport")}
           </button>
           {project && project.role === "owner" && (
             <button
               type="button"
-              className="btn sm ghost"
+              className="btn sm ghost work-act-2nd"
               onClick={() => { setConfirmDeleteProj(false); setSettingsOpen(true); }}
               aria-label={t("workProjectSettings")}
               title={t("workProjectSettings")}
@@ -365,9 +376,42 @@ export function WorkView() {
               <Settings size={14} strokeWidth={1.7} /> {t("workProjectSettings")}
             </button>
           )}
-          <span className="work-mobile-trash">
+          <span className="work-mobile-trash work-act-2nd">
             <TrashButton cabin="work" compact />
           </span>
+          <div className="work-more" ref={moreRef}>
+            <button
+              type="button"
+              className="btn sm ghost work-more-btn"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              aria-label={t("workMoreActions")}
+              title={t("workMoreActions")}
+              onClick={() => setMoreOpen((open) => !open)}
+            >
+              <Ellipsis size={16} strokeWidth={1.8} />
+            </button>
+            {moreOpen && (
+              <div className="td-menu work-more-menu" role="menu">
+                {project && project.role === "owner" && (
+                  <button type="button" role="menuitem" className="td-menu-item" onClick={() => { setMoreOpen(false); setInvite(true); }}>
+                    <PlusIcon size={14} /> <span>{t("invite")}</span>
+                  </button>
+                )}
+                <button type="button" role="menuitem" className="td-menu-item" onClick={() => { setMoreOpen(false); void openWeeklyReport(); }}>
+                  <FileText size={14} strokeWidth={1.7} /> <span>{t("workWeeklyReport")}</span>
+                </button>
+                {project && project.role === "owner" && (
+                  <button type="button" role="menuitem" className="td-menu-item" onClick={() => { setMoreOpen(false); setConfirmDeleteProj(false); setSettingsOpen(true); }}>
+                    <Settings size={14} strokeWidth={1.7} /> <span>{t("workProjectSettings")}</span>
+                  </button>
+                )}
+                <button type="button" role="menuitem" className="td-menu-item" onClick={() => { setMoreOpen(false); openTrash("work"); }}>
+                  <Trash2 size={14} strokeWidth={1.7} /> <span>{t("trashBtn")}</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </section>
 

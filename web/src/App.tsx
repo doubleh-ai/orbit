@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Briefcase, ChevronLeft, Sparkles, Trash2 } from "lucide-react";
 import { api, ApiError, setCsrf } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
@@ -654,20 +654,7 @@ export default function App() {
               <span className="rail-logo"><OrbitMark size={20} /></span>
               <span className="rail-word"><strong>Orbit</strong><small>DOUBLEH · OS</small></span>
             </button>
-            <div className="rail-nav">
-              {(["global", "areas", "crew"] as const).map((g) => (
-                <div key={g} className="rail-group">
-                  <span className="rail-label">{t(`group_${g}`)}</span>
-                  {NAV.filter((n) => n.group === g).map((n) => (
-                    <button type="button" key={n.id} data-cabin={n.id} className="rail-btn" aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)} title={t(n.key)}>
-                      <n.icon size={17} />
-                      <span className="rail-text">{t(n.key)}</span>
-                      {n.id === "triage" && pending > 0 && <i className="rail-count tnum">{pending}</i>}
-                    </button>
-                  ))}
-                </div>
-              ))}
-            </div>
+            <RailNav cabin={cabin} go={go} t={t} pending={pending} />
             <button
               type="button"
               className="rail-version-btn rail-trash-btn"
@@ -867,6 +854,50 @@ export default function App() {
         )}
       </OrbitActionBusProvider>
     </AppContext.Provider>
+  );
+}
+
+/** Rail navigation with a single sliding active indicator. */
+function RailNav({ cabin, go, t, pending }: { cabin: Cabin; go: (c: Cabin) => void; t: (key: string, vars?: Record<string, string | number>) => string; pending: number }) {
+  const navRef = useRef<HTMLDivElement>(null);
+  const [ind, setInd] = useState<{ y: number; h: number } | null>(null);
+  const [ready, setReady] = useState(false);
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const measure = () => {
+      const on = nav.querySelector<HTMLElement>('.rail-btn[aria-current="page"]');
+      if (!on || on.offsetHeight === 0) { setInd(null); return; }
+      const next = { y: on.offsetTop, h: on.offsetHeight };
+      setInd((prev) => (prev && prev.y === next.y && prev.h === next.h ? prev : next));
+    };
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(nav);
+    return () => ro?.disconnect();
+  }, [cabin]);
+  useEffect(() => {
+    if (!ind || ready) return;
+    const id = requestAnimationFrame(() => setReady(true));
+    return () => cancelAnimationFrame(id);
+  }, [ind, ready]);
+  const style = ind ? ({ "--ri-y": `${ind.y}px`, "--ri-h": `${ind.h}px` } as CSSProperties) : undefined;
+  return (
+    <div ref={navRef} className="rail-nav" data-ind={ind ? "" : undefined} data-ready={ready || undefined} style={style}>
+      {ind && <i className="rail-ind" aria-hidden="true" />}
+      {(["global", "areas", "crew"] as const).map((g) => (
+        <div key={g} className="rail-group">
+          <span className="rail-label">{t(`group_${g}`)}</span>
+          {NAV.filter((n) => n.group === g).map((n) => (
+            <button type="button" key={n.id} data-cabin={n.id} className="rail-btn" aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)} title={t(n.key)}>
+              <n.icon size={17} />
+              <span className="rail-text">{t(n.key)}</span>
+              {n.id === "triage" && pending > 0 && <i className="rail-count tnum">{pending}</i>}
+            </button>
+          ))}
+        </div>
+      ))}
+    </div>
   );
 }
 

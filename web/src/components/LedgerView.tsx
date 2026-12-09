@@ -7,7 +7,8 @@ import type {
   LedgerKind,
   LedgerSplitMode,
 } from "../types";
-import { Modal } from "../ui";
+import { Modal, Select, DatePill } from "../ui";
+import { BedDouble, ImageIcon, Shapes, ShoppingBag, ShoppingBasket, Ticket, TrainFront, Utensils, Zap, type LucideIcon } from "lucide-react";
 import { useUiState } from "../uiCache";
 import { CloseIcon, CopyIcon, PlusIcon, RefreshIcon, UsersIcon } from "./Icons";
 import { TrashButton } from "./TrashModal";
@@ -22,6 +23,18 @@ const CURRENCIES = [
 const CATEGORIES = [
   "dining", "transit", "stay", "tickets", "shopping", "groceries", "utilities", "other",
 ] as const;
+
+const COMMON_CURRENCIES = ["CNY", "JPY", "USD", "EUR", "HKD"] as const;
+
+const CATEGORY_ICON: Record<string, LucideIcon> = {
+  dining: Utensils, transit: TrainFront, stay: BedDouble, tickets: Ticket,
+  shopping: ShoppingBag, groceries: ShoppingBasket, utilities: Zap, other: Shapes,
+};
+
+function CatIcon({ cat }: { cat: string }) {
+  const Icon = CATEGORY_ICON[cat] ?? Shapes;
+  return <Icon size={13} strokeWidth={1.8} />;
+}
 
 const SPLIT_MODES: LedgerSplitMode[] = ["equal", "shares", "exact", "reimburse"];
 const LEDGER_KINDS: LedgerKind[] = ["personal", "shared", "household", "work"];
@@ -456,6 +469,7 @@ export function LedgerView() {
           <span>{t("ledgerSnapReceipt")}</span>
         </button>
         <button type="button" className="btn" onClick={() => galleryRef.current?.click()} disabled={parsing}>
+          <ImageIcon size={15} strokeWidth={1.8} aria-hidden="true" />
           <span>{t("ledgerGalleryReceipt")}</span>
         </button>
         <button type="button" className="btn" onClick={() => setShareModalOpen(true)}>
@@ -542,7 +556,7 @@ export function LedgerView() {
               <div className="ledger-field span-2">
                 <label>{t("ledgerCurrency")}</label>
                 <div className="ledger-chip-row">
-                  {CURRENCIES.map((cur) => (
+                  {COMMON_CURRENCIES.map((cur) => (
                     <button
                       key={cur}
                       type="button"
@@ -552,6 +566,18 @@ export function LedgerView() {
                       {cur}
                     </button>
                   ))}
+                  <div className={`ledger-cur-more${(COMMON_CURRENCIES as readonly string[]).includes(currency) ? "" : " is-active"}`}>
+                    <Select
+                      variant="inline"
+                      ariaLabel={t("ledgerMoreCurrency")}
+                      value={(COMMON_CURRENCIES as readonly string[]).includes(currency) ? "" : currency}
+                      onChange={(v) => { if (v) setCurrency(v); }}
+                      options={[
+                        { value: "", label: t("ledgerMoreCurrency") },
+                        ...CURRENCIES.filter((c) => !(COMMON_CURRENCIES as readonly string[]).includes(c)).map((c) => ({ value: c, label: c })),
+                      ]}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -634,6 +660,7 @@ export function LedgerView() {
                       className={`ledger-chip${category === cat ? " is-active" : ""}`}
                       onClick={() => setCategory(cat)}
                     >
+                      <CatIcon cat={cat} />
                       {t(`ledgerCat_${cat}`)}
                     </button>
                   ))}
@@ -642,12 +669,12 @@ export function LedgerView() {
             </div>
 
             <div className="row-gap" style={{ justifyContent: "space-between" }}>
-              <input
-                className="tnum"
-                type="date"
+              <DatePill
                 value={spentDate}
-                onChange={(e) => setSpentDate(e.target.value)}
-                style={{ maxWidth: 160 }}
+                onChange={setSpentDate}
+                ariaLabel={t("ledgerSpentDate")}
+                placeholder={t("datePick")}
+                locale={locale}
               />
               <button type="submit" className="btn primary" disabled={submitting}>
                 {t("ledgerQuickAdd")}
@@ -664,7 +691,7 @@ export function LedgerView() {
                   className={`ledger-chip${catFilter === "all" ? " is-active" : ""}`}
                   onClick={() => setCatFilter("all")}
                 >
-                  All
+                  {t("ledgerAllCats")}
                 </button>
                 {CATEGORIES.filter((c) => book.by_category[c] > 0).map((cat) => (
                   <button
@@ -673,6 +700,7 @@ export function LedgerView() {
                     className={`ledger-chip${catFilter === cat ? " is-active" : ""}`}
                     onClick={() => setCatFilter(cat)}
                   >
+                    <CatIcon cat={cat} />
                     {t(`ledgerCat_${cat}`)}
                   </button>
                 ))}

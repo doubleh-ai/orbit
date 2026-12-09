@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { CalendarDays } from "lucide-react";
 import { CheckIcon, ChevronDownIcon, CloseIcon } from "./components/Icons";
 import { useSwipeDismiss } from "./swipeBack";
 
@@ -328,4 +329,89 @@ export function Switch({ checked, onChange, label, disabled = false }: {
 
 export function TzDot({ state }: { state: "work" | "evening" | "quiet" }) {
   return <span className="tz-dot" data-state={state} aria-hidden="true" />;
+}
+
+/**
+ * Styled date pill: formatted date + calendar glyph over a transparent native date input,
+ * so the platform picker (iOS wheel, Android, desktop popover) and form automation keep working.
+ */
+export function DatePill({
+  value,
+  onChange,
+  ariaLabel,
+  placeholder,
+  locale,
+  readOnly = false,
+  name,
+  className,
+}: {
+  value: string;
+  onChange?: (next: string) => void;
+  ariaLabel: string;
+  placeholder: string;
+  locale: "zh" | "en";
+  readOnly?: boolean;
+  name?: string;
+  className?: string;
+}) {
+  let label = placeholder;
+  if (value) {
+    try {
+      const d = new Date(`${value}T00:00:00Z`);
+      const sameYear = d.getUTCFullYear() === new Date().getFullYear();
+      label = new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
+        timeZone: "UTC",
+        month: "short",
+        day: "numeric",
+        weekday: "short",
+        ...(sameYear ? {} : { year: "numeric" }),
+      }).format(d);
+    } catch {
+      label = value;
+    }
+  }
+  return (
+    <span className={`date-pill${className ? ` ${className}` : ""}`} data-empty={!value || undefined} data-readonly={readOnly || undefined}>
+      <CalendarDays size={14} strokeWidth={1.75} aria-hidden="true" />
+      <span className="date-pill-label tnum">{label}</span>
+      <input
+        type="date"
+        name={name}
+        value={value}
+        aria-label={ariaLabel}
+        disabled={readOnly}
+        onClick={(event) => {
+          const el = event.currentTarget as HTMLInputElement & { showPicker?: () => void };
+          try { el.showPicker?.(); } catch { /* picker may already be open or unsupported */ }
+        }}
+        onChange={(event) => onChange?.(event.target.value)}
+      />
+    </span>
+  );
+}
+
+/** Ease-out number tween for KPI values (respects Reduce Motion). */
+export function useCountUp(target: number, { duration = 560, fromZero = true }: { duration?: number; fromZero?: boolean } = {}): number {
+  const reduce = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const [value, setValue] = useState(() => (fromZero && !reduce ? 0 : target));
+  const prev = useRef(fromZero && !reduce ? 0 : target);
+  useEffect(() => {
+    const from = prev.current;
+    prev.current = target;
+    if (reduce || from === target) {
+      setValue(target);
+      return;
+    }
+    let raf = 0;
+    const start = performance.now();
+    const step = (now: number) => {
+      const p = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      setValue(from + (target - from) * eased);
+      if (p < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [target, duration, reduce]);
+  return value;
 }

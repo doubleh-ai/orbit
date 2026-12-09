@@ -19,6 +19,39 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "premium_details_pass":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="24" y="20" width="150" height="26" rx="8" className="rn-card-surface" />
+            <rect x="32" y="27" width="12" height="12" rx="3" fill="none" stroke="var(--accent)" />
+            <path d="M32 31h12" stroke="var(--accent)" />
+            <text x="52" y="37" className="rn-txt-bold">{zh ? "12月18日 周四" : "Thu, Dec 18"}</text>
+            <rect x="24" y="54" width="34" height="40" rx="8" className="rn-card-surface" />
+            <rect x="62" y="54" width="34" height="40" rx="8" className="rn-card-surface" />
+            <rect x="100" y="54" width="34" height="40" rx="8" className="rn-card-surface" />
+            <rect x="138" y="54" width="36" height="40" rx="8" className="rn-card-surface" />
+            <rect x="33" y="61" width="16" height="16" rx="5" fill="var(--accent)" fillOpacity="0.16" />
+            <rect x="71" y="61" width="16" height="16" rx="5" fill="var(--accent)" fillOpacity="0.16" />
+            <rect x="109" y="61" width="16" height="16" rx="5" fill="var(--accent)" fillOpacity="0.16" />
+            <rect x="148" y="61" width="16" height="16" rx="5" fill="var(--accent)" fillOpacity="0.16" />
+            <text x="99" y="110" textAnchor="middle" className="rn-mono-sm">{zh ? "CNY JPY USD EUR HKD · 更多" : "CNY JPY USD EUR HKD · More"}</text>
+            <text x="99" y="128" textAnchor="middle" className="rn-mono-sm">{zh ? "餐饮 · 交通 · 住宿 · 门票" : "Dining · Transit · Stay"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="186" y="20" width="148" height="52" rx="8" className="rn-card-surface" stroke="var(--ok, #2e9e6b)" strokeWidth="1.5" />
+            <text x="198" y="40" className="rn-txt-bold">{zh ? "批准 · 卡片优雅退场" : "Approve · graceful exit"}</text>
+            <text x="198" y="58" className="rn-mono-sm">{zh ? "待你确认  3" : "Awaiting you  3"}</text>
+            <rect x="186" y="80" width="148" height="56" rx="8" className="rn-card-tint" />
+            <rect x="194" y="88" width="132" height="14" rx="5" fill="var(--accent)" fillOpacity="0.16" />
+            <rect x="194" y="88" width="3" height="14" rx="1.5" fill="var(--accent)" />
+            <text x="204" y="98" className="rn-mono-sm">{zh ? "侧栏滑动指示条" : "Sliding rail indicator"}</text>
+            <text x="198" y="124" className="rn-mono-sm">{zh ? "命令面板分组 · 手机收起操作" : "Grouped palette · phone menu"}</text>
+          </g>
+        </svg>
+      );
+
     case "share_sheet_live":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

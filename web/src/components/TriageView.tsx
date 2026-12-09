@@ -1,8 +1,9 @@
+import { useState } from "react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { longDate, tzCity } from "../time";
 import { useUiState } from "../uiCache";
-import { Empty } from "../ui";
+import { Empty, useCountUp } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { ClockIcon, GlobeIcon, ShieldIcon, TriageIcon } from "./Icons";
 import { TrashButton } from "./TrashModal";
@@ -19,8 +20,19 @@ export function TriageView() {
   const overlap = state.timezones.overlap_team[0] ?? state.timezones.overlap_secondary[0];
   const shield = state.travel_shield;
   const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
+  const [leaving, setLeaving] = useState<Record<number, string>>({});
+  const approvalsShown = Math.round(useCountUp(actions.length));
+  const plannedShown = useCountUp(planned);
   const decide = async (id: number, action: "approve" | "snooze" | "dismiss") => {
+    const reduce = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    setLeaving((prev) => ({ ...prev, [id]: action }));
+    if (!reduce) await new Promise((resolve) => window.setTimeout(resolve, 170));
     const res = await run(() => api<{ status: string; trash_id?: number }>(`/api/triage/${id}/decide`, "POST", { action }));
+    setLeaving((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     if (action === "dismiss" && res?.trash_id) {
       toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: res.trash_id });
     }
@@ -44,11 +56,11 @@ export function TriageView() {
       <section className="card metric-strip" aria-label={t("kpiLabel")}>
         <div className="metric-cell">
           <div className="metric-lbl"><TriageIcon size={14} /><span>{t("kpiApprovals")}</span></div>
-          <div className="metric-val tnum">{actions.length}</div>
+          <div className="metric-val tnum">{approvalsShown}</div>
         </div>
         <div className="metric-cell">
           <div className="metric-lbl"><ClockIcon size={14} /><span>{t("kpiCapacity")}</span></div>
-          <div className="metric-val tnum">{planned.toFixed(1)}<small> / {limit}{t("hrs")}</small></div>
+          <div className="metric-val tnum">{plannedShown.toFixed(1)}<small> / {limit}{t("hrs")}</small></div>
           <div className="bar"><i data-over={planned > limit} style={{ width: `${pct}%` }} /></div>
         </div>
         <div className="metric-cell">
@@ -62,7 +74,7 @@ export function TriageView() {
       </section>
 
       <section>
-        <div className="sec-hd"><h3 className="warn">{t("actionReq")}</h3></div>
+        <div className="sec-hd"><h3 className="warn">{t("actionReq")}</h3>{actions.length > 0 && <span className="sec-count tnum">{actions.length}</span>}</div>
         <div className="grid-2 decision-grid">
           {actions.length === 0 && (
             <div className="decision-empty">
@@ -77,7 +89,7 @@ export function TriageView() {
           {actions.map((i) => {
             const agent = agents[i.agent];
             return (
-              <article key={i.id} className="card prep">
+              <article key={i.id} className="card prep" data-leaving={leaving[i.id] || undefined}>
                 <header className="prep-hd">
                   {agent ? <MascotAvatar url={agent.avatar_url} name={agent.name} size={32} ring={false} /> : <Monogram name={i.agent} size={32} />}
                   <strong className="grow">{agent?.name ?? i.agent.charAt(0).toUpperCase() + i.agent.slice(1)}</strong>
@@ -101,6 +113,7 @@ export function TriageView() {
       <section>
         <div className="sec-hd">
           <h3>{t("briefings")}</h3>
+          {briefs.length > 0 && <span className="sec-count tnum">{briefs.length}</span>}
         </div>
         <div className="card list">
           {briefs.length === 0 && <Empty>{t("nothingNew")}</Empty>}

@@ -26,7 +26,7 @@ import { api } from "../api";
 import { useApp } from "../ctx";
 import { useSwipeDismiss } from "../swipeBack";
 import type { Project, Task, TaskComment, TaskDetails, TaskSubtask } from "../types";
-import { Select, useModalFocus } from "../ui";
+import { DatePill, Select, useModalFocus } from "../ui";
 import { useUiState } from "../uiCache";
 import { FocusTimerModal } from "./FocusTimerModal";
 
@@ -758,13 +758,14 @@ export function TaskDrawer({
               <div className="td-prop">
                 <span className="td-prop-k">{t("workDueDate")}</span>
                 <div className="td-prop-v">
-                  <input
-                    type="date"
-                    className="td-prop-input"
+                  <DatePill
+                    className="td-date-pill"
                     value={current.due_date ?? ""}
-                    aria-label={t("workDueDate")}
+                    ariaLabel={t("workDueDate")}
+                    placeholder={t("datePick")}
+                    locale={locale}
                     readOnly={!editable}
-                    onChange={(event) => void patch({ due_date: event.target.value })}
+                    onChange={(next) => void patch({ due_date: next })}
                   />
                 </div>
               </div>
@@ -810,6 +811,25 @@ export function TaskDrawer({
                 <button type="button" className="btn primary sm" disabled={busy} onClick={() => setFocusOpen(true)}>
                   <Play size={14} strokeWidth={1.7} aria-hidden="true" /> {t("startFocus")}
                 </button>
+              </div>
+            </div>
+
+            <div className="td-meta-card">
+              <div className="td-meta-hd">{t("taskMetaTitle")}</div>
+              <div className="td-meta-row">
+                <span>{t("taskMetaAssignee")}</span>
+                <strong className="td-meta-who">
+                  <span className="td-avatar sm" aria-hidden="true">{(current.assignee || "?").slice(0, 1).toUpperCase()}</span>
+                  {current.assignee || "—"}
+                </strong>
+              </div>
+              <div className="td-meta-row">
+                <span>{t("workSubtasks")}</span>
+                <strong className="tnum">{details ? `${completed}/${total}` : `${current.subtasks_done ?? 0}/${current.subtasks_total ?? 0}`}</strong>
+              </div>
+              <div className="td-meta-row">
+                <span>{t("taskMetaComments")}</span>
+                <strong className="tnum">{details ? details.comments.length : current.comments_count ?? 0}</strong>
               </div>
             </div>
 

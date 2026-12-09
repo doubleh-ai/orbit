@@ -1203,6 +1203,15 @@ const D: Record<string, Entry> = {
   workSharePreviewNote: { zh: "预览随右侧开关实时变化，保存后对外生效。", en: "Updates live as you toggle; changes go public when saved." },
   workShareRegenHint: { zh: "重置后旧链接会立即失效，确定吗？", en: "The old link stops working immediately. Continue?" },
   workShareUnsaved: { zh: "有未保存的修改", en: "Unsaved changes" },
+  datePick: { zh: "选择日期", en: "Pick a date" },
+  ledgerSpentDate: { zh: "消费日期", en: "Spent on" },
+  ledgerMoreCurrency: { zh: "更多币种", en: "More" },
+  ledgerAllCats: { zh: "全部", en: "All" },
+  taskMetaTitle: { zh: "任务概况", en: "Overview" },
+  taskMetaAssignee: { zh: "负责人", en: "Assignee" },
+  taskMetaComments: { zh: "评论", en: "Comments" },
+  workMoreActions: { zh: "更多操作", en: "More actions" },
+  cmdGroupMatch: { zh: "匹配结果", en: "Matches" },
 };
 
 export function makeT(locale: Locale) {
