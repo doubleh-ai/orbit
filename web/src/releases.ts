@@ -1,9 +1,11 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.16.0";
+export const CURRENT_VERSION = "v0.17.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "trip_shared_spine_split_tracks"
+  | "convergence_dual_corridor_map"
   | "pwa_offline_vault_pack"
   | "airplane_mode_cold_boot"
   | "connections_orbit_graph"
@@ -76,6 +78,78 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.17.0",
+    date: "2026-12-09",
+    headline: {
+      zh: "多人同行「共行主干 + 个人分流支线」· 异地航班独立规划与酒店连住共享 · 机场汇合与分流提醒 · 公共必带与个人行李双层清单",
+      en: "Multi-Traveler Shared Spine & Personal Tracks · Split Flights + Shared Multi-Night Hotels · Airport Convergence Hints · Shared & Personal Packing Lists",
+    },
+    intro: {
+      zh: "针对结伴出游中「去往同一目的地、中途共住同一家酒店，但往返航班与出发城市不尽相同」的真实场景，出行舱全新推出「共行主干 + 个人分流支线」架构：无需拆分行程，也无需旅伴先注册账号，即可在同一趟行程下按成员视角独立规划各自的机票车票、共享多晚连住酒店，自动推算机场落地汇合等待时长与返程分流时刻，并将行前准备清单升级为「公共必带 + 个人行李」双层协作模式。",
+      en: "Built for real-world group trips where companions share hotels and activities at the destination while flying in from different cities or times: plan individual flight tracks alongside a shared stay spine inside one trip (even for external companions without an Orbit account), get automatic airport convergence & split-departure hints, and collaborate with a dual-layer Shared Gear + Personal Luggage packing checklist.",
+    },
+    features: [
+      {
+        id: "shared-spine-personal-tracks",
+        tag: { zh: "共行主干 · 个人支线", en: "Shared Spine · Personal Tracks" },
+        title: {
+          zh: "顶部成员视角切换条 · 未注册旅伴一键开启支线 · 多晚酒店连住横幅 · 双层行前清单",
+          en: "Traveler View Switcher · Zero-Signup Companion Tracks · Multi-Night Stay Banners · Dual Packing Checklist",
+        },
+        summary: {
+          zh: "在「全部总览」「只看我」与「只看旅伴」之间一键切换：切入任一成员视角即可专注为其单独导入机票或核对动线，同时完整保留全员共住酒店与公共活动。",
+          en: "Switch seamlessly between All Tracks, My Track, and any companion's track to import or audit individual flights while keeping shared hotels and group activities intact.",
+        },
+        points: {
+          zh: [
+            "成员视角切换与免注册旅伴支线：支持从联络舱一键点选好友，或直接输入未注册旅伴称呼开启专属视角；切换至某人视角导入订单时，机票默认归属该成员，酒店与活动默认全员同行。",
+            "多晚连住酒店跨天展示：酒店节点支持设置入住与退房天数（或从确认单自动识别连住晚数），在按天行程的每一晚自动置顶「今晚住宿（第 X/Y 晚）」横幅及退房日晨间提醒。",
+            "按天时间线全要素补齐：完整展示起降时间区间、航班号/确认码徽标、成员彩色归属胶囊与一键打开 PDF 凭证存根按钮，同行双方均可看到完整清晰的每日动线。",
+            "公共必带与个人行李双层清单：彻底解决多人共享行程下的清单可见性割裂——「公共必带」全员可见、共同勾选与认领，「我的个人行李」支持每位成员各自智能生成专属穿衣与证件清单。",
+          ],
+          en: [
+            "Traveler View Switcher & external companion tracks: Pick a friend from Connections or type any companion's name without requiring signup; importing while viewing a track pre-assigns flights to that traveler while keeping stays shared.",
+            "Multi-night hotel stay spans: Set check-in and check-out days (or auto-detect nights from hotel vouchers) to render Tonight's Stay banners across every covered night plus check-out morning cues.",
+            "Complete day-by-day timeline rows: Displays full departure–arrival time ranges, flight/booking badges, color-coded traveler pills, and 1-tap PDF voucher stub buttons for every member.",
+            "Shared Gear + Personal Luggage packing lists: Shared group gear is visible and checkable by all trip members, while each traveler can independently run Smart Packing for their own private luggage.",
+          ],
+        },
+        visual: "trip_shared_spine_split_tracks",
+        animated: true,
+        jumpCabin: "trips",
+      },
+      {
+        id: "convergence-radar-dual-corridor-map",
+        tag: { zh: "自动汇合 · 双色航线", en: "Convergence · Dual-Track Map" },
+        title: {
+          zh: "异地航班落地自动汇合与返程分流提示 · 按人独立查漏补缺雷达 · 双色飞行走廊与个人日程隔离",
+          en: "Airport Convergence & Split-Departure Hints · Per-Traveler Gap Radar · Multi-Color Flight Map & Calendar Isolation",
+        },
+        summary: {
+          zh: "当两位旅伴从不同城市飞抵同一机场或同城时，系统自动计算先后落地顺序与等待时长；行前雷达按每人各自航线独立核验转机衔接与返程缺口，互不干扰。",
+          en: "Automatically computes arrival order and meetup wait times when companions fly in on separate flights, audits connections and missing return legs per traveler, and isolates personal calendars.",
+        },
+        points: {
+          zh: [
+            "机场落地汇合与返程分流卡片：同日不同航班飞抵目的地时，自动在按天行程生成「汇合点」提示卡（标注谁先落地、相差多少分钟及随后共住酒店）；返程各自飞往不同城市时自动生成「分流点」提醒。",
+            "按人独立核验的行前雷达：转机衔接紧迫度与缺返程机票提醒按每位成员的有效航线独立计算，既不会因同伴同日异地航班产生误报，也能精准提示哪位成员尚未录入返程交通。",
+            "多轨彩色飞行走廊地图：路线与地图支持双色/多色弧线同时呈现全员各自的飞行走廊与目的地汇合点，切换单人视角时地图自动聚焦并重算该成员专属航线视野。",
+            "个人日程与时区纯净隔离：日程与时区舱以及跨时区跳变提醒仅投射「全员同行」与包含你本人的航班及活动，旅伴单独搭乘的航班不会污染你的个人日历或触发专注块误冲突。",
+          ],
+          en: [
+            "Automatic meetup & split-departure cards: Renders Convergence banners on arrival days showing who lands first, wait minutes, and shared hotel check-in, plus Split banners when flying home separately.",
+            "Per-traveler radar & transfer checks: Evaluates tight connections and missing return tickets along each traveler's own track—preventing false cross-traveler warnings while pinpointing who still needs a return flight.",
+            "Multi-color flight corridor map: Draws color-coded flight arcs for each traveler converging on the destination in All Tracks view, and re-centers the bounding box when filtering to a single traveler.",
+            "Personal calendar & timezone isolation: Schedule & Timezone blocks and flight timezone-jump banners only project shared items plus your own track so a friend's flight never blocks your focus calendar.",
+          ],
+        },
+        visual: "convergence_dual_corridor_map",
+        animated: true,
+        jumpCabin: "trips",
+      },
+    ],
+  },
   {
     version: "v0.16.0",
     date: "2026-12-09",

@@ -891,6 +891,7 @@ def build_public_trip_coop_payload(db, project_row, token: str) -> dict[str, Any
         {
             "id": int(r["id"]),
             "day": int(r["day_index"] or 1),
+            "end_day": int(r["end_day"] or 0) if "end_day" in r.keys() else 0,
             "kind": r["kind"],
             "start": r["start_time"] or "",
             "end": r["end_time"] or "",
@@ -901,6 +902,7 @@ def build_public_trip_coop_payload(db, project_row, token: str) -> dict[str, Any
             "title": {"zh": r["title_zh"], "en": r["title_en"]},
             "meta": {"zh": r["meta_zh"] or "", "en": r["meta_en"] or ""},
             "who": r["assignee"] or "",
+            "travelers": travel.parse_travelers_json(r["travelers_json"] if "travelers_json" in r.keys() else "[]"),
         }
         for r in items_rows
     ]
@@ -912,6 +914,9 @@ def build_public_trip_coop_payload(db, project_row, token: str) -> dict[str, Any
             (pid,),
         ).fetchall()
     ]
+    companions_raw = project_row["companions_json"] if "companions_json" in project_row.keys() else "[]"
+    travelers = travel.merge_trip_travelers(members, companions_raw)
+    convergences = travel.compute_trip_convergences(dict(project_row), [dict(r) for r in items_rows], travelers)
     inc_vault = bool(project_row["coop_include_vault"])
     inc_memo = bool(project_row["coop_include_memo"])
     docs = (
@@ -971,8 +976,10 @@ def build_public_trip_coop_payload(db, project_row, token: str) -> dict[str, Any
             "start_date": project_row["start_date"] or "",
             "end_date": project_row["end_date"] or "",
             "members": members,
+            "travelers": travelers,
         },
         "items": items,
+        "convergences": convergences,
         "documents": docs,
         "todos": todos,
         "memo": memo,

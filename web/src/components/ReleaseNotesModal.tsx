@@ -19,6 +19,69 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "trip_shared_spine_split_tracks":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="22" y="20" width="154" height="116" rx="10" className="rn-card-surface" />
+            <rect x="29" y="27" width="46" height="18" rx="9" fill="var(--accent)" fillOpacity="0.16" stroke="var(--accent)" strokeOpacity="0.45" />
+            <text x="52" y="39" textAnchor="middle" className="rn-mono-sm">{zh ? "全部" : "All"}</text>
+            <rect x="79" y="27" width="44" height="18" rx="9" fill="#2563eb" fillOpacity="0.15" />
+            <text x="101" y="39" textAnchor="middle" className="rn-mono-sm">Simon</text>
+            <rect x="127" y="27" width="42" height="18" rx="9" fill="#d97706" fillOpacity="0.16" />
+            <text x="148" y="39" textAnchor="middle" className="rn-mono-sm">Lin</text>
+            <rect x="29" y="51" width="140" height="24" rx="6" className="rn-card-tint" />
+            <circle cx="38" cy="63" r="3.5" fill="#2563eb" />
+            <text x="104" y="67" textAnchor="middle" className="rn-mono-sm">{zh ? "HGH → CTS · 个人航班" : "HGH → CTS · Track A"}</text>
+            <rect x="29" y="79" width="140" height="24" rx="6" className="rn-card-tint" />
+            <circle cx="38" cy="91" r="3.5" fill="#d97706" />
+            <text x="104" y="95" textAnchor="middle" className="rn-mono-sm">{zh ? "PVG → CTS · 旅伴航班" : "PVG → CTS · Track B"}</text>
+            <rect x="29" y="107" width="140" height="22" rx="6" fill="var(--accent)" fillOpacity="0.14" stroke="var(--accent)" strokeOpacity="0.36" />
+            <text x="99" y="121" textAnchor="middle" className="rn-mono-sm">{zh ? "连住第1–4天 · 全员共住" : "Day 1–4 Hotel · Shared"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="184" y="20" width="154" height="116" rx="10" className="rn-card-surface" />
+            <text x="261" y="38" textAnchor="middle" className="rn-txt-bold">{zh ? "双层行前准备清单" : "Dual Packing Lists"}</text>
+            <rect x="192" y="47" width="138" height="36" rx="7" fill="var(--accent)" fillOpacity="0.13" stroke="var(--accent)" strokeOpacity="0.35" />
+            <text x="261" y="62" textAnchor="middle" className="rn-txt-bold">{zh ? "公共必带 · 全员可见" : "Shared Group Gear"}</text>
+            <text x="261" y="75" textAnchor="middle" className="rn-mono-sm">{zh ? "插线板 / 泡澡垫 · 可认领" : "Wi-Fi / Adapter · Co-check"}</text>
+            <rect x="192" y="90" width="138" height="36" rx="7" className="rn-card-tint" />
+            <text x="261" y="105" textAnchor="middle" className="rn-txt-bold">{zh ? "个人行李 · 各自生成" : "My Personal Luggage"}</text>
+            <text x="261" y="118" textAnchor="middle" className="rn-mono-sm">{zh ? "证件 · 衣物 · 天气专属" : "Private Smart Packing"}</text>
+          </g>
+        </svg>
+      );
+
+    case "convergence_dual_corridor_map":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="22" y="20" width="154" height="116" rx="10" className="rn-card-surface" />
+            <path d="M 46 50 Q 98 28 146 72" fill="none" stroke="#2563eb" strokeWidth="2.4" strokeDasharray="5 3" />
+            <path d="M 46 98 Q 98 114 146 72" fill="none" stroke="#d97706" strokeWidth="2.4" strokeDasharray="5 3" />
+            <circle cx="46" cy="50" r="13.5" fill="#2563eb" />
+            <text x="46" y="52.6" textAnchor="middle" fill="#ffffff" fontSize="7.4" fontWeight="700" fontFamily="var(--mono)">HGH</text>
+            <circle cx="46" cy="98" r="13.5" fill="#d97706" />
+            <text x="46" y="100.6" textAnchor="middle" fill="#ffffff" fontSize="7.4" fontWeight="700" fontFamily="var(--mono)">PVG</text>
+            <circle cx="146" cy="72" r="15" fill="var(--accent)" />
+            <text x="146" y="74.8" textAnchor="middle" fill="var(--accent-ink)" fontSize="8" fontWeight="700" fontFamily="var(--mono)">CTS</text>
+            <text x="99" y="129" textAnchor="middle" className="rn-mono-sm">{zh ? "双色航线走廊 · 目的地汇合" : "Dual Flight Corridors"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="184" y="20" width="154" height="116" rx="10" className="rn-card-surface" />
+            <rect x="192" y="28" width="138" height="44" rx="7" fill="var(--accent)" fillOpacity="0.14" stroke="var(--accent)" strokeOpacity="0.38" />
+            <text x="261" y="44" textAnchor="middle" className="rn-txt-bold">{zh ? "CTS 抵达汇合 · 差 45m" : "Converge at CTS · 45m"}</text>
+            <text x="261" y="60" textAnchor="middle" className="rn-mono-sm">{zh ? "15:50 先到 · 共赴日航酒店" : "15:50 & 16:35 → Shared Stay"}</text>
+            <rect x="192" y="79" width="138" height="22" rx="6" className="rn-card-tint" />
+            <text x="261" y="94" textAnchor="middle" className="rn-mono-sm">{zh ? "按人查漏 · 零跨人误报" : "Per-Traveler Gap Radar"}</text>
+            <rect x="192" y="106" width="138" height="22" rx="6" className="rn-card-tint" />
+            <text x="261" y="121" textAnchor="middle" className="rn-mono-sm">{zh ? "个人日程表纯净隔离" : "Personal Calendar Isolation"}</text>
+          </g>
+        </svg>
+      );
+
     case "pwa_offline_vault_pack":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

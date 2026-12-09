@@ -598,3 +598,329 @@
   width: min(440px, 100%);
   margin-top: 8vh;
 }
+
+/* v0.17.0 — Shared Spine + Personal Tracks (Multi-Traveler Split & Converging Itineraries) */
+:root {
+  --track-0: #2563eb;
+  --track-0-bg: rgba(37, 99, 235, 0.12);
+  --track-1: #d97706;
+  --track-1-bg: rgba(217, 119, 6, 0.13);
+  --track-2: #0d9488;
+  --track-2-bg: rgba(13, 148, 136, 0.13);
+  --track-3: #9333ea;
+  --track-3-bg: rgba(147, 51, 234, 0.13);
+}
+.dark {
+  --track-0: #60a5fa;
+  --track-0-bg: rgba(96, 165, 250, 0.16);
+  --track-1: #fbbf24;
+  --track-1-bg: rgba(251, 191, 36, 0.16);
+  --track-2: #2dd4bf;
+  --track-2-bg: rgba(45, 212, 191, 0.16);
+  --track-3: #c084fc;
+  --track-3-bg: rgba(192, 132, 252, 0.16);
+}
+
+.trip-track-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 15px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.trip-track-bar-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.trip-track-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.trip-track-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text3);
+  margin-inline-end: 2px;
+}
+.trip-track-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 31px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+  color: var(--text2);
+  font-size: 12.5px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.trip-track-tab:hover {
+  border-color: var(--border2);
+  color: var(--text);
+}
+.trip-track-tab[data-on="true"] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 650;
+}
+.trip-track-tab[data-track-idx="0"][data-on="true"] {
+  border-color: var(--track-0);
+  background: var(--track-0-bg);
+  color: var(--track-0);
+}
+.trip-track-tab[data-track-idx="1"][data-on="true"] {
+  border-color: var(--track-1);
+  background: var(--track-1-bg);
+  color: var(--track-1);
+}
+.trip-track-tab[data-track-idx="2"][data-on="true"] {
+  border-color: var(--track-2);
+  background: var(--track-2-bg);
+  color: var(--track-2);
+}
+.trip-track-tab[data-track-idx="3"][data-on="true"] {
+  border-color: var(--track-3);
+  background: var(--track-3-bg);
+  color: var(--track-3);
+}
+.trip-track-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+[data-track-idx="0"] .trip-track-dot,
+.trip-track-dot[data-track-idx="0"] { background: var(--track-0); }
+[data-track-idx="1"] .trip-track-dot,
+.trip-track-dot[data-track-idx="1"] { background: var(--track-1); }
+[data-track-idx="2"] .trip-track-dot,
+.trip-track-dot[data-track-idx="2"] { background: var(--track-2); }
+[data-track-idx="3"] .trip-track-dot,
+.trip-track-dot[data-track-idx="3"] { background: var(--track-3); }
+
+.trip-track-cnt {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text3);
+}
+.trip-track-tab[data-on="true"] .trip-track-cnt {
+  color: currentColor;
+  border-color: currentColor;
+}
+.trip-track-note {
+  font-size: 12px;
+  color: var(--text2);
+  line-height: 1.45;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+/* Inline Traveler Badges on Flight / Stay / Day Rows */
+.trip-track-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.trip-track-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 620;
+  line-height: 1.4;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+  color: var(--text2);
+}
+.trip-track-pill.is-shared {
+  background: var(--accent-bg);
+  color: var(--accent);
+  border-color: transparent;
+}
+.trip-track-pill[data-track-idx="0"] {
+  background: var(--track-0-bg);
+  color: var(--track-0);
+  border-color: transparent;
+}
+.trip-track-pill[data-track-idx="1"] {
+  background: var(--track-1-bg);
+  color: var(--track-1);
+  border-color: transparent;
+}
+.trip-track-pill[data-track-idx="2"] {
+  background: var(--track-2-bg);
+  color: var(--track-2);
+  border-color: transparent;
+}
+.trip-track-pill[data-track-idx="3"] {
+  background: var(--track-3-bg);
+  color: var(--track-3);
+}
+
+/* Convergence & Split Banners inside Day Timeline */
+.trip-converge-banner {
+  margin: 8px 12px 4px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border2);
+  background: var(--accent-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.trip-converge-banner[data-kind="split"] {
+  background: var(--bg2);
+}
+.trip-converge-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.trip-converge-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 650;
+}
+.trip-converge-banner p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text2);
+}
+
+/* Multi-Night Hotel Stay Banner inside Day Card */
+.day-stay-banner {
+  margin: 6px 12px 2px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text2);
+}
+.day-stay-banner strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.day-stay-banner.is-checkout {
+  background: transparent;
+  border-style: dashed;
+  color: var(--text3);
+}
+
+/* Enriched Day Row Layout */
+.day ol li .when.when-range {
+  min-width: 78px;
+  font-size: 12px;
+}
+.day-row-main {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.day-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.day-row-sub {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text3);
+}
+
+/* Dual-Layer Packing Scope Controls */
+.trip-packing-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.trip-packing-scope-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px 4px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text3);
+  letter-spacing: 0.01em;
+}
+.trip-packing-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.trip-packing-scope-toggle {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+  padding: 2px;
+  flex: none;
+}
+.trip-packing-scope-toggle button {
+  border: 0;
+  background: transparent;
+  color: var(--text3);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.trip-packing-scope-toggle button[data-on="true"] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Map Multi-Track Legend */
+.map-track-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}

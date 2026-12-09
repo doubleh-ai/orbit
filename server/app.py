@@ -267,15 +267,22 @@ class FocusSessionCreate(Body):
 
 class TripItemCreate(Body):
     day_index: int = Field(default=1, ge=0, le=60)
-    kind: str = Field(default="activity", pattern="^(activity|checklist)$")
+    end_day: int = Field(default=0, ge=0, le=60)
+    kind: str = Field(default="activity", pattern="^(transit|stay|activity|checklist)$")
     title: str = Field(min_length=1, max_length=120)
+    badge: str = Field(default="", max_length=24)
+    meta: str = Field(default="", max_length=160)
     start_time: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
     end_time: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
+    travelers: list[str] | None = Field(default=None, max_length=16)
+    packing_scope: Literal["shared", "personal"] = "shared"
+    assignee: str = Field(default="", max_length=60)
 
 
 class TripItemPatch(Body):
     checked: bool | None = None
     day_index: int | None = Field(default=None, ge=0, le=60)
+    end_day: int | None = Field(default=None, ge=0, le=60)
     badge: str | None = Field(default=None, max_length=24)
     title: str | None = Field(default=None, min_length=1, max_length=120)
     meta: str | None = Field(default=None, max_length=160)
@@ -284,6 +291,9 @@ class TripItemPatch(Body):
     origin_tz: str | None = None
     dest_tz: str | None = None
     day_offset: int | None = Field(default=None, ge=0, le=3)
+    travelers: list[str] | None = Field(default=None, max_length=16)
+    packing_scope: Literal["shared", "personal"] | None = None
+    assignee: str | None = Field(default=None, max_length=60)
 
     @field_validator("origin_tz", "dest_tz")
     @classmethod
@@ -291,6 +301,11 @@ class TripItemPatch(Body):
         if value and not timezones.valid_tz(value):
             raise ValueError("unknown timezone")
         return value
+
+
+class TripCompanionCreateReq(Body):
+    display_name: str = Field(min_length=1, max_length=48)
+    handle: str = Field(default="", max_length=48)
 
 
 _BOOKING_FILE_DATA_URL_RE = re.compile(
@@ -321,6 +336,7 @@ class BookingParseReq(Body):
 class BookingCommitReq(Body):
     kind: str = Field(pattern="^(transit|stay|activity)$")
     day_index: int = Field(default=1, ge=1, le=60)
+    end_day: int = Field(default=0, ge=0, le=60)
     badge: str = Field(default="", max_length=24)
     title_zh: str = Field(min_length=1, max_length=120)
     title_en: str = Field(default="", max_length=120)
@@ -332,6 +348,7 @@ class BookingCommitReq(Body):
     meta_zh: str = Field(default="", max_length=160)
     meta_en: str = Field(default="", max_length=160)
     vault_doc_id: str = Field(default="", max_length=64)
+    travelers: list[str] | None = Field(default=None, max_length=16)
 
     @field_validator("origin_tz", "dest_tz")
     @classmethod
@@ -352,6 +369,7 @@ class TripDocUploadReq(Body):
     auto_parse: bool = True
     auto_commit: bool = False
     guest_name: str = Field(default="", max_length=60)
+    travelers: list[str] | None = Field(default=None, max_length=16)
 
 
 class TripDocPatchReq(Body):
@@ -410,6 +428,7 @@ class GDriveConfigPutReq(Body):
 class GuestCoopItemCreateReq(Body):
     kind: str = Field(default="activity", pattern="^(transit|stay|activity)$")
     day_index: int = Field(default=1, ge=1, le=60)
+    end_day: int = Field(default=0, ge=0, le=60)
     badge: str = Field(default="", max_length=24)
     title: str = Field(min_length=1, max_length=120)
     start_time: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
@@ -417,6 +436,7 @@ class GuestCoopItemCreateReq(Body):
     meta: str = Field(default="", max_length=160)
     guest_name: str = Field(default="Companion", max_length=60)
     vault_doc_id: str = Field(default="", max_length=64)
+    travelers: list[str] | None = Field(default=None, max_length=16)
 
 
 class ChatArchiveToTripReq(Body):
@@ -1177,12 +1197,21 @@ def _trip_item_date(start: str, day_index: int) -> date | None:
 
 def _trip_row(r, project, home_tz: str) -> dict:
     day = _trip_item_date(project["start_date"], r["day_index"])
-    item = {"id": r["id"], "project_id": r["project_id"], "day": r["day_index"], "kind": r["kind"], "start": r["start_time"],
+    r_keys = r.keys()
+    raw_scope = r["packing_scope"] if "packing_scope" in r_keys else ""
+    packing_scope = raw_scope if raw_scope in ("shared", "personal") else (
+        "shared" if (r["kind"] == "checklist" and not r["packing_category"]) else "personal"
+    )
+    item = {"id": r["id"], "project_id": r["project_id"], "day": r["day_index"],
+            "end_day": int(r["end_day"] or 0) if "end_day" in r_keys else 0,
+            "kind": r["kind"], "start": r["start_time"],
             "end": r["end_time"], "origin_tz": r["origin_tz"], "dest_tz": r["dest_tz"], "day_offset": r["day_offset"],
             "badge": r["code_badge"], "title": {"zh": r["title_zh"], "en": r["title_en"]},
             "meta": {"zh": r["meta_zh"], "en": r["meta_en"]}, "checked": bool(r["checked"]), "assignee": r["assignee"],
             "date": day.isoformat() if day else "", "duration_min": None, "home_hint": None,
-            "packing_category": r["packing_category"]}
+            "packing_category": r["packing_category"],
+            "packing_scope": packing_scope,
+            "travelers": travel.parse_travelers_json(r["travelers_json"] if "travelers_json" in r_keys else "[]")}
     if r["kind"] == "transit":
         ocode, dcode = travel.infer_transit_codes(r["title_zh"], r["title_en"], r["meta_zh"])
         if ocode:
@@ -1232,13 +1261,19 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                 members.append({"username": m["username"], "display_name": m["display_name"], "role": m["role"], "timezone": snap})
                 if p["domain"] == "work" and m["username"] != user["username"]:
                     team[m["username"]] = {"username": m["username"], "display_name": m["display_name"], "timezone": snap}
+            companions_list = (
+                travel.parse_companions_json(p["companions_json"] if "companions_json" in p.keys() else "[]")
+                if p["domain"] == "trip" else []
+            )
+            trip_travelers = travel.merge_trip_travelers(members, companions_list) if p["domain"] == "trip" else []
             projects.append({"id": p["id"], "slug": p["slug"], "domain": p["domain"], "name": {"zh": p["name_zh"], "en": p["name_en"]},
                              "description": {"zh": p["description_zh"], "en": p["description_en"]},
                              "visibility": "shared" if len(members) > 1 else "private", "cycle": p["cycle_label"],
                              "timezone": p["timezone"], "start_date": p["start_date"], "end_date": p["end_date"],
                              "status": p["status"], "target_date": p["target_date"], "color": p["color"],
                              "destination": {"zh": p["destination_zh"], "en": p["destination_en"]},
-                             "role": p["role"], "members": members})
+                             "role": p["role"], "members": members,
+                             "companions": companions_list, "travelers": trip_travelers})
         ids = [p["id"] for p in projects if project_id is None or p["id"] == project_id]
         if project_id is not None and not ids:
             raise HTTPException(404, "project not found")
@@ -1274,7 +1309,8 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                 trip_items = []
                 for r in db.execute(
                     f"SELECT t.* FROM trip_items t JOIN projects p ON p.id=t.project_id WHERE t.project_id IN ({marks}) "
-                    "AND (t.packing_category='' OR COALESCE(t.packing_user_id, p.owner_id)=?) ORDER BY t.day_index,t.start_time,t.id",
+                    "AND (t.kind != 'checklist' OR t.packing_scope = 'shared' OR COALESCE(t.packing_user_id, p.owner_id)=?) "
+                    "ORDER BY t.day_index,t.start_time,t.id",
                     (*trip_ids, uid),
                 ):
                     row_dict = _trip_row(r, by_id[r["project_id"]], home)
@@ -1283,7 +1319,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                     trip_items.append(row_dict)
                 for tid in trip_ids:
                     exps = [dict(r) for r in db.execute("SELECT * FROM trip_expenses WHERE project_id=? ORDER BY id DESC", (tid,)).fetchall()]
-                    mnames = [m["username"] for m in proj_by_id[tid]["members"]]
+                    mnames = [tv["username"] for tv in (proj_by_id[tid].get("travelers") or proj_by_id[tid]["members"])]
                     expense_summaries[tid] = travel.summarize_expenses(exps, mnames)
                     for item, expense in zip(expense_summaries[tid]["items"], exps):
                         item["can_delete"] = expense["user_id"] == uid
@@ -1870,9 +1906,122 @@ def public_trip_pass(token: str):
     }, headers=PUBLIC_LINK_HEADERS)
 
 
+def _trip_traveler_roster(db, project_id: int, project_row) -> list[dict]:
+    members = [
+        dict(r) for r in db.execute(
+            "SELECT u.username, u.display_name, m.role FROM project_members m "
+            "JOIN users u ON u.id=m.user_id WHERE m.project_id=? ORDER BY m.joined_at, u.id",
+            (project_id,),
+        ).fetchall()
+    ]
+    comp_raw = project_row["companions_json"] if "companions_json" in project_row.keys() else "[]"
+    return travel.merge_trip_travelers(members, comp_raw)
+
+
+def _trip_has_personal_tracks(db, project_id: int) -> bool:
+    row = db.execute(
+        "SELECT 1 FROM trip_items WHERE project_id=? AND kind!='checklist' "
+        "AND travelers_json NOT IN ('', '[]') LIMIT 1",
+        (project_id,),
+    ).fetchone()
+    return row is not None
+
+
+def _resolve_item_travelers(
+    explicit: list[str] | None,
+    kind: str,
+    actor_key: str,
+    roster_count: int,
+    *,
+    has_personal_tracks: bool = False,
+) -> list[str]:
+    if explicit is not None:
+        return travel.normalize_travelers_list(explicit)
+    if kind == "transit" and roster_count >= 2 and has_personal_tracks and actor_key:
+        tid = travel.normalize_traveler_id(actor_key)
+        return [tid] if tid else []
+    return []
+
+
+@app.post("/api/trips/{project_id}/companions", status_code=201)
+def add_trip_companion(project_id: int, body: TripCompanionCreateReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    dname = body.display_name.strip()
+    handle = body.handle.strip()
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        project = _need_trip(db, project_id, uid, write=True)
+        members = [
+            dict(r) for r in db.execute(
+                "SELECT u.username, u.display_name, m.role FROM project_members m "
+                "JOIN users u ON u.id=m.user_id WHERE m.project_id=? ORDER BY m.joined_at, u.id",
+                (project_id,),
+            ).fetchall()
+        ]
+        existing_comps = travel.parse_companions_json(
+            project["companions_json"] if "companions_json" in project.keys() else "[]"
+        )
+        member_keys = {travel.normalize_traveler_id(m["username"]) for m in members}
+        comp_keys = {c["username"] for c in existing_comps}
+        base_key = travel.normalize_traveler_id(handle or dname) or "companion"
+        cand = base_key
+        if cand not in member_keys and cand not in comp_keys:
+            new_comp = {
+                "username": cand,
+                "display_name": dname,
+                "handle": handle or f"@{cand}",
+                "role": "companion",
+                "is_external": True,
+            }
+            existing_comps.append(new_comp)
+            db.execute(
+                "UPDATE projects SET companions_json=?, updated_at=? WHERE id=?",
+                (json.dumps(existing_comps, ensure_ascii=False), int(time.time()), project_id),
+            )
+            ledger.ensure_trip_ledger(db, project_id, uid)
+        else:
+            new_comp = next(
+                (c for c in existing_comps if c["username"] == cand),
+                {"username": cand, "display_name": dname, "handle": handle or f"@{cand}", "role": "editor", "is_external": False},
+            )
+        travelers = travel.merge_trip_travelers(members, existing_comps)
+    bump()
+    return {"companion": new_comp, "companions": existing_comps, "travelers": travelers}
+
+
+@app.delete("/api/trips/{project_id}/companions/{companion_key}")
+def remove_trip_companion(project_id: int, companion_key: str, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    target = travel.normalize_traveler_id(companion_key)
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        project = _need_trip(db, project_id, uid, write=True)
+        existing_comps = travel.parse_companions_json(
+            project["companions_json"] if "companions_json" in project.keys() else "[]"
+        )
+        next_comps = [c for c in existing_comps if c["username"] != target]
+        if len(next_comps) == len(existing_comps):
+            raise HTTPException(404, "companion not found")
+        db.execute(
+            "UPDATE projects SET companions_json=?, updated_at=? WHERE id=?",
+            (json.dumps(next_comps, ensure_ascii=False), int(time.time()), project_id),
+        )
+        members = [
+            dict(r) for r in db.execute(
+                "SELECT u.username, u.display_name, m.role FROM project_members m "
+                "JOIN users u ON u.id=m.user_id WHERE m.project_id=? ORDER BY m.joined_at, u.id",
+                (project_id,),
+            ).fetchall()
+        ]
+        travelers = travel.merge_trip_travelers(members, next_comps)
+    bump()
+    return {"ok": True, "companions": next_comps, "travelers": travelers}
+
+
 def _trip_packing(db, project, uid: int):
     return db.execute(
-        "SELECT * FROM trip_items WHERE project_id=? AND kind='checklist' AND COALESCE(packing_user_id,?)=? ORDER BY id",
+        "SELECT * FROM trip_items WHERE project_id=? AND kind='checklist' "
+        "AND COALESCE(packing_user_id,?)=? ORDER BY id",
         (project["id"], project["owner_id"], uid),
     ).fetchall()
 
@@ -1902,7 +2051,7 @@ def generate_trip_packing(project_id: int, ctx=Depends(auth)):
             quantity = f"×{item['quantity']}" if item["quantity"] > 1 else ""
             db.execute(
                 "INSERT INTO trip_items(project_id, kind, day_index, title_zh, title_en, meta_zh, meta_en, "
-                "packing_category, packing_user_id, created_at) VALUES(?, 'checklist', 0, ?, ?, ?, ?, ?, ?, ?)",
+                "packing_category, packing_user_id, packing_scope, created_at) VALUES(?, 'checklist', 0, ?, ?, ?, ?, ?, ?, 'personal', ?)",
                 (project_id, item["title_zh"], item["title_en"], quantity, quantity, item["category"], uid, int(time.time())),
             )
             seen.update(titles)
@@ -1919,12 +2068,24 @@ def generate_trip_packing(project_id: int, ctx=Depends(auth)):
 @app.post("/api/trips/{project_id}/items", status_code=201)
 def add_trip_item(project_id: int, body: TripItemCreate, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
+    uname = ctx["user"]["username"]
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         project = _need_trip(db, project_id, uid, write=True)
+        roster = _trip_traveler_roster(db, project_id, project)
+        has_split = _trip_has_personal_tracks(db, project_id)
         day = 0 if body.kind == "checklist" else max(body.day_index, 1)
-        iid = seed.add_trip_item(db, project_id, body.kind, body.title, body.title, day, body.start_time, body.end_time,
-                                 dest_tz=project["timezone"] if body.kind == "activity" else "", who=ctx["user"]["username"])
+        end_day = max(0, body.end_day) if body.kind == "stay" else 0
+        travelers = [] if body.kind == "checklist" else _resolve_item_travelers(body.travelers, body.kind, uname, len(roster), has_personal_tracks=has_split)
+        scope = body.packing_scope if body.kind == "checklist" else "personal"
+        who = (body.assignee.strip() or uname) if body.kind == "checklist" else uname
+        iid = seed.add_trip_item(
+            db, project_id, body.kind, body.title, body.title, day, body.start_time, body.end_time,
+            dest_tz=project["timezone"] if body.kind in ("activity", "stay") else "",
+            badge=body.badge.strip(), mz=body.meta.strip(), me=body.meta.strip(),
+            who=who, travelers_json=json.dumps(travelers, ensure_ascii=False),
+            end_day=end_day, packing_scope=scope,
+        )
         if body.kind == "checklist":
             db.execute("UPDATE trip_items SET packing_user_id=? WHERE id=?", (uid, iid))
     bump()
@@ -1932,8 +2093,9 @@ def add_trip_item(project_id: int, body: TripItemCreate, ctx=Depends(auth)):
 
 
 _TRIP_ITEM_PATCH_COLS = frozenset({
-    "checked", "day_index", "code_badge", "title_zh", "title_en", "meta_zh", "meta_en",
+    "checked", "day_index", "end_day", "code_badge", "title_zh", "title_en", "meta_zh", "meta_en",
     "start_time", "end_time", "origin_tz", "dest_tz", "day_offset",
+    "travelers_json", "packing_scope", "assignee",
 })
 
 
@@ -1949,13 +2111,15 @@ def patch_trip_item(item_id: int, body: TripItemPatch, ctx=Depends(auth)):
             changes["title_zh"] = changes["title_en"] = value
         elif key == "meta":
             changes["meta_zh"] = changes["meta_en"] = value
+        elif key == "travelers":
+            changes["travelers_json"] = json.dumps(travel.normalize_travelers_list(value), ensure_ascii=False)
         elif key in _TRIP_ITEM_PATCH_COLS:
             changes[key] = int(value) if isinstance(value, bool) else value
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         item = db.execute(
             "SELECT t.project_id FROM trip_items t JOIN projects p ON p.id=t.project_id WHERE t.id=? "
-            "AND (t.packing_category='' OR COALESCE(t.packing_user_id,p.owner_id)=?)",
+            "AND (t.kind != 'checklist' OR t.packing_scope = 'shared' OR COALESCE(t.packing_user_id,p.owner_id)=?)",
             (item_id, uid),
         ).fetchone()
         if not item:
@@ -1975,7 +2139,7 @@ def delete_trip_item(item_id: int, ctx=Depends(auth)):
         db.execute("BEGIN IMMEDIATE")
         item = db.execute(
             "SELECT t.* FROM trip_items t JOIN projects p ON p.id=t.project_id WHERE t.id=? "
-            "AND (t.packing_category='' OR COALESCE(t.packing_user_id,p.owner_id)=?)",
+            "AND (t.kind != 'checklist' OR t.packing_scope = 'shared' OR COALESCE(t.packing_user_id,p.owner_id)=?)",
             (item_id, uid),
         ).fetchone()
         if not item:
@@ -2107,13 +2271,19 @@ def parse_trip_booking(project_id: int, body: BookingParseReq, ctx=Depends(auth)
 @app.post("/api/trips/{project_id}/ingest/commit", status_code=201)
 def commit_trip_booking(project_id: int, body: BookingCommitReq, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
+    uname = ctx["user"]["username"]
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         project = _need_trip(db, project_id, uid, write=True)
+        roster = _trip_traveler_roster(db, project_id, project)
+        has_split = _trip_has_personal_tracks(db, project_id)
+        travelers = _resolve_item_travelers(body.travelers, body.kind, uname, len(roster), has_personal_tracks=has_split)
+        end_day = max(0, body.end_day) if body.kind == "stay" else 0
         iid = seed.add_trip_item(
             db, project_id, body.kind, body.title_zh, body.title_en or body.title_zh, body.day_index,
             body.start_time, body.end_time, body.origin_tz, body.dest_tz or project["timezone"],
-            body.day_offset, body.badge, body.meta_zh, body.meta_en or body.meta_zh, who=ctx["user"]["username"],
+            body.day_offset, body.badge, body.meta_zh, body.meta_en or body.meta_zh, who=uname,
+            travelers_json=json.dumps(travelers, ensure_ascii=False), end_day=end_day,
         )
         if body.vault_doc_id:
             db.execute(
@@ -2193,7 +2363,11 @@ def upload_trip_document(project_id: int, body: TripDocUploadReq, ctx=Depends(au
             if not chk:
                 linked_item_id = None
         if body.auto_commit and drafts:
+            roster = _trip_traveler_roster(db, project_id, project)
+            has_split = _trip_has_personal_tracks(db, project_id)
             for d in drafts:
+                d_travelers = _resolve_item_travelers(body.travelers, d["kind"], ctx["user"]["username"], len(roster), has_personal_tracks=has_split)
+                d_end_day = max(0, int(d.get("end_day") or 0)) if d["kind"] == "stay" else 0
                 cid = seed.add_trip_item(
                     db, project_id, d["kind"], d["title_zh"], d.get("title_en") or d["title_zh"],
                     max(1, min(60, int(d.get("day_index") or 1))),
@@ -2203,6 +2377,8 @@ def upload_trip_document(project_id: int, body: TripDocUploadReq, ctx=Depends(au
                     max(0, min(3, int(d.get("day_offset") or 0))) if d["kind"] == "transit" else 0,
                     d.get("badge", ""), d.get("meta_zh", ""), d.get("meta_en") or d.get("meta_zh", ""),
                     who=ctx["user"]["username"],
+                    travelers_json=json.dumps(d_travelers, ensure_ascii=False),
+                    end_day=d_end_day,
                 )
                 committed_ids.append(cid)
             if committed_ids and linked_item_id is None:
@@ -2516,10 +2692,15 @@ def add_public_trip_coop_item(token: str, body: GuestCoopItemCreateReq, request:
         if locked_resp is not None:
             raise HTTPException(401, "passcode required", headers=PUBLIC_LINK_HEADERS)
         pid = int(proj["id"])
+        roster = _trip_traveler_roster(db, pid, proj)
+        has_split = _trip_has_personal_tracks(db, pid)
+        travelers = _resolve_item_travelers(body.travelers, body.kind, guest, len(roster), has_personal_tracks=has_split)
+        end_day = max(0, body.end_day) if body.kind == "stay" else 0
         iid = seed.add_trip_item(
             db, pid, body.kind, body.title.strip(), body.title.strip(), body.day_index,
             body.start_time, body.end_time, "", proj["timezone"], 0,
             body.badge.strip(), body.meta.strip(), body.meta.strip(), who=guest,
+            travelers_json=json.dumps(travelers, ensure_ascii=False), end_day=end_day,
         )
         if body.vault_doc_id:
             db.execute(
@@ -2562,7 +2743,11 @@ def upload_public_trip_coop_doc(token: str, body: TripDocUploadReq, request: Req
         committed_ids: list[int] = []
         linked_item_id = None
         if body.auto_commit and drafts:
+            roster = _trip_traveler_roster(db, pid, proj)
+            has_split = _trip_has_personal_tracks(db, pid)
             for d in drafts:
+                d_travelers = _resolve_item_travelers(body.travelers, d["kind"], guest, len(roster), has_personal_tracks=has_split)
+                d_end_day = max(0, int(d.get("end_day") or 0)) if d["kind"] == "stay" else 0
                 cid = seed.add_trip_item(
                     db, pid, d["kind"], d["title_zh"], d.get("title_en") or d["title_zh"],
                     max(1, min(60, int(d.get("day_index") or 1))),
@@ -2572,6 +2757,8 @@ def upload_public_trip_coop_doc(token: str, body: TripDocUploadReq, request: Req
                     max(0, min(3, int(d.get("day_offset") or 0))) if d["kind"] == "transit" else 0,
                     d.get("badge", ""), d.get("meta_zh", ""), d.get("meta_en") or d.get("meta_zh", ""),
                     who=guest,
+                    travelers_json=json.dumps(d_travelers, ensure_ascii=False),
+                    end_day=d_end_day,
                 )
                 committed_ids.append(cid)
             if committed_ids:
@@ -2773,15 +2960,16 @@ def get_trip_radar(project_id: int, ctx=Depends(auth)):
     with get_db() as db:
         db.execute("BEGIN")
         project = _need_trip(db, project_id, uid)
+        roster = _trip_traveler_roster(db, project_id, project)
         items = db.execute(
             "SELECT * FROM trip_items WHERE project_id=? AND kind IN ('transit','stay','activity') ORDER BY day_index,start_time,id", (project_id,),
         ).fetchall()
         vault = db.execute("SELECT * FROM life_vault WHERE user_id=?", (uid,)).fetchall()
-    return travel.trip_radar(dict(project), [dict(r) for r in items], [dict(v) for v in vault])
+    return travel.trip_radar(dict(project), [dict(r) for r in items], [dict(v) for v in vault], travelers=roster)
 
 
 @app.get("/api/trips/{project_id}/route-map")
-def get_trip_route_map(project_id: int, ctx=Depends(auth)):
+def get_trip_route_map(project_id: int, traveler: str = "", ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     with get_db() as db:
         db.execute("BEGIN")
@@ -2790,7 +2978,10 @@ def get_trip_route_map(project_id: int, ctx=Depends(auth)):
             "SELECT * FROM trip_items WHERE project_id=? AND kind IN ('transit','stay','activity') AND packing_category='' ORDER BY day_index,start_time,id",
             (project_id,),
         ).fetchall()
-    return travel.build_route_map(dict(project), [dict(r) for r in items])
+    item_dicts = [dict(r) for r in items]
+    if traveler.strip():
+        item_dicts = [it for it in item_dicts if travel.item_applies_to_traveler(it, traveler)]
+    return travel.build_route_map(dict(project), item_dicts)
 
 
 @app.get("/api/maps/tiles/{style}/{z}/{x}/{y}")
@@ -2813,12 +3004,14 @@ def add_trip_expense_api(project_id: int, body: TripExpenseCreate, ctx=Depends(a
     uid = ctx["user"]["id"]
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
-        _need_trip(db, project_id, uid, write=True)
+        project = _need_trip(db, project_id, uid, write=True)
+        roster = _trip_traveler_roster(db, project_id, project)
+        member_set = {tv["username"] for tv in roster}
         member_rows = db.execute(
             "SELECT u.username FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=?",
             (project_id,),
         ).fetchall()
-        member_set = {r["username"] for r in member_rows}
+        member_set.update(r["username"] for r in member_rows)
         if body.payer not in member_set:
             raise HTTPException(422, "payer must be a trip member")
         beneficiaries = [b for b in dict.fromkeys(body.beneficiaries) if b in member_set]

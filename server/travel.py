@@ -536,9 +536,11 @@ def parse_booking(
         title = cleaned[:48] if cleaned else ("目的地精选酒店" if not filename else filename.rsplit(".", 1)[0][:48])
         check_in = norm_times[0] if len(norm_times) >= 1 else "15:00"
         check_out = norm_times[1] if len(norm_times) >= 2 else "11:00"
+        end_day = _infer_stay_end_day(combined, day_index, trip_start, trip_days)
         return {
             "kind": "stay",
             "day_index": day_index,
+            "end_day": end_day,
             "badge": badge,
             "title_zh": title,
             "title_en": title,
@@ -609,6 +611,133 @@ _BOOKING_KIND_MAP = {
 }
 _RAIL_HINT_RE = re.compile(r"(?:^[GDZTK]\d+|高铁|动车|新干线|火车站|车站|shinkansen|station|rail|train)", re.IGNORECASE)
 _HHMM_FLEX_RE = re.compile(r"^\s*([01]?\d|2[0-3]):([0-5]\d)\s*$")
+
+
+def _infer_stay_end_day(combined: str, day_index: int, trip_start: str, trip_days: int) -> int:
+    m_nights = re.search(r"(\d{1,2})\s*(?:晚|夜|泊|nights?)\b", combined, re.IGNORECASE)
+    if m_nights:
+        nights = max(1, min(30, int(m_nights.group(1))))
+        return min(60, day_index + nights)
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", trip_start or ""):
+        iso_dates = re.findall(r"(\d{4}-\d{2}-\d{2})", combined)
+        if len(iso_dates) >= 2:
+            try:
+                d_out = (date.fromisoformat(iso_dates[1]) - date.fromisoformat(trip_start)).days + 1
+                if day_index < d_out <= 60:
+                    return d_out
+            except ValueError:
+                pass
+        year = int(trip_start[:4])
+        md_dates = re.findall(r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?", combined)
+        if len(md_dates) >= 2:
+            try:
+                d_out = (date(year, int(md_dates[1][0]), int(md_dates[1][1])) - date.fromisoformat(trip_start)).days + 1
+                if day_index < d_out <= 60:
+                    return d_out
+            except ValueError:
+                pass
+    if trip_days >= 2 and day_index < trip_days:
+        return min(60, trip_days if day_index == 1 else day_index + 1)
+    return 0
+
+
+_TRAVELER_CLEAN_RE = re.compile(r"[^a-z0-9\u4e00-\u9fff._-]+")
+
+
+def normalize_traveler_id(raw: object) -> str:
+    s = str(raw or "").strip().lstrip("@").lower()
+    s = _TRAVELER_CLEAN_RE.sub("_", s).strip("._-")[:32]
+    return s
+
+
+def normalize_travelers_list(raw: object) -> list[str]:
+    if not raw:
+        return []
+    seq = raw
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s or s == "[]":
+            return []
+        try:
+            seq = json.loads(s)
+        except (TypeError, ValueError):
+            seq = [p.strip() for p in s.split(",") if p.strip()]
+    if not isinstance(seq, (list, tuple)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in seq:
+        tid = normalize_traveler_id(item)
+        if tid and tid not in seen:
+            seen.add(tid)
+            out.append(tid)
+    return out
+
+
+def parse_travelers_json(raw: object) -> list[str]:
+    return normalize_travelers_list(raw)
+
+
+def parse_companions_json(raw: object) -> list[dict]:
+    if not raw:
+        return []
+    data = raw
+    if isinstance(raw, str):
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+    if not isinstance(data, list):
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for c in data:
+        if not isinstance(c, dict):
+            continue
+        uname = normalize_traveler_id(c.get("username") or c.get("key") or c.get("handle") or c.get("display_name"))
+        if not uname or uname in seen:
+            continue
+        seen.add(uname)
+        dname = str(c.get("display_name") or uname).strip()[:48] or uname
+        handle = str(c.get("handle") or "").strip()[:48]
+        out.append({
+            "username": uname,
+            "display_name": dname,
+            "handle": handle,
+            "role": "companion",
+            "is_external": True,
+        })
+    return out
+
+
+def merge_trip_travelers(members: list[dict] | None, companions_raw: object = None) -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    for m in members or []:
+        uname = normalize_traveler_id(m.get("username"))
+        if not uname or uname in seen:
+            continue
+        seen.add(uname)
+        out.append({
+            "username": uname,
+            "display_name": str(m.get("display_name") or m.get("username") or uname),
+            "role": str(m.get("role") or "editor"),
+            "handle": f"@{uname}",
+            "is_external": False,
+        })
+    for c in parse_companions_json(companions_raw):
+        if c["username"] not in seen:
+            seen.add(c["username"])
+            out.append(c)
+    return out
+
+
+def item_applies_to_traveler(item: dict, traveler_username: str) -> bool:
+    tid = normalize_traveler_id(traveler_username)
+    if not tid:
+        return True
+    assigned = parse_travelers_json(item.get("travelers") if "travelers" in item else item.get("travelers_json"))
+    return len(assigned) == 0 or tid in assigned
 
 
 def _norm_hhmm(value: object) -> str:
@@ -723,9 +852,18 @@ def normalize_booking_draft(
         origin_tz = ""
         dest_tz = raw_dest_tz if timezones.valid_tz(raw_dest_tz) else safe_trip_tz
 
+    raw_end_day = raw.get("end_day")
+    try:
+        end_day = max(0, min(60, int(raw_end_day or 0)))
+    except (TypeError, ValueError):
+        end_day = 0
+    if kind == "stay" and end_day <= day_index:
+        end_day = _infer_stay_end_day(f"{title_zh} {meta_zh} {meta_en}", day_index, trip_start, trip_days)
+
     return {
         "kind": kind,
         "day_index": day_index,
+        "end_day": end_day if kind == "stay" else 0,
         "badge": badge,
         "title_zh": title_zh,
         "title_en": title_en,
@@ -1226,7 +1364,7 @@ def _build_transit_corridor(
     stops: list[dict] = []
     legs: list[dict] = []
     default_tz = project.get("timezone") or "Asia/Tokyo"
-    last_stop_by_day: dict[int, tuple[str, dict]] = {}
+    last_stop_by_track: dict[tuple[int, tuple[str, ...]], tuple[str, dict]] = {}
     total_km = 0.0
     ordered_items = sorted(
         transit_items,
@@ -1234,6 +1372,8 @@ def _build_transit_corridor(
     )
     for it in ordered_items:
         day_num = int(it.get("day_index") or 1)
+        it_travelers = parse_travelers_json(it.get("travelers") if "travelers" in it else it.get("travelers_json"))
+        track_key = (day_num, tuple(it_travelers))
         aps = _extract_ordered_airports(it.get("title_zh", ""))
         if len(aps) < 2:
             aps = _extract_ordered_airports(it.get("title_en", ""))
@@ -1259,7 +1399,7 @@ def _build_transit_corridor(
         else:
             continue
 
-        prev = last_stop_by_day.get(day_num)
+        prev = last_stop_by_track.get(track_key)
         if prev and prev[0] == ocode:
             orig_stop = prev[1]
         else:
@@ -1270,6 +1410,7 @@ def _build_transit_corridor(
                 "kind": "transit",
                 "time": it.get("start_time") or "",
                 "badge": ocode,
+                "travelers": it_travelers,
                 "title": {"zh": f"{oinfo['city_zh']} ({ocode})", "en": f"{oinfo['city_en']} ({ocode})"},
                 "meta": {"zh": it.get("meta_zh", ""), "en": it.get("meta_en", "")},
                 **o_geo,
@@ -1283,12 +1424,13 @@ def _build_transit_corridor(
             "kind": "transit",
             "time": it.get("end_time") or "",
             "badge": dcode,
+            "travelers": it_travelers,
             "title": {"zh": f"{dinfo['city_zh']} ({dcode})", "en": f"{dinfo['city_en']} ({dcode})"},
             "meta": {"zh": it.get("meta_zh", ""), "en": it.get("meta_en", "")},
             **d_geo,
         }
         stops.append(dest_stop)
-        last_stop_by_day[day_num] = (dcode, dest_stop)
+        last_stop_by_track[track_key] = (dcode, dest_stop)
 
         km = _haversine_km(orig_stop["lat"], orig_stop["lon"], dest_stop["lat"], dest_stop["lon"])
         mins = _transit_minutes(it, km, default_tz)
@@ -1306,6 +1448,7 @@ def _build_transit_corridor(
             "transit_min": mins,
             "badge": it.get("code_badge") or "",
             "kind": "transit",
+            "travelers": it_travelers,
         })
 
     bbox = _project_coords(stops, pad_x=96.0, pad_y=68.0, min_sep=64.0)
@@ -1330,12 +1473,15 @@ def build_route_map(project: dict, items: list[dict]) -> dict:
     stops: list[dict] = []
     for it in local_items:
         geo = resolve_spot_and_card(it, base_lat, base_lon, city_zh, city_en)
+        it_travelers = parse_travelers_json(it.get("travelers") if "travelers" in it else it.get("travelers_json"))
         stops.append({
             "id": it["id"],
             "day": int(it["day_index"] or 1),
+            "end_day": int(it.get("end_day") or 0),
             "kind": it["kind"],
             "time": it.get("start_time") or "",
             "badge": it.get("code_badge") or "",
+            "travelers": it_travelers,
             "title": {"zh": it["title_zh"], "en": it["title_en"]},
             "meta": {"zh": it.get("meta_zh", ""), "en": it.get("meta_en", "")},
             **geo,
@@ -1607,72 +1753,314 @@ def trip_itinerary_ics(project: dict, items: list[dict], fallback_day: str = "")
     return "\r\n".join(lines) + "\r\n"
 
 
-def detect_transfer_alerts(project: dict, items: list[dict]) -> list[dict]:
+def _effective_travelers(items: list[dict], travelers: list[dict] | None = None) -> list[dict]:
+    roster: list[dict] = []
+    seen: set[str] = set()
+    for t in travelers or []:
+        u = normalize_traveler_id(t.get("username"))
+        if u and u not in seen:
+            seen.add(u)
+            roster.append({
+                "username": u,
+                "display_name": str(t.get("display_name") or u),
+            })
+    for it in items:
+        for u in parse_travelers_json(it.get("travelers") if "travelers" in it else it.get("travelers_json")):
+            if u not in seen:
+                seen.add(u)
+                roster.append({"username": u, "display_name": u})
+    return roster
+
+
+def compute_trip_convergences(project: dict, items: list[dict], travelers: list[dict] | None = None) -> list[dict]:
+    """Detect arrival meetup points and departure split points when travelers take different flights."""
+    roster = _effective_travelers(items, travelers)
+    if len(roster) < 2:
+        return []
+    name_by_u = {t["username"]: t["display_name"] for t in roster}
     tz = project.get("timezone") or "Asia/Tokyo"
-    transits = [i for i in items if i.get("kind") == "transit"]
-    by_day: dict[int, list[dict]] = {}
-    for tr in transits:
-        by_day.setdefault(int(tr.get("day_index") or 1), []).append(tr)
-    alerts: list[dict] = []
     ref_start = project.get("start_date") or date.today().isoformat()
     try:
         base_d = date.fromisoformat(ref_start)
     except ValueError:
         base_d = date.today()
-    for day_num, legs in sorted(by_day.items()):
-        if len(legs) < 2:
+
+    transits = [i for i in items if i.get("kind") == "transit"]
+    stays = [i for i in items if i.get("kind") == "stay"]
+
+    by_day_user: dict[int, dict[str, list[dict]]] = {}
+    for tr in transits:
+        assigned = parse_travelers_json(tr.get("travelers") if "travelers" in tr else tr.get("travelers_json"))
+        if not assigned:
             continue
-        legs.sort(key=lambda x: (x.get("start_time") or "99:99", int(x.get("id") or 0)))
+        day_num = int(tr.get("day_index") or 1)
+        for u in assigned:
+            by_day_user.setdefault(day_num, {}).setdefault(u, []).append(tr)
+
+    hints: list[dict] = []
+    for day_num, user_legs in sorted(by_day_user.items()):
+        if len(user_legs) < 2:
+            continue
         day_d = base_d + timedelta(days=max(day_num - 1, 0))
-        for a, b in zip(legs, legs[1:]):
-            me = _HHMM_RE.match((a.get("end_time") or "").strip())
-            ms = _HHMM_RE.match((b.get("start_time") or "").strip())
-            if not (me and ms):
-                continue
-            dtz = a.get("dest_tz") if timezones.valid_tz(a.get("dest_tz") or "") else tz
-            otz = b.get("origin_tz") if timezones.valid_tz(b.get("origin_tz") or "") else dtz
-            arr_d = day_d + timedelta(days=max(int(a.get("day_offset") or 0), 0))
-            dt_arr = datetime(arr_d.year, arr_d.month, arr_d.day, int(me.group(1)), int(me.group(2)), tzinfo=ZoneInfo(dtz))
-            dt_dep = datetime(day_d.year, day_d.month, day_d.day, int(ms.group(1)), int(ms.group(2)), tzinfo=ZoneInfo(otz))
-            layover = int(round((dt_dep - dt_arr).total_seconds() / 60))
-            if layover < 0:
-                continue
-            _, d1 = infer_transit_codes(a.get("title_zh", ""), a.get("title_en", ""), a.get("meta_zh", ""))
-            o2, _ = infer_transit_codes(b.get("title_zh", ""), b.get("title_en", ""), b.get("meta_zh", ""))
-            b1 = a.get("code_badge") or d1 or "前序航班"
-            b2 = b.get("code_badge") or o2 or "后序航班"
-            if d1 and o2 and d1 != o2 and layover < 240:
-                alerts.append({
-                    "kind": "cross_airport_transfer",
-                    "severity": "warn",
-                    "agent": "roam",
-                    "title": {
-                        "zh": f"第 {day_num} 天跨机场中转紧迫：{d1} → {o2} 仅余 {layover} 分钟",
-                        "en": f"Day {day_num} cross-airport transfer tight: {d1} → {o2} ({layover} min)",
-                    },
-                    "detail": {
-                        "zh": f"{b1} 抵达 {d1} 后需换乘至 {o2} 搭乘 {b2}，跨机场通关与地面交通建议至少预留 240 分钟。",
-                        "en": f"Moving from {d1} ({b1}) to {o2} ({b2}) requires immigration plus ground transfer; allow at least 240 min.",
-                    },
+        final_arrivals: list[dict] = []
+        first_departures: list[dict] = []
+        for u, legs in user_legs.items():
+            legs_sorted = sorted(legs, key=lambda x: (x.get("start_time") or "99:99", int(x.get("id") or 0)))
+            last_leg = legs_sorted[-1]
+            first_leg = legs_sorted[0]
+            _, d_code = infer_transit_codes(last_leg.get("title_zh", ""), last_leg.get("title_en", ""), last_leg.get("meta_zh", ""))
+            o_code, d_first = infer_transit_codes(first_leg.get("title_zh", ""), first_leg.get("title_en", ""), first_leg.get("meta_zh", ""))
+            me = _HHMM_RE.match((last_leg.get("end_time") or "").strip())
+            if d_code and me:
+                dtz = last_leg.get("dest_tz") if timezones.valid_tz(last_leg.get("dest_tz") or "") else tz
+                arr_d = day_d + timedelta(days=max(int(last_leg.get("day_offset") or 0), 0))
+                arr_dt = datetime(arr_d.year, arr_d.month, arr_d.day, int(me.group(1)), int(me.group(2)), tzinfo=ZoneInfo(dtz))
+                ap_info = AIRPORTS.get(d_code, {})
+                final_arrivals.append({
+                    "username": u,
+                    "display_name": name_by_u.get(u, u),
+                    "item_id": int(last_leg.get("id") or 0),
+                    "dest_code": d_code,
+                    "city_zh": ap_info.get("city_zh", d_code),
+                    "city_en": ap_info.get("city_en", d_code),
+                    "arr_time": f"{int(me.group(1)):02d}:{me.group(2)}",
+                    "arr_dt": arr_dt,
+                    "badge": last_leg.get("code_badge") or "",
                 })
-            elif layover < 90:
-                alerts.append({
-                    "kind": "tight_transfer",
-                    "severity": "warn",
-                    "agent": "roam",
-                    "title": {
-                        "zh": f"第 {day_num} 天联程转机偏紧：{b1} → {b2} 间隔 {layover} 分钟",
-                        "en": f"Day {day_num} tight connection: {b1} → {b2} ({layover} min)",
-                    },
-                    "detail": {
-                        "zh": "同日衔接不足 90 分钟，请核对是否行李直挂及航站楼换乘耗时，提前预留快速通道。",
-                        "en": "Under 90 min between legs; verify through-checked baggage and terminal transfer time.",
-                    },
+            ms = _HHMM_RE.match((first_leg.get("start_time") or "").strip())
+            if o_code and ms:
+                otz = first_leg.get("origin_tz") if timezones.valid_tz(first_leg.get("origin_tz") or "") else tz
+                dep_dt = datetime(day_d.year, day_d.month, day_d.day, int(ms.group(1)), int(ms.group(2)), tzinfo=ZoneInfo(otz))
+                ap_o = AIRPORTS.get(o_code, {})
+                ap_d = AIRPORTS.get(d_first, {}) if d_first else {}
+                first_departures.append({
+                    "username": u,
+                    "display_name": name_by_u.get(u, u),
+                    "item_id": int(first_leg.get("id") or 0),
+                    "orig_code": o_code,
+                    "dest_code": d_first or "",
+                    "orig_city_zh": ap_o.get("city_zh", o_code),
+                    "orig_city_en": ap_o.get("city_en", o_code),
+                    "dest_city_zh": ap_d.get("city_zh", d_first or ""),
+                    "dest_city_en": ap_d.get("city_en", d_first or ""),
+                    "dep_time": f"{int(ms.group(1)):02d}:{ms.group(2)}",
+                    "dep_dt": dep_dt,
+                    "badge": first_leg.get("code_badge") or "",
                 })
+
+        by_dest_city: dict[str, list[dict]] = {}
+        for arr in final_arrivals:
+            city_key = arr["city_en"].lower() or arr["dest_code"]
+            by_dest_city.setdefault(city_key, []).append(arr)
+
+        converged_users_today: set[str] = set()
+        for _, group in by_dest_city.items():
+            distinct_items = {g["item_id"] for g in group}
+            if len(group) < 2 or len(distinct_items) < 2:
+                continue
+            group.sort(key=lambda x: x["arr_dt"])
+            first_a, last_a = group[0], group[-1]
+            wait_min = max(0, int(round((last_a["arr_dt"] - first_a["arr_dt"]).total_seconds() / 60)))
+            same_airport = len({g["dest_code"] for g in group}) == 1
+            loc_code = first_a["dest_code"] if same_airport else "/".join(dict.fromkeys(g["dest_code"] for g in group))
+            loc_zh = f"{first_a['city_zh']} ({loc_code})"
+            loc_en = f"{first_a['city_en']} ({loc_code})"
+
+            shared_stay = next(
+                (
+                    s for s in stays
+                    if not parse_travelers_json(s.get("travelers") if "travelers" in s else s.get("travelers_json"))
+                    and int(s.get("day_index") or 1) <= day_num < max(int(s.get("end_day") or 0), int(s.get("day_index") or 1) + 1)
+                ),
+                None,
+            )
+            stay_zh = shared_stay["title_zh"] if shared_stay else ""
+            stay_en = (shared_stay["title_en"] or shared_stay["title_zh"]) if shared_stay else ""
+            stay_tail_zh = f"，随后共同入住「{stay_zh}」" if stay_zh else ""
+            stay_tail_en = f", then check in together at {stay_en}" if stay_en else ""
+
+            hints.append({
+                "day": day_num,
+                "kind": "meetup",
+                "location_code": loc_code,
+                "location_name": {"zh": loc_zh, "en": loc_en},
+                "wait_min": wait_min,
+                "travelers": [g["username"] for g in group],
+                "arrivals": [
+                    {
+                        "username": g["username"],
+                        "display_name": g["display_name"],
+                        "time": g["arr_time"],
+                        "badge": g["badge"],
+                        "code": g["dest_code"],
+                    }
+                    for g in group
+                ],
+                "title": {
+                    "zh": f"{loc_zh} 抵达汇合 · 相差 {wait_min} 分钟" if wait_min > 0 else f"{loc_zh} 同步抵达汇合",
+                    "en": f"Converge at {loc_en} · {wait_min}m apart" if wait_min > 0 else f"Arrive together at {loc_en}",
+                },
+                "detail": {
+                    "zh": (
+                        f"{first_a['display_name']}（{first_a['badge'] or first_a['dest_code']} · {first_a['arr_time']}）先落地，"
+                        f"等待 {wait_min} 分钟后与 {last_a['display_name']}（{last_a['badge'] or last_a['dest_code']} · {last_a['arr_time']}）汇合{stay_tail_zh}。"
+                    ),
+                    "en": (
+                        f"{first_a['display_name']} ({first_a['badge'] or first_a['dest_code']} · {first_a['arr_time']}) lands first, "
+                        f"{wait_min}m before {last_a['display_name']} ({last_a['badge'] or last_a['dest_code']} · {last_a['arr_time']}){stay_tail_en}."
+                    ),
+                },
+            })
+            converged_users_today.update(g["username"] for g in group)
+
+        by_orig_city: dict[str, list[dict]] = {}
+        for dep in first_departures:
+            if dep["username"] in converged_users_today:
+                continue
+            city_key = dep["orig_city_en"].lower() or dep["orig_code"]
+            by_orig_city.setdefault(city_key, []).append(dep)
+        for _, group in by_orig_city.items():
+            distinct_items = {g["item_id"] for g in group}
+            if len(group) < 2 or len(distinct_items) < 2:
+                continue
+            group.sort(key=lambda x: x["dep_dt"])
+            first_d, last_d = group[0], group[-1]
+            gap_min = max(0, int(round((last_d["dep_dt"] - first_d["dep_dt"]).total_seconds() / 60)))
+            loc_code = "/".join(dict.fromkeys(g["orig_code"] for g in group))
+            loc_zh = f"{first_d['orig_city_zh']} ({loc_code})"
+            loc_en = f"{first_d['orig_city_en']} ({loc_code})"
+            parts_zh = "，".join(
+                f"{g['display_name']} {g['dep_time']} 飞{g['dest_city_zh'] or g['dest_code'] or '返程'}（{g['badge'] or g['orig_code']}）"
+                for g in group
+            )
+            parts_en = "; ".join(
+                f"{g['display_name']} {g['dep_time']} → {g['dest_city_en'] or g['dest_code'] or 'return'} ({g['badge'] or g['orig_code']})"
+                for g in group
+            )
+            hints.append({
+                "day": day_num,
+                "kind": "split",
+                "location_code": loc_code,
+                "location_name": {"zh": loc_zh, "en": loc_en},
+                "wait_min": gap_min,
+                "travelers": [g["username"] for g in group],
+                "arrivals": [
+                    {
+                        "username": g["username"],
+                        "display_name": g["display_name"],
+                        "time": g["dep_time"],
+                        "badge": g["badge"],
+                        "code": g["dest_code"] or g["orig_code"],
+                    }
+                    for g in group
+                ],
+                "title": {
+                    "zh": f"{loc_zh} 分流出发 · 间隔 {gap_min} 分钟",
+                    "en": f"Split departure from {loc_en} · {gap_min}m apart",
+                },
+                "detail": {
+                    "zh": f"{parts_zh}。",
+                    "en": f"{parts_en}.",
+                },
+            })
+    return hints
+
+
+def detect_transfer_alerts(project: dict, items: list[dict], travelers: list[dict] | None = None) -> list[dict]:
+    tz = project.get("timezone") or "Asia/Tokyo"
+    transits = [i for i in items if i.get("kind") == "transit"]
+    roster = _effective_travelers(items, travelers)
+    ref_start = project.get("start_date") or date.today().isoformat()
+    try:
+        base_d = date.fromisoformat(ref_start)
+    except ValueError:
+        base_d = date.today()
+
+    def _scan_subset(subset: list[dict], traveler_tag: dict | None, seen_pairs: set[tuple[int, int, int]]) -> list[dict]:
+        by_day: dict[int, list[dict]] = {}
+        for tr in subset:
+            by_day.setdefault(int(tr.get("day_index") or 1), []).append(tr)
+        out: list[dict] = []
+        for day_num, legs in sorted(by_day.items()):
+            if len(legs) < 2:
+                continue
+            legs.sort(key=lambda x: (x.get("start_time") or "99:99", int(x.get("id") or 0)))
+            day_d = base_d + timedelta(days=max(day_num - 1, 0))
+            for a, b in zip(legs, legs[1:]):
+                pair_key = (day_num, int(a.get("id") or 0), int(b.get("id") or 0))
+                if pair_key in seen_pairs:
+                    continue
+                me = _HHMM_RE.match((a.get("end_time") or "").strip())
+                ms = _HHMM_RE.match((b.get("start_time") or "").strip())
+                if not (me and ms):
+                    continue
+                dtz = a.get("dest_tz") if timezones.valid_tz(a.get("dest_tz") or "") else tz
+                otz = b.get("origin_tz") if timezones.valid_tz(b.get("origin_tz") or "") else dtz
+                arr_d = day_d + timedelta(days=max(int(a.get("day_offset") or 0), 0))
+                dt_arr = datetime(arr_d.year, arr_d.month, arr_d.day, int(me.group(1)), int(me.group(2)), tzinfo=ZoneInfo(dtz))
+                dt_dep = datetime(day_d.year, day_d.month, day_d.day, int(ms.group(1)), int(ms.group(2)), tzinfo=ZoneInfo(otz))
+                layover = int(round((dt_dep - dt_arr).total_seconds() / 60))
+                if layover < 0:
+                    continue
+                _, d1 = infer_transit_codes(a.get("title_zh", ""), a.get("title_en", ""), a.get("meta_zh", ""))
+                o2, _ = infer_transit_codes(b.get("title_zh", ""), b.get("title_en", ""), b.get("meta_zh", ""))
+                b1 = a.get("code_badge") or d1 or "前序航班"
+                b2 = b.get("code_badge") or o2 or "后序航班"
+                tr_a = parse_travelers_json(a.get("travelers") if "travelers" in a else a.get("travelers_json"))
+                tr_b = parse_travelers_json(b.get("travelers") if "travelers" in b else b.get("travelers_json"))
+                involved = list(dict.fromkeys(tr_a + tr_b))
+                prefix_zh = f"{traveler_tag['display_name']} · " if (traveler_tag and involved and len(roster) >= 2) else ""
+                prefix_en = f"{traveler_tag['display_name']} · " if (traveler_tag and involved and len(roster) >= 2) else ""
+                if d1 and o2 and d1 != o2 and layover < 240:
+                    seen_pairs.add(pair_key)
+                    out.append({
+                        "kind": "cross_airport_transfer",
+                        "severity": "warn",
+                        "agent": "roam",
+                        "travelers": involved,
+                        "title": {
+                            "zh": f"{prefix_zh}第 {day_num} 天跨机场中转紧迫：{d1} → {o2} 仅余 {layover} 分钟",
+                            "en": f"{prefix_en}Day {day_num} cross-airport transfer tight: {d1} → {o2} ({layover} min)",
+                        },
+                        "detail": {
+                            "zh": f"{b1} 抵达 {d1} 后需换乘至 {o2} 搭乘 {b2}，跨机场通关与地面交通建议至少预留 240 分钟。",
+                            "en": f"Moving from {d1} ({b1}) to {o2} ({b2}) requires immigration plus ground transfer; allow at least 240 min.",
+                        },
+                    })
+                elif layover < 90:
+                    seen_pairs.add(pair_key)
+                    out.append({
+                        "kind": "tight_transfer",
+                        "severity": "warn",
+                        "agent": "roam",
+                        "travelers": involved,
+                        "title": {
+                            "zh": f"{prefix_zh}第 {day_num} 天联程转机偏紧：{b1} → {b2} 间隔 {layover} 分钟",
+                            "en": f"{prefix_en}Day {day_num} tight connection: {b1} → {b2} ({layover} min)",
+                        },
+                        "detail": {
+                            "zh": "同日衔接不足 90 分钟，请核对是否行李直挂及航站楼换乘耗时，提前预留快速通道。",
+                            "en": "Under 90 min between legs; verify through-checked baggage and terminal transfer time.",
+                        },
+                    })
+        return out
+
+    seen_pairs: set[tuple[int, int, int]] = set()
+    if len(roster) <= 1:
+        return _scan_subset(transits, roster[0] if roster else None, seen_pairs)
+    alerts: list[dict] = []
+    for tv in roster:
+        my_legs = [t for t in transits if item_applies_to_traveler(t, tv["username"])]
+        alerts.extend(_scan_subset(my_legs, tv, seen_pairs))
     return alerts
 
 
-def trip_radar(project: dict, items: list[dict], vault_items: list[dict] | None = None) -> dict:
+def trip_radar(
+    project: dict,
+    items: list[dict],
+    vault_items: list[dict] | None = None,
+    travelers: list[dict] | None = None,
+) -> dict:
     lat, lon, city_zh, city_en = _resolve_coords(project)
     tz = project.get("timezone") or "Asia/Tokyo"
     source, weather = _fetch_weather(lat, lon, tz, project.get("start_date", ""))
@@ -1681,6 +2069,7 @@ def trip_radar(project: dict, items: list[dict], vault_items: list[dict] | None 
     stays = [i for i in items if i["kind"] == "stay"]
     activities = [i for i in items if i["kind"] == "activity"]
     alerts: list[dict] = []
+    roster = _effective_travelers(items, travelers)
 
     trip_len = 1
     ref_end = date.today()
@@ -1730,7 +2119,49 @@ def trip_radar(project: dict, items: list[dict], vault_items: list[dict] | None 
                     },
                 })
 
-    if len(transits) == 1 and trip_len >= 2:
+    if len(roster) >= 2 and trip_len >= 2 and len(transits) >= 1:
+        for tv in roster:
+            tv_legs = sorted(
+                [t for t in transits if item_applies_to_traveler(t, tv["username"])],
+                key=lambda x: (int(x.get("day_index") or 1), x.get("start_time") or "99:99", int(x.get("id") or 0)),
+            )
+            if not tv_legs:
+                alerts.append({
+                    "kind": "missing_transit",
+                    "severity": "warn",
+                    "agent": "roam",
+                    "travelers": [tv["username"]],
+                    "title": {
+                        "zh": f"{tv['display_name']} 尚未录入往返航班或交通",
+                        "en": f"No flights or transit logged yet for {tv['display_name']}",
+                    },
+                    "detail": {
+                        "zh": f"可切换到「只看 {tv['display_name']}」视角为其单独导入机票/车票，不影响共同酒店与公共日程。",
+                        "en": f"Switch to {tv['display_name']}'s track to import their separate flights while keeping shared hotels.",
+                    },
+                })
+            elif all(int(t.get("day_index") or 1) == 1 for t in tv_legs):
+                first_t, last_t = tv_legs[0], tv_legs[-1]
+                o_first, _ = infer_transit_codes(first_t.get("title_zh", ""), first_t.get("title_en", ""), first_t.get("meta_zh", ""))
+                _, d_last = infer_transit_codes(last_t.get("title_zh", ""), last_t.get("title_en", ""), last_t.get("meta_zh", ""))
+                ret_orig = d_last or "KIX"
+                ret_dest = o_first or "PVG"
+                alerts.append({
+                    "kind": "missing_return",
+                    "severity": "warn",
+                    "agent": "roam",
+                    "travelers": [tv["username"]],
+                    "title": {
+                        "zh": f"{tv['display_name']} 尚未录入返程交通（已有去程 {last_t.get('code_badge') or '航班'}）",
+                        "en": f"No return flight yet for {tv['display_name']} (outbound {last_t.get('code_badge') or 'flight'} logged)",
+                    },
+                    "detail": {
+                        "zh": f"建议补齐 {tv['display_name']} 第 {trip_len} 天 {ret_orig} → {ret_dest} 的返程航班，支持与同行人分流返程。",
+                        "en": f"Log {tv['display_name']}'s Day {trip_len} return flight ({ret_orig} → {ret_dest}); separate return flights are supported.",
+                    },
+                    "suggested_search": {"origin": ret_orig, "destination": ret_dest, "date": project.get("end_date") or project.get("start_date") or ""},
+                })
+    elif len(transits) == 1 and trip_len >= 2:
         t0 = transits[0]
         codes = re.findall(r"\b[A-Z]{3}\b", f"{t0.get('title_en', '')} {t0.get('title_zh', '')}")
         ret_orig = codes[1] if len(codes) >= 2 else "KIX"
@@ -1769,7 +2200,7 @@ def trip_radar(project: dict, items: list[dict], vault_items: list[dict] | None 
             "detail": {"zh": "；".join(bits_zh) + "。", "en": "; ".join(bits_en) + "."},
         })
 
-    alerts.extend(detect_transfer_alerts(project, items))
+    alerts.extend(detect_transfer_alerts(project, items, roster))
 
     if trip_len >= 2 and len(transits) >= 1 and len(stays) == 0:
         alerts.append({
@@ -1804,4 +2235,5 @@ def trip_radar(project: dict, items: list[dict], vault_items: list[dict] | None 
         "weather_source": source,
         "weather": weather,
         "alerts": alerts,
+        "convergences": compute_trip_convergences(project, items, roster),
     }

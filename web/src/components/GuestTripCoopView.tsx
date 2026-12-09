@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   BedDouble, CalendarDays, Check, Copy, Download, Eye, FileText, FolderArchive,
-  Image as ImageIcon, Lock, MapPin, Moon, Orbit, Pencil, Plane, Plus, Sun, Upload, Users, Wallet,
+  GitBranch, GitMerge, Image as ImageIcon, Lock, MapPin, Moon, Orbit, Pencil, Plane, Plus, Sun, Upload, Users, Wallet,
 } from "lucide-react";
 import { ApiError } from "../api";
 import { readApiJsonSnapshot, saveApiJsonSnapshot } from "../offlineVault";
@@ -72,6 +72,7 @@ export function GuestTripCoopView({
   const [data, setData] = useState<PublicTripCoopData | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [tab, setTab] = useState<"overview" | "vault" | "memo">("overview");
+  const [activeTrack, setActiveTrack] = useState<string>("all");
   const [copiedMsg, setCopiedMsg] = useState("");
   const [previewDoc, setPreviewDoc] = useState<TripDocument | null>(null);
 
@@ -145,6 +146,7 @@ export function GuestTripCoopView({
         start_time: stopTime,
         title: stopTitle.trim(),
         guest_name: effectiveGuest,
+        travelers: activeTrack !== "all" && stopKind === "transit" ? [activeTrack] : [],
       });
       setStopTitle("");
       setStopTime("");
@@ -168,6 +170,7 @@ export function GuestTripCoopView({
           auto_parse: autoExtract,
           auto_commit: autoExtract,
           guest_name: effectiveGuest,
+          travelers: activeTrack !== "all" ? [activeTrack] : undefined,
         });
       }
       await loadCoop(passcode);
@@ -283,7 +286,14 @@ export function GuestTripCoopView({
 
   const trip = data.trip!;
   const canEdit = Boolean(data.allow_write);
-  const items = data.items ?? [];
+  const allItems = data.items ?? [];
+  const roster = trip.travelers && trip.travelers.length > 0
+    ? trip.travelers
+    : trip.members.map((m) => ({ username: m.username, display_name: m.display_name, role: m.role }));
+  const trackIndexByUser = new Map<string, number>(roster.map((tv, idx) => [tv.username, idx]));
+  const matchesTrack = (travelers?: string[]) => activeTrack === "all" || !travelers || travelers.length === 0 || travelers.includes(activeTrack);
+  const items = allItems.filter((it) => matchesTrack(it.travelers));
+  const convergences = data.convergences ?? [];
   const docs = data.documents ?? [];
   const todos = data.todos ?? [];
   const memo = data.memo ?? { body_md: "", updated_by: "", updated_at: 0 };
@@ -292,7 +302,15 @@ export function GuestTripCoopView({
     if (d.trip_item_id && !docByItem.has(d.trip_item_id)) docByItem.set(d.trip_item_id, d);
   }
 
-  const days = Array.from(new Set(items.map((it) => it.day || 1))).sort((a, bNum) => a - bNum);
+  const daySet = new Set<number>();
+  for (const it of items) {
+    const startD = Math.max(1, it.day || 1);
+    daySet.add(startD);
+    if (it.kind === "stay" && it.end_day && it.end_day > startD) {
+      for (let d = startD; d <= Math.min(60, it.end_day); d++) daySet.add(d);
+    }
+  }
+  const days = Array.from(daySet).sort((a, bNum) => a - bNum);
   const dayDate = (n: number) => (trip.start_date ? new Date(Date.parse(trip.start_date) + (n - 1) * 86400000).toISOString().slice(0, 10) : "");
 
   const navOptions: { id: "overview" | "vault" | "memo"; label: string; shortLabel: string }[] = [
@@ -350,7 +368,7 @@ export function GuestTripCoopView({
               )}
             </div>
             <div className="chips">
-              {trip.members.map((m) => (
+              {roster.map((m) => (
                 <span key={m.username} className="chip">
                   <Monogram name={m.display_name} size={18} />
                   <span>{m.display_name}</span>
@@ -386,27 +404,113 @@ export function GuestTripCoopView({
 
         {tab === "overview" && (
           <div className="stack">
+            {roster.length >= 2 && (
+              <section className="trip-track-bar" aria-label={t("tripTrackBarLabel")}>
+                <div className="trip-track-bar-main">
+                  <div className="trip-track-pills">
+                    <span className="trip-track-label"><Users size={13} strokeWidth={1.75} /> {t("tripTrackBarLabel")}</span>
+                    <button
+                      type="button"
+                      className="trip-track-tab"
+                      data-on={activeTrack === "all"}
+                      onClick={() => setActiveTrack("all")}
+                    >
+                      <span>{t("tripTrackAll")}</span>
+                      <span className="trip-track-cnt tnum">{allItems.length}</span>
+                    </button>
+                    {roster.map((tv, idx) => {
+                      const cnt = allItems.filter((it) => !it.travelers || it.travelers.length === 0 || it.travelers.includes(tv.username)).length;
+                      return (
+                        <button
+                          key={tv.username}
+                          type="button"
+                          className="trip-track-tab"
+                          data-track-idx={idx % 4}
+                          data-on={activeTrack === tv.username}
+                          onClick={() => setActiveTrack(tv.username)}
+                        >
+                          <i className="trip-track-dot" />
+                          <span>{t("tripTrackOnlyOne", { name: tv.display_name })}</span>
+                          <span className="trip-track-cnt tnum">{cnt}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+            )}
+
             {days.length === 0 && <section className="card pad"><Empty>{t("noStops")}</Empty></section>}
             {days.map((dNum) => {
               const dItems = items.filter((it) => (it.day || 1) === dNum);
+              const dayConverge = convergences.filter((c) => c.day === dNum && (activeTrack === "all" || c.travelers.includes(activeTrack)));
+              const tonightStays = items.filter((it) => it.kind === "stay" && dNum >= (it.day || 1) && dNum < Math.max(it.end_day || 0, (it.day || 1) + 1));
+              const checkoutStays = items.filter((it) => it.kind === "stay" && (it.end_day || 0) > (it.day || 1) && it.end_day === dNum);
               return (
                 <section key={dNum} className="card day">
                   <header>
                     <strong>{t("dayN", { n: dNum })}</strong>
                     <small className="tnum">{shortDate(dayDate(dNum), locale)}</small>
                   </header>
+                  {dayConverge.map((cv, cIdx) => (
+                    <div key={cIdx} className="trip-converge-banner" data-kind={cv.kind}>
+                      <div className="trip-converge-top">
+                        <span className="trip-converge-tag">
+                          {cv.kind === "meetup" ? <GitMerge size={12} /> : <GitBranch size={12} />}
+                          {t(cv.kind === "meetup" ? "tripConvergeMeetupTag" : "tripConvergeSplitTag")}
+                        </span>
+                        <strong>{bi(cv.title)}</strong>
+                      </div>
+                      <p>{bi(cv.detail)}</p>
+                    </div>
+                  ))}
+                  {tonightStays.map((st) => {
+                    const totalN = Math.max(1, Math.max(st.end_day || 0, (st.day || 1) + 1) - (st.day || 1));
+                    const curN = dNum - (st.day || 1) + 1;
+                    return (
+                      <div key={`stay-${st.id}-${dNum}`} className="day-stay-banner">
+                        <BedDouble size={13} strokeWidth={1.75} />
+                        <strong>{t("tripStayTonightBanner", { cur: curN, total: totalN, title: bi(st.title) })}</strong>
+                      </div>
+                    );
+                  })}
+                  {checkoutStays.map((st) => (
+                    <div key={`out-${st.id}-${dNum}`} className="day-stay-banner is-checkout">
+                      <BedDouble size={13} strokeWidth={1.75} />
+                      <span>{t("tripStayCheckoutBanner", { time: st.end || "11:00", title: bi(st.title) })}</span>
+                    </div>
+                  ))}
                   <ol>
                     {dItems.map((it: PublicTripCoopItem) => {
                       const stub = docByItem.get(it.id);
                       const KindIcon = it.kind === "transit" ? Plane : (it.kind === "stay" ? BedDouble : MapPin);
+                      const whenLabel = it.start && it.end && it.kind === "transit" ? `${it.start}–${it.end}` : (it.start || "—");
+                      const assigned = it.travelers ?? [];
                       return (
                         <li key={it.id} data-kind={it.kind}>
-                          <span className="tnum when">{it.start || "—"}</span>
-                          <span className="grow">
-                            <KindIcon size={13} strokeWidth={1.75} style={{ verticalAlign: "-2px", marginRight: 5 }} />
-                            {it.badge && <span className="badge tnum" style={{ marginRight: 6 }}>{it.badge}</span>}
-                            <strong>{bi(it.title)}</strong>
-                            {bi(it.meta) && <small className="muted"> · {bi(it.meta)}</small>}
+                          <span className={`tnum when${whenLabel.includes("–") ? " when-range" : ""}`}>{whenLabel}</span>
+                          <span className="day-row-main">
+                            <span className="day-row-head">
+                              <KindIcon size={13} strokeWidth={1.75} />
+                              {it.badge && <span className="badge tnum">{it.badge}</span>}
+                              {roster.length >= 2 && (
+                                assigned.length === 0 ? (
+                                  <span className="trip-track-pill is-shared">{t("tripTrackSharedBadge")}</span>
+                                ) : (
+                                  assigned.map((u) => {
+                                    const tIdx = trackIndexByUser.get(u) ?? 0;
+                                    const dName = roster.find((x) => x.username === u)?.display_name || u;
+                                    return (
+                                      <span key={u} className="trip-track-pill" data-track-idx={tIdx % 4}>
+                                        <i className="trip-track-dot" /> {dName}
+                                      </span>
+                                    );
+                                  })
+                                )
+                              )}
+                              <strong>{bi(it.title)}</strong>
+                            </span>
+                            {bi(it.meta) && <small className="day-row-sub">{bi(it.meta)}</small>}
                           </span>
                           {stub && (
                             <button type="button" className="trip-stub-chip" onClick={() => setPreviewDoc(stub)}>

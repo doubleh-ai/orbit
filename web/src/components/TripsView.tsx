@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState, type ClipboardEvent } from "react";
-import { AlertTriangle, Check, Download, FileText, HardDrive, PackageCheck, Pencil, Sparkles, Trash2, Users, X } from "lucide-react";
+import { AlertTriangle, Check, Download, FileText, GitBranch, GitMerge, HardDrive, PackageCheck, Pencil, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { cacheFileUrl, cacheTripOfflinePack, canonicalFileCacheUrl, useOfflineVaultStats } from "../offlineVault";
 import { clockIn, fmtDuration, offsetLabel, shortDate, tzCity, zonedInstant } from "../time";
 import { buildExternalMapLinks } from "../geo/worldLand";
 import { RouteMapCanvas, type MapStyleMode } from "./RouteMapCanvas";
-import type { BookingDraft, BookingParseResponse, ChatEngineMeta, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripDocument, TripExpenseItem, TripHubState, TripItem, TripLinkedDoc } from "../types";
+import type { BookingDraft, BookingParseResponse, ChatEngineMeta, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripDocument, TripExpenseItem, TripHubState, TripItem, TripLinkedDoc, TripTraveler } from "../types";
 import { Empty, Modal, Seg, Select, TzDot } from "../ui";
 import { useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
@@ -24,10 +24,98 @@ const PACKING_CATEGORIES = [
   { id: "weather", label: "packingWeather" },
 ];
 
-function Transit({
-  item, date, canWrite, onEdit, onDelete, onOpenStub,
+function TravelerTrackChips({
+  assigned,
+  roster,
+  sharedLabel,
 }: {
-  item: TripItem; date: string; canWrite: boolean; onEdit: () => void; onDelete: () => void; onOpenStub?: (doc: TripLinkedDoc) => void;
+  assigned?: string[];
+  roster: TripTraveler[];
+  sharedLabel: string;
+}) {
+  if (roster.length < 2 && (!assigned || assigned.length === 0)) return null;
+  const list = assigned ?? [];
+  if (list.length === 0) {
+    return (
+      <span className="trip-track-pill is-shared">
+        <Users size={11} strokeWidth={1.8} /> {sharedLabel}
+      </span>
+    );
+  }
+  return (
+    <span className="trip-track-chips">
+      {list.map((u) => {
+        const idx = Math.max(0, roster.findIndex((tv) => tv.username === u));
+        const name = roster.find((tv) => tv.username === u)?.display_name || u;
+        return (
+          <span key={u} className="trip-track-pill" data-track-idx={idx % 4}>
+            <i className="trip-track-dot" /> {name}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+function TravelerAssignPicker({
+  value,
+  roster,
+  onChange,
+  label,
+  everyoneLabel,
+}: {
+  value: string[];
+  roster: TripTraveler[];
+  onChange: (next: string[]) => void;
+  label: string;
+  everyoneLabel: string;
+}) {
+  if (roster.length < 2) return null;
+  const isEveryone = value.length === 0;
+  function toggleOne(uname: string) {
+    const exists = value.includes(uname);
+    const next = exists ? value.filter((x) => x !== uname) : [...value, uname];
+    if (next.length === 0 || next.length >= roster.length) {
+      onChange([]);
+    } else {
+      onChange(next);
+    }
+  }
+  return (
+    <div className="field">
+      <span>{label}</span>
+      <div className="chips">
+        <button
+          type="button"
+          className="chip pick"
+          data-on={isEveryone}
+          onClick={() => onChange([])}
+        >
+          <Users size={12} strokeWidth={1.75} /> {everyoneLabel}
+        </button>
+        {roster.map((tv, idx) => {
+          const active = !isEveryone && value.includes(tv.username);
+          return (
+            <button
+              key={tv.username}
+              type="button"
+              className="chip pick"
+              data-on={active}
+              onClick={() => toggleOne(tv.username)}
+            >
+              <i className="trip-track-dot" data-track-idx={idx % 4} /> {tv.display_name}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function Transit({
+  item, date, canWrite, roster, onEdit, onDelete, onOpenStub,
+}: {
+  item: TripItem; date: string; canWrite: boolean; roster: TripTraveler[]; onEdit: () => void; onDelete: () => void; onOpenStub?: (doc: TripLinkedDoc) => void;
 }) {
   const { b, t, locale } = useApp();
   const codes = `${item.title.en} ${item.title.zh}`.match(/\b[A-Z]{3}\b/g) ?? [];
@@ -60,7 +148,10 @@ function Transit({
       </div>
       <footer>
         <div className="pass-foot-info">
-          <strong>{b(item.title)}</strong>
+          <div className="row-gap wrap">
+            <strong>{b(item.title)}</strong>
+            <TravelerTrackChips assigned={item.travelers} roster={roster} sharedLabel={t("tripTrackSharedBadge")} />
+          </div>
           <span className="muted">{metaLine}</span>
         </div>
         <div className="row-gap">
@@ -175,8 +266,9 @@ export function TripsView() {
   const [expenseToDelete, setExpenseToDelete] = useState<TripExpenseItem | null>(null);
   const [deletingExpense, setDeletingExpense] = useState(false);
   const [editingItem, setEditingItem] = useState<{
-    id: number; kind: TripItem["kind"]; day: number; badge: string; title: string;
+    id: number; kind: TripItem["kind"]; day: number; end_day: number; badge: string; title: string;
     start: string; end: string; origin_tz: string; dest_tz: string; day_offset: number; meta: string;
+    travelers: string[];
   } | null>(null);
   const [savingItem, setSavingItem] = useState(false);
   const [itemToDelete, setItemToDelete] = useState<TripItem | null>(null);
@@ -188,11 +280,29 @@ export function TripsView() {
   const [deletingTripOpen, setDeletingTripOpen] = useState(false);
   const [deletingTrip, setDeletingTrip] = useState(false);
   const [cachingTripHead, setCachingTripHead] = useState(false);
+  const [activeTrack, setActiveTrack] = useState<string>("all");
+  const [companionModalOpen, setCompanionModalOpen] = useState(false);
+  const [companionName, setCompanionName] = useState("");
+  const [addingCompanion, setAddingCompanion] = useState(false);
+  const [packingFilter, setPackingFilter] = useState<"all" | "shared" | "personal">("all");
+  const [newPackingScope, setNewPackingScope] = useState<"shared" | "personal">("shared");
   const offlineVault = useOfflineVaultStats();
 
   const trip = trips.find((p) => p.id === pid) ?? trips[0];
   const items = trip ? state.trip_items.filter((i) => i.project_id === trip.id) : [];
   const canWrite = trip ? trip.role !== "viewer" : false;
+  const roster: TripTraveler[] = trip
+    ? (trip.travelers && trip.travelers.length > 0
+      ? trip.travelers
+      : trip.members.map((m) => ({ username: m.username.toLowerCase(), display_name: m.display_name, role: m.role })))
+    : [];
+  const myUsername = state.user.username.toLowerCase();
+
+  useEffect(() => {
+    if (activeTrack !== "all" && !roster.some((tv) => tv.username === activeTrack)) {
+      setActiveTrack("all");
+    }
+  }, [trip?.id, roster.length, activeTrack]);
 
   useEffect(() => {
     try {
@@ -250,11 +360,12 @@ export function TripsView() {
   useEffect(() => {
     if (!trip) return;
     let alive = true;
-    const cacheKey = `orbit.trip_pack.${state.user.id}.${trip.id}`;
+    const mapQs = activeTrack !== "all" ? `?traveler=${encodeURIComponent(activeTrack)}` : "";
+    const cacheKey = `orbit.trip_pack.${state.user.id}.${trip.id}.${activeTrack}`;
     setFlightDate(trip.end_date || trip.start_date || state.today);
     Promise.allSettled([
       api<RadarData>(`/api/trips/${trip.id}/radar`),
-      api<RouteMapData>(`/api/trips/${trip.id}/route-map`),
+      api<RouteMapData>(`/api/trips/${trip.id}/route-map${mapQs}`),
     ]).then(([rRes, mRes]) => {
       if (!alive) return;
       const nextRadar = rRes.status === "fulfilled" ? rRes.value : null;
@@ -280,7 +391,7 @@ export function TripsView() {
       }
     });
     return () => { alive = false; };
-  }, [trip?.id, items.length, state.today, state.user.id]);
+  }, [trip?.id, items.length, state.today, state.user.id, activeTrack, state.revision]);
 
   async function create(form: HTMLFormElement) {
     const d = new FormData(form);
@@ -331,7 +442,17 @@ export function TripsView() {
       const res = await api<BookingParseResponse>(`/api/trips/${trip.id}/ingest/parse`, "POST", {
         text: textVal, filename: fileVal, image_data_url: imgVal,
       });
-      const list = Array.isArray(res.drafts) && res.drafts.length > 0 ? res.drafts : (res.draft ? [res.draft] : []);
+      const rawList = Array.isArray(res.drafts) && res.drafts.length > 0 ? res.drafts : (res.draft ? [res.draft] : []);
+      const hasSplitTracks = items.some((i) => i.kind !== "checklist" && (i.travelers?.length ?? 0) > 0);
+      const list = rawList.map((d) => ({
+        ...d,
+        end_day: d.kind === "stay" ? (d.end_day || 0) : 0,
+        travelers: d.travelers ?? (
+          d.kind === "transit"
+            ? (activeTrack !== "all" ? [activeTrack] : (roster.length >= 2 && hasSplitTracks ? [myUsername] : []))
+            : []
+        ),
+      }));
       setDrafts(list);
       setParsedVaultDocId(res.vault_doc?.id ?? "");
       setParseEngine(res.engine ?? null);
@@ -354,7 +475,10 @@ export function TripsView() {
       const ok = await run(async () => {
         for (const d of drafts) {
           await api(`/api/trips/${trip.id}/ingest/commit`, "POST", {
-            kind: d.kind, day_index: Math.max(1, Math.min(60, d.day_index || 1)), badge: d.badge,
+            kind: d.kind,
+            day_index: Math.max(1, Math.min(60, d.day_index || 1)),
+            end_day: d.kind === "stay" ? Math.max(0, Math.min(60, d.end_day || 0)) : 0,
+            badge: d.badge,
             title_zh: d.title_zh, title_en: d.title_en || d.title_zh,
             start_time: d.start_time, end_time: d.end_time,
             origin_tz: d.kind === "transit" ? d.origin_tz : "",
@@ -362,6 +486,7 @@ export function TripsView() {
             day_offset: d.kind === "transit" ? Math.max(0, Math.min(3, d.day_offset || 0)) : 0,
             meta_zh: d.meta_zh, meta_en: d.meta_en || d.meta_zh,
             vault_doc_id: parsedVaultDocId,
+            travelers: d.travelers ?? [],
           });
         }
         return true;
@@ -447,6 +572,7 @@ export function TripsView() {
       start_time: f.start_time, end_time: f.end_time,
       origin_tz: f.origin_tz, dest_tz: f.dest_tz, day_offset: f.day_offset,
       meta_zh: f.meta_zh, meta_en: f.meta_en,
+      travelers: activeTrack !== "all" ? [activeTrack] : undefined,
     }));
     if (ok) toast(t("bookingAdded"));
   }
@@ -505,6 +631,7 @@ export function TripsView() {
       id: item.id,
       kind: item.kind,
       day: item.day || 1,
+      end_day: item.end_day || 0,
       badge: item.badge || "",
       title: b(item.title),
       start: item.start || "",
@@ -513,6 +640,7 @@ export function TripsView() {
       dest_tz: item.dest_tz || (trip?.timezone ?? "Asia/Tokyo"),
       day_offset: item.day_offset || 0,
       meta: b(item.meta),
+      travelers: item.travelers ?? [],
     });
   }
 
@@ -522,11 +650,13 @@ export function TripsView() {
     try {
       const payload: Record<string, unknown> = {
         day_index: Math.max(1, Math.min(60, editingItem.day || 1)),
+        end_day: editingItem.kind === "stay" ? Math.max(0, Math.min(60, editingItem.end_day || 0)) : 0,
         badge: editingItem.badge.trim(),
         title: editingItem.title.trim(),
         start_time: editingItem.start.trim(),
         end_time: editingItem.end.trim(),
         meta: editingItem.meta.trim(),
+        travelers: editingItem.travelers,
       };
       if (editingItem.kind === "transit") {
         payload.origin_tz = editingItem.origin_tz;
@@ -540,6 +670,37 @@ export function TripsView() {
       }
     } finally {
       setSavingItem(false);
+    }
+  }
+
+  async function addCompanionTrack(nameRaw: string, handleRaw = "", isPlatformFriend = false) {
+    if (!trip || !nameRaw.trim() || addingCompanion) return;
+    setAddingCompanion(true);
+    try {
+      if (isPlatformFriend && trip.role === "owner") {
+        const uname = handleRaw.replace(/^@/, "").trim().toLowerCase();
+        const ok = await run(() => api(`/api/projects/${trip.id}/members`, "POST", { username: uname, role: "editor" }));
+        if (ok) {
+          setCompanionModalOpen(false);
+          setCompanionName("");
+          setActiveTrack(uname);
+          toast(t("tripCompanionAddedToast", { name: nameRaw.trim() }));
+        }
+        return;
+      }
+      const cleaned = nameRaw.trim();
+      const res = await run(() => api<{ companion: TripTraveler }>(`/api/trips/${trip.id}/companions`, "POST", {
+        display_name: cleaned.replace(/^@/, ""),
+        handle: handleRaw || (cleaned.startsWith("@") ? cleaned : ""),
+      }));
+      if (res?.companion) {
+        setCompanionModalOpen(false);
+        setCompanionName("");
+        setActiveTrack(res.companion.username);
+        toast(t("tripCompanionAddedToast", { name: res.companion.display_name }));
+      }
+    } finally {
+      setAddingCompanion(false);
     }
   }
 
@@ -711,7 +872,13 @@ export function TripsView() {
                   )}
                   <div className="grid-2">
                     <div className="field"><span>{t("bookingKind")}</span>
-                      <Select ariaLabel={t("bookingKind")} value={item.kind} onChange={(v) => updateDraft(idx, { kind: v as BookingDraft["kind"] })} options={[
+                      <Select ariaLabel={t("bookingKind")} value={item.kind} onChange={(v) => {
+                        const nextKind = v as BookingDraft["kind"];
+                        updateDraft(idx, {
+                          kind: nextKind,
+                          travelers: nextKind === "transit" && activeTrack !== "all" ? [activeTrack] : (nextKind === "stay" ? [] : item.travelers),
+                        });
+                      }} options={[
                         { value: "transit", label: t("kindTransit") },
                         { value: "stay", label: t("kindStay") },
                         { value: "activity", label: t("kindActivity") },
@@ -721,6 +888,13 @@ export function TripsView() {
                       <input value={item.badge} onChange={(e) => updateDraft(idx, { badge: e.target.value })} />
                     </label>
                   </div>
+                  <TravelerAssignPicker
+                    value={item.travelers ?? []}
+                    roster={roster}
+                    onChange={(next) => updateDraft(idx, { travelers: next })}
+                    label={t("tripTrackAssignLabel")}
+                    everyoneLabel={t("tripTrackEveryoneOpt")}
+                  />
                   <label className="field">{t("bookingTitle")}
                     <input value={locale === "en" ? item.title_en : item.title_zh} onChange={(e) => updateDraft(idx, { title_zh: e.target.value, title_en: e.target.value })} />
                   </label>
@@ -742,11 +916,13 @@ export function TripsView() {
                     <label className="field">{t("dayIndexLabel")}<input type="number" min={1} max={60} value={item.day_index} onChange={(e) => updateDraft(idx, { day_index: Number(e.target.value) || 1 })} /></label>
                     {item.kind === "transit" ? (
                       <label className="field">{t("dayOffsetLabel")}<input type="number" min={0} max={3} value={item.day_offset} onChange={(e) => updateDraft(idx, { day_offset: Math.max(0, Math.min(3, Number(e.target.value) || 0)) })} /></label>
+                    ) : item.kind === "stay" ? (
+                      <label className="field">{t("tripStayCheckoutDayLabel")}<input type="number" min={0} max={60} value={item.end_day ?? 0} onChange={(e) => updateDraft(idx, { end_day: Math.max(0, Math.min(60, Number(e.target.value) || 0)) })} /></label>
                     ) : (
                       <label className="field">{t("bookingMeta")}<input value={locale === "en" ? item.meta_en : item.meta_zh} onChange={(e) => updateDraft(idx, { meta_zh: e.target.value, meta_en: e.target.value })} /></label>
                     )}
                   </div>
-                  {item.kind === "transit" && (
+                  {(item.kind === "transit" || item.kind === "stay") && (
                     <label className="field">{t("bookingMeta")}<input value={locale === "en" ? item.meta_en : item.meta_zh} onChange={(e) => updateDraft(idx, { meta_zh: e.target.value, meta_en: e.target.value })} /></label>
                   )}
                 </div>
@@ -769,10 +945,27 @@ export function TripsView() {
 
   if (!trip) return <div className="stack-lg"><Empty>{t("noTrips")}</Empty><div className="row-gap wrap"><TrashButton cabin="trips" /><button type="button" className="btn primary" onClick={() => setCreating(true)}><PlusIcon size={16} /> {t("newTrip")}</button></div>{modal}</div>;
 
-  const transit = items.filter((i) => i.kind === "transit");
-  const stays = items.filter((i) => i.kind === "stay");
+  const matchesTrack = (it: { travelers?: string[] }, track = activeTrack) =>
+    track === "all" || !it.travelers || it.travelers.length === 0 || it.travelers.includes(track);
+
+  const nonChecklistAll = items.filter((i) => i.kind !== "checklist");
+  const visibleItems = items.filter((i) => i.kind === "checklist" || matchesTrack(i));
+  const transit = visibleItems.filter((i) => i.kind === "transit");
+  const stays = visibleItems.filter((i) => i.kind === "stay");
   const checklist = items.filter((i) => i.kind === "checklist");
-  const days = Array.from(new Set(items.filter((i) => i.kind === "activity" || i.day >= 1).map((i) => i.day).filter((d) => d >= 1))).sort((a, c) => a - c);
+  const sharedChecklist = checklist.filter((c) => (c.packing_scope ?? (!c.packing_category ? "shared" : "personal")) === "shared");
+  const personalChecklist = checklist.filter((c) => (c.packing_scope ?? (!c.packing_category ? "shared" : "personal")) === "personal");
+
+  const daySet = new Set<number>();
+  for (const it of visibleItems) {
+    if (it.kind !== "checklist" && it.day >= 1) {
+      daySet.add(it.day);
+      if (it.kind === "stay" && it.end_day && it.end_day > it.day) {
+        for (let d = it.day; d <= Math.min(60, it.end_day); d++) daySet.add(d);
+      }
+    }
+  }
+  const days = Array.from(daySet).sort((a, c) => a - c);
   const dayDate = (n: number) => (trip.start_date ? new Date(Date.parse(trip.start_date) + (n - 1) * 86400000).toISOString().slice(0, 10) : "");
   const shield = state.travel_shield?.project_id === trip.id ? state.travel_shield : null;
   const home = state.timezones.home.city;
@@ -781,7 +974,15 @@ export function TripsView() {
     const d = new FormData(form);
     const title = String(d.get("title") ?? "").trim();
     if (!title) return;
-    await run(() => api(`/api/trips/${trip.id}/items`, "POST", { kind, title, day_index: day, start_time: String(d.get("time") ?? "") }));
+    const effectiveScope = packingFilter === "personal" ? "personal" : (packingFilter === "shared" ? "shared" : newPackingScope);
+    await run(() => api(`/api/trips/${trip.id}/items`, "POST", {
+      kind,
+      title,
+      day_index: day,
+      start_time: String(d.get("time") ?? ""),
+      packing_scope: kind === "checklist" ? effectiveScope : "personal",
+      travelers: kind === "activity" && activeTrack !== "all" ? [activeTrack] : [],
+    }));
     form.reset();
   }
 
@@ -884,8 +1085,70 @@ export function TripsView() {
             <span key={m.username} className="member"><Monogram name={m.display_name} size={30} />
               <span className="member-meta"><strong>{m.display_name}</strong><small className="tnum"><TzDot state={m.timezone.state} /> {tzCity(m.timezone, locale)} {m.timezone.local_time}</small></span></span>
           ))}
+          {(trip.companions ?? []).map((c) => (
+            <span key={`comp-${c.username}`} className="member">
+              <Monogram name={c.display_name} size={30} />
+              <span className="member-meta">
+                <strong>{c.display_name}</strong>
+                <small className="muted">{t("connBadgeExternal")}</small>
+              </span>
+            </span>
+          ))}
         </div>
       </section>
+
+      {(roster.length >= 2 || canWrite) && (
+        <section className="trip-track-bar" aria-label={t("tripTrackBarLabel")}>
+          <div className="trip-track-bar-main">
+            {roster.length >= 2 ? (
+              <div className="trip-track-pills">
+                <span className="trip-track-label"><Users size={13} strokeWidth={1.75} /> {t("tripTrackBarLabel")}</span>
+                <button
+                  type="button"
+                  className="trip-track-tab"
+                  data-on={activeTrack === "all"}
+                  onClick={() => setActiveTrack("all")}
+                >
+                  <span>{t("tripTrackAll")}</span>
+                  <span className="trip-track-cnt tnum">{nonChecklistAll.length}</span>
+                </button>
+                {roster.map((tv, idx) => {
+                  const cnt = nonChecklistAll.filter((it) => matchesTrack(it, tv.username)).length;
+                  const label = tv.username === myUsername
+                    ? t("tripTrackOnlyMe", { name: tv.display_name })
+                    : t("tripTrackOnlyOne", { name: tv.display_name });
+                  return (
+                    <button
+                      key={tv.username}
+                      type="button"
+                      className="trip-track-tab"
+                      data-track-idx={idx % 4}
+                      data-on={activeTrack === tv.username}
+                      onClick={() => setActiveTrack(tv.username)}
+                    >
+                      <i className="trip-track-dot" />
+                      <span>{label}</span>
+                      <span className="trip-track-cnt tnum">{cnt}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="muted small">{t("tripTrackAddHintSolo")}</span>
+            )}
+            {canWrite && (
+              <button type="button" className="btn sm" onClick={() => setCompanionModalOpen(true)}>
+                <UserPlus size={13} strokeWidth={1.75} /> {t("tripTrackAddCompanionBtn")}
+              </button>
+            )}
+          </div>
+          {activeTrack !== "all" && (
+            <div className="trip-track-note">
+              {t("tripTrackFilteringBanner", { name: roster.find((x) => x.username === activeTrack)?.display_name || activeTrack })}
+            </div>
+          )}
+        </section>
+      )}
 
       <Seg
         value={subTab}
@@ -993,9 +1256,22 @@ export function TripsView() {
           {!useTransit && routeMap.warnings.map((w, idx) => (
             <div key={idx} className="notice warn small"><strong>{b(w.title)}</strong> · {b(w.detail)}</div>
           ))}
+          {roster.length >= 2 && useTransit && (
+            <div className="map-track-legend">
+              <span className="trip-track-pill is-shared">
+                <i className="trip-track-dot" /> {t("mapTrackLegendShared")}
+              </span>
+              {roster.map((tv, idx) => (
+                <span key={tv.username} className="trip-track-pill" data-track-idx={idx % 4}>
+                  <i className="trip-track-dot" /> {tv.display_name}
+                </span>
+              ))}
+            </div>
+          )}
           <RouteMapCanvas
             stops={visibleStops}
             legs={visibleLegs}
+            travelers={roster}
             bbox={activeBbox}
             useTransit={useTransit}
             mapDay={mapDay}
@@ -1061,8 +1337,8 @@ export function TripsView() {
 
       {subTab === "ledger" && (() => {
         const expSum = state.trip_expenses[trip.id];
-        const payerOptions = trip.members.length
-          ? trip.members.map((m) => ({ value: m.username, label: m.display_name }))
+        const payerOptions = roster.length
+          ? roster.map((m) => ({ value: m.username, label: m.display_name }))
           : [{ value: state.user.username, label: state.user.display_name }];
         const payer = payerOptions.some((option) => option.value === expPayer) ? expPayer : state.user.username;
         return (
@@ -1135,11 +1411,11 @@ export function TripsView() {
                   <Select ariaLabel={t("expensePayer")} value={payer} onChange={setExpPayer} disabled={addingExpense} options={payerOptions} />
                   <button className="btn primary" disabled={addingExpense || Number(expAmt) <= 0}>{t("addExpense")}</button>
                 </form>
-                {trip.members.length > 1 && (
+                {roster.length > 1 && (
                   <div className="row-gap wrap">
                     <small className="muted">{t("expenseSplitAmong")}</small>
                     <div className="chips">
-                      {trip.members.map((m) => {
+                      {roster.map((m) => {
                         const active = expBeneficiaries.includes(m.username);
                         return (
                           <button
@@ -1235,27 +1511,31 @@ export function TripsView() {
               ))}
             </div>
           </div>
-          {radar.alerts.length > 0 && (
-            <div className="radar-alerts">
-              {radar.alerts.map((al) => {
-                const ag = agentBy[al.agent];
-                return (
-                  <div key={al.kind} className="radar-alert" data-sev={al.severity}>
-                    {ag && <MascotAvatar url={ag.avatar_url} name={ag.name} size={28} ring={false} />}
-                    <div className="grow">
-                      <strong>{b(al.title)}</strong>
-                      <p className="small muted">{b(al.detail)}</p>
+          {(() => {
+            const visibleAlerts = radar.alerts.filter((al) => activeTrack === "all" || !al.travelers?.length || al.travelers.includes(activeTrack));
+            if (visibleAlerts.length === 0) return null;
+            return (
+              <div className="radar-alerts">
+                {visibleAlerts.map((al, aIdx) => {
+                  const ag = agentBy[al.agent];
+                  return (
+                    <div key={`${al.kind}-${aIdx}`} className="radar-alert" data-sev={al.severity}>
+                      {ag && <MascotAvatar url={ag.avatar_url} name={ag.name} size={28} ring={false} />}
+                      <div className="grow">
+                        <strong>{b(al.title)}</strong>
+                        <p className="small muted">{b(al.detail)}</p>
+                      </div>
+                      {al.suggested_search && (
+                        <button type="button" className="btn sm primary" onClick={() => void runFlightSearch(al.suggested_search!.origin, al.suggested_search!.destination, al.suggested_search!.date)}>
+                          <SearchIcon size={13} /> {t("queryReturnBtn", { o: al.suggested_search.origin, d: al.suggested_search.destination })}
+                        </button>
+                      )}
                     </div>
-                    {al.suggested_search && (
-                      <button type="button" className="btn sm primary" onClick={() => void runFlightSearch(al.suggested_search!.origin, al.suggested_search!.destination, al.suggested_search!.date)}>
-                        <SearchIcon size={13} /> {t("queryReturnBtn", { o: al.suggested_search.origin, d: al.suggested_search.destination })}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                  );
+                })}
+              </div>
+            );
+          })()}
         </section>
       )}
 
@@ -1306,6 +1586,7 @@ export function TripsView() {
               item={i}
               date={dayDate(i.day)}
               canWrite={canWrite}
+              roster={roster}
               onEdit={() => startEditItem(i)}
               onDelete={() => setItemToDelete(i)}
               onOpenStub={(doc) => setPreviewDoc(doc)}
@@ -1313,10 +1594,21 @@ export function TripsView() {
           ))}
           {stays.map((i) => {
             const stop = routeMap?.stops.find((st) => st.id === i.id);
+            const stayEnd = i.end_day && i.end_day > i.day ? i.end_day : 0;
+            const stayNights = stayEnd ? stayEnd - i.day : 0;
             return (
               <article key={i.id} className="card pad stay" data-trip-item-id={i.id}>
                 <span className="kpi-ic"><BedIcon size={18} /></span>
-                <div className="grow"><strong>{b(i.title)}</strong><p className="muted">{b(i.meta)}</p></div>
+                <div className="grow">
+                  <div className="row-gap wrap">
+                    <strong>{b(i.title)}</strong>
+                    {stayEnd > 0 && (
+                      <span className="badge tnum">{t("tripStaySpanBadge", { from: i.day, to: stayEnd, nights: stayNights })}</span>
+                    )}
+                    <TravelerTrackChips assigned={i.travelers} roster={roster} sharedLabel={t("tripTrackSharedBadge")} />
+                  </div>
+                  <p className="muted">{b(i.meta)}</p>
+                </div>
                 {i.badge && <span className="badge tnum">{i.badge}</span>}
                 {i.linked_doc && (
                   <button type="button" className="trip-stub-chip" onClick={() => setPreviewDoc(i.linked_doc!)}>
@@ -1346,40 +1638,104 @@ export function TripsView() {
               <PackageCheck size={15} strokeWidth={1.65} /> {t("smartPacking")}
             </button>}
           </div>
+          {roster.length >= 2 && (
+            <div className="trip-packing-toolbar">
+              <div className="chips">
+                <button type="button" className="chip pick" data-on={packingFilter === "all"} onClick={() => setPackingFilter("all")}>
+                  {t("packingScopeAll")} ({checklist.filter((c) => c.checked).length}/{checklist.length})
+                </button>
+                <button type="button" className="chip pick" data-on={packingFilter === "shared"} onClick={() => { setPackingFilter("shared"); setNewPackingScope("shared"); }}>
+                  {t("packingScopeShared")} ({sharedChecklist.filter((c) => c.checked).length}/{sharedChecklist.length})
+                </button>
+                <button type="button" className="chip pick" data-on={packingFilter === "personal"} onClick={() => { setPackingFilter("personal"); setNewPackingScope("personal"); }}>
+                  {t("packingScopePersonal")} ({personalChecklist.filter((c) => c.checked).length}/{personalChecklist.length})
+                </button>
+              </div>
+            </div>
+          )}
           <div className="card list">
-            {PACKING_CATEGORIES.map((category) => {
-              const group = checklist.filter((c) => (c.packing_category || "") === category.id);
-              if (!group.length) return null;
-              return (
-                <div key={category.id} className="trip-packing-group">
-                  {category.label && <h4 className="trip-packing-category">{t(category.label)}</h4>}
-                  {group.map((c) => (
-                    <div key={c.id} className="list-row trip-packing-row">
-                      <label className="check row-gap grow">
-                        <input type="checkbox" checked={c.checked} disabled={!canWrite} onChange={(e) => run(() => api(`/api/trips/items/${c.id}`, "PATCH", { checked: e.target.checked }))} />
-                        <span className="box"><CheckIcon size={14} /></span>
-                        <span className="grow" data-done={c.checked}>{b(c.title)}</span>
-                      </label>
-                      {!!c.packing_category && b(c.meta) && <small className="muted tnum">{b(c.meta)}</small>}
-                      {c.assignee && <small className="muted">{c.assignee}</small>}
-                      {canWrite && (
-                        <button
-                          type="button"
-                          className="icon-btn sm trip-del-btn"
-                          onClick={() => void deleteChecklistItem(c.id)}
-                          aria-label={t("deleteBooking")}
-                          title={t("deleteBooking")}
-                        >
-                          <Trash2 size={13} strokeWidth={1.65} />
-                        </button>
-                      )}
+            {(packingFilter === "all" || packingFilter === "shared") && sharedChecklist.length > 0 && (
+              <div className="trip-packing-group">
+                {roster.length >= 2 && (
+                  <div className="trip-packing-scope-hdr">
+                    <span>{t("packingGroupSharedTitle")}</span>
+                    <span className="tnum">{sharedChecklist.filter((c) => c.checked).length}/{sharedChecklist.length}</span>
+                  </div>
+                )}
+                {sharedChecklist.map((c) => (
+                  <div key={c.id} className="list-row trip-packing-row">
+                    <label className="check row-gap grow">
+                      <input type="checkbox" checked={c.checked} disabled={!canWrite} onChange={(e) => run(() => api(`/api/trips/items/${c.id}`, "PATCH", { checked: e.target.checked }))} />
+                      <span className="box"><CheckIcon size={14} /></span>
+                      <span className="grow" data-done={c.checked}>{b(c.title)}</span>
+                    </label>
+                    {c.assignee && <small className="muted">{c.assignee}</small>}
+                    {canWrite && (
+                      <button
+                        type="button"
+                        className="icon-btn sm trip-del-btn"
+                        onClick={() => void deleteChecklistItem(c.id)}
+                        aria-label={t("deleteBooking")}
+                        title={t("deleteBooking")}
+                      >
+                        <Trash2 size={13} strokeWidth={1.65} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {(packingFilter === "all" || packingFilter === "personal") && (
+              <>
+                {roster.length >= 2 && personalChecklist.length > 0 && (
+                  <div className="trip-packing-scope-hdr">
+                    <span>{t("packingGroupPersonalTitle")}</span>
+                    <span className="tnum">{personalChecklist.filter((c) => c.checked).length}/{personalChecklist.length}</span>
+                  </div>
+                )}
+                {roster.length >= 2 && personalChecklist.length === 0 && packingFilter === "personal" && (
+                  <div className="list-row muted small">{t("packingPersonalEmptyHint")}</div>
+                )}
+                {PACKING_CATEGORIES.map((category) => {
+                  const group = personalChecklist.filter((c) => (c.packing_category || "") === category.id);
+                  if (!group.length) return null;
+                  return (
+                    <div key={category.id} className="trip-packing-group">
+                      {category.label && <h4 className="trip-packing-category">{t(category.label)}</h4>}
+                      {group.map((c) => (
+                        <div key={c.id} className="list-row trip-packing-row">
+                          <label className="check row-gap grow">
+                            <input type="checkbox" checked={c.checked} disabled={!canWrite} onChange={(e) => run(() => api(`/api/trips/items/${c.id}`, "PATCH", { checked: e.target.checked }))} />
+                            <span className="box"><CheckIcon size={14} /></span>
+                            <span className="grow" data-done={c.checked}>{b(c.title)}</span>
+                          </label>
+                          {!!c.packing_category && b(c.meta) && <small className="muted tnum">{b(c.meta)}</small>}
+                          {canWrite && (
+                            <button
+                              type="button"
+                              className="icon-btn sm trip-del-btn"
+                              onClick={() => void deleteChecklistItem(c.id)}
+                              aria-label={t("deleteBooking")}
+                              title={t("deleteBooking")}
+                            >
+                              <Trash2 size={13} strokeWidth={1.65} />
+                            </button>
+                          )}
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              );
-            })}
+                  );
+                })}
+              </>
+            )}
             {canWrite && (
-              <form className="list-row" onSubmit={(e) => { e.preventDefault(); void addItem(e.currentTarget, "checklist", 0); }}>
+              <form className="list-row trip-packing-add-row" onSubmit={(e) => { e.preventDefault(); void addItem(e.currentTarget, "checklist", 0); }}>
+                {roster.length >= 2 && packingFilter === "all" && (
+                  <span className="trip-packing-scope-toggle" role="group" aria-label={t("checklist")}>
+                    <button type="button" data-on={newPackingScope === "shared"} onClick={() => setNewPackingScope("shared")}>{t("packingAddAsShared")}</button>
+                    <button type="button" data-on={newPackingScope === "personal"} onClick={() => setNewPackingScope("personal")}>{t("packingAddAsPersonal")}</button>
+                  </span>
+                )}
                 <input name="title" className="plain" placeholder={t("addItem")} maxLength={120} aria-label={t("addItem")} />
                 <button className="btn ghost sm"><PlusIcon size={14} /></button>
               </form>
@@ -1390,14 +1746,58 @@ export function TripsView() {
         <section className="stack">
           <div className="sec-hd"><h3>{t("itinerary")}</h3><span className="muted">{t("destLocal", { tz: trip.timezone.split("/").pop() ?? "" })}</span></div>
           {days.length === 0 && <Empty>{t("noStops")}</Empty>}
-          {days.map((n) => (
+          {days.map((n) => {
+            const dayConvergences = (radar?.convergences ?? []).filter(
+              (cv) => cv.day === n && (activeTrack === "all" || cv.travelers.includes(activeTrack)),
+            );
+            const tonightStays = stays.filter((s) => n >= s.day && n < Math.max(s.end_day || 0, s.day + 1));
+            const checkoutStays = stays.filter((s) => (s.end_day || 0) > s.day && s.end_day === n);
+            return (
             <div key={n} className="card day">
               <header><strong>{t("dayN", { n })}</strong><small className="tnum">{shortDate(dayDate(n), locale)}</small></header>
+              {dayConvergences.map((cv, cIdx) => (
+                <div key={cIdx} className="trip-converge-banner" data-kind={cv.kind}>
+                  <div className="trip-converge-top">
+                    <span className="trip-converge-tag">
+                      {cv.kind === "meetup" ? <GitMerge size={12} /> : <GitBranch size={12} />}
+                      {t(cv.kind === "meetup" ? "tripConvergeMeetupTag" : "tripConvergeSplitTag")}
+                    </span>
+                    <strong>{b(cv.title)}</strong>
+                  </div>
+                  <p>{b(cv.detail)}</p>
+                </div>
+              ))}
+              {tonightStays.map((st) => {
+                const totalN = Math.max(1, Math.max(st.end_day || 0, st.day + 1) - st.day);
+                const curN = n - st.day + 1;
+                return (
+                  <div key={`stay-${st.id}-${n}`} className="day-stay-banner">
+                    <BedIcon size={13} />
+                    <strong>{t("tripStayTonightBanner", { cur: curN, total: totalN, title: b(st.title) })}</strong>
+                    <TravelerTrackChips assigned={st.travelers} roster={roster} sharedLabel={t("tripTrackSharedBadge")} />
+                  </div>
+                );
+              })}
+              {checkoutStays.map((st) => (
+                <div key={`out-${st.id}-${n}`} className="day-stay-banner is-checkout">
+                  <BedIcon size={13} />
+                  <span>{t("tripStayCheckoutBanner", { time: st.end || "11:00", title: b(st.title) })}</span>
+                </div>
+              ))}
               <ol>
-                {items.filter((i) => i.day === n && i.kind !== "checklist").map((i) => (
+                {visibleItems.filter((i) => i.day === n && i.kind !== "checklist").map((i) => {
+                  const whenLabel = i.start && i.end && i.kind === "transit" ? `${i.start}–${i.end}` : (i.start || "—");
+                  return (
                   <li key={i.id} data-trip-item-id={i.id} data-kind={i.kind}>
-                    <span className="tnum when">{i.start || "—"}</span>
-                    <span className="grow"><strong>{b(i.title)}</strong>{(i.meta.zh || i.meta.en) && <small className="muted"> · {b(i.meta)}</small>}</span>
+                    <span className={`tnum when${whenLabel.includes("–") ? " when-range" : ""}`}>{whenLabel}</span>
+                    <span className="day-row-main">
+                      <span className="day-row-head">
+                        {i.badge && <span className="badge tnum">{i.badge}</span>}
+                        <TravelerTrackChips assigned={i.travelers} roster={roster} sharedLabel={t("tripTrackSharedBadge")} />
+                        <strong>{b(i.title)}</strong>
+                      </span>
+                      {(i.meta.zh || i.meta.en) && <small className="day-row-sub">{b(i.meta)}</small>}
+                    </span>
                     {i.linked_doc && (
                       <button type="button" className="trip-stub-chip" onClick={() => setPreviewDoc(i.linked_doc!)}>
                         <FileText size={11} strokeWidth={1.8} /> {t("tripStubBtn")}
@@ -1415,7 +1815,8 @@ export function TripsView() {
                       </span>
                     )}
                   </li>
-                ))}
+                  );
+                })}
               </ol>
               {canWrite && (
                 <form className="form-row compact" onSubmit={(e) => { e.preventDefault(); void addItem(e.currentTarget, "activity", n); }}>
@@ -1425,7 +1826,8 @@ export function TripsView() {
                 </form>
               )}
             </div>
-          ))}
+            );
+          })}
           <p className="muted small">{t("homeHint", { city: home })}</p>
           {canWrite && days.length === 0 && <button type="button" className="btn" onClick={() => toast(t("askRoamHint"))}>{t("askRoam")}</button>}
         </section>
@@ -1495,6 +1897,18 @@ export function TripsView() {
                 <input type="number" min={1} max={60} value={editingItem.day} onChange={(e) => setEditingItem({ ...editingItem, day: Number(e.target.value) || 1 })} />
               </label>
             </div>
+            <TravelerAssignPicker
+              value={editingItem.travelers}
+              roster={roster}
+              onChange={(next) => setEditingItem({ ...editingItem, travelers: next })}
+              label={t("tripTrackAssignLabel")}
+              everyoneLabel={t("tripTrackEveryoneOpt")}
+            />
+            {editingItem.kind === "stay" && (
+              <label className="field">{t("tripStayCheckoutDayLabel")}
+                <input type="number" min={0} max={60} value={editingItem.end_day} onChange={(e) => setEditingItem({ ...editingItem, end_day: Math.max(0, Math.min(60, Number(e.target.value) || 0)) })} />
+              </label>
+            )}
             <label className="field">{t("bookingTitle")}
               <input value={editingItem.title} required maxLength={120} onChange={(e) => setEditingItem({ ...editingItem, title: e.target.value })} />
             </label>
@@ -1575,6 +1989,86 @@ export function TripsView() {
             <button type="button" className="btn trip-danger" disabled={deletingTrip} onClick={() => void deleteCurrentTrip()}>
               <Trash2 size={14} strokeWidth={1.65} /> {t("deleteTrip")}
             </button>
+          </div>
+        </Modal>
+      )}
+      {companionModalOpen && (
+        <Modal title={t("tripCompanionModalTitle")} closeLabel={t("close")} onClose={() => { if (!addingCompanion) setCompanionModalOpen(false); }}>
+          <div className="stack">
+            <p className="muted small">{t("tripCompanionModalHint")}</p>
+            <form
+              className="row-gap wrap"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void addCompanionTrack(companionName);
+              }}
+            >
+              <input
+                className="grow"
+                value={companionName}
+                onChange={(e) => setCompanionName(e.target.value)}
+                placeholder={t("tripCompanionNamePh")}
+                aria-label={t("tripCompanionNameLabel")}
+                maxLength={48}
+                autoFocus
+                required
+              />
+              <button type="submit" className="btn primary" disabled={addingCompanion || !companionName.trim()}>
+                <UserPlus size={14} strokeWidth={1.75} /> {t("tripCompanionAddSubmit")}
+              </button>
+            </form>
+            {(() => {
+              const rosterSet = new Set(roster.map((r) => r.username));
+              const availFriends = (state.connections?.friends ?? []).filter((f) => !rosterSet.has(f.username.toLowerCase()));
+              const availExt = (state.connections?.external_contacts ?? []).filter(
+                (c) => !rosterSet.has((c.handle || c.display_name).replace(/^@/, "").toLowerCase()),
+              );
+              if (!availFriends.length && !availExt.length) return null;
+              return (
+                <div className="conn-quick-picker">
+                  {availFriends.length > 0 && (
+                    <>
+                      <span className="conn-quick-picker-lbl">{t("tripCompanionQuickFriends")}</span>
+                      <div className="conn-quick-chips">
+                        {availFriends.map((f) => (
+                          <button
+                            key={f.friendship_id}
+                            type="button"
+                            className="conn-quick-chip"
+                            disabled={addingCompanion}
+                            onClick={() => void addCompanionTrack(f.alias || f.display_name, `@${f.username}`, trip.role === "owner")}
+                          >
+                            <PlusIcon size={12} />
+                            <span>{f.alias || f.display_name}</span>
+                            <small>@{f.username}</small>
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                  {availExt.length > 0 && (
+                    <>
+                      <span className="conn-quick-picker-lbl">{t("tripCompanionQuickExternal")}</span>
+                      <div className="conn-quick-chips">
+                        {availExt.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            className="conn-quick-chip is-external"
+                            disabled={addingCompanion}
+                            onClick={() => void addCompanionTrack(c.display_name, c.handle || "", false)}
+                          >
+                            <PlusIcon size={12} />
+                            <span>{c.display_name}</span>
+                            {c.handle && <small>{c.handle}</small>}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </Modal>
       )}

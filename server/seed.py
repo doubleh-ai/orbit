@@ -93,11 +93,12 @@ def add_task(db, pid, zh, en, status="backlog", prio="P2", kind="human", who="",
 
 
 def add_trip_item(db, pid, kind, zh, en, day=1, start="", end="", origin_tz="", dest_tz="", offset=0, badge="",
-                  mz="", me="", checked=0, who="") -> int:
+                  mz="", me="", checked=0, who="", travelers_json="[]", end_day=0, packing_scope="personal") -> int:
     cur = db.execute(
         "INSERT INTO trip_items(project_id,day_index,kind,start_time,end_time,origin_tz,dest_tz,day_offset,code_badge,title_zh,title_en,"
-        "meta_zh,meta_en,checked,assignee,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (pid, day, kind, start, end, origin_tz, dest_tz, offset, badge, zh, en, mz, me, checked, who, _now()),
+        "meta_zh,meta_en,checked,assignee,travelers_json,end_day,packing_scope,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (pid, day, kind, start, end, origin_tz, dest_tz, offset, badge, zh, en, mz, me, checked, who,
+         travelers_json or "[]", int(end_day or 0), packing_scope or "personal", _now()),
     )
     return cur.lastrowid
 

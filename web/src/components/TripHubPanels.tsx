@@ -1089,6 +1089,10 @@ export function TripCoopShareModal({
           timezone: trip.timezone || state.user.home_timezone || "Asia/Shanghai",
         });
       }
+      await api(`/api/trips/${trip.id}/companions`, "POST", {
+        display_name: displayName,
+        handle: handleRaw ? `@${handleRaw.replace(/^@/, "")}` : "",
+      }).catch(() => undefined);
       let activeCoop = cur;
       if (!activeCoop.enabled || !activeCoop.share_path) {
         const res = await api<{ coop: TripCoopSettings }>(`/api/trips/${trip.id}/coop`, "PATCH", { enabled: true });
@@ -1318,6 +1322,33 @@ export function TripCoopShareModal({
                     <Trash2 size={12} strokeWidth={1.65} />
                   </button>
                 )}
+              </span>
+            ))}
+            {(trip.companions ?? []).map((comp) => (
+              <span key={`comp-${comp.username}`} className="chip">
+                <Monogram name={comp.display_name} size={18} />
+                <span>{comp.display_name}</span>
+                <small className="muted">({t("connBadgeExternal")})</small>
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await api(`/api/trips/${trip.id}/companions/${encodeURIComponent(comp.username)}`, "DELETE");
+                      await onReloadState();
+                      toast(t("tripCompanionRemovedToast"));
+                    } catch {
+                      toast(t("actionFailed"));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  aria-label={t("deleteBooking")}
+                >
+                  <Trash2 size={12} strokeWidth={1.65} />
+                </button>
               </span>
             ))}
           </div>

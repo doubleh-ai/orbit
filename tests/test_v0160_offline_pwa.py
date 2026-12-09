@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -27,7 +28,7 @@ def test_spa_csp_allows_local_blob_pdf_and_image_previews(tmp_path, monkeypatch)
 
 def test_service_worker_preserves_offline_buckets_and_wipes_on_logout():
     sw_text = (ROOT / "web" / "public" / "sw.js").read_text(encoding="utf-8")
-    assert 'const CACHE = "orbit-shell-v42";' in sw_text
+    assert re.search(r'const CACHE = "orbit-shell-v\d+";', sw_text)
     assert 'const DATA_CACHE = "orbit-offline-data-v1";' in sw_text
     assert 'const FILES_CACHE = "orbit-offline-files-v1";' in sw_text
     assert "const KEEP_CACHES = new Set([CACHE, DATA_CACHE, FILES_CACHE]);" in sw_text

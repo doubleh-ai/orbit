@@ -24,6 +24,28 @@ def _user_home_tz(db, user_id: int) -> str:
     return tz if timezones.valid_tz(tz) else "Asia/Shanghai"
 
 
+def _user_username(db, user_id: int) -> str:
+    row = db.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()
+    return (row["username"] if row else "").strip().lower()
+
+
+def _row_applies_to_user(row, username_low: str) -> bool:
+    if not username_low:
+        return True
+    keys = row.keys() if hasattr(row, "keys") else ()
+    raw = row["travelers_json"] if "travelers_json" in keys else "[]"
+    if not raw or raw == "[]":
+        return True
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return True
+    if not isinstance(parsed, list) or len(parsed) == 0:
+        return True
+    norm = {str(x or "").strip().lstrip("@").lower() for x in parsed if str(x or "").strip()}
+    return not norm or username_low in norm
+
+
 def trip_day_banners(db, user_id: int, start_iso: str, end_iso: str) -> dict[str, dict]:
     """Return active trip banner metadata keyed by YYYY-MM-DD within [start_iso, end_iso]."""
     req_start = date.fromisoformat(start_iso)
@@ -79,8 +101,11 @@ def trip_schedule_blocks(db, user_id: int, start_iso: str, end_iso: str, home_tz
         "AND t.kind IN ('transit','activity') ORDER BY p.start_date, t.day_index, t.start_time, t.id",
         (user_id,),
     ).fetchall()
+    uname = _user_username(db, user_id)
     blocks: list[dict] = []
     for r in rows:
+        if not _row_applies_to_user(r, uname):
+            continue
         m_start = _HHMM_RE.match((r["start_time"] or "").strip())
         if not m_start:
             continue
@@ -524,6 +549,7 @@ def parse_ics_events(raw_ics: str, target_tz: str = "Asia/Shanghai") -> list[dic
 
 def day_timezone_jump(db, user_id: int, day: str) -> dict | None:
     """Detect if the user has a cross-timezone transit flight departing on `day`."""
+    uname = _user_username(db, user_id)
     rows = db.execute(
         "SELECT t.*, p.start_date FROM trip_items t JOIN projects p ON p.id=t.project_id "
         "JOIN project_members m ON m.project_id=p.id "
@@ -531,7 +557,7 @@ def day_timezone_jump(db, user_id: int, day: str) -> dict | None:
         (user_id,),
     ).fetchall()
     for r in rows:
-        if not r["start_date"]:
+        if not r["start_date"] or not _row_applies_to_user(r, uname):
             continue
         flight_day = (date.fromisoformat(r["start_date"]) + timedelta(days=max(r["day_index"] - 1, 0))).isoformat()
         if flight_day == day:
@@ -699,9 +725,10 @@ def shared_schedule_view(
                     start_d = date.fromisoformat(tr["start_date"]) if tr["start_date"] else None
                     it_rows = db.execute(
                         "SELECT * FROM trip_items WHERE project_id=? AND kind IN ('transit','stay','activity') "
-                        "AND packing_category='' ORDER BY day_index, start_time, id LIMIT 12",
+                        "AND packing_category='' ORDER BY day_index, start_time, id LIMIT 20",
                         (tr["id"],),
                     ).fetchall()
+                    host_uname = (host_user["username"] or "").strip().lower()
                     entry["items"] = [
                         {
                             "day": it["day_index"],
@@ -713,7 +740,8 @@ def shared_schedule_view(
                             "title": {"zh": it["title_zh"], "en": it["title_en"]},
                         }
                         for it in it_rows
-                    ]
+                        if _row_applies_to_user(it, host_uname)
+                    ][:12]
                 trips.append(entry)
 
     return {

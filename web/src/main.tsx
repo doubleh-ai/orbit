@@ -13,6 +13,6 @@ createRoot(document.getElementById("root")!).render(
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js?v=0160").catch(() => undefined);
+    navigator.serviceWorker.register("/sw.js?v=0170").catch(() => undefined);
   });
 }

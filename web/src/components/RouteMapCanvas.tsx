@@ -17,13 +17,14 @@ import {
   worldPxToLat,
   worldPxToLon,
 } from "../geo/worldLand";
-import type { Bi, GeoBbox, Locale, RouteLeg, RouteStop, Theme } from "../types";
+import type { Bi, GeoBbox, Locale, RouteLeg, RouteStop, Theme, TripTraveler } from "../types";
 
 export type MapStyleMode = "real" | "amap" | "vector";
 
 interface Props {
   stops: RouteStop[];
   legs: RouteLeg[];
+  travelers?: TripTraveler[];
   bbox?: GeoBbox;
   useTransit: boolean;
   mapDay: number;
@@ -78,6 +79,7 @@ function separatePins(raw: ProjectedPin[], minSep: number): ProjectedPin[] {
 export function RouteMapCanvas({
   stops,
   legs,
+  travelers = [],
   bbox,
   useTransit,
   mapDay,
@@ -276,7 +278,7 @@ export function RouteMapCanvas({
     }
   }
 
-  const placedBadges: { x: number; y: number }[] = [];
+  const placedBadges: { x: number; y: number; w: number }[] = [];
 
   if (stops.length === 0) {
     return (
@@ -407,7 +409,17 @@ export function RouteMapCanvas({
           const dist = Math.hypot(dx, dy) || 1;
           const origR = isFlight ? 21 : 15;
           const destR = isFlight ? 21 : 15;
-          const curve = isFlight ? Math.min(82, Math.max(30, dist * 0.18)) : 0;
+          const legTravelers = lg.travelers ?? [];
+          const singleTraveler = legTravelers.length === 1 ? legTravelers[0] : "";
+          const trackIdx = singleTraveler && travelers.length >= 2
+            ? travelers.findIndex((tv) => tv.username === singleTraveler)
+            : -1;
+          const trackStroke = trackIdx >= 0 ? `var(--track-${trackIdx % 4})` : "var(--accent)";
+          const travelerShort = trackIdx >= 0
+            ? (travelers[trackIdx]?.display_name || singleTraveler).slice(0, 8)
+            : "";
+          const baseCurve = isFlight ? Math.min(82, Math.max(30, dist * 0.18)) : 0;
+          const curve = isFlight && trackIdx > 0 ? baseCurve + (trackIdx % 2 === 1 ? 18 : -14) : baseCurve;
           const cx = (x1 + x2) / 2 - (dy / dist) * curve;
           const cy = (y1 + y2) / 2 + (dx / dist) * curve;
 
@@ -438,22 +450,56 @@ export function RouteMapCanvas({
           const mty = isFlight ? 2 * invM * (cy - sy) + 2 * mt * (ey - cy) : ey - sy;
           const midDeg = (Math.atan2(mty, mtx) * 180) / Math.PI;
 
-          // Sequence badge pill at t = 0.42
-          const bt = 0.42;
-          const invB = 1 - bt;
-          const lx = isFlight ? invB * invB * sx + 2 * invB * bt * cx + bt * bt * ex : (sx + ex) / 2;
-          let ly = isFlight ? invB * invB * sy + 2 * invB * bt * cy + bt * bt * ey : (sy + ey) / 2 - 12;
-          for (const prev of placedBadges) {
-            if (Math.hypot(prev.x - lx, prev.y - ly) < 34) ly += 26;
-          }
-          placedBadges.push({ x: lx, y: ly });
-
           const isFocused = activeLegSeq === seq;
           const isDimmed = activeLegSeq !== null && !isFocused;
-          const shortBadge = lg.badge || `${Math.round(lg.distance_km)}km`;
-          const badgeTxtW = shortBadge.length * 7.8 + 12;
+          const baseBadge = lg.badge || `${Math.round(lg.distance_km)}km`;
+          const shortBadge = travelerShort ? `${baseBadge}·${travelerShort}` : baseBadge;
+          const badgeTxtW = shortBadge.length * 7.6 + (travelerShort ? 18 : 12);
           const seqW = 20;
           const pillW = Math.max(66, seqW + badgeTxtW + 10);
+
+          // Collision-aware sequence badge placement: avoid airport pins, pin labels, and prior leg pills
+          const evalAt = (tParam: number) => {
+            const inv = 1 - tParam;
+            const bx = isFlight ? inv * inv * sx + 2 * inv * tParam * cx + tParam * tParam * ex : sx + (ex - sx) * tParam;
+            const by = isFlight ? inv * inv * sy + 2 * inv * tParam * cy + tParam * tParam * ey : (sy + ey) / 2 - 12;
+            const tx = isFlight ? 2 * inv * (cx - sx) + 2 * tParam * (ex - cx) : ex - sx;
+            const ty = isFlight ? 2 * inv * (cy - sy) + 2 * tParam * (ey - cy) : ey - sy;
+            const tLen = Math.hypot(tx, ty) || 1;
+            return { bx, by, nx: -ty / tLen, ny: tx / tLen };
+          };
+          let lx = (sx + ex) / 2;
+          let ly = (sy + ey) / 2;
+          let foundSpot = false;
+          for (const tCand of [0.42, 0.30, 0.56, 0.22, 0.68]) {
+            const { bx, by, nx, ny } = evalAt(tCand);
+            for (const nOff of [0, -28, 28, -48, 48]) {
+              const candX = Math.min(W - pillW / 2 - 12, Math.max(pillW / 2 + 12, bx + nx * nOff));
+              const candY = Math.min(H - 28, Math.max(22, by + ny * nOff));
+              const hitsPin = pins.some(
+                (p) => Math.abs(candX - p.x) < pillW / 2 + 30 && Math.abs(candY - p.y) < 38,
+              );
+              const hitsBadge = placedBadges.some(
+                (prev) => Math.abs(candX - prev.x) < (pillW + prev.w) / 2 + 8 && Math.abs(candY - prev.y) < 28,
+              );
+              if (!hitsPin && !hitsBadge) {
+                lx = candX;
+                ly = candY;
+                foundSpot = true;
+                break;
+              }
+            }
+            if (foundSpot) break;
+          }
+          if (!foundSpot) {
+            const fb = evalAt(0.42);
+            lx = Math.min(W - pillW / 2 - 12, Math.max(pillW / 2 + 12, fb.bx));
+            ly = Math.min(H - 28, Math.max(22, fb.by));
+            for (const prev of placedBadges) {
+              if (Math.abs(prev.x - lx) < (pillW + prev.w) / 2 + 6 && Math.abs(prev.y - ly) < 26) ly += 28;
+            }
+          }
+          placedBadges.push({ x: lx, y: ly, w: pillW });
           const pathD = isFlight
             ? `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`
             : `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${ex.toFixed(1)} ${ey.toFixed(1)}`;
@@ -477,10 +523,10 @@ export function RouteMapCanvas({
               <path
                 d={pathD}
                 fill="none"
-                stroke="var(--accent)"
+                stroke={trackStroke}
                 strokeWidth={isFocused ? 3.6 : 2.6}
                 strokeDasharray={isFocused ? undefined : "8 5"}
-                strokeOpacity={isFocused ? 1 : 0.9}
+                strokeOpacity={isFocused ? 1 : 0.92}
                 strokeLinecap="round"
               />
               {/* Mid-arc directional plane / chevron glyph */}
@@ -489,7 +535,7 @@ export function RouteMapCanvas({
                   {isFlight ? (
                     <path
                       d="M 7 0 L -2 -5.5 L -0.5 -1.4 L -6 -1.4 L -7.5 -3.6 L -8.6 -3.6 L -7.4 0 L -8.6 3.6 L -7.5 3.6 L -6 1.4 L -0.5 1.4 L -2 5.5 Z"
-                      fill="var(--accent)"
+                      fill={trackStroke}
                       stroke="var(--surface)"
                       strokeWidth="1.2"
                       strokeLinejoin="round"
@@ -497,7 +543,7 @@ export function RouteMapCanvas({
                   ) : (
                     <polygon
                       points="5,0 -3,-4 -1.5,0 -3,4"
-                      fill="var(--accent)"
+                      fill={trackStroke}
                       stroke="var(--surface)"
                       strokeWidth="1.1"
                     />
@@ -509,7 +555,7 @@ export function RouteMapCanvas({
                 <g transform={`translate(${tipX.toFixed(1)}, ${tipY.toFixed(1)}) rotate(${arrDeg.toFixed(1)})`}>
                   <polygon
                     points="0,0 -11,-5.2 -8.2,0 -11,5.2"
-                    fill="var(--accent)"
+                    fill={trackStroke}
                     stroke="var(--surface)"
                     strokeWidth="1.35"
                     strokeLinejoin="round"
@@ -532,14 +578,14 @@ export function RouteMapCanvas({
                   height={24}
                   rx={8}
                   fill="var(--surface)"
-                  stroke={isFocused ? "var(--accent)" : "var(--border2)"}
+                  stroke={isFocused ? trackStroke : "var(--border2)"}
                   strokeWidth={isFocused ? 1.8 : 1.2}
                 />
                 <circle
                   cx={lx - pillW / 2 + 12}
                   cy={ly}
                   r={8.5}
-                  fill="var(--accent)"
+                  fill={trackStroke}
                 />
                 <text
                   x={lx - pillW / 2 + 12}

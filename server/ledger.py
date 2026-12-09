@@ -167,6 +167,16 @@ def ensure_trip_ledger(db, project_id: int, fallback_uid: int) -> int | None:
             role=m["role"] if m["role"] in ("owner", "editor", "viewer") else "editor",
             is_virtual=0,
         )
+    if "companions_json" in proj.keys():
+        for comp in travel.parse_companions_json(proj["companions_json"]):
+            _ensure_participant(
+                db, lid,
+                user_id=None,
+                member_key=comp["username"],
+                display_name=comp["display_name"],
+                role="editor",
+                is_virtual=1,
+            )
 
     # Backfill any trip_expenses not yet mirrored into ledger_entries
     exps = db.execute("SELECT * FROM trip_expenses WHERE project_id=? ORDER BY id", (project_id,)).fetchall()

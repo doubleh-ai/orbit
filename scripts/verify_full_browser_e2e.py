@@ -128,7 +128,7 @@ def run_suite() -> dict:
 
                 page.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.16.0');
+                    localStorage.setItem('orbit.seen_release', 'v0.17.0');
                 }""")
                 page.reload(wait_until="networkidle")
                 page.wait_for_timeout(160)

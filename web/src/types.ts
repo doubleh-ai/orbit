@@ -8,6 +8,13 @@ export type Bi = { zh: string; en: string };
 export type TzState = "work" | "evening" | "quiet";
 export interface TzSnap { tz: string; city: string; city_name?: Bi; offset: string; local_time: string; date: string; state: TzState }
 export interface Member { username: string; display_name: string; role: "owner" | "editor" | "viewer"; timezone: TzSnap }
+export interface TripTraveler {
+  username: string;
+  display_name: string;
+  role: string;
+  handle?: string;
+  is_external?: boolean;
+}
 export interface ProjectMilestone {
   id: number;
   project_id: number;
@@ -40,6 +47,8 @@ export interface Project {
   id: number; slug: string; domain: "work" | "trip" | "life"; name: Bi; description: Bi;
   visibility: "private" | "shared"; cycle: string; timezone: string; start_date: string; end_date: string;
   destination: Bi; role: "owner" | "editor" | "viewer"; members: Member[];
+  companions?: TripTraveler[];
+  travelers?: TripTraveler[];
   status: string; target_date: string; color: string;
   health?: ProjectHealth;
   milestones?: ProjectMilestone[];
@@ -74,11 +83,13 @@ export interface TripLinkedDoc {
   file_url: string;
 }
 export interface TripItem {
-  id: number; project_id: number; day: number; kind: "transit" | "stay" | "activity" | "checklist";
+  id: number; project_id: number; day: number; end_day?: number; kind: "transit" | "stay" | "activity" | "checklist";
   start: string; end: string; origin_tz: string; dest_tz: string; day_offset: number; badge: string;
   origin_code?: string; dest_code?: string;
   title: Bi; meta: Bi; checked: boolean; assignee: string; date: string; duration_min: number | null;
   packing_category: string;
+  packing_scope?: "shared" | "personal";
+  travelers?: string[];
   home_hint: { time: string; day_delta: number; city: string } | null;
   linked_doc?: TripLinkedDoc | null;
 }
@@ -158,6 +169,7 @@ export interface TripHubState {
 export interface PublicTripCoopItem {
   id: number;
   day: number;
+  end_day?: number;
   kind: "transit" | "stay" | "activity";
   start: string;
   end: string;
@@ -168,6 +180,18 @@ export interface PublicTripCoopItem {
   title: Bi;
   meta: Bi;
   who: string;
+  travelers?: string[];
+}
+export interface TripConvergenceHint {
+  day: number;
+  kind: "meetup" | "split";
+  location_code: string;
+  location_name: Bi;
+  wait_min: number;
+  travelers: string[];
+  arrivals: { username: string; display_name: string; time: string; badge: string; code: string }[];
+  title: Bi;
+  detail: Bi;
 }
 export interface PublicTripCoopData {
   locked: boolean;
@@ -186,8 +210,10 @@ export interface PublicTripCoopData {
     start_date: string;
     end_date: string;
     members: { username: string; display_name: string; role: string }[];
+    travelers?: TripTraveler[];
   };
   items?: PublicTripCoopItem[];
+  convergences?: TripConvergenceHint[];
   documents?: TripDocument[];
   todos?: TripTodo[];
   memo?: TripMemo;
@@ -349,8 +375,8 @@ export interface GeoBbox {
   min_lat: number; max_lat: number; min_lon: number; max_lon: number;
   cos_lat: number; pad_x: number; pad_y: number; width: number; height: number;
 }
-export interface RouteStop { id: number; day: number; kind: string; time: string; badge: string; title: Bi; meta: Bi; lat: number; lon: number; x: number; y: number; gx?: number; gy?: number; local_name: string; local_address: string; local_note: string }
-export interface RouteLeg { seq?: number; day: number; from_id: number; to_id: number; from_code?: string; to_code?: string; from_title: Bi; to_title: Bi; x1: number; y1: number; x2: number; y2: number; distance_km: number; transit_min: number; badge?: string; kind?: string }
+export interface RouteStop { id: number; day: number; end_day?: number; kind: string; time: string; badge: string; travelers?: string[]; title: Bi; meta: Bi; lat: number; lon: number; x: number; y: number; gx?: number; gy?: number; local_name: string; local_address: string; local_note: string }
+export interface RouteLeg { seq?: number; day: number; from_id: number; to_id: number; from_code?: string; to_code?: string; from_title: Bi; to_title: Bi; x1: number; y1: number; x2: number; y2: number; distance_km: number; transit_min: number; badge?: string; kind?: string; travelers?: string[] }
 export interface RouteMapData {
   city: Bi; mode?: "local" | "transit" | "empty"; stops: RouteStop[]; legs: RouteLeg[];
   warnings: { day: number; severity: string; title: Bi; detail: Bi }[]; total_km: number;
@@ -364,9 +390,10 @@ export interface LedgerEntry { id: number; agent_slug: string; model: string; mo
 export interface NotifLog { id: number; provider: string; title: string; status: string; detail: string; created_at: number }
 export interface TzJump { badge: string; title: Bi; start: string; end: string; origin_tz: string; origin_city: string; origin_offset: string; dest_tz: string; dest_city: string; dest_offset: string }
 export interface BookingDraft {
-  kind: "transit" | "stay" | "activity"; day_index: number; badge: string; title_zh: string; title_en: string;
+  kind: "transit" | "stay" | "activity"; day_index: number; end_day?: number; badge: string; title_zh: string; title_en: string;
   start_time: string; end_time: string; origin_tz: string; dest_tz: string; day_offset: number;
   meta_zh: string; meta_en: string; engine: string;
+  travelers?: string[];
 }
 export interface BookingParseResponse {
   draft: BookingDraft;
@@ -377,9 +404,10 @@ export interface BookingParseResponse {
 export interface WeatherDay { date: string; min_c: number; max_c: number; precip_pct: number; condition: string; label: Bi }
 export interface RadarAlert {
   kind: string; severity: "warn" | "info"; agent: string; title: Bi; detail: Bi;
+  travelers?: string[];
   suggested_search?: { origin: string; destination: string; date: string };
 }
-export interface RadarData { city: Bi; timezone: string; weather_source: string; weather: WeatherDay[]; alerts: RadarAlert[] }
+export interface RadarData { city: Bi; timezone: string; weather_source: string; weather: WeatherDay[]; alerts: RadarAlert[]; convergences?: TripConvergenceHint[] }
 export interface FlightOption {
   badge: string; carrier: Bi; origin_code: string; dest_code: string; origin_tz: string; dest_tz: string;
   start_time: string; end_time: string; day_offset: number; duration_min: number; price_cny: number;
