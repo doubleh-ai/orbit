@@ -1,9 +1,11 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.11.1";
+export const CURRENT_VERSION = "v0.12.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "premium_light_motion"
+  | "share_sheet_live"
   | "task_detail_two_column"
   | "minimal_geist_skin"
   | "work_linear_workspace"
@@ -64,6 +66,78 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.12.0",
+    date: "2026-12-09",
+    headline: {
+      zh: "全平台质感升级：光影景深 · 弹性动效 · 双色图标 · 全新「分享进展」面板",
+      en: "Premium Polish Across Orbit: Light & Depth, Spring Motion, Duotone Icons & a New Share Sheet",
+    },
+    intro: {
+      zh: "对灵动与简约两套皮肤做了一次全平台视觉走查：统一三级景深与顶部高光、鼠标跟随光晕、弹性弹窗与列表入场、滑动分段指示器和双色导航图标；并把「分享进展」从一堆散乱的勾选框重做成带实时预览的分享面板。简约皮肤保持克制，光影与动效均更轻。",
+      en: "A full visual pass over both Companion and Minimal skins: a three-level depth system with top highlights, pointer-follow spotlight, spring modals and staggered lists, a sliding segmented indicator and duotone nav icons, plus a rebuilt Share-progress sheet with a live visitor preview. Minimal stays restrained with lighter light and motion.",
+    },
+    features: [
+      {
+        id: "share-sheet-live",
+        tag: { zh: "分享进展", en: "Share Sheet" },
+        title: {
+          zh: "全新分享面板：一键开关、链接胶囊、公开范围开关与「访客看到的样子」实时预览",
+          en: "New Share Sheet: Live Toggle, Link Capsule, Visibility Switches & Live Visitor Preview",
+        },
+        summary: {
+          zh: "告别挤在一起的勾选框与小按钮：左侧是带呼吸灯的「对外链接」总开关、可一键复制 / 打开的链接胶囊、带图标与说明的公开范围开关和口令行；右侧实时预览访客打开链接后看到的内容。",
+          en: "Replaces cramped checkboxes with a live master switch with a breathing indicator, a copy / open link capsule, icon-led visibility switches with descriptions, a passcode row, and a live preview of what visitors will see.",
+        },
+        points: {
+          zh: [
+            "对外链接总开关：开启后面板整体提亮并出现呼吸灯，链接胶囊支持一键复制（图标变为对勾）与新窗口打开",
+            "公开范围改为带图标与一句话说明的开关行：统计指标、待办任务、评论数量；口令行支持显示 / 隐藏与清除",
+            "右侧「访客看到的样子」：迷你浏览器卡片随开关实时变化（指标块、待办行、评论角标、口令锁），关闭时自动置灰",
+            "底部操作栏：未保存提示、保存成功对勾动效；「重置链接」增加二次确认，避免误点让旧链接失效；手机上自动变为全屏单栏",
+          ],
+          en: [
+            "Master live switch lights up the panel with a breathing indicator; the link capsule copies with a check-mark morph or opens in a new tab",
+            "Visibility as icon-led switch rows with one-line descriptions (metrics, backlog, comment counts); passcode row with show / hide and clear",
+            "Live visitor preview: a mini browser card that reacts instantly to every switch (metrics, backlog rows, comment badges, lock) and greys out when off",
+            "Footer with unsaved indicator and save confirmation; Rotate link now asks for confirmation; full-screen single column on phones",
+          ],
+        },
+        visual: "share_sheet_live",
+        animated: true,
+        jumpCabin: "work",
+      },
+      {
+        id: "premium-light-motion",
+        tag: { zh: "光影动效", en: "Light & Motion" },
+        title: {
+          zh: "光影景深与弹性动效体系：灵动更通透、简约更精致，导航图标全新双色化",
+          en: "Light, Depth & Spring Motion: Airier Companion, Crisper Minimal, Duotone Navigation Icons",
+        },
+        summary: {
+          zh: "为两套皮肤分别调校了三级景深、光晕与动效节奏：卡片悬停轻浮并跟随鼠标泛起光晕，弹窗与列表弹性入场，分段控件指示器滑动切换，导航图标改为双色并在激活时轻弹。所有动效遵循系统「减少动态效果」设置。",
+          en: "Each skin gets its own depth, light and motion rhythm: cards lift and catch a pointer-follow glow, modals and lists spring in, segmented controls glide, and nav icons become duotone with a gentle pop. Everything respects Reduce Motion.",
+        },
+        points: {
+          zh: [
+            "三级景深与顶部高光：卡片、悬浮层、弹窗层次分明；弹窗、命令面板加入渐变细边与柔和背景虚化，主按钮加入光泽与悬停扫光",
+            "鼠标跟随光晕与悬停轻浮：任务卡、决策卡、伙伴卡随光标泛起柔光；弹窗弹性弹入、列表逐条入场、进度条从零生长、轻提示弹起",
+            "分段控件滑动指示器（看板 / 列表 / 时间线等所有切换）、全新开关控件、勾选框对勾弹入；命令面板每行配图标并新增快捷键提示栏",
+            "导航图标双色化并在激活时轻弹，手机底栏激活项带胶囊底色；日程工具墙收纳为一行，「待你确认」不再用告警红，简约暗色主按钮不再刺眼",
+          ],
+          en: [
+            "Three-level depth with top highlights; modals and the command palette gain gradient hairlines and a soft backdrop blur; primary buttons get a sheen and hover sweep",
+            "Pointer-follow glow and hover lift on task, decision and companion cards; spring modals, staggered lists, growing progress bars and springy toasts",
+            "Sliding indicator on every segmented control, a new switch control and animated check marks; command palette rows gain icons and a shortcut footer",
+            "Duotone nav icons with an activation pop and a pill highlight in the mobile dock; the schedule button wall becomes one row; calmer section headings and a softer Minimal dark CTA",
+          ],
+        },
+        visual: "premium_light_motion",
+        animated: true,
+        jumpCabin: "triage",
+      },
+    ],
+  },
   {
     version: "v0.11.1",
     date: "2026-12-09",

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { CheckIcon, ChevronDownIcon, CloseIcon } from "./components/Icons";
 import { useSwipeDismiss } from "./swipeBack";
@@ -191,8 +191,39 @@ export function Select({
 export function Seg<T extends string>({ value, options, onChange, label }: {
   value: T; options: { id: T; label: string; shortLabel?: string }[]; onChange: (id: T) => void; label?: string;
 }) {
+  const segRef = useRef<HTMLDivElement>(null);
+  const [ind, setInd] = useState<{ x: number; w: number } | null>(null);
+  const [ready, setReady] = useState(false);
+
+  // Sliding active indicator: measure the active tab and glide a single pill under it.
+  useLayoutEffect(() => {
+    const el = segRef.current;
+    if (!el) return;
+    const measure = () => {
+      const on = el.querySelector<HTMLElement>("button.is-on");
+      if (!on) { setInd(null); return; }
+      const next = { x: on.offsetLeft, w: on.offsetWidth };
+      setInd((prev) => (prev && prev.x === next.x && prev.w === next.w ? prev : next));
+    };
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (ro) {
+      ro.observe(el);
+      el.querySelectorAll("button").forEach((btn) => ro.observe(btn));
+    }
+    return () => ro?.disconnect();
+  }, [value, options.length]);
+
+  useEffect(() => {
+    if (!ind || ready) return;
+    const id = requestAnimationFrame(() => setReady(true));
+    return () => cancelAnimationFrame(id);
+  }, [ind, ready]);
+
+  const style = ind ? ({ "--seg-x": `${ind.x}px`, "--seg-w": `${ind.w}px` } as CSSProperties) : undefined;
   return (
-    <div className="seg" role="tablist" aria-label={label}>
+    <div ref={segRef} className="seg" role="tablist" aria-label={label} data-ind={ind ? "" : undefined} data-ready={ready || undefined} style={style}>
+      {ind && <i className="seg-ind" aria-hidden="true" />}
       {options.map((o) => (
         <button key={o.id} type="button" role="tab" aria-selected={value === o.id} aria-label={o.shortLabel ? o.label : undefined} className={value === o.id ? "is-on" : ""} onClick={() => onChange(o.id)}>
           {o.shortLabel ? <><span className="seg-label">{o.label}</span><span className="seg-label-short">{o.shortLabel}</span></> : o.label}
@@ -273,6 +304,26 @@ export function Modal({ title, onClose, children, closeLabel }: { title: string;
 
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty">{children}</div>;
+}
+
+/** Premium toggle switch backed by a native checkbox (keeps forms, labels and automation working). */
+export function Switch({ checked, onChange, label, disabled = false }: {
+  checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean;
+}) {
+  return (
+    <span className="switch-ctl" data-on={checked || undefined} data-disabled={disabled || undefined}>
+      <input
+        type="checkbox"
+        role="switch"
+        checked={checked}
+        disabled={disabled}
+        aria-label={label}
+        aria-checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      <span className="switch-track" aria-hidden="true"><span className="switch-knob" /></span>
+    </span>
+  );
 }
 
 export function TzDot({ state }: { state: "work" | "evening" | "quiet" }) {

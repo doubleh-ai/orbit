@@ -19,6 +19,77 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "share_sheet_live":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="24" y="20" width="196" height="30" rx="8" className="rn-card-surface" />
+            <circle cx="36" cy="35" r="4" fill="var(--accent)" />
+            <text x="48" y="39" className="rn-txt-bold">{zh ? "开启对外进展链接" : "Public progress link"}</text>
+            <rect x="186" y="27" width="26" height="16" rx="8" fill="var(--accent)" />
+            <circle cx="204" cy="35" r="6" fill="#ffffff" />
+            <rect x="24" y="56" width="196" height="20" rx="6" className="rn-card-tint" />
+            <text x="34" y="70" className="rn-mono-sm">{zh ? "orbit.app/?project=…   复制  打开" : "orbit.app/?project=…   Copy  Open"}</text>
+            <rect x="24" y="82" width="196" height="54" rx="8" className="rn-card-surface" />
+            <text x="34" y="98" className="rn-mono-sm">{zh ? "统计指标与进度条" : "Metrics & progress"}</text>
+            <text x="34" y="113" className="rn-mono-sm">{zh ? "待办任务" : "Backlog tasks"}</text>
+            <text x="34" y="128" className="rn-mono-sm">{zh ? "访问口令 · 已设置" : "Passcode · set"}</text>
+            <rect x="192" y="90" width="20" height="11" rx="5.5" fill="var(--accent)" />
+            <rect x="192" y="105" width="20" height="11" rx="5.5" fill="var(--accent)" />
+          </g>
+          <g className="rn-slide-b">
+            <rect x="230" y="20" width="106" height="116" rx="8" className="rn-card-tint" />
+            <text x="240" y="34" className="rn-mono-sm">{zh ? "访客看到的样子" : "Visitor preview"}</text>
+            <rect x="240" y="42" width="86" height="84" rx="6" className="rn-card-surface" />
+            <text x="248" y="58" className="rn-txt-bold">{zh ? "项目进展" : "Project"}</text>
+            <rect x="248" y="66" width="70" height="14" rx="3" className="rn-card-tint" />
+            <rect x="248" y="86" width="70" height="4" rx="2" className="rn-card-tint" />
+            <rect x="248" y="86" width="46" height="4" rx="2" fill="var(--accent)" />
+            <rect x="248" y="98" width="52" height="5" rx="2.5" className="rn-card-tint" />
+            <rect x="248" y="109" width="40" height="5" rx="2.5" className="rn-card-tint" />
+          </g>
+        </svg>
+      );
+
+    case "premium_light_motion":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <defs>
+            <radialGradient id="rnSpot" cx="35%" cy="30%" r="60%">
+              <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
+              <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
+            </radialGradient>
+          </defs>
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="26" y="24" width="150" height="70" rx="10" className="rn-card-surface" />
+            <rect x="26" y="24" width="150" height="70" rx="10" fill="url(#rnSpot)" />
+            <text x="38" y="44" className="rn-txt-bold">{zh ? "光影景深 · 悬停轻浮" : "Light, depth & lift"}</text>
+            <text x="38" y="60" className="rn-mono-sm">{zh ? "鼠标跟随柔光" : "Pointer-follow glow"}</text>
+            <rect x="38" y="70" width="64" height="16" rx="6" fill="var(--accent)" />
+            <text x="70" y="81" textAnchor="middle" className="rn-pill-txt">{zh ? "主按钮" : "Primary"}</text>
+          </g>
+          <rect x="26" y="104" width="150" height="30" rx="8" className="rn-card-tint" />
+          <rect x="30" y="108" width="48" height="22" rx="6" className="rn-card-surface" />
+          <text x="54" y="123" textAnchor="middle" className="rn-mono-sm">{zh ? "看板" : "Board"}</text>
+          <text x="102" y="123" textAnchor="middle" className="rn-mono-sm">{zh ? "列表" : "List"}</text>
+          <text x="150" y="123" textAnchor="middle" className="rn-mono-sm">{zh ? "时间线" : "Timeline"}</text>
+          <g className="rn-slide-b">
+            <rect x="188" y="24" width="146" height="110" rx="10" className="rn-card-surface" />
+            <text x="200" y="42" className="rn-label">{zh ? "双色导航图标" : "DUOTONE ICONS"}</text>
+            <rect x="200" y="52" width="26" height="26" rx="7" fill="var(--accent)" fillOpacity="0.16" />
+            <rect x="205" y="58" width="5" height="14" rx="1.2" fill="var(--accent)" fillOpacity="0.5" stroke="var(--accent)" />
+            <rect x="212" y="58" width="5" height="9" rx="1.2" fill="none" stroke="var(--accent)" />
+            <rect x="219" y="58" width="5" height="11" rx="1.2" fill="none" stroke="var(--accent)" />
+            <circle cx="248" cy="65" r="10" fill="var(--accent)" fillOpacity="0.12" stroke="currentColor" opacity="0.6" />
+            <path d="M268 72l14-6-4 12-3-4z" fill="var(--accent)" fillOpacity="0.12" stroke="currentColor" opacity="0.6" />
+            <text x="200" y="100" className="rn-mono-sm">{zh ? "弹性弹窗 · 列表逐条入场" : "Spring modals · stagger"}</text>
+            <text x="200" y="118" className="rn-mono-sm">{zh ? "遵循「减少动态效果」" : "Respects Reduce Motion"}</text>
+          </g>
+        </svg>
+      );
+
     case "task_detail_two_column":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

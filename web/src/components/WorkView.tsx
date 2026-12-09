@@ -7,13 +7,11 @@ import {
   Clock,
   Copy,
   Diamond,
-  ExternalLink,
   FileText,
   List,
   ListChecks,
   NotebookText,
   Plus,
-  RefreshCw,
   Search,
   Settings,
   Share2,
@@ -23,12 +21,13 @@ import {
 import { api, ApiError } from "../api";
 import { useApp } from "../ctx";
 import { shortDate, tzCity } from "../time";
-import type { ProjectHealth, ProjectShareConfig, Task } from "../types";
+import type { ProjectHealth, Task } from "../types";
 import { Empty, Modal, Seg, Select } from "../ui";
 import { fmtTaskEstimate, useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { ArrowRightIcon, FlagIcon, LockIcon, PaperclipIcon, PlusIcon, UsersIcon } from "./Icons";
 import { MarkdownPreview, stripMarkdown, TaskDrawer } from "./TaskDrawer";
+import { ShareProgressModal } from "./ShareProgressModal";
 import { TrashButton } from "./TrashModal";
 import "../styles/work-inspector.css";
 
@@ -67,15 +66,6 @@ export function WorkView() {
   const [healthSummary, setHealthSummary] = useState("");
   const [msModalOpen, setMsModalOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
-  const [shareForm, setShareForm] = useState<{
-    enabled: boolean;
-    passcode: string;
-    clear_passcode: boolean;
-    show_backlog: boolean;
-    show_comments: boolean;
-    show_metrics: boolean;
-  }>({ enabled: false, passcode: "", clear_passcode: false, show_backlog: true, show_comments: false, show_metrics: true });
-  const [shareBusy, setShareBusy] = useState(false);
 
   const [drag, setDrag] = useState<number | null>(null);
   const [over, setOver] = useState<string | null>(null);
@@ -255,39 +245,7 @@ export function WorkView() {
 
   function openShareModal() {
     if (!project) return;
-    const s = project.share;
-    setShareForm({
-      enabled: Boolean(s?.enabled),
-      passcode: "",
-      clear_passcode: false,
-      show_backlog: s ? s.show_backlog : true,
-      show_comments: s ? s.show_comments : false,
-      show_metrics: s ? s.show_metrics : true,
-    });
     setShareOpen(true);
-  }
-
-  async function saveShare(regenerate = false) {
-    if (!project) return;
-    setShareBusy(true);
-    try {
-      const payload: Record<string, unknown> = {
-        enabled: shareForm.enabled,
-        show_backlog: shareForm.show_backlog,
-        show_comments: shareForm.show_comments,
-        show_metrics: shareForm.show_metrics,
-        regenerate_token: regenerate,
-      };
-      if (shareForm.passcode.trim()) payload.passcode = shareForm.passcode.trim();
-      else if (shareForm.clear_passcode) payload.clear_passcode = true;
-      const res = await run(() => api<ProjectShareConfig>(`/api/projects/${project.id}/share`, "PUT", payload));
-      if (res) {
-        setShareForm((cur) => ({ ...cur, passcode: "", clear_passcode: false }));
-        toast(regenerate ? t("delegationLinkRotated") : t("workShareSaved"));
-      }
-    } finally {
-      setShareBusy(false);
-    }
   }
 
   async function sendInvite(form: HTMLFormElement) {
@@ -303,7 +261,6 @@ export function WorkView() {
     }
   }
 
-  const shareUrl = project?.share?.token ? `${window.location.origin}/?project=${encodeURIComponent(project.share.token)}` : "";
   const projHealth: ProjectHealth = project?.health ?? "on_track";
   const hasUnassigned = workTasks.some((tk) => tk.project_id == null);
 
@@ -842,88 +799,11 @@ export function WorkView() {
       )}
 
       {shareOpen && project && (
-        <Modal title={t("workShareTitle")} closeLabel={t("close")} onClose={() => setShareOpen(false)}>
-          <div className="stack">
-            <p className="muted small">{t("workShareHint")}</p>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={shareForm.enabled}
-                onChange={(e) => setShareForm((cur) => ({ ...cur, enabled: e.target.checked }))}
-              />
-              <span className="box" aria-hidden="true" />
-              <span>{t("workShareEnable")}</span>
-            </label>
-            {shareForm.enabled && shareUrl && (
-              <div className="row-gap wrap">
-                <input readOnly value={shareUrl} className="grow" aria-label={t("workShareProgress")} />
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => void navigator.clipboard.writeText(shareUrl).then(() => toast(t("copied")))}
-                >
-                  <Copy size={14} /> {t("copy")}
-                </button>
-                <a className="btn sm" href={shareUrl} target="_blank" rel="noreferrer">
-                  <ExternalLink size={14} /> {t("openPreview")}
-                </a>
-              </div>
-            )}
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={shareForm.show_metrics}
-                onChange={(e) => setShareForm((cur) => ({ ...cur, show_metrics: e.target.checked }))}
-              />
-              <span className="box" aria-hidden="true" />
-              <span>{t("workShareShowMetrics")}</span>
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={shareForm.show_backlog}
-                onChange={(e) => setShareForm((cur) => ({ ...cur, show_backlog: e.target.checked }))}
-              />
-              <span className="box" aria-hidden="true" />
-              <span>{t("workShareShowBacklog")}</span>
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={shareForm.show_comments}
-                onChange={(e) => setShareForm((cur) => ({ ...cur, show_comments: e.target.checked }))}
-              />
-              <span className="box" aria-hidden="true" />
-              <span>{t("workShareShowComments")}</span>
-            </label>
-            <label className="field">
-              <span>{t("workSharePasscode")} {project.share?.has_passcode ? `(${t("delegationPasscodeSet")})` : ""}</span>
-              <input
-                type="password"
-                value={shareForm.passcode}
-                onChange={(e) => setShareForm((cur) => ({ ...cur, passcode: e.target.value, clear_passcode: false }))}
-                placeholder={t("delegationPasscodePh")}
-              />
-            </label>
-            {project.share?.has_passcode && (
-              <button
-                type="button"
-                className="btn ghost sm"
-                onClick={() => setShareForm((cur) => ({ ...cur, passcode: "", clear_passcode: true }))}
-              >
-                {t("delegationClearPasscode")}
-              </button>
-            )}
-            <div className="row-gap wrap end">
-              <button type="button" className="btn sm" disabled={shareBusy} onClick={() => void saveShare(true)}>
-                <RefreshCw size={13} /> {t("workShareRegen")}
-              </button>
-              <button type="button" className="btn primary sm" disabled={shareBusy} onClick={() => void saveShare(false)}>
-                {t("workSave")}
-              </button>
-            </div>
-          </div>
-        </Modal>
+        <ShareProgressModal
+          project={project}
+          stats={{ completion, done, total: cycleTasks.length, active: inProgress + inReview, overdue: overdueCount }}
+          onClose={() => setShareOpen(false)}
+        />
       )}
 
       {settingsOpen && project && (
@@ -1014,14 +894,14 @@ export function WorkView() {
                 <button
                   type="button"
                   className="btn sm"
-                  onClick={() => { void navigator.clipboard.writeText(stripMarkdown(reportData.report.markdown)).then(() => toast(t("copied"))); }}
+                  onClick={() => { void navigator.clipboard.writeText(stripMarkdown(reportData.report.markdown)).then(() => toast(t("copiedGeneric"))); }}
                 >
                   <Copy size={14} strokeWidth={1.65} aria-hidden="true" /> {t("workCopyPlain")}
                 </button>
                 <button
                   type="button"
                   className="btn sm"
-                  onClick={() => { void navigator.clipboard.writeText(reportData.report.markdown).then(() => toast(t("copied"))); }}
+                  onClick={() => { void navigator.clipboard.writeText(reportData.report.markdown).then(() => toast(t("copiedGeneric"))); }}
                 >
                   {t("workCopyMd")}
                 </button>

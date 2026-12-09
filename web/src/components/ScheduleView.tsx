@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowUpRight, ChevronLeft, ChevronRight, Play, ShieldCheck, Timer, Trash2, Users } from "lucide-react";
+import { ArrowUpRight, CalendarSync, ChevronLeft, ChevronRight, Play, ShieldCheck, Timer, Trash2, Users } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { convert, localizeTzHint, toMinutes, tzCity } from "../time";
@@ -735,7 +735,7 @@ export function ScheduleView() {
             <>
               <button type="button" className="chip pick span-2" data-on={drawer === "pool"} onClick={() => toggleDrawer("pool")}><ClockIcon size={13} /> {t("taskPool")} ({poolTasks.length})</button>
               <button type="button" className="chip pick span-3" data-on={drawer === "scrubber"} onClick={() => toggleDrawer("scrubber")}><GlobeIcon size={13} /> {t("worldScrubber")}</button>
-              <button type="button" className="chip pick span-3" data-on={drawer === "ics"} onClick={() => toggleDrawer("ics")}>{t("icsImport")}</button>
+              <button type="button" className="chip pick span-3" data-on={drawer === "ics"} onClick={() => toggleDrawer("ics")}><CalendarSync size={13} strokeWidth={1.65} /> {t("icsImport")}</button>
               <button type="button" className="btn sm span-3" onClick={() => setAdding(!adding)}><PlusIcon size={14} /> {t("addBlock")}</button>
               <button type="button" className="btn sm primary span-3" onClick={() => void previewReflow()}>
                 <RefreshIcon size={14} /> {t("reflow")}

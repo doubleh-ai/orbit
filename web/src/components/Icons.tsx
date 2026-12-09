@@ -1,7 +1,13 @@
 import type { ReactNode } from "react";
 
 const Svg = ({ children, size = 20 }: { children: ReactNode; size?: number }) => (
-  <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {children}
+  </svg>
+);
+/** Duotone nav icon: soft currentColor fill layer (opacity driven by CSS `.ic-fill`) under a 1.6 stroke. */
+const NavSvg = ({ children, size = 20 }: { children: ReactNode; size?: number }) => (
+  <svg className="nav-ic" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {children}
   </svg>
 );
@@ -15,13 +21,59 @@ export const OrbitMark = ({ size = 26 }: P) => (
     <path d="M19.6 3.1l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6Z" fill="currentColor" stroke="none" />
   </svg>
 );
-export const TriageIcon = ({ size }: P) => <Svg size={size}><path d="M4 13l2.2-7.2A2 2 0 018.1 4.4h7.8a2 2 0 011.9 1.4L20 13" /><path d="M4 13v5a2 2 0 002 2h12a2 2 0 002-2v-5h-4.5l-1 2.5h-5L8.5 13z" /></Svg>;
-export const ScheduleIcon = ({ size }: P) => <Svg size={size}><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></Svg>;
-export const WorkIcon = ({ size }: P) => <Svg size={size}><rect x="3.5" y="4" width="4.6" height="16" rx="1.2" /><rect x="9.7" y="4" width="4.6" height="10" rx="1.2" /><rect x="15.9" y="4" width="4.6" height="13" rx="1.2" /></Svg>;
-export const TripIcon = ({ size }: P) => <Svg size={size}><path d="M3 12.2l17.5-7.4-4.8 14.4-4-5.2z" /><path d="M11.7 14l-.5 4" /></Svg>;
-export const LedgerIcon = ({ size }: P) => <Svg size={size}><rect x="4" y="5" width="16" height="14" rx="2.2" /><path d="M4 9.5h16" /><path d="M14.5 14h2.5" /></Svg>;
-export const LifeIcon = ({ size }: P) => <Svg size={size}><path d="M12 20s-7-4.4-7-10a4 4 0 017-2.6A4 4 0 0119 10c0 5.6-7 10-7 10z" /></Svg>;
-export const AgentsIcon = ({ size }: P) => <Svg size={size}><circle cx="8" cy="9" r="3" /><circle cx="17" cy="10" r="2.4" /><path d="M2.8 19c.5-3 2.6-4.8 5.2-4.8s4.7 1.8 5.2 4.8M15 14.6c2.7-.5 5.3.8 6.2 4" /></Svg>;
+export const TriageIcon = ({ size }: P) => (
+  <NavSvg size={size}>
+    <path className="ic-fill" d="M4 13h4.5l1 2.5h5l1-2.5H20v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" />
+    <path d="M4 13l2.2-7.2A2 2 0 018.1 4.4h7.8a2 2 0 011.9 1.4L20 13" />
+    <path d="M4 13v5a2 2 0 002 2h12a2 2 0 002-2v-5h-4.5l-1 2.5h-5L8.5 13z" />
+  </NavSvg>
+);
+export const ScheduleIcon = ({ size }: P) => (
+  <NavSvg size={size}>
+    <circle className="ic-fill" cx="12" cy="12" r="8.5" />
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M12 7.5V12l3 2" />
+    <path d="M12 3.5v1.4" />
+  </NavSvg>
+);
+export const WorkIcon = ({ size }: P) => (
+  <NavSvg size={size}>
+    <rect className="ic-fill" x="3.5" y="4" width="4.6" height="16" rx="1.2" />
+    <rect x="3.5" y="4" width="4.6" height="16" rx="1.2" />
+    <rect x="9.7" y="4" width="4.6" height="10" rx="1.2" />
+    <rect x="15.9" y="4" width="4.6" height="13" rx="1.2" />
+  </NavSvg>
+);
+export const TripIcon = ({ size }: P) => (
+  <NavSvg size={size}>
+    <path className="ic-fill" d="M3 12.2l17.5-7.4-8.8 9.2z" />
+    <path d="M3 12.2l17.5-7.4-4.8 14.4-4-5.2z" />
+    <path d="M11.7 14l-.5 4" />
+  </NavSvg>
+);
+export const LedgerIcon = ({ size }: P) => (
+  <NavSvg size={size}>
+    <path className="ic-fill" d="M4 7.2A2.2 2.2 0 0 1 6.2 5h11.6A2.2 2.2 0 0 1 20 7.2v2.3H4z" />
+    <rect x="4" y="5" width="16" height="14" rx="2.2" />
+    <path d="M4 9.5h16" />
+    <circle cx="15.8" cy="14.2" r="1.3" />
+  </NavSvg>
+);
+export const LifeIcon = ({ size }: P) => (
+  <NavSvg size={size}>
+    <path className="ic-fill" d="M12 20s-7-4.4-7-10a4 4 0 017-2.6A4 4 0 0119 10c0 5.6-7 10-7 10z" />
+    <path d="M12 20s-7-4.4-7-10a4 4 0 017-2.6A4 4 0 0119 10c0 5.6-7 10-7 10z" />
+    <path className="ic-pulse" d="M7.6 11.6h2l1.2-2.2 2 4 1.2-1.8h2.4" />
+  </NavSvg>
+);
+export const AgentsIcon = ({ size }: P) => (
+  <NavSvg size={size}>
+    <circle className="ic-fill" cx="8" cy="9" r="3" />
+    <circle cx="8" cy="9" r="3" />
+    <circle cx="17" cy="10" r="2.4" />
+    <path d="M2.8 19c.5-3 2.6-4.8 5.2-4.8s4.7 1.8 5.2 4.8M15 14.6c2.7-.5 5.3.8 6.2 4" />
+  </NavSvg>
+);
 export const SearchIcon = ({ size }: P) => <Svg size={size}><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4 4" /></Svg>;
 export const SunIcon = ({ size }: P) => <Svg size={size}><circle cx="12" cy="12" r="3.8" /><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4" /></Svg>;
 export const MoonIcon = ({ size }: P) => <Svg size={size}><path d="M20 14.2A8 8 0 019.8 4 8 8 0 1020 14.2z" /></Svg>;

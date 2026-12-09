@@ -1,11 +1,67 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  ArrowRight,
+  BellRing,
+  BookOpen,
+  Brain,
+  CalendarPlus,
+  Globe,
+  Languages,
+  ListChecks,
+  MapPin,
+  Moon,
+  Palette,
+  RefreshCw,
+  Repeat,
+  ScanLine,
+  ShieldCheck,
+  Sparkles,
+  Sunrise,
+  Sunset,
+  Trash2,
+  Users,
+} from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { CURRENT_VERSION } from "../releases";
 import { useSwipeDismiss } from "../swipeBack";
 import { clockIn, tzCity } from "../time";
 import type { Cabin } from "../types";
-import { CloseIcon, SearchIcon } from "./Icons";
+import { AgentsIcon, CloseIcon, LedgerIcon, LifeIcon, ScheduleIcon, SearchIcon, TriageIcon, TripIcon, WorkIcon } from "./Icons";
+
+const NAV_ICONS: Record<string, (p: { size?: number }) => JSX.Element> = {
+  triage: TriageIcon, schedule: ScheduleIcon, work: WorkIcon, trips: TripIcon, ledger: LedgerIcon, life: LifeIcon, agents: AgentsIcon,
+};
+
+function rowIcon(id: string): ReactNode {
+  const p = { size: 15, strokeWidth: 1.75 };
+  const Nav = NAV_ICONS[id];
+  if (Nav) return <Nav size={16} />;
+  if (id.startsWith("omni-task") || id === "dyn-task") return <ListChecks {...p} />;
+  if (id.startsWith("omni-trip")) return <MapPin {...p} />;
+  if (id.startsWith("dyn-tz")) return <Globe {...p} />;
+  if (id.startsWith("dyn-block") || id.startsWith("omni-block")) return <CalendarPlus {...p} />;
+  if (id.startsWith("omni-vault")) return <ShieldCheck {...p} />;
+  if (id.startsWith("omni-habit")) return <Repeat {...p} />;
+  if (id.startsWith("omni-journal")) return <BookOpen {...p} />;
+  if (id.startsWith("omni-mem")) return <Brain {...p} />;
+  const fixed: Record<string, ReactNode> = {
+    "pwa-quick-import": <ScanLine {...p} />,
+    "pwa-push-settings": <BellRing {...p} />,
+    kickoff: <Sunrise {...p} />,
+    shutdown: <Sunset {...p} />,
+    round: <Users {...p} />,
+    reflow: <RefreshCw {...p} />,
+    lang: <Languages {...p} />,
+    theme: <Moon {...p} />,
+    skin: <Palette {...p} />,
+    "minimal-graphite": <Palette {...p} />,
+    "minimal-stone": <Palette {...p} />,
+    trash: <Trash2 {...p} />,
+    whatsNew: <Sparkles {...p} />,
+  };
+  return fixed[id] ?? <ArrowRight {...p} />;
+}
 
 export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose: () => void; onReflow: () => void; onOpenReleases: () => void }) {
   const { state, t, b, locale, go, toggleLang, toggleTheme, skin, toggleSkin, setMinimalTone, openDock, openRitual, openQuickImport, openTrash, setSecondary, setScheduleDate, run } = useApp();
@@ -87,7 +143,7 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
   }, [q, state, t, run, go, setSecondary, openDock]);
 
   const items = useMemo<PaletteRow[]>(() => {
-    const nav = (cabin: Cabin, key: string): PaletteRow => ({ id: cabin, label: t(key), badge: t("cmdGroupNav"), keywords: `${key} ${cabin}`, run: () => go(cabin) });
+    const nav = (cabin: Cabin, key: string): PaletteRow => ({ id: cabin, label: t(key), keywords: `${key} ${cabin}`, run: () => go(cabin) });
     return [
       nav("triage", "navTriage"), nav("schedule", "navSchedule"), nav("work", "navWork"), nav("trips", "navTrips"),
       nav("ledger", "navLedger"), nav("life", "navLife"), nav("agents", "navAgents"),
@@ -295,6 +351,7 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
             <button type="button" key={i.id} className="palette-row" data-active={idx === activeIdx || undefined}
               onMouseEnter={() => setActiveIdx(idx)}
               onClick={() => execAt(idx)}>
+              <span className="palette-ic" aria-hidden="true">{rowIcon(i.id)}</span>
               <span className="palette-row-main">
                 <strong>{i.label}</strong>
                 {i.sub && <small className="muted tnum">{i.sub}</small>}
@@ -303,6 +360,11 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
             </button>
           ))}
           {shown.length === 0 && <div className="empty">{t("noMatch")}</div>}
+        </div>
+        <div className="palette-foot" aria-hidden="true">
+          <span><kbd>↑</kbd><kbd>↓</kbd>{t("cmdHintMove")}</span>
+          <span><kbd>↵</kbd>{t("cmdHintRun")}</span>
+          <span><kbd>esc</kbd>{t("close")}</span>
         </div>
       </div>
     </div>

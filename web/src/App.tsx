@@ -742,7 +742,7 @@ export default function App() {
               <button type="button" className="top-pill lang" onClick={toggleLang} title="Alt+L" aria-label={t("language")}>
                 <span data-on={locale === "zh"}>中</span><i>/</i><span data-on={locale === "en"}>EN</span>
               </button>
-              <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>{theme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}</button>
+              <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}><span key={theme} className="theme-ic">{theme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}</span></button>
               <button
                 type="button"
                 className="icon-btn mobile-agents-btn"
@@ -876,6 +876,34 @@ function OrbitMainStage({ cabin, View }: { cabin: Cabin; View: () => JSX.Element
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
   }, [cabin]);
+  // Pointer-follow spotlight: feed cursor coordinates to the hovered surface (mouse only, rAF throttled).
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root || typeof window.matchMedia !== "function") return;
+    if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+    let raf = 0;
+    let last: PointerEvent | null = null;
+    const apply = () => {
+      raf = 0;
+      const ev = last;
+      if (!ev) return;
+      const host = (ev.target as Element | null)?.closest?.<HTMLElement>(".card, .task, .seat, .pool-item");
+      if (!host) return;
+      const rect = host.getBoundingClientRect();
+      host.style.setProperty("--mx", `${Math.round(ev.clientX - rect.left)}px`);
+      host.style.setProperty("--my", `${Math.round(ev.clientY - rect.top)}px`);
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerType !== "mouse") return;
+      last = ev;
+      if (!raf) raf = requestAnimationFrame(apply);
+    };
+    root.addEventListener("pointermove", onMove, { passive: true });
+    return () => {
+      root.removeEventListener("pointermove", onMove);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, []);
   return (
     <div ref={scrollRef} className="main-scroll">
       <main className={`main${isControlling ? " is-agent-controlling" : ""}`} id="main">
