@@ -1,3 +1,4 @@
+import { isCacheableApiGet, readApiJsonSnapshot, saveApiJsonSnapshot } from "./offlineVault";
 import type { ChatStreamDone, ChatStreamPacket } from "./types";
 
 export class ApiError extends Error {
@@ -17,12 +18,22 @@ export async function api<T = unknown>(
   body?: unknown,
   extraHeaders?: Record<string, string>,
 ): Promise<T> {
-  const response = await fetch(path, {
-    method,
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json", "X-Orbit-CSRF": csrf, ...(extraHeaders ?? {}) },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const canOfflineCache = method === "GET" && isCacheableApiGet(path);
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method,
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Orbit-CSRF": csrf, ...(extraHeaders ?? {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (networkErr) {
+    if (canOfflineCache) {
+      const cached = await readApiJsonSnapshot<T>(path);
+      if (cached !== undefined) return cached;
+    }
+    throw networkErr;
+  }
   if (!response.ok) {
     let detail = response.statusText;
     try {
@@ -33,7 +44,20 @@ export async function api<T = unknown>(
     }
     throw new ApiError(response.status, detail);
   }
-  return (await response.json()) as T;
+  const data = (await response.json()) as T;
+  if (canOfflineCache) {
+    if (response.headers.get("X-Orbit-Offline") === "1") {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("orbit:offline-served", { detail: { path } }));
+      }
+    } else {
+      void saveApiJsonSnapshot(path, data);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("orbit:online-confirmed"));
+      }
+    }
+  }
+  return data;
 }
 
 export async function apiStream(

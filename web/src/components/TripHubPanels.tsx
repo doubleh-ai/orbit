@@ -1,10 +1,19 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import {
   Check, Cloud, Copy, Download, ExternalLink, Eye, FileText, FolderArchive, HardDrive,
   Image as ImageIcon, KeyRound, Link2, Lock, Pencil, Plus, RefreshCw, Share2, Trash2, Unlink, Upload, UserPlus, Users,
 } from "lucide-react";
 import { ApiError, api } from "../api";
 import { useApp } from "../ctx";
+import {
+  cacheBlobDirect,
+  cacheFileUrl,
+  cacheTripOfflinePack,
+  canonicalFileCacheUrl,
+  evictCachedFile,
+  readOrFetchFileBlob,
+  useOfflineVaultStats,
+} from "../offlineVault";
 import { copyTripPassLink } from "./GuestTripView";
 import { Monogram } from "./MascotAvatar";
 import type {
@@ -144,36 +153,111 @@ export function TripDocPreviewModal({
   t,
   onClose,
 }: {
-  doc: { title: string; ext: string; mime_type: string; file_url: string; gdrive_web_url?: string } | null;
+  doc: { title: string; ext: string; mime_type: string; file_url: string; original_name?: string; gdrive_web_url?: string } | null;
   codeParam?: string;
   t: (k: string, vars?: Record<string, string | number>) => string;
   onClose: () => void;
 }) {
+  const [blobUrl, setBlobUrl] = useState<string>("");
+  const [cachedBlob, setCachedBlob] = useState<Blob | null>(null);
+  const [loadingBlob, setLoadingBlob] = useState<boolean>(false);
+  const [offlineMiss, setOfflineMiss] = useState<boolean>(false);
+
+  const sep = doc ? (doc.file_url.includes("?") ? "&" : "?") : "?";
+  const authQs = doc && codeParam ? `${sep}code=${encodeURIComponent(codeParam)}` : "";
+  const previewUrl = doc ? `${doc.file_url}${authQs}` : "";
+
+  useEffect(() => {
+    if (!doc || !previewUrl) {
+      setBlobUrl("");
+      setCachedBlob(null);
+      setOfflineMiss(false);
+      return;
+    }
+    let alive = true;
+    let createdUrl = "";
+    setLoadingBlob(true);
+    setOfflineMiss(false);
+    void readOrFetchFileBlob(previewUrl)
+      .then(({ blob }) => {
+        if (!alive) return;
+        createdUrl = URL.createObjectURL(blob);
+        setCachedBlob(blob);
+        setBlobUrl(createdUrl);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setCachedBlob(null);
+        setBlobUrl("");
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          setOfflineMiss(true);
+        }
+      })
+      .finally(() => {
+        if (alive) setLoadingBlob(false);
+      });
+    return () => {
+      alive = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [doc, previewUrl]);
+
   if (!doc) return null;
-  const sep = doc.file_url.includes("?") ? "&" : "?";
-  const authQs = codeParam ? `${sep}code=${encodeURIComponent(codeParam)}` : "";
-  const previewUrl = `${doc.file_url}${authQs}`;
   const dlSep = previewUrl.includes("?") ? "&" : "?";
   const downloadUrl = `${previewUrl}${dlSep}download=1`;
   const isPdf = doc.mime_type === "application/pdf" || doc.ext === "pdf";
+  const fileName = doc.original_name || `${doc.title}.${doc.ext}`;
+  const canSystemShare = Boolean(
+    cachedBlob &&
+    typeof navigator !== "undefined" &&
+    typeof navigator.share === "function" &&
+    typeof navigator.canShare === "function",
+  );
+
+  async function shareNativeFile() {
+    if (!cachedBlob || !doc) return;
+    try {
+      const f = new File([cachedBlob], fileName, { type: cachedBlob.type || doc.mime_type || "application/pdf" });
+      if (navigator.canShare?.({ files: [f] })) {
+        await navigator.share({ files: [f], title: doc.title });
+      }
+    } catch {
+      /* user cancelled share sheet */
+    }
+  }
 
   return (
     <Modal title={`${doc.title}.${doc.ext}`} closeLabel={t("close")} onClose={onClose}>
       <div className="trip-doc-preview-box">
         <div className="row-gap wrap end">
+          {cachedBlob && (
+            <span className="badge shield">
+              <Check size={11} strokeWidth={2.2} /> {t("offlineReadyBadge")}
+            </span>
+          )}
+          <div className="grow" />
+          {canSystemShare && (
+            <button type="button" className="btn sm" onClick={() => void shareNativeFile()}>
+              <Share2 size={13} strokeWidth={1.7} /> {t("offlineNativeShareBtn")}
+            </button>
+          )}
           {doc.gdrive_web_url && (
             <a className="btn sm" href={doc.gdrive_web_url} target="_blank" rel="noopener noreferrer">
               <Cloud size={14} strokeWidth={1.7} /> {t("tripGdriveOpenLink")}
             </a>
           )}
-          <a className="btn primary sm" href={downloadUrl} download>
+          <a className="btn primary sm" href={blobUrl || downloadUrl} download={fileName}>
             <Download size={14} strokeWidth={1.7} /> {t("tripDocDownload")}
           </a>
         </div>
-        {isPdf ? (
-          <iframe className="trip-doc-iframe" src={previewUrl} title={doc.title} />
+        {offlineMiss ? (
+          <Empty>{t("offlineFileNotCachedYet")}</Empty>
+        ) : loadingBlob && !blobUrl ? (
+          <p className="muted small" role="status">{t("loading")}</p>
+        ) : isPdf ? (
+          <iframe className="trip-doc-iframe" src={blobUrl || previewUrl} title={doc.title} />
         ) : (
-          <img className="trip-doc-preview-img" src={previewUrl} alt={doc.title} />
+          <img className="trip-doc-preview-img" src={blobUrl || previewUrl} alt={doc.title} />
         )}
       </div>
     </Modal>
@@ -212,6 +296,9 @@ export function TripVaultPanel({
   const [gdriveOpen, setGdriveOpen] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
   const [syncingDocId, setSyncingDocId] = useState<string | null>(null);
+  const [cachingTrip, setCachingTrip] = useState(false);
+  const [cachingDocId, setCachingDocId] = useState<string | null>(null);
+  const offlineStats = useOfflineVaultStats();
 
   const gd: TripGDriveConfig = hub?.storage.gdrive ?? {
     configured: false,
@@ -264,6 +351,9 @@ export function TripVaultPanel({
             auto_commit: autoExtract,
           },
         );
+        if (res.document?.file_url) {
+          void cacheBlobDirect(res.document.file_url, file, isPdf ? "application/pdf" : file.type);
+        }
         uploadedCount++;
         totalAddedItems += res.committed_ids?.length ?? 0;
       }
@@ -285,10 +375,52 @@ export function TripVaultPanel({
   async function deleteDoc(doc: TripDocument) {
     try {
       const res = await api<{ ok: boolean; trash_id?: number }>(`/api/trips/${trip.id}/documents/${doc.id}`, "DELETE");
+      void evictCachedFile(doc.file_url);
       await Promise.all([onRefreshHub(), onReloadState()]);
       toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: res.trash_id });
     } catch {
       toast(t("actionFailed"));
+    }
+  }
+
+  async function cacheOneOffline(doc: TripDocument) {
+    setCachingDocId(doc.id);
+    try {
+      await cacheFileUrl(doc.file_url);
+      toast(t("offlineOneSavedToast"));
+    } catch {
+      toast(t("actionFailed"));
+    } finally {
+      setCachingDocId(null);
+    }
+  }
+
+  async function cacheAllOfflineForTrip() {
+    setCachingTrip(true);
+    try {
+      const res = await cacheTripOfflinePack(trip.id, (p) => api(p));
+      toast(t("offlineTripPackSavedToast", { n: res.cachedDocs }));
+    } catch {
+      toast(t("actionFailed"));
+    } finally {
+      setCachingTrip(false);
+    }
+  }
+
+  async function downloadDocWithOfflineCache(e: React.MouseEvent<HTMLAnchorElement>, doc: TripDocument) {
+    e.preventDefault();
+    try {
+      const { blob } = await readOrFetchFileBlob(doc.file_url);
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = doc.original_name || `${doc.title}.${doc.ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+    } catch {
+      toast(t("offlineFileNotCachedYet"));
     }
   }
 
@@ -365,6 +497,9 @@ export function TripVaultPanel({
 
   const usedStr = formatBytes(hub?.storage.trip_used_bytes ?? 0);
   const freeGbStr = formatFreeGb(hub?.storage.server_free_bytes ?? 0);
+  const isDocCached = (d: TripDocument) => offlineStats.urls.has(canonicalFileCacheUrl(d.file_url));
+  const cachedInTripCount = docs.filter(isDocCached).length;
+  const allTripDocsCached = docs.length > 0 && cachedInTripCount === docs.length;
 
   return (
     <div className="stack-lg">
@@ -374,6 +509,9 @@ export function TripVaultPanel({
           <div className="trip-storage-copy">
             <strong>
               <span>{t("tripStorageTitle")}</span>
+              <span className={`badge${allTripDocsCached ? " shield" : ""}`}>
+                <Check size={11} strokeWidth={2} /> {t("offlineTripVaultStatus", { cached: cachedInTripCount, total: docs.length })}
+              </span>
               <span className={`badge${gd.configured ? " shield" : ""}`}>
                 <Cloud size={12} strokeWidth={1.75} /> {gd.configured ? t("tripGdriveConnected") : t("tripGdriveNotSet")}
               </span>
@@ -382,6 +520,15 @@ export function TripVaultPanel({
           </div>
         </div>
         <div className="trip-storage-actions">
+          <button
+            type="button"
+            className={`btn sm${allTripDocsCached ? "" : " primary"}`}
+            disabled={cachingTrip}
+            onClick={() => void cacheAllOfflineForTrip()}
+          >
+            <Download size={13} strokeWidth={1.75} />
+            <span>{cachingTrip ? t("offlineCachingBtn") : allTripDocsCached ? t("offlineTripReadyBtn", { n: cachedInTripCount }) : t("offlineSaveTripBtn")}</span>
+          </button>
           {gd.configured && docs.some((d) => !d.gdrive_file_id) && canWrite && (
             <button type="button" className="btn sm primary" disabled={syncingAll} onClick={() => void syncAllDocs()}>
               <RefreshCw size={13} strokeWidth={1.75} /> {syncingAll ? t("tripGdriveSyncing") : t("tripGdriveSyncAllBtn")}
@@ -479,6 +626,11 @@ export function TripVaultPanel({
                     )}
                     <div className="trip-doc-badges">
                       <span className="badge">{t(`tripDocKind_${doc.doc_kind}`)}</span>
+                      {isDocCached(doc) && (
+                        <span className="badge shield">
+                          <Check size={11} strokeWidth={2.2} /> {t("offlineReadyBadge")}
+                        </span>
+                      )}
                       {linked && <span className="badge pin"><Link2 size={11} /> {t("tripDocLinkedBadge")}</span>}
                       {doc.gdrive_file_id && (
                         <span className="badge shield"><Cloud size={11} /> {t("tripGdriveSyncedBadge")}</span>
@@ -490,9 +642,24 @@ export function TripVaultPanel({
                       <button type="button" className="btn sm" onClick={() => onPreviewDoc(doc)}>
                         <Eye size={13} strokeWidth={1.75} /> {t("tripDocPreview")}
                       </button>
-                      <a className="btn sm" href={`${doc.file_url}?download=1`} download={doc.original_name}>
+                      <a
+                        className="btn sm"
+                        href={`${doc.file_url}?download=1`}
+                        download={doc.original_name}
+                        onClick={(e) => void downloadDocWithOfflineCache(e, doc)}
+                      >
                         <Download size={13} strokeWidth={1.75} /> {t("tripDocDownload")}
                       </a>
+                      {!isDocCached(doc) && (
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          disabled={cachingDocId === doc.id}
+                          onClick={() => void cacheOneOffline(doc)}
+                        >
+                          <HardDrive size={13} strokeWidth={1.75} /> {cachingDocId === doc.id ? t("offlineCachingBtn") : t("offlineCacheOneBtn")}
+                        </button>
+                      )}
                     </div>
                     <div className="row-gap">
                       {gd.configured && !doc.gdrive_file_id && canWrite && (

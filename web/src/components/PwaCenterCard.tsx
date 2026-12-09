@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
-import { Bell, BellRing, Copy, Download, RefreshCw, Share2, ShieldCheck, Smartphone, Trash2 } from "lucide-react";
+import { Bell, BellRing, Check, Copy, Download, HardDrive, RefreshCw, Share2, ShieldCheck, Smartphone, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
+import {
+  cacheTripOfflinePack,
+  clearOfflineFilesOnly,
+  useOfflineVaultStats,
+} from "../offlineVault";
+import { formatBytes } from "./TripHubPanels";
 import {
   clearDirectClientId,
   detectDeviceProfile,
@@ -81,12 +87,14 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 export function PwaCenterCard({ onOpenQuickImport }: { onOpenQuickImport?: () => void }) {
-  const { t, locale, toast } = useApp();
+  const { state, t, locale, toast } = useApp();
   const [status, setStatus] = useState<PwaStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [rotating, setRotating] = useState(false);
+  const [cachingAll, setCachingAll] = useState(false);
   const [canInstall, setCanInstall] = useState(() => Boolean(_deferredPrompt));
+  const offlineStats = useOfflineVaultStats();
   const profile = detectDeviceProfile();
   const { isIOS, isAndroid, isStandalone } = profile;
 
@@ -337,6 +345,65 @@ export function PwaCenterCard({ onOpenQuickImport }: { onOpenQuickImport?: () =>
         ) : (
           <small className="muted">{t("pwaPushEmpty")}</small>
         )}
+      </div>
+
+      {/* Offline Vault & Local PDF/Trip Snapshot Manager */}
+      <div className="pwa-subbox stack">
+        <div className="row-gap wrap">
+          <strong className="grow">
+            <HardDrive size={14} strokeWidth={1.75} style={{ verticalAlign: "-2px", marginInlineEnd: 6 }} />
+            {t("pwaOfflineTitle")}
+          </strong>
+          {offlineStats.hasWorkspaceSnapshot && (
+            <span className="badge shield">
+              <Check size={11} strokeWidth={2.2} /> {t("pwaOfflineSnapshotReady")}
+            </span>
+          )}
+        </div>
+        <small className="muted">{t("pwaOfflineHint")}</small>
+        <div className="row-gap wrap">
+          <span className="badge tnum">
+            {t("pwaOfflineFilesSummary", { count: offlineStats.count, size: formatBytes(offlineStats.totalBytes) })}
+          </span>
+          <div className="grow" />
+          <button
+            type="button"
+            className="btn primary sm"
+            disabled={cachingAll}
+            onClick={async () => {
+              setCachingAll(true);
+              try {
+                await api("/api/state");
+                const tripIds = state.projects.filter((p) => p.domain === "trip").map((p) => p.id);
+                let totalDocs = 0;
+                for (const tid of tripIds) {
+                  const r = await cacheTripOfflinePack(tid, (p) => api(p));
+                  totalDocs += r.cachedDocs;
+                }
+                toast(t("pwaOfflineAllSavedToast", { n: totalDocs }));
+              } catch {
+                toast(t("actionFailed"));
+              } finally {
+                setCachingAll(false);
+              }
+            }}
+          >
+            <Download size={13} strokeWidth={1.75} />
+            <span>{cachingAll ? t("offlineCachingBtn") : t("pwaOfflineCacheAllBtn")}</span>
+          </button>
+          {offlineStats.count > 0 && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={async () => {
+                await clearOfflineFilesOnly();
+                toast(t("pwaOfflineClearedToast"));
+              }}
+            >
+              <Trash2 size={13} strokeWidth={1.7} /> {t("pwaOfflineClearBtn")}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Platform-tailored Cross-App Share & Ingest */}

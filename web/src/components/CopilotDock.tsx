@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, ArrowUpRight, Camera, Check, ChevronLeft, Download, FileText, FolderArchive, Globe, ImagePlus, MousePointer2, Play, Square, TriangleAlert, Zap } from "lucide-react";
 import { ApiError, api, apiStream } from "../api";
 import { useApp } from "../ctx";
+import { cacheBlobDirect, readOrFetchFileBlob } from "../offlineVault";
 import { useSwipeDismiss } from "../swipeBack";
 import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, ChatStreamPacket, ManifestStep, Message, OrbitUiIntent } from "../types";
 import { Seg, Select } from "../ui";
@@ -532,6 +533,29 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     if ((!open || !preview) && dialog?.open) dialog.close();
   }, [open, preview]);
 
+  const [previewBlobUrl, setPreviewBlobUrl] = useState<string>("");
+  useEffect(() => {
+    if (!preview) {
+      setPreviewBlobUrl("");
+      return;
+    }
+    let alive = true;
+    let objUrl = "";
+    void readOrFetchFileBlob(preview.url)
+      .then(({ blob }) => {
+        if (!alive) return;
+        objUrl = URL.createObjectURL(blob);
+        setPreviewBlobUrl(objUrl);
+      })
+      .catch(() => {
+        if (alive) setPreviewBlobUrl("");
+      });
+    return () => {
+      alive = false;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [preview]);
+
   useEffect(() => {
     if (!open) return;
     function closeOnEscape(event: KeyboardEvent) {
@@ -565,6 +589,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           const image = await api<ChatAttachment>("/api/chat/attachments", "POST", {
             filename: file.name, mime_type: effMime, data_base64: await fileData(file),
           });
+          void cacheBlobDirect(image.url, file, effMime);
           setAttachments((current) => [...current, image]);
           count++;
           total += image.byte_size;
@@ -1291,7 +1316,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                       <FolderArchive size={13} strokeWidth={1.75} /> {t("chatSaveToVault")}
                     </button>
                   )}
-                  <a className="btn sm" href={preview.url} download={preview.filename || "voucher"}>
+                  <a className="btn sm" href={previewBlobUrl || preview.url} download={preview.filename || "voucher"}>
                     <Download size={13} strokeWidth={1.75} /> {t("chatDownloadFile")}
                   </a>
                   <button type="button" className="icon-btn" onClick={() => previewRef.current?.close()} aria-label={t("close")}>
@@ -1300,8 +1325,8 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                 </div>
               </div>
               {isPdfPreview
-                ? <iframe className="chat-pdf-iframe" src={preview.url} title={preview.filename || "PDF"} />
-                : <img src={preview.url} alt={preview.filename || t("chatImage")} />}
+                ? <iframe className="chat-pdf-iframe" src={previewBlobUrl || preview.url} title={preview.filename || "PDF"} />
+                : <img src={previewBlobUrl || preview.url} alt={preview.filename || t("chatImage")} />}
             </div>
           );
         })()}

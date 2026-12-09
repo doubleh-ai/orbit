@@ -31,6 +31,7 @@ import { WorkView } from "./components/WorkView";
 import { AgentsView } from "./components/AgentsView";
 import { AppContext, type Ctx, type ToastOpts } from "./ctx";
 import { makeT } from "./i18n/dictionary";
+import { clearAllOfflineCaches, saveApiJsonSnapshot } from "./offlineVault";
 import { CURRENT_VERSION, SEEN_RELEASE_KEY } from "./releases";
 import { applySkinDom, getDeviceSkinPin, syncThemeChrome, useDeviceSkinPin, useMinimalTone, useSkin, writeDeviceSkinPin } from "./skin";
 import { isInsideHorizontalScroller } from "./swipeBack";
@@ -83,7 +84,7 @@ export default function App() {
   const [quickImportOpen, setQuickImportOpen] = useState(false);
   const [quickImportInit, setQuickImportInit] = useState<QuickIngestInitial | null>(null);
   const [pasteDraft, setPasteDraft] = useState<{ tripId: number; draft: BookingDraft } | null>(null);
-  const [offline, setOffline] = useState(false);
+  const [offline, setOffline] = useState<boolean>(() => typeof navigator !== "undefined" && navigator.onLine === false);
   const [palette, setPalette] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
   const [trashCabin, setTrashCabin] = useState<Cabin | "all">("all");
@@ -288,7 +289,6 @@ export default function App() {
       }
       rev.current = next.revision;
       lastReloadAtRef.current = Date.now();
-      setOffline(false);
       setState(next);
       if (next.user.skin && !getDeviceSkinPin() && pendingSkinRef.current === null) {
         applySkinDom(next.user.skin, next.user.theme, next.user.minimal_tone);
@@ -298,6 +298,7 @@ export default function App() {
     } catch (e) {
       if (request !== stateRequest.current) return;
       if (e instanceof ApiError && e.status === 401) {
+        void clearAllOfflineCaches();
         clearSession();
       } else {
         setOffline(true);
@@ -325,6 +326,7 @@ export default function App() {
   const enter = useCallback((user: UserInfo, csrf: string) => {
     setCsrf(csrf);
     userId.current = user.id;
+    void saveApiJsonSnapshot("/api/me", { user, csrf });
     setLocale(user.locale);
     setTheme(user.theme);
     if (user.skin && !getDeviceSkinPin()) {
@@ -357,7 +359,29 @@ export default function App() {
   }, [enter, meetToken, tripToken, portalToken, ledgerToken, projectToken]);
 
   useEffect(() => {
-    if (boot !== "ready") return;
+    const onOff = () => setOffline(true);
+    const onServedOffline = () => setOffline(true);
+    const onConfirmedOnline = () => {
+      if (navigator.onLine !== false) setOffline(false);
+    };
+    const onBackOnline = () => {
+      setOffline(false);
+      if (userId.current !== null) void reload();
+    };
+    window.addEventListener("offline", onOff);
+    window.addEventListener("online", onBackOnline);
+    window.addEventListener("orbit:offline-served", onServedOffline);
+    window.addEventListener("orbit:online-confirmed", onConfirmedOnline);
+    return () => {
+      window.removeEventListener("offline", onOff);
+      window.removeEventListener("online", onBackOnline);
+      window.removeEventListener("orbit:offline-served", onServedOffline);
+      window.removeEventListener("orbit:online-confirmed", onConfirmedOnline);
+    };
+  }, [reload]);
+
+  useEffect(() => {
+    if (boot !== "ready" || offline) return;
     let seenBundle: number | null = null;
     const es = new EventSource("/api/events/stream");
     es.onmessage = (ev) => {
@@ -379,7 +403,7 @@ export default function App() {
       }
     };
     return () => es.close();
-  }, [boot, reload]);
+  }, [boot, reload, offline]);
 
   const liveState = useMemo<AppState | null>(() => {
     if (!state) return null;
@@ -428,13 +452,13 @@ export default function App() {
 
   useEffect(() => {
     if (boot !== "ready") return;
-    void pullDirectNotifications();
+    if (navigator.onLine !== false) void pullDirectNotifications();
     const timer = window.setInterval(() => {
-      void pullDirectNotifications();
+      if (navigator.onLine !== false) void pullDirectNotifications();
     }, 18_000);
     const onWake = () => {
-      void pullDirectNotifications();
-      if (document.visibilityState === "hidden") return;
+      if (navigator.onLine !== false) void pullDirectNotifications();
+      if (document.visibilityState === "hidden" || navigator.onLine === false) return;
       if (Date.now() - lastReloadAtRef.current > 45_000) void reload();
     };
     document.addEventListener("visibilitychange", onWake);
@@ -577,6 +601,7 @@ export default function App() {
   const setHome = useCallback((tz: string) => { void api("/api/me/preferences", "PATCH", { home_timezone: tz }).then(() => reload()); }, [reload]);
   const logout = async () => {
     await api("/api/auth/logout", "POST").catch(() => undefined);
+    await clearAllOfflineCaches();
     clearSession();
   };
 

@@ -4,6 +4,7 @@ import {
   Image as ImageIcon, Lock, MapPin, Moon, Orbit, Pencil, Plane, Plus, Sun, Upload, Users, Wallet,
 } from "lucide-react";
 import { ApiError } from "../api";
+import { readApiJsonSnapshot, saveApiJsonSnapshot } from "../offlineVault";
 import { shortDate } from "../time";
 import type { Bi, Locale, PublicTripCoopData, PublicTripCoopItem, Theme, TripDocKind, TripDocument, TripTodo, TripTodoStage } from "../types";
 import { Empty, Seg, Select, Switch } from "../ui";
@@ -16,11 +17,20 @@ async function coopFetch<T>(path: string, code: string, method = "GET", body?: u
   const headers: Record<string, string> = {};
   if (code) headers["X-Orbit-Trip-Code"] = code;
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const resp = await fetch(path, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(path, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch (err) {
+    if (method === "GET") {
+      const snap = await readApiJsonSnapshot<T>(path);
+      if (snap !== undefined) return snap;
+    }
+    throw err;
+  }
   if (!resp.ok) {
     let detail = resp.statusText;
     try {
@@ -29,7 +39,11 @@ async function coopFetch<T>(path: string, code: string, method = "GET", body?: u
     } catch { /* ignore */ }
     throw new ApiError(resp.status, detail);
   }
-  return (await resp.json()) as T;
+  const data = (await resp.json()) as T;
+  if (method === "GET" && resp.headers.get("X-Orbit-Offline") !== "1") {
+    void saveApiJsonSnapshot(path, data);
+  }
+  return data;
 }
 
 export function GuestTripCoopView({

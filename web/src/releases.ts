@@ -1,9 +1,11 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.15.0";
+export const CURRENT_VERSION = "v0.16.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "pwa_offline_vault_pack"
+  | "airplane_mode_cold_boot"
   | "connections_orbit_graph"
   | "cross_cabin_network_picker"
   | "trip_coop_vault_memo"
@@ -74,6 +76,76 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.16.0",
+    date: "2026-12-09",
+    headline: {
+      zh: "PWA 全离线随身缓存引擎 · 已下载/预览 PDF 与照片断网秒开 · 一键离线打包整趟行程 · 飞行模式冷启动无感进入",
+      en: "PWA Full Offline Vault Engine · Instant Offline PDF & Photo Viewing · 1-Click Whole-Trip Offline Pack · Airplane-Mode Cold Boot",
+    },
+    intro: {
+      zh: "为桌面与手机 PWA 引入持久双层离线缓存引擎：任何在线上传、预览或下载过的机票酒店 PDF 与图片存根均自动持久保存在本机沙盒中，日常版本升级也不会丢失；支持在出行舱或 PWA 中心一键离线打包整趟行程（含日程、路线图、待办、门锁备忘录与全部 PDF/图片原件），在飞机飞行模式、高铁隧道或境外无信号时冷启动应用依然可完整浏览全舱数据与原件，并在退出登录时自动安全擦除。",
+      en: "Introduces a dual-bucket persistent PWA offline engine: every uploaded, previewed, or downloaded flight/hotel PDF and photo is cached locally across app updates; pack an entire trip (itinerary, route map, todos, door-code memo, and all PDF/image stubs) in one tap, cold-boot Orbit in Airplane Mode without getting kicked to login, and automatically wipe local caches upon sign-out.",
+    },
+    features: [
+      {
+        id: "pwa-offline-pdf-vault-pack",
+        tag: { zh: "离线 PDF · 随身行程包", en: "Offline PDFs · Trip Pack" },
+        title: {
+          zh: "PDF 与图片凭证自动持久缓存 · 一键离线保存整趟行程 · 跨版本保留与本机空间管理",
+          en: "Automatic Persistent PDF & Photo Caching · 1-Click Whole-Trip Offline Pack · Local Storage Manager",
+        },
+        summary: {
+          zh: "无论是刚上传的电子客票 PDF、在线点开预览过的酒店确认单，还是点击「离线缓存本行程」打包的整套出行资料，均存入独立持久文件桶，断网下也能直接内嵌预览、下载原件或调起系统分享。",
+          en: "Uploaded, previewed, or batch-packed trip PDFs and photos live in a dedicated persistent Cache Storage bucket for instant offline Blob preview, file download, and native OS share sheet access.",
+        },
+        points: {
+          zh: [
+            "上传/预览/下载即自动离线就绪：在出行舱凭证网盘、订单智能识别或对话舱中上传与预览过的任意 PDF 及照片，自动写入本机 orbit-offline-files-v1 持久桶，卡片实时点亮「本机已缓存」绿色标识。",
+            "一键离线打包整趟行程：出行舱总览顶栏与凭证网盘新增「离线缓存本行程」按钮，一键将日程时间线、双模路线图、未完成清单、共享备忘录及该行程下所有 PDF/图片存根同步至本机。",
+            "本地 Blob 零网络秒开预览与原生分享：预览弹窗直接从本机缓存构建内存流渲染 PDF 与高清图片，飞行模式下不仅能直接查看与下载原件，在 iPhone 与安卓上还可一键唤起系统原生全屏预览或隔空投送。",
+            "跨版本持久保留与退出安全擦除：应用外壳升级至新版本时完整保留已下载的离线文件；在六席伙伴 PWA 中心可随时查看本机缓存份数与占用体积、一键缓存全部行程或释放空间，退出登录时自动彻底清空以保护隐私。",
+          ],
+          en: [
+            "Auto-cached on upload, preview, or download: Every PDF and image you upload or open in Trip Vault, Booking Import, or Copilot Chat is persisted to orbit-offline-files-v1 with a live Cached Offline badge.",
+            "1-click whole-trip offline pack: Tap Save Trip Offline in the Trip header or Stub Vault to bundle the itinerary, route map, unfinished todos, shared memo, and every PDF/photo voucher onto your device.",
+            "Zero-network Blob viewer & native OS share: The voucher preview modal renders directly from local Blob memory so viewing, downloading, and iOS/Android native share/Quick Look work seamlessly in Airplane Mode.",
+            "Survives app updates & wipes on sign-out: App shell updates never evict your offline files; inspect cached count & MB usage in PWA Center, cache all trips at once, or clear files — with automatic privacy wipe on logout.",
+          ],
+        },
+        visual: "pwa_offline_vault_pack",
+        animated: true,
+        jumpCabin: "trips",
+      },
+      {
+        id: "airplane-mode-workspace-cold-boot",
+        tag: { zh: "飞行模式 · 离线冷启动", en: "Airplane Mode · Cold Boot" },
+        title: {
+          zh: "飞行模式冷启动直入工作区 · 全舱位只读快照回退 · 恢复联网自动无感重连",
+          en: "Airplane-Mode Cold Boot Straight Into Workspace · All-Cabin Snapshot Fallback · Automatic Reconnect",
+        },
+        summary: {
+          zh: "彻底解决传统网页应用断网刷新即白屏或误退回登录页的痛点：离线冷启动桌面图标即可直接进入上次同步的完整工作区，自由切换八大舱位查阅资料。",
+          en: "Eliminates blank screens and accidental sign-outs when opening the PWA without signal: cold-launch straight into your last synced workspace and browse all eight cabins offline.",
+        },
+        points: {
+          zh: [
+            "断网冷启动免踢出登录：Service Worker 在安装阶段预缓存完整前端构建产物，并同步维护会话与工作区快照；飞行模式或无信号冷启动应用时直入主界面，仅在联网服务器明确返回会话过期时才退回登录。",
+            "八大舱位与同行共享页全面可读：分诊台、日程与时区（日/周/月）、工作舱、出行舱（含天气雷达、路线图、待办与备忘）、账本舱、生活舱、联络舱及曾打开过的免注册同行链接均支持离线回退浏览。",
+            "离线状态感知与联网自动恢复：无网络或读取本地快照时顶栏自动提示「离线模式」并暂停后台长连接轮询以节省电量；一旦飞机落地恢复信号，自动无感刷新最新云端状态。",
+          ],
+          en: [
+            "Cold-start offline without sign-out: Service Worker precaches hashed app bundles alongside session and state snapshots so launching Orbit with zero signal opens your workspace immediately.",
+            "All 8 cabins & visited co-op links readable offline: Browse Triage, Schedule (day/week/month), Work, Trips (radar, route map, todos, memo), Ledgers, Life, Connections, and previously opened co-op links offline.",
+            "Battery-friendly offline awareness & auto-sync: Displays a clear Offline badge in the topbar while pausing background SSE/push polling, then silently resyncs the moment connectivity returns.",
+          ],
+        },
+        visual: "airplane_mode_cold_boot",
+        animated: true,
+        jumpCabin: "agents",
+      },
+    ],
+  },
   {
     version: "v0.15.0",
     date: "2026-12-09",

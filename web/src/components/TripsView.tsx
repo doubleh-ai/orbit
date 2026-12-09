@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ClipboardEvent } from "react";
-import { AlertTriangle, Download, FileText, PackageCheck, Pencil, Sparkles, Trash2, Users, X } from "lucide-react";
+import { AlertTriangle, Check, Download, FileText, HardDrive, PackageCheck, Pencil, Sparkles, Trash2, Users, X } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
+import { cacheFileUrl, cacheTripOfflinePack, canonicalFileCacheUrl, useOfflineVaultStats } from "../offlineVault";
 import { clockIn, fmtDuration, offsetLabel, shortDate, tzCity, zonedInstant } from "../time";
 import { buildExternalMapLinks } from "../geo/worldLand";
 import { RouteMapCanvas, type MapStyleMode } from "./RouteMapCanvas";
@@ -186,6 +187,8 @@ export function TripsView() {
   const [savingTrip, setSavingTrip] = useState(false);
   const [deletingTripOpen, setDeletingTripOpen] = useState(false);
   const [deletingTrip, setDeletingTrip] = useState(false);
+  const [cachingTripHead, setCachingTripHead] = useState(false);
+  const offlineVault = useOfflineVaultStats();
 
   const trip = trips.find((p) => p.id === pid) ?? trips[0];
   const items = trip ? state.trip_items.filter((i) => i.project_id === trip.id) : [];
@@ -332,7 +335,10 @@ export function TripsView() {
       setDrafts(list);
       setParsedVaultDocId(res.vault_doc?.id ?? "");
       setParseEngine(res.engine ?? null);
-      if (res.vault_doc) void refreshHub();
+      if (res.vault_doc) {
+        if (res.vault_doc.file_url) void cacheFileUrl(res.vault_doc.file_url).catch(() => undefined);
+        void refreshHub();
+      }
     } catch {
       toast(t("actionFailed"));
     } finally {
@@ -839,6 +845,38 @@ export function TripsView() {
             <a className="btn sm" href={`/api/trips/${trip.id}/itinerary.ics`} download>
               <Download size={13} strokeWidth={1.65} aria-hidden="true" /> {t("exportTripIcs")}
             </a>
+            {(() => {
+              const hubDocs = hub?.documents ?? [];
+              const cachedCnt = hubDocs.filter((d) => offlineVault.urls.has(canonicalFileCacheUrl(d.file_url))).length;
+              const allReady = hubDocs.length > 0 && cachedCnt === hubDocs.length;
+              return (
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={cachingTripHead}
+                  onClick={async () => {
+                    setCachingTripHead(true);
+                    try {
+                      const res = await cacheTripOfflinePack(trip.id, (p) => api(p));
+                      toast(t("offlineTripPackSavedToast", { n: res.cachedDocs }));
+                    } catch {
+                      toast(t("actionFailed"));
+                    } finally {
+                      setCachingTripHead(false);
+                    }
+                  }}
+                >
+                  {allReady ? <Check size={13} strokeWidth={2} /> : <HardDrive size={13} strokeWidth={1.7} />}
+                  <span>
+                    {cachingTripHead
+                      ? t("offlineCachingBtn")
+                      : allReady
+                        ? t("offlineTripReadyBtn", { n: cachedCnt })
+                        : t("offlineSaveTripBtn")}
+                  </span>
+                </button>
+              );
+            })()}
           </div>
         </div>
         <div className="members">

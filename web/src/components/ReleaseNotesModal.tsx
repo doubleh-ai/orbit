@@ -19,6 +19,62 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "pwa_offline_vault_pack":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="22" y="20" width="154" height="116" rx="10" className="rn-card-surface" />
+            <rect x="30" y="28" width="138" height="32" rx="7" fill="var(--accent)" fillOpacity="0.14" stroke="var(--accent)" strokeOpacity="0.38" />
+            <text x="99" y="42" textAnchor="middle" className="rn-txt-bold">{zh ? "本机持久文件桶" : "Local File Vault"}</text>
+            <text x="99" y="54" textAnchor="middle" className="rn-mono-sm">{zh ? "离线已就绪 3/3 份" : "Offline 3/3 Ready"}</text>
+            <rect x="30" y="68" width="138" height="26" rx="6" className="rn-card-tint" />
+            <rect x="36" y="73" width="24" height="16" rx="4" fill="#c44536" fillOpacity="0.2" />
+            <text x="48" y="84" textAnchor="middle" className="rn-mono-sm">PDF</text>
+            <text x="114" y="85" textAnchor="middle" className="rn-mono-sm">{zh ? "机票 · 本机已缓存" : "Ticket · Cached"}</text>
+            <rect x="30" y="100" width="138" height="24" rx="6" className="rn-card-tint" />
+            <text x="99" y="116" textAnchor="middle" className="rn-mono-sm">{zh ? "Blob 秒开 · 原生分享" : "Blob View · Share"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="184" y="20" width="154" height="116" rx="10" className="rn-card-surface" />
+            <text x="261" y="39" textAnchor="middle" className="rn-txt-bold">{zh ? "一键打包整趟行程" : "1-Click Trip Pack"}</text>
+            <rect x="192" y="48" width="138" height="24" rx="6" className="rn-card-tint" />
+            <text x="261" y="64" textAnchor="middle" className="rn-mono-sm">{zh ? "日程 + 路线图 + 备忘录" : "Schedule + Map + Memo"}</text>
+            <rect x="192" y="78" width="138" height="24" rx="6" fill="var(--accent)" fillOpacity="0.13" />
+            <text x="261" y="94" textAnchor="middle" className="rn-mono-sm">{zh ? "跨版本升级持久保留" : "Survives App Updates"}</text>
+            <text x="261" y="120" textAnchor="middle" className="rn-mono-sm">{zh ? "退出登录自动安全擦除" : "Auto-wipe on Logout"}</text>
+          </g>
+        </svg>
+      );
+
+    case "airplane_mode_cold_boot":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="22" y="20" width="152" height="116" rx="10" className="rn-card-surface" />
+            <rect x="30" y="28" width="136" height="32" rx="7" fill="var(--accent)" fillOpacity="0.14" stroke="var(--accent)" strokeOpacity="0.4" />
+            <text x="98" y="42" textAnchor="middle" className="rn-txt-bold">{zh ? "飞行模式 · 冷启动" : "Airplane Cold Boot"}</text>
+            <text x="98" y="54" textAnchor="middle" className="rn-mono-sm">{zh ? "免白屏 · 免退回登录" : "No Login Kickout"}</text>
+            <rect x="30" y="68" width="65" height="24" rx="6" className="rn-card-tint" />
+            <text x="62.5" y="84" textAnchor="middle" className="rn-mono-sm">{zh ? "出行舱" : "Trips"}</text>
+            <rect x="101" y="68" width="65" height="24" rx="6" className="rn-card-tint" />
+            <text x="133.5" y="84" textAnchor="middle" className="rn-mono-sm">{zh ? "账本舱" : "Ledgers"}</text>
+            <text x="98" y="116" textAnchor="middle" className="rn-mono-sm">{zh ? "八大舱位快照全可读" : "All 8 Cabins Readable"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="182" y="20" width="156" height="116" rx="10" className="rn-card-surface" />
+            <text x="260" y="39" textAnchor="middle" className="rn-txt-bold">{zh ? "状态感知 · 自动重连" : "Smart Sync & Resume"}</text>
+            <rect x="192" y="48" width="136" height="24" rx="6" className="rn-card-tint" />
+            <circle cx="204" cy="60" r="4" fill="var(--accent)" />
+            <text x="266" y="64" textAnchor="middle" className="rn-mono-sm">{zh ? "顶栏离线模式提示" : "Offline Mode Pill"}</text>
+            <rect x="192" y="78" width="136" height="46" rx="6" className="rn-card-tint" />
+            <text x="260" y="96" textAnchor="middle" className="rn-txt-bold">{zh ? "断网自动省电静默" : "Zero Background Noise"}</text>
+            <text x="260" y="113" textAnchor="middle" className="rn-mono-sm">{zh ? "恢复信号即刻刷新云端" : "Auto-sync when online"}</text>
+          </g>
+        </svg>
+      );
+
     case "connections_orbit_graph":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
