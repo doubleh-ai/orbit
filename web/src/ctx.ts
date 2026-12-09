@@ -14,6 +14,7 @@ export interface Ctx {
   setScheduleDate: (d: string) => void;
   openDock: (mode?: "router" | "direct" | "roundtable", target?: string) => void;
   openRitual: (mode: "kickoff" | "shutdown") => void;
+  openQuickImport: () => void;
   setSecondary: (tz: string) => void;
   setHome: (tz: string) => void;
   toast: (message: string) => void;

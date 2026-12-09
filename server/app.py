@@ -32,7 +32,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from . import agent_brain, config, heartbeat, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, travel
+from . import agent_brain, config, heartbeat, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, travel, webpush
 from .db import get_db, init_db
 from .security import hash_password, new_token, throttled, token_hash, verify_password
 
@@ -3303,6 +3303,340 @@ def patch_channel(channel_id: int, body: ChannelPatch, ctx=Depends(auth)):
             db.execute(f"UPDATE notification_channels SET {key}=? WHERE id=?", (value, channel_id))
     bump()
     return {"ok": True}
+
+
+class PushSubscribeReq(Body):
+    endpoint: str = Field(min_length=12, max_length=2048)
+    p256dh: str = Field(min_length=40, max_length=256)
+    auth: str = Field(min_length=16, max_length=128)
+    device_label: str = Field(default="", max_length=80)
+
+
+class QuickIngestReq(Body):
+    text: str = Field(default="", max_length=6000)
+    image_data_url: str = Field(default="", max_length=4_500_000)
+    filename: str = Field(default="", max_length=120)
+    target: Literal["auto", "booking", "expense", "vault", "task"] = "auto"
+    trip_id: int | None = None
+
+
+def _get_or_create_ingest_token(db, uid: int, *, rotate: bool = False) -> str:
+    if not rotate:
+        row = db.execute("SELECT raw_token FROM user_ingest_tokens WHERE user_id=?", (uid,)).fetchone()
+        if row and row["raw_token"]:
+            return row["raw_token"]
+    raw = "orb_ing_" + secrets.token_urlsafe(24)
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    now_ts = int(time.time())
+    db.execute(
+        "INSERT OR REPLACE INTO user_ingest_tokens(user_id,token_hash,raw_token,created_at,last_used_at) VALUES(?,?,?,?,0)",
+        (uid, digest, raw, now_ts),
+    )
+    return raw
+
+
+def _detect_quick_ingest_target(text: str, has_image: bool, has_trip: bool) -> str:
+    if has_image:
+        return "booking"
+    raw = (text or "").strip()
+    low = raw.lower()
+    if re.search(r"\b([A-Z]{2}\d{2,4}|[GD]\d{2,4})\b", raw.upper()) or re.search(
+        r"航班|机票|登机|航站楼|入住|退房|酒店|旅馆|民宿|确认号|flight|hotel|ryokan|check-in|boarding",
+        low,
+    ):
+        return "booking"
+    if re.search(
+        r"护照|签证|身份证|驾照|订阅|会员|续费|到期|年付|月付|icloud|netflix|spotify|chatgpt|passport|visa|subscription",
+        low,
+    ):
+        return "vault"
+    if has_trip and re.search(r"合计|总计|小票|消费|买单|jpy|日元|円|usd|eur|gbp|hkd|sgd|[¥￥$€£]\s*\d+|\d+\s*元", low):
+        return "expense"
+    return "task"
+
+
+@app.get("/api/pwa/status")
+def pwa_status(ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _, vapid_pub = webpush.get_or_create_vapid_keys(db)
+        ingest_token = _get_or_create_ingest_token(db, uid)
+        subs = [
+            {
+                "id": r["id"],
+                "device_label": r["device_label"] or "PWA",
+                "created_at": r["created_at"],
+                "last_used_at": r["last_used_at"],
+            }
+            for r in db.execute(
+                "SELECT id, device_label, created_at, last_used_at FROM push_subscriptions WHERE user_id=? ORDER BY id DESC",
+                (uid,),
+            ).fetchall()
+        ]
+    return {
+        "vapid_public_key": vapid_pub,
+        "subscriptions": subs,
+        "ingest_token": ingest_token,
+        "ingest_endpoint": "/api/pwa/quick-ingest",
+    }
+
+
+@app.post("/api/pwa/push/subscribe", status_code=201)
+def pwa_push_subscribe(body: PushSubscribeReq, request: Request, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    if not webpush.validate_push_endpoint(body.endpoint):
+        raise HTTPException(400, "invalid or disallowed push endpoint")
+    if not webpush.validate_subscription_keys(body.p256dh, body.auth):
+        raise HTTPException(400, "invalid push subscription keys")
+    ua = (request.headers.get("user-agent") or "")[:200]
+    label = body.device_label.strip()
+    if not label:
+        low_ua = ua.lower()
+        if "iphone" in low_ua or "ipad" in low_ua:
+            label = "iPhone / iPad"
+        elif "android" in low_ua:
+            label = "Android"
+        elif "mac" in low_ua:
+            label = "Mac"
+        else:
+            label = "Desktop"
+    now_ts = int(time.time())
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,device_label,user_agent,created_at,last_used_at) "
+            "VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(user_id,endpoint) DO UPDATE SET p256dh=excluded.p256dh, auth=excluded.auth, "
+            "device_label=excluded.device_label, user_agent=excluded.user_agent, last_used_at=excluded.last_used_at",
+            (uid, body.endpoint.strip(), body.p256dh.strip(), body.auth.strip(), label, ua, now_ts, now_ts),
+        )
+        row = db.execute(
+            "SELECT id, device_label, created_at, last_used_at FROM push_subscriptions WHERE user_id=? AND endpoint=?",
+            (uid, body.endpoint.strip()),
+        ).fetchone()
+    bump()
+    return dict(row)
+
+
+@app.delete("/api/pwa/push/subscriptions/{sub_id}")
+def pwa_push_unsubscribe(sub_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        cur = db.execute("DELETE FROM push_subscriptions WHERE id=? AND user_id=?", (sub_id, uid))
+        if cur.rowcount == 0:
+            raise HTTPException(404, "subscription not found")
+    bump()
+    return {"ok": True}
+
+
+@app.post("/api/pwa/push/test")
+def pwa_push_test(ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    lang = "en" if ctx["user"]["locale"] == "en" else "zh"
+    title = "Orbit 桌面通知已就绪" if lang == "zh" else "Orbit notifications are live"
+    msg = (
+        "锁屏提醒、日程简报与快捷导入回执将直接送达本机。"
+        if lang == "zh"
+        else "Lock-screen alerts, daily briefings, and quick-import receipts will arrive right here."
+    )
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        subs = db.execute("SELECT * FROM push_subscriptions WHERE user_id=? ORDER BY id", (uid,)).fetchall()
+        if not subs:
+            raise HTTPException(400, "no push subscriptions registered")
+        pending_count = db.execute(
+            "SELECT COUNT(*) FROM triage_items WHERE user_id=? AND tier='action' AND status='pending'",
+            (uid,),
+        ).fetchone()[0]
+        sent = 0
+        results = []
+        now_ts = int(time.time())
+        for sub in subs:
+            ok, code, info = webpush.send_web_push(
+                db,
+                dict(sub),
+                {"title": title, "body": msg, "url": "/#triage", "badge": int(pending_count), "tag": "orbit-test"},
+            )
+            if ok:
+                sent += 1
+            results.append({"id": sub["id"], "device_label": sub["device_label"], "ok": ok, "status": code, "detail": info})
+            db.execute(
+                "INSERT INTO notification_logs(user_id,provider,title,status,detail,created_at) VALUES(?,?,?,?,?,?)",
+                (uid, "PWA Push", title, "delivered_webpush" if ok else "webpush_error", f"{sub['device_label']} · {info}", now_ts),
+            )
+    bump()
+    return {"sent": sent, "total": len(subs), "results": results}
+
+
+@app.post("/api/pwa/ingest-token/rotate")
+def pwa_rotate_ingest_token(ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        token = _get_or_create_ingest_token(db, uid, rotate=True)
+    return {"ingest_token": token}
+
+
+@app.post("/api/pwa/quick-ingest", status_code=201)
+def pwa_quick_ingest(body: QuickIngestReq, request: Request):
+    if not body.text.strip() and not body.image_data_url.strip():
+        raise HTTPException(422, "text or image_data_url is required")
+
+    # Authenticate either via Bearer/Header ingest token (iOS Shortcuts / external share) OR browser session
+    bearer = ""
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        bearer = auth_hdr[7:].strip()
+    elif request.headers.get("x-orbit-ingest-token"):
+        bearer = (request.headers.get("x-orbit-ingest-token") or "").strip()
+
+    via_token = False
+    if bearer:
+        digest = hashlib.sha256(bearer.encode("utf-8")).hexdigest()
+        with get_db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT u.* FROM user_ingest_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND u.is_active=1",
+                (digest,),
+            ).fetchone()
+            if not row:
+                raise HTTPException(401, "invalid ingest token")
+            user = dict(row)
+            db.execute("UPDATE user_ingest_tokens SET last_used_at=? WHERE user_id=?", (int(time.time()), user["id"]))
+        via_token = True
+    else:
+        ctx = auth(request)
+        user = ctx["user"]
+
+    uid = user["id"]
+    today_str = _today(user)
+    with get_db() as db:
+        trips = [
+            dict(r)
+            for r in db.execute(
+                "SELECT p.*, m.role FROM projects p JOIN project_members m ON m.project_id=p.id "
+                "WHERE m.user_id=? AND p.domain='trip' AND m.role IN ('owner','editor') "
+                "ORDER BY CASE WHEN p.end_date >= ? THEN 0 ELSE 1 END, p.start_date ASC, p.id DESC",
+                (uid, today_str),
+            ).fetchall()
+        ]
+    chosen_trip = next((p for p in trips if body.trip_id and p["id"] == body.trip_id), trips[0] if trips else None)
+    resolved = _detect_quick_ingest_target(body.text, bool(body.image_data_url), chosen_trip is not None) if body.target == "auto" else body.target
+    now_ts = int(time.time())
+
+    if resolved == "booking":
+        if not chosen_trip:
+            with get_db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                slug = f"quick-trip-{now_ts}"
+                cur = db.execute(
+                    "INSERT INTO projects(owner_id,slug,name_zh,name_en,description_zh,description_en,visibility,cycle_label,"
+                    "domain,timezone,start_date,end_date,destination_zh,destination_en,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,'private','','trip',?,?,?,?,'',?,?)",
+                    (uid, slug, "快捷导入行程", "Quick Imported Trip", "", "", user["home_timezone"], today_str, today_str, "待确认目的地", now_ts, now_ts),
+                )
+                tid = int(cur.lastrowid)
+                db.execute("INSERT INTO project_members(project_id,user_id,role,joined_at) VALUES(?,?,'owner',?)", (tid, uid, now_ts))
+                chosen_trip = dict(db.execute("SELECT * FROM projects WHERE id=?", (tid,)).fetchone())
+        trip_days = 5
+        if chosen_trip.get("start_date") and chosen_trip.get("end_date"):
+            try:
+                trip_days = max(1, (date.fromisoformat(chosen_trip["end_date"]) - date.fromisoformat(chosen_trip["start_date"])).days + 1)
+            except ValueError:
+                trip_days = 5
+        live = None
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            with get_db() as db:
+                roam = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='roam'", (uid,)).fetchone()
+                live = llm.try_live_booking_parse(
+                    db, uid, roam, text=body.text, filename=body.filename,
+                    image_data_url=body.image_data_url, trip=chosen_trip, trip_days=trip_days,
+                )
+        drafts = live["drafts"] if live and live.get("drafts") else travel.parse_bookings_local(
+            body.text, body.filename, body.image_data_url, chosen_trip["timezone"], chosen_trip.get("start_date") or "", trip_days,
+        )
+        created_ids = []
+        with get_db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for d in drafts:
+                iid = seed.add_trip_item(
+                    db, chosen_trip["id"], d["kind"], d["title_zh"], d.get("title_en") or d["title_zh"],
+                    int(d.get("day_index") or 1), d.get("start_time") or "", d.get("end_time") or "",
+                    d.get("origin_tz") or "", d.get("dest_tz") or chosen_trip["timezone"],
+                    int(d.get("day_offset") or 0), d.get("badge") or "", d.get("meta_zh") or "",
+                    d.get("meta_en") or d.get("meta_zh") or "", who=user["username"],
+                )
+                created_ids.append(iid)
+            summary = f"{drafts[0].get('badge') or ''} {drafts[0]['title_zh']}".strip()
+            if len(drafts) > 1:
+                summary += f" 等 {len(drafts)} 项"
+            if via_token:
+                notify.dispatch_notification(
+                    db, user, "Roam 快捷导入成功", f"已录入行程：{summary}", tier="action", force=True, url="/#trips",
+                )
+        bump()
+        return {"ok": True, "kind": "booking", "cabin": "trips", "trip_id": chosen_trip["id"], "ids": created_ids, "summary": summary}
+
+    if resolved == "expense" and chosen_trip:
+        parsed = travel.parse_receipt_local(body.text)
+        with get_db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute(
+                "INSERT INTO trip_expenses(project_id,payer,amount,currency,category,title_zh,title_en,created_at,user_id,beneficiaries_json) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (chosen_trip["id"], user["username"], parsed["amount"], parsed["currency"], parsed["category"],
+                 parsed["title"], parsed["title"], now_ts, uid, "[]"),
+            )
+            eid = int(cur.lastrowid)
+            summary = f"{parsed['title']} · {parsed['currency']} {parsed['amount']:g}"
+            if via_token:
+                notify.dispatch_notification(
+                    db, user, "Roam 已记入同行账本", summary, tier="action", force=True, url="/#trips",
+                )
+        bump()
+        return {"ok": True, "kind": "expense", "cabin": "trips", "trip_id": chosen_trip["id"], "id": eid, "summary": summary}
+
+    if resolved == "vault":
+        parsed = travel.parse_vault_local(body.text, today_str)
+        with get_db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute(
+                "INSERT INTO life_vault(user_id,kind,title_zh,title_en,expiry_date,cadence_days,note_zh,note_en,"
+                "created_at,updated_at,amount,currency,billing_cycle) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (uid, parsed["kind"], parsed["title_zh"], parsed["title_en"], parsed["expiry_date"],
+                 int(parsed["cadence_days"]), parsed["note"], parsed["note"], now_ts, now_ts,
+                 float(parsed["amount"]), parsed["currency"], parsed["billing_cycle"]),
+            )
+            vid = int(cur.lastrowid)
+            summary = f"{parsed['title_zh']}（到期 {parsed['expiry_date']}）"
+            if via_token:
+                notify.dispatch_notification(
+                    db, user, "Iggy 已录入生活金库", summary, tier="action", force=True, url="/#life",
+                )
+        bump()
+        return {"ok": True, "kind": "vault", "cabin": "life", "id": vid, "summary": summary}
+
+    # Default: create a Work task
+    lines = [ln.strip() for ln in body.text.splitlines() if ln.strip()]
+    title = (lines[0] if lines else (body.filename or "快捷导入待办"))[:100]
+    notes = "\n".join(lines[1:])[:2000] if len(lines) > 1 else ""
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        cur = db.execute(
+            "INSERT INTO tasks(project_id,owner_id,title_zh,title_en,status,priority,assignee_kind,assignee,"
+            "appetite_blocks,due_date,artifact_label_zh,artifact_label_en,is_milestone,notes_md,estimate_min,created_at,updated_at) "
+            "VALUES(NULL,?,?,?,'backlog','P1','human',?,1,'','','',0,?,30,?,?)",
+            (uid, title, title, user["username"], notes, now_ts, now_ts),
+        )
+        tid = int(cur.lastrowid)
+        if via_token:
+            notify.dispatch_notification(
+                db, user, "Forge 已收入新待办", title, tier="action", force=True, url="/#work",
+            )
+    bump()
+    return {"ok": True, "kind": "task", "cabin": "work", "id": tid, "summary": title}
 
 
 @app.post("/api/notifications/test-briefing")

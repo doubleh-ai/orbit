@@ -8,6 +8,7 @@ import { Modal, Seg, Select } from "../ui";
 import { companionThumbUrl, MascotAvatar } from "./MascotAvatar";
 import { ChevronDownIcon, CopyIcon } from "./Icons";
 import { MemoryDuty } from "./MemoryDuty";
+import { PwaCenterCard } from "./PwaCenterCard";
 
 type Tab = "seats" | "finops" | "time" | "memory";
 
@@ -65,7 +66,7 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
 }
 
 export function AgentsView() {
-  const { state, t, b, locale, run, setHome, setSecondary, toast } = useApp();
+  const { state, t, b, locale, run, setHome, setSecondary, openQuickImport, toast } = useApp();
   const [tab, setTab] = useState<Tab>("seats");
   const [openSeat, setOpenSeat] = useState<number | null>(null);
   const [editRouteSeat, setEditRouteSeat] = useState<Agent | null>(null);
@@ -212,7 +213,9 @@ export function AgentsView() {
               </div>
             </section>
           </div>
-          <section className="card pad stack channels-card">
+          <div className="stack-lg">
+            <PwaCenterCard onOpenQuickImport={openQuickImport} />
+            <section className="card pad stack channels-card">
             <div className="row-gap wrap">
               <div className="grow">
                 <h3>{t("channelsTitle")}</h3>
@@ -249,7 +252,8 @@ export function AgentsView() {
                 ))}
               </div>
             )}
-          </section>
+            </section>
+          </div>
         </div>
       )}
     </div>

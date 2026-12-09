@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.6.4";
+export const CURRENT_VERSION = "v0.7.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "pwa_push_ingest"
   | "clean_companion_triage"
   | "hybrid_arrow_map"
   | "forge_rendered_report"
@@ -44,6 +45,46 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.7.0",
+    date: "2026-12-09",
+    headline: {
+      zh: "全平台沉浸式 PWA 桌面端 · 原生锁屏推送与图标角标 · 安卓系统分享与 iOS 快捷导入",
+      en: "Cross-Platform PWA Suite: Native Lock-Screen Web Push, App Badges, Android Share Target & Universal Quick Import",
+    },
+    intro: {
+      zh: "无需上架应用商店即可安装到 iPhone、安卓与桌面端：补齐高清 PNG 桌面图标与灵动岛安全区适配，内置零依赖 RFC 8291/8292 标准 VAPID 加密锁屏推送与未读角标，同时打通安卓原生「分享 → Orbit」菜单、应用内相册/剪贴板快捷导入与 iOS 快捷指令后台导入接口。",
+      en: "Install Orbit like a native app on iOS, Android, and desktop with crisp PNG icons, Dynamic Island safe-area insets, zero-dependency RFC 8291/8292 VAPID encrypted Web Push + unread badges, Android OS Share Sheet integration, and an iOS Shortcut quick-ingest API.",
+    },
+    features: [
+      {
+        id: "pwa-push-ingest",
+        tag: { zh: "移动端 PWA 套件", en: "Cross-Platform PWA" },
+        title: { zh: "iOS / 安卓原生锁屏通知 · 跨应用分享与快捷导入", en: "Lock-Screen Push, OS Share Sheet & Universal Quick Import" },
+        summary: {
+          zh: "在「六席伙伴 → 时区与通知」一键开启本机锁屏推送与查看安装引导；分诊台与指令面板新增「快捷导入」，支持相册拍照、剪贴板读图/文本、安卓系统分享直达与 iOS 快捷指令后台入库。",
+          en: "Enable encrypted lock-screen push and badges in Companions -> Timezones & Notifications; import screenshots, bookings, receipts, subscriptions, or tasks in one tap from Quick Import, Android Share Sheet, or iOS Shortcuts.",
+        },
+        points: {
+          zh: [
+            "补齐 180×180 iOS 高清桌面图标、192/512 安卓自适应图标、灵动岛安全区与深浅色动态状态栏融合",
+            "新增标准 VAPID 加密 Web Push（支持 iOS 16.4+ 主屏幕、安卓 Chrome/Edge 与桌面端），关闭页面也能收到锁屏通知与桌面未读红点角标",
+            "安卓安装 PWA 后自动注册系统「分享 → Orbit」菜单，相册/微信截图直传解析；iOS 提供专属 Bearer 导入接口，配合快捷指令/轻点背板截屏自动入库并弹推送回执",
+            "分诊台与 ⌘K 新增「快捷导入」入口，支持相册/拍照、一键读剪贴板图片与文字，自动分流至出行舱、账本、生活金库或工作待办",
+          ],
+          en: [
+            "Crisp 180/192/512 PNG & maskable app icons, Dynamic Island safe-area insets, and dynamic light/dark theme-color status bar",
+            "Standard RFC 8291/8292 VAPID Web Push delivers lock-screen notifications and live home-screen unread badges across iOS 16.4+, Android, and desktop",
+            "Android WebAPK registers natively in the OS Share Sheet; iOS Shortcuts use a revocable Bearer quick-ingest endpoint with instant push confirmation",
+            "Universal Quick Import modal in Triage and Command Palette supports photo/camera capture, clipboard image/text paste, and auto-routing to Trips, Ledger, Vault, or Work",
+          ],
+        },
+        visual: "pwa_push_ingest",
+        animated: true,
+        jumpCabin: "agents",
+      },
+    ],
+  },
   {
     version: "v0.6.4",
     date: "2026-12-09",

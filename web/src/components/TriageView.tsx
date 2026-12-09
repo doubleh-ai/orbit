@@ -7,7 +7,7 @@ import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { ClockIcon, GlobeIcon, ShieldIcon, TriageIcon } from "./Icons";
 
 export function TriageView() {
-  const { state, t, b, locale, run, go, openDock, openRitual } = useApp();
+  const { state, t, b, locale, run, go, openDock, openRitual, openQuickImport } = useApp();
   const [pulseOpen, setPulseOpen] = useState(false);
   const agents = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
   const actions = state.triage.filter((i) => i.tier === "action");
@@ -30,6 +30,7 @@ export function TriageView() {
           <p className="muted">{longDate(state.today, locale)} · {t("pendingN", { n: actions.length })}</p>
         </div>
         <div className="row-gap wrap">
+          <button type="button" className="btn primary sm" onClick={openQuickImport}>{t("pwaQuickImportBtn")}</button>
           <button type="button" className="btn sm" data-ritual="kickoff" onClick={() => openRitual("kickoff")}>{t("morningKickoff")}</button>
           <button type="button" className="btn ghost sm" data-ritual="shutdown" onClick={() => openRitual("shutdown")}>{t("eveningShutdown")}</button>
         </div>

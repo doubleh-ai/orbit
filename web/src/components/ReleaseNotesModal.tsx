@@ -18,6 +18,37 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "pwa_push_ingest":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="12" y="14" width="156" height="128" rx="14" className="rn-panel" />
+          <rect x="68" y="22" width="44" height="6" rx="3" fill="var(--border2)" />
+          <g className="rn-slide-a">
+            <rect x="22" y="38" width="136" height="44" rx="9" className="rn-card-surface" />
+            <circle cx="38" cy="60" r="10" className="rn-accent-fill" />
+            <circle cx="45" cy="51" r="5" fill="var(--danger)" />
+            <text x="45" y="54" textAnchor="middle" fill="#fff" fontSize="7" fontWeight="700">2</text>
+            <text x="56" y="56" className="rn-txt-bold">{zh ? "Orbit 锁屏推送" : "Orbit Lock Push"}</text>
+            <text x="56" y="70" className="rn-mono-sm">{zh ? "Roam 已导入 CA725" : "Roam imported CA725"}</text>
+          </g>
+          <rect x="22" y="92" width="64" height="36" rx="8" className="rn-pill-accent" />
+          <text x="54" y="114" textAnchor="middle" className="rn-pill-txt">iOS PWA</text>
+          <rect x="94" y="92" width="64" height="36" rx="8" className="rn-card-tint" />
+          <text x="126" y="114" textAnchor="middle" className="rn-mono-sm">Android</text>
+
+          <rect x="180" y="14" width="168" height="128" rx="10" className="rn-panel" />
+          <text x="192" y="34" className="rn-label">{zh ? "跨应用快捷导入" : "QUICK SHARE INGEST"}</text>
+          <g className="rn-slide-b">
+            <rect x="190" y="44" width="148" height="28" rx="7" className="rn-card-surface" />
+            <text x="200" y="62" className="rn-txt-sm">{zh ? "安卓：系统「分享 → Orbit」" : "Android: OS Share Sheet"}</text>
+          </g>
+          <rect x="190" y="78" width="148" height="28" rx="7" className="rn-card-surface" />
+          <text x="200" y="96" className="rn-txt-sm">{zh ? "iOS：快捷指令 + 拍照剪贴板" : "iOS: Shortcut + Clipboard"}</text>
+          <rect x="190" y="112" width="148" height="20" rx="6" className="rn-pill-accent" />
+          <text x="264" y="126" textAnchor="middle" className="rn-pill-txt">{zh ? "自动分流：行程 / 账本 / 金库" : "Auto: Trip / Ledger / Vault"}</text>
+        </svg>
+      );
+
     case "clean_companion_triage":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

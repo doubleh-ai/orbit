@@ -7,7 +7,7 @@ import time
 import urllib.request
 from datetime import date
 
-from . import schedule, timezones
+from . import schedule, timezones, webpush
 
 
 def in_quiet_hours(quiet_range: str, local_hhmm: str) -> bool:
@@ -58,7 +58,15 @@ def _post_webhook(provider: str, url: str, title: str, body: str) -> tuple[bool,
         return False, str(exc)[:100]
 
 
-def dispatch_notification(db, user: dict, title: str, body: str, tier: str = "briefing", force: bool = False) -> dict:
+def dispatch_notification(
+    db,
+    user: dict,
+    title: str,
+    body: str,
+    tier: str = "briefing",
+    force: bool = False,
+    url: str = "/#triage",
+) -> dict:
     uid = user["id"]
     snap = timezones.tz_snapshot(user["home_timezone"])
     today_str = snap["date"]
@@ -84,6 +92,38 @@ def dispatch_notification(db, user: dict, title: str, body: str, tier: str = "br
             (uid, ch["label"], title[:120], status, detail, now_ts),
         )
         results.append({"provider": ch["label"], "status": status, "detail": detail})
+
+    # Native PWA Web Push delivery (iOS 16.4+, Android Chrome/Edge, Desktop)
+    push_subs = db.execute("SELECT * FROM push_subscriptions WHERE user_id=? ORDER BY id", (uid,)).fetchall()
+    if push_subs:
+        pending_count = db.execute(
+            "SELECT COUNT(*) FROM triage_items WHERE user_id=? AND tier='action' AND status='pending'",
+            (uid,),
+        ).fetchone()[0]
+        for sub in push_subs:
+            if not force and ((quiet and tier != "action") or (in_focus and tier != "action")):
+                status = "queued_quiet_hours"
+                detail = f"{sub['device_label'] or 'PWA'} held ({local_hhmm} {snap['city']})"
+            else:
+                ok, _code, info = webpush.send_web_push(
+                    db,
+                    dict(sub),
+                    {
+                        "title": title[:120],
+                        "body": body[:240],
+                        "url": url,
+                        "badge": int(pending_count),
+                        "tag": f"orbit-{tier}",
+                    },
+                )
+                status = "delivered_webpush" if ok else "webpush_error"
+                detail = f"{sub['device_label'] or 'PWA'} · {info}"
+            db.execute(
+                "INSERT INTO notification_logs(user_id,provider,title,status,detail,created_at) VALUES(?,?,?,?,?,?)",
+                (uid, "PWA Push", title[:120], status, detail[:140], now_ts),
+            )
+            results.append({"provider": "PWA Push", "status": status, "detail": detail})
+
     return {"dispatched": len(results), "quiet": quiet, "in_focus": in_focus, "results": results}
 
 

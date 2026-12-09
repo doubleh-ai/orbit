@@ -13,6 +13,8 @@ import { LifeView } from "./components/LifeView";
 import { LoginView } from "./components/LoginView";
 import { Monogram } from "./components/MascotAvatar";
 import { OrbitActionBusProvider, OrbitFollowBar, useActionBus } from "./components/OrbitActionBus";
+import { registerPwaInstallListener } from "./components/PwaCenterCard";
+import { QuickIngestModal, type QuickIngestInitial } from "./components/QuickIngestModal";
 import { ReleaseNotesModal } from "./components/ReleaseNotesModal";
 import { ScheduleView } from "./components/ScheduleView";
 import { TriageView } from "./components/TriageView";
@@ -56,6 +58,8 @@ export default function App() {
   const [dockMode, setDockMode] = useState<"router" | "direct" | "roundtable">("router");
   const [dockTarget, setDockTarget] = useState("scout");
   const [ritual, setRitual] = useState<"kickoff" | "shutdown" | null>(null);
+  const [quickImportOpen, setQuickImportOpen] = useState(false);
+  const [quickImportInit, setQuickImportInit] = useState<QuickIngestInitial | null>(null);
   const [pasteDraft, setPasteDraft] = useState<{ tripId: number; draft: BookingDraft } | null>(null);
   const [offline, setOffline] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -81,8 +85,11 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     localStorage.setItem("orbit.theme", theme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#131917" : "#faf8f3");
   }, [theme]);
   useEffect(() => {
+    registerPwaInstallListener();
     localStorage.removeItem("orbit.offline_snapshot");
   }, []);
 
@@ -111,6 +118,66 @@ export default function App() {
       setReleasesOpen(true);
     }
   }, [boot, state, seenRelease]);
+
+  // Sync home-screen PWA icon badge count (iOS 16.4+, Android, Desktop)
+  const pendingCount = state ? state.triage.filter((i) => i.tier === "action").length : 0;
+  useEffect(() => {
+    if (boot !== "ready") return;
+    const nav = navigator as Navigator & {
+      setAppBadge?: (n?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    try {
+      if (pendingCount > 0 && typeof nav.setAppBadge === "function") {
+        void nav.setAppBadge(pendingCount).catch(() => undefined);
+      } else if (pendingCount === 0 && typeof nav.clearAppBadge === "function") {
+        void nav.clearAppBadge().catch(() => undefined);
+      }
+    } catch {
+      /* badge API optional */
+    }
+  }, [boot, pendingCount]);
+
+  // Handle Android Web Share Target (?shared=1), App Shortcuts (?quick_import=1), and Push click navigation
+  useEffect(() => {
+    if (boot !== "ready") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("shared") === "1") {
+      params.delete("shared");
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
+      window.history.replaceState({}, "", nextUrl);
+      fetch("/__orbit_share_inbox__")
+        .then((r) => (r.status === 200 ? r.json() : null))
+        .then((data: { text?: string; filename?: string; image_data_url?: string } | null) => {
+          setQuickImportInit(data ? { text: data.text, filename: data.filename, imageDataUrl: data.image_data_url } : null);
+          setQuickImportOpen(true);
+        })
+        .catch(() => {
+          setQuickImportInit(null);
+          setQuickImportOpen(true);
+        });
+    } else if (params.get("quick_import") === "1") {
+      params.delete("quick_import");
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
+      window.history.replaceState({}, "", nextUrl);
+      setQuickImportInit(null);
+      setQuickImportOpen(true);
+    }
+    if ("serviceWorker" in navigator) {
+      const onSwMsg = (ev: MessageEvent) => {
+        const d = ev.data as { type?: string; url?: string } | null;
+        if (d?.type === "ORBIT_NAV" && d.url) {
+          const hash = d.url.includes("#") ? d.url.split("#")[1] : "";
+          if (isCabin(hash)) {
+            window.location.hash = hash;
+            setCabin(hash);
+          }
+        }
+      };
+      navigator.serviceWorker.addEventListener("message", onSwMsg);
+      return () => navigator.serviceWorker.removeEventListener("message", onSwMsg);
+    }
+  }, [boot]);
 
   const clearSession = useCallback(() => {
     try {
@@ -265,6 +332,10 @@ export default function App() {
     if (target) setDockTarget(target);
     setDockOpen(true);
   }, []);
+  const openQuickImport = useCallback(() => {
+    setQuickImportInit(null);
+    setQuickImportOpen(true);
+  }, []);
   const setSecondary = useCallback((tz: string) => { void api("/api/me/preferences", "PATCH", { secondary_timezone: tz }).then(() => reload()); }, [reload]);
   const setHome = useCallback((tz: string) => { void api("/api/me/preferences", "PATCH", { home_timezone: tz }).then(() => reload()); }, [reload]);
   const logout = async () => {
@@ -315,7 +386,7 @@ export default function App() {
     return <LoginView t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} onAuthed={enter} />;
   }
 
-  const ctx: Ctx = { locale, t, b, state, reload, run, go, cabin, scheduleDate: scheduleDate || state.schedule_date || state.today, setScheduleDate, openDock, openRitual: setRitual, setSecondary, setHome, toast, toggleLang, toggleTheme, dockMode, offline };
+  const ctx: Ctx = { locale, t, b, state, reload, run, go, cabin, scheduleDate: scheduleDate || state.schedule_date || state.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, setSecondary, setHome, toast, toggleLang, toggleTheme, dockMode, offline };
   const lead = state.agents.find((a) => a.slug === LEAD[cabin]) ?? state.agents[0];
   const perchAgent = dockMode === "direct" ? (state.agents.find((a) => a.slug === dockTarget) ?? lead) : lead;
   const pending = state.triage.filter((i) => i.tier === "action").length;
@@ -445,6 +516,12 @@ export default function App() {
           onJumpCabin={go}
         />
         {ritual && <DailyRitualModal initialMode={ritual} onClose={() => setRitual(null)} />}
+        {quickImportOpen && (
+          <QuickIngestModal
+            initial={quickImportInit}
+            onClose={() => { setQuickImportOpen(false); setQuickImportInit(null); }}
+          />
+        )}
         {pasteDraft && (
           <Modal title={t("pasteDetectedTitle")} closeLabel={t("close")} onClose={() => setPasteDraft(null)}>
             <div className="stack">

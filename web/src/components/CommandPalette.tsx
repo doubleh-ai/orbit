@@ -7,7 +7,7 @@ import type { Cabin } from "../types";
 import { SearchIcon } from "./Icons";
 
 export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose: () => void; onReflow: () => void; onOpenReleases: () => void }) {
-  const { state, t, b, locale, go, toggleLang, toggleTheme, openDock, openRitual, setSecondary, setScheduleDate, run } = useApp();
+  const { state, t, b, locale, go, toggleLang, toggleTheme, openDock, openRitual, openQuickImport, setSecondary, setScheduleDate, run } = useApp();
   const [q, setQ] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const ref = useRef<HTMLInputElement>(null);
@@ -88,6 +88,23 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
     return [
       nav("triage", "navTriage"), nav("schedule", "navSchedule"), nav("work", "navWork"), nav("trips", "navTrips"),
       nav("life", "navLife"), nav("agents", "navAgents"),
+      {
+        id: "pwa-quick-import",
+        label: t("pwaQuickImportTitle"),
+        badge: t("cmdGroupAction"),
+        keywords: "import share photo booking receipt 导入 截图 订单 小票",
+        run: () => openQuickImport(),
+      },
+      {
+        id: "pwa-push-settings",
+        label: t("pwaCenterTitle"),
+        badge: t("navAgents"),
+        keywords: "pwa push notification ios android shortcut 推送 桌面 通知 快捷指令",
+        run: () => {
+          try { sessionStorage.setItem("orbit.focus_agents_tab", "time"); } catch { /* ignore */ }
+          go("agents");
+        },
+      },
       { id: "kickoff", label: t("morningKickoff"), badge: t("cmdGroupAction"), keywords: "kickoff morning 晨间 开舱 仪式", run: () => openRitual("kickoff") },
       { id: "shutdown", label: t("eveningShutdown"), badge: t("cmdGroupAction"), keywords: "shutdown evening 晚间 收工 归档", run: () => openRitual("shutdown") },
       { id: "round", label: t("cmdRound"), badge: t("cmdGroupAction"), keywords: "roundtable 圆桌 会诊", run: () => openDock("roundtable") },
