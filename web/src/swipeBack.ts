@@ -25,7 +25,7 @@ export function useSwipeDismiss(
     enabled?: boolean;
     interactive?: boolean;
     edgeOnly?: boolean;
-    onDismiss: () => void;
+    onDismiss: (meta?: { viaSwipe: boolean }) => void;
   },
 ) {
   const { enabled = true, interactive = false, edgeOnly = false, onDismiss } = options;
@@ -41,18 +41,51 @@ export function useSwipeDismiss(
     let startY = 0;
     let startTime = 0;
     let lastDx = 0;
+    let dismissTimer: number | null = null;
+    let resetTimer: number | null = null;
+    let raf1: number | null = null;
+    let raf2: number | null = null;
+
+    const clearPending = () => {
+      if (dismissTimer !== null) {
+        window.clearTimeout(dismissTimer);
+        dismissTimer = null;
+      }
+      if (resetTimer !== null) {
+        window.clearTimeout(resetTimer);
+        resetTimer = null;
+      }
+      if (raf1 !== null) {
+        window.cancelAnimationFrame(raf1);
+        raf1 = null;
+      }
+      if (raf2 !== null) {
+        window.cancelAnimationFrame(raf2);
+        raf2 = null;
+      }
+    };
 
     const resetTransform = (animate: boolean) => {
-      if (!interactive) return;
+      clearPending();
+      if (!interactive) {
+        delete el.dataset.swiping;
+        return;
+      }
       if (animate) {
+        el.dataset.swiping = "snapback";
         el.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
-        el.style.transform = "";
-        window.setTimeout(() => {
+        el.style.transform = "translate3d(0px, 0, 0)";
+        resetTimer = window.setTimeout(() => {
+          resetTimer = null;
           el.style.transition = "";
+          el.style.transform = "";
+          delete el.dataset.swiping;
         }, 190);
       } else {
         el.style.transition = "";
         el.style.transform = "";
+        el.style.visibility = "";
+        delete el.dataset.swiping;
       }
     };
 
@@ -62,6 +95,7 @@ export function useSwipeDismiss(
       if (edgeOnly && touch.clientX > 44) return;
       if (!edgeOnly && touch.clientX > window.innerWidth * 0.88) return;
       if (isInsideHorizontalScroller(e.target)) return;
+      clearPending();
       tracking = true;
       locked = "none";
       startX = touch.clientX;
@@ -90,6 +124,7 @@ export function useSwipeDismiss(
         e.stopPropagation();
         lastDx = Math.max(0, dx);
         if (interactive) {
+          el.dataset.swiping = "drag";
           el.style.transition = "none";
           el.style.transform = `translate3d(${lastDx}px, 0, 0)`;
         }
@@ -104,16 +139,30 @@ export function useSwipeDismiss(
       const velocity = lastDx / elapsed;
       const shouldDismiss = lastDx >= 72 || (lastDx >= 36 && velocity >= 0.45);
       if (shouldDismiss) {
+        clearPending();
         if (interactive) {
-          el.style.transition = "transform 160ms ease-out";
-          el.style.transform = "translate3d(104%, 0, 0)";
-          window.setTimeout(() => {
-            el.style.transition = "";
-            el.style.transform = "";
-            onDismiss();
-          }, 155);
+          el.dataset.swiping = "dismiss";
+          el.style.transition = "transform 165ms cubic-bezier(0.22, 1, 0.36, 1)";
+          el.style.transform = "translate3d(105%, 0, 0)";
+          dismissTimer = window.setTimeout(() => {
+            dismissTimer = null;
+            el.style.transition = "none";
+            el.style.visibility = "hidden";
+            onDismiss({ viaSwipe: true });
+            raf1 = window.requestAnimationFrame(() => {
+              raf1 = null;
+              raf2 = window.requestAnimationFrame(() => {
+                raf2 = null;
+                el.style.transition = "";
+                el.style.transform = "";
+                el.style.visibility = "";
+                delete el.dataset.swiping;
+              });
+            });
+          }, 172);
         } else {
-          onDismiss();
+          delete el.dataset.swiping;
+          onDismiss({ viaSwipe: true });
         }
       } else {
         resetTransform(true);
@@ -131,12 +180,15 @@ export function useSwipeDismiss(
     el.addEventListener("touchend", onTouchEnd, { passive: true });
     el.addEventListener("touchcancel", onTouchCancel, { passive: true });
     return () => {
+      clearPending();
       el.removeEventListener("touchstart", onTouchStart);
       el.removeEventListener("touchmove", onTouchMove);
       el.removeEventListener("touchend", onTouchEnd);
       el.removeEventListener("touchcancel", onTouchCancel);
       el.style.transition = "";
       el.style.transform = "";
+      el.style.visibility = "";
+      delete el.dataset.swiping;
     };
   }, [ref, enabled, interactive, edgeOnly, onDismiss]);
 }

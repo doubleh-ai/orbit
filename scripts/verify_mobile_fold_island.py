@@ -87,7 +87,7 @@ def run_suite() -> dict:
             # Sign in via Demo account
             page.evaluate("""async () => {
                 await fetch('/api/auth/demo', { method: 'POST' });
-                localStorage.setItem('orbit.seen_release', 'v0.9.1');
+                localStorage.setItem('orbit.seen_release', 'v0.9.2');
             }""")
             page.reload(wait_until="networkidle")
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
@@ -222,8 +222,22 @@ def run_suite() -> dict:
                 }
             }""")
             page.wait_for_timeout(260)
-            if page.locator(".copilot-shell").get_attribute("data-state") != "closed":
-                errors.append("[DI copilot swipe] swipe-right gesture did not dismiss CopilotDock")
+            swipe_after = page.evaluate("""() => {
+                const shell = document.querySelector('.copilot-shell');
+                return {
+                    state: shell?.getAttribute('data-state') || '',
+                    rendered: shell?.getAttribute('data-rendered') || '',
+                    display: shell ? getComputedStyle(shell).display : '',
+                    headerMascots: document.querySelectorAll('.copilot-shell .dock-hd dh-companion').length,
+                };
+            }""")
+            if (
+                swipe_after["state"] != "closed"
+                or swipe_after["rendered"] != "false"
+                or swipe_after["display"] != "none"
+                or swipe_after["headerMascots"] != 0
+            ):
+                errors.append(f"[DI copilot swipe] incomplete dismiss/teardown: {swipe_after}")
             page.evaluate("() => { delete document.documentElement.dataset.iosStandalone; }")
             passed.append("dynamic_island_copilot_393x852")
 
@@ -459,7 +473,7 @@ def run_suite() -> dict:
                 wpage.goto(base_url, wait_until="networkidle")
                 wpage.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.9.1');
+                    localStorage.setItem('orbit.seen_release', 'v0.9.2');
                     localStorage.setItem('orbit.theme', 'dark');
                 }""")
                 wpage.reload(wait_until="networkidle")

@@ -286,6 +286,20 @@ function ActionResults({ message }: { message: Message }) {
   );
 }
 
+function flushIosTopChromeRepaint() {
+  if (typeof document === "undefined") return;
+  const nodes = document.querySelectorAll<HTMLElement>(".ios-status-cap, .topbar");
+  if (!nodes.length) return;
+  nodes.forEach((node) => {
+    node.style.transform = "translateZ(0.01px)";
+  });
+  window.requestAnimationFrame(() => {
+    nodes.forEach((node) => {
+      node.style.transform = "";
+    });
+  });
+}
+
 export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }: Props) {
   const { state, t, b, locale, cabin, run, reload, toast } = useApp();
   const actionBus = useActionBus();
@@ -308,6 +322,10 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
   const [deciding, setDeciding] = useState<number | null>(null);
   const [flash, setFlash] = useState<{ id: number; state: string } | null>(null);
   const [kbdOpen, setKbdOpen] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const prevOpenRef = useRef(open);
+  const closedViaSwipeRef = useRef(false);
+  const isRendered = open || closing;
   const [webSearch, setWebSearch] = useState<boolean>(() => {
     try { return localStorage.getItem("orbit.chat_web_search") !== "0"; } catch { return true; }
   });
@@ -439,10 +457,36 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     };
   }, [open]);
 
+  useEffect(() => {
+    if (open) {
+      closedViaSwipeRef.current = false;
+      setClosing(false);
+      prevOpenRef.current = true;
+      return;
+    }
+    if (!prevOpenRef.current) return;
+    prevOpenRef.current = false;
+    if (closedViaSwipeRef.current || (typeof window !== "undefined" && window.innerWidth > 1080)) {
+      closedViaSwipeRef.current = false;
+      setClosing(false);
+      flushIosTopChromeRepaint();
+      return;
+    }
+    setClosing(true);
+    const timer = window.setTimeout(() => {
+      setClosing(false);
+      flushIosTopChromeRepaint();
+    }, 230);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
   useSwipeDismiss(dockRef, {
     enabled: open && typeof window !== "undefined" && window.innerWidth <= 1080,
     interactive: true,
-    onDismiss: onClose,
+    onDismiss: (meta) => {
+      if (meta?.viaSwipe) closedViaSwipeRef.current = true;
+      onClose();
+    },
   });
 
   useEffect(() => {
@@ -663,7 +707,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
   };
 
   return (
-    <aside ref={dockRef} className="copilot-shell" data-state={open ? "open" : "closed"}
+    <aside ref={dockRef} className="copilot-shell" data-state={open ? "open" : "closed"} data-rendered={isRendered ? "true" : "false"}
       data-dragging={dragging} data-kbd={kbdOpen || undefined} aria-label={t("agentDock")} aria-hidden={!open}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
@@ -685,7 +729,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           <ChevronLeft size={16} strokeWidth={2.1} aria-hidden="true" />
           <span>{t("backShort")}</span>
         </button>
-        {lead && (
+        {isRendered && lead && (
           <MascotAvatar
             url={lead.avatar_url}
             animal={lead.animal_id}

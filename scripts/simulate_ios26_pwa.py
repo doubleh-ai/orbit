@@ -45,12 +45,14 @@ struct TaskItem: Decodable {
     let raw_path: String
     let out_path: String?
     let dark_status: Bool
+    let baseline_path: String?
 }
 
 struct TaskResult: Encodable {
     let name: String
     let mean_delta: Double
     let max_delta: Double
+    let remnant_max_delta: Double?
     let ok: Bool
     let out_path: String?
 }
@@ -240,7 +242,27 @@ for item in items {
         }
     }
     let meanDelta = count > 0 ? (sumDelta / Double(count)) : 0.0
-    let ok = meanDelta < 1.0 && maxDelta < 5.0
+    var remnantMax: Double? = nil
+    if let basePath = item.baseline_path,
+       let baseImg = NSImage(contentsOfFile: basePath),
+       let baseTiff = baseImg.tiffRepresentation,
+       let baseRep = NSBitmapImageRep(data: baseTiff) {
+        let remH = min(480, min(h, baseRep.pixelsHigh))
+        let remW = min(w, baseRep.pixelsWide)
+        var rMax = 0.0
+        for y in stride(from: 0, to: remH, by: 2) {
+            for x in stride(from: 0, to: remW, by: 2) {
+                guard let c1 = rawRep.colorAt(x: x, y: y), let c2 = baseRep.colorAt(x: x, y: y) else { continue }
+                let dr = abs(c1.redComponent - c2.redComponent) * 255.0
+                let dg = abs(c1.greenComponent - c2.greenComponent) * 255.0
+                let db = abs(c1.blueComponent - c2.blueComponent) * 255.0
+                let d = max(dr, max(dg, db))
+                if d > rMax { rMax = d }
+            }
+        }
+        remnantMax = (rMax * 1000).rounded() / 1000
+    }
+    let ok = meanDelta < 1.0 && maxDelta < 5.0 && (remnantMax ?? 0.0) < 2.0
 
     if let outPath = item.out_path {
         let framedRep = drawChromeOverlay(on: outCG, darkStatus: item.dark_status)
@@ -252,6 +274,7 @@ for item in items {
         name: item.name,
         mean_delta: (meanDelta * 1000).rounded() / 1000,
         max_delta: (maxDelta * 1000).rounded() / 1000,
+        remnant_max_delta: remnantMax,
         ok: ok,
         out_path: item.out_path
     ))
@@ -344,13 +367,20 @@ def run_simulator(out_dir: Path | None) -> dict:
     tasks: list[dict] = []
 
     preview_map = {
-        "release_notes_minimal_dark": "orbit_v091_ios26_sim_release_notes_minimal_dark.png",
-        "triage_scrolled_dark": "orbit_v091_ios26_sim_triage_topbar.png",
-        "ledger_dark": "orbit_v091_ios26_sim_ledger.png",
-        "schedule_grid_dark": "orbit_v091_ios26_sim_schedule_grid.png",
+        "copilot_open_dark": "orbit_v092_ios26_sim_copilot_open.png",
+        "copilot_after_swipe_dark": "orbit_v092_ios26_sim_after_swipe_dismiss.png",
+        "release_notes_minimal_dark": "orbit_v092_ios26_sim_release_notes_minimal_dark.png",
     }
 
-    def record(name: str, page: Page, selectors: list[str], dark_status: bool, *, check_body_match: bool = True) -> None:
+    def record(
+        name: str,
+        page: Page,
+        selectors: list[str],
+        dark_status: bool,
+        *,
+        check_body_match: bool = True,
+        baseline_path: str | None = None,
+    ) -> None:
         dom_errs = audit_webkit_dom(page, name, selectors, check_body_match=check_body_match)
         errors.extend(dom_errs)
         if not dom_errs:
@@ -363,6 +393,7 @@ def run_simulator(out_dir: Path | None) -> dict:
             "raw_path": raw_path,
             "out_path": out_path,
             "dark_status": dark_status,
+            "baseline_path": baseline_path,
         })
 
     try:
@@ -372,6 +403,7 @@ def run_simulator(out_dir: Path | None) -> dict:
                 ctx = wb.new_context(
                     viewport={"width": 402, "height": 874},
                     device_scale_factor=3,
+                    has_touch=True,
                     locale="zh-CN",
                     user_agent=IOS26_UA,
                 )
@@ -387,7 +419,7 @@ def run_simulator(out_dir: Path | None) -> dict:
                 # Sign in as demo
                 page.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.9.1');
+                    localStorage.setItem('orbit.seen_release', 'v0.9.2');
                     localStorage.setItem('orbit.theme', 'dark');
                     localStorage.setItem('orbit.skin', 'companion');
                 }""")
@@ -402,9 +434,14 @@ def run_simulator(out_dir: Path | None) -> dict:
                 page.wait_for_timeout(140)
                 record("triage_scrolled_dark", page, [".topbar .page-title h1", ".topbar .mobile-signout"], dark_status=True)
 
-                # 3. Copilot Open Dark (verify camera + mic + circular send button)
+                # 3. Copilot Open Dark + Multi-step Touch Swipe-Right Dismiss (zero snap-back & zero top avatar remnant)
+                page.evaluate("() => { const s = document.querySelector('.main-scroll'); if (s) s.scrollTop = 0; }")
+                page.wait_for_timeout(160)
+                before_swipe_path = str(work_dir / "before_swipe.png")
+                page.screenshot(path=before_swipe_path)
+
                 page.locator(".perch-stage").click()
-                page.wait_for_timeout(260)
+                page.wait_for_timeout(280)
                 has_composer_controls = page.evaluate("""() => ({
                     camera: Boolean(document.querySelector('.copilot-shell .dock-camera-btn')),
                     mic: Boolean(document.querySelector('.copilot-shell .dock-mic-btn')),
@@ -413,8 +450,59 @@ def run_simulator(out_dir: Path | None) -> dict:
                 if not all(has_composer_controls.values()):
                     errors.append(f"[copilot_open_dark] missing v0.9.0 composer controls: {has_composer_controls}")
                 record("copilot_open_dark", page, [".copilot-shell .dock-back-btn", ".copilot-shell .dock-identity strong", ".copilot-shell .dock-close-btn"], dark_status=True)
-                page.locator(".copilot-shell .dock-close-btn").click()
-                page.wait_for_timeout(200)
+
+                swipe_trace = page.evaluate("""async () => {
+                    const shell = document.querySelector('.copilot-shell');
+                    const target = document.querySelector('.copilot-shell .dock-body') || shell;
+                    const mk = (type, x, y) => {
+                        const ev = new Event(type, { bubbles: true, cancelable: true });
+                        const pt = { identifier: 1, target, clientX: x, clientY: y, pageX: x, pageY: y };
+                        Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [pt] });
+                        Object.defineProperty(ev, 'changedTouches', { value: [pt] });
+                        return ev;
+                    };
+                    target.dispatchEvent(mk('touchstart', 24, 320));
+                    target.dispatchEvent(mk('touchmove', 90, 322));
+                    target.dispatchEvent(mk('touchmove', 160, 324));
+                    target.dispatchEvent(mk('touchmove', 220, 325));
+                    target.dispatchEvent(mk('touchend', 220, 325));
+                    let reachedOffscreen = false;
+                    let snappedBack = false;
+                    const t0 = performance.now();
+                    while (performance.now() - t0 < 260) {
+                        const cs = getComputedStyle(shell);
+                        if (cs.display !== 'none') {
+                            const left = Math.round(shell.getBoundingClientRect().left);
+                            if (left >= 402) reachedOffscreen = true;
+                            else if (reachedOffscreen) snappedBack = true;
+                        }
+                        await new Promise(res => requestAnimationFrame(res));
+                    }
+                    const csEnd = getComputedStyle(shell);
+                    return {
+                        snappedBack,
+                        state: shell.dataset.state || '',
+                        rendered: shell.dataset.rendered || '',
+                        display: csEnd.display,
+                        headerMascots: document.querySelectorAll('.copilot-shell .dock-hd dh-companion').length,
+                    };
+                }""")
+                if (
+                    swipe_trace["snappedBack"]
+                    or swipe_trace["state"] != "closed"
+                    or swipe_trace["rendered"] != "false"
+                    or swipe_trace["display"] != "none"
+                    or swipe_trace["headerMascots"] != 0
+                ):
+                    errors.append(f"[copilot_after_swipe_dark] swipe dismiss regression: {swipe_trace}")
+                page.wait_for_timeout(120)
+                record(
+                    "copilot_after_swipe_dark",
+                    page,
+                    [".topbar .page-title h1", ".topbar .mobile-signout"],
+                    dark_status=True,
+                    baseline_path=before_swipe_path,
+                )
 
                 # 3b. Standalone Ledger Cabin Dark
                 page.goto(f"{base_url}/#ledger", wait_until="networkidle")

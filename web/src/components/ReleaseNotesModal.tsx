@@ -19,6 +19,36 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "ios_swipe_dismiss_clean":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          {/* Left: Clean Swipe-Right Slide-Out (0 Snap-back) */}
+          <rect x="14" y="10" width="158" height="136" rx="16" className="rn-panel" />
+          <text x="26" y="30" className="rn-label">{zh ? "右划单调离场 · 零回弹" : "MONOTONIC SWIPE EXIT"}</text>
+          <g className="rn-slide-a">
+            <rect x="24" y="38" width="138" height="36" rx="8" className="rn-card-surface" />
+            <text x="34" y="54" className="rn-txt-bold">{zh ? "105% 离场 -> display: none" : "105% Exit -> display: none"}</text>
+            <text x="34" y="67" className="rn-mono-accent">{zh ? "卸载 <dh-companion> 图层" : "Unmount GPU CALayer"}</text>
+          </g>
+          <rect x="24" y="82" width="138" height="26" rx="7" className="rn-card-tint" />
+          <text x="93" y="99" textAnchor="middle" className="rn-mono-sm">{zh ? "contain: paint · 刷新顶栏" : "contain: paint · Flush Top"}</text>
+          <rect x="24" y="114" width="138" height="24" rx="7" className="rn-pill-accent" />
+          <text x="93" y="130" textAnchor="middle" className="rn-pill-txt">{zh ? "无头像残留 · 0 闪烁" : "Zero Ghost · Zero Flash"}</text>
+
+          {/* Right: WebKit 0..160pt Pixel Diff Audit */}
+          <rect x="184" y="10" width="162" height="136" rx="12" className="rn-panel" />
+          <text x="196" y="30" className="rn-label">{zh ? "WEBKIT 零残留审计" : "WEBKIT REMNANT GATE"}</text>
+          <g className="rn-slide-b">
+            <rect x="194" y="40" width="142" height="44" rx="8" className="rn-card-surface" />
+            <text x="204" y="57" className="rn-txt-bold">{zh ? "退出前后顶部像素比对" : "Before vs After Swipe"}</text>
+            <text x="204" y="72" className="rn-mono-accent">{zh ? "0..160pt @3x · 误差 0.0" : "0..160pt @3x · 0.0 Diff"}</text>
+          </g>
+          <rect x="194" y="94" width="142" height="42" rx="8" className="rn-card-tint" />
+          <text x="265" y="112" textAnchor="middle" className="rn-txt-bold">{zh ? "102pt 净空 + 零色差" : "102pt Clear + 0 Tint"}</text>
+          <text x="265" y="126" textAnchor="middle" className="rn-mono-sm">{zh ? "iOS 26 独立 PWA 验证" : "iOS 26 PWA Verified"}</text>
+        </svg>
+      );
+
     case "ios26_real_device_102pt":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

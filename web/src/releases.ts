@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.9.1";
+export const CURRENT_VERSION = "v0.9.2";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "ios_swipe_dismiss_clean"
   | "ios26_real_device_102pt"
   | "ledger_collab_multicurrency"
   | "voice_camera_composer"
@@ -54,6 +55,49 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.9.2",
+    date: "2026-12-09",
+    headline: {
+      zh: "根治右划退出对话舱顶部头像残留 · WebKit 零回弹卸载与 0..160pt 像素门禁",
+      en: "Zero Top Avatar Remnants on Swipe-Right Copilot Dismiss & WebKit Layer Teardown",
+    },
+    intro: {
+      zh: "彻底修复在 iPhone 上右划退出交流舱对话框后，顶部偶发残留 Navi 头像上半部分的问题：消除手势退出前的 transform 回弹竞态、关闭后通过两段式 display: none 彻底销毁 <dh-companion> 独立 GPU 图层并触发顶栏重绘刷新，同时补齐 WebKit 逐帧滑出与 0..160pt 零残留像素门禁。",
+      en: "Eliminates the iPhone WebKit artifact where the upper half of Navi's avatar could linger at the top after swiping right to dismiss CopilotDock: removes the pre-close transform snap-back race in useSwipeDismiss, tears down closed <dh-companion> GPU layers via 2-phase display: none plus a top-chrome repaint flush, and adds a WebKit 0..160pt post-swipe pixel diff gate.",
+    },
+    features: [
+      {
+        id: "ios-swipe-dismiss-clean",
+        tag: { zh: "iOS 手势根治", en: "iOS Swipe Fix" },
+        title: {
+          zh: "消除右划退出对话舱顶部残留 · 零回弹滑出与 GPU 图层彻底卸载",
+          en: "Clean Swipe-Right Dismiss, GPU Layer Teardown & Paint Containment",
+        },
+        summary: {
+          zh: "修复 useSwipeDismiss 在关闭前过早清空内联 transform 导致的回弹与二次过渡，关闭后直接卸载顶栏 <dh-companion> 硬件合成图层并刷新固定顶栏，确保退出后顶部干干净净。",
+          en: "Fixes the pre-close inline transform wipe in useSwipeDismiss, unmounts the header <dh-companion> composited layer when closed, and flushes fixed top chrome so zero ghost pixels remain.",
+        },
+        points: {
+          zh: [
+            "消除 155ms 预关闭回弹竞态：useSwipeDismiss 在 165ms 滑出完成后先置 hidden 并触发 onDismiss，等待 React 提交关闭态两个动画帧后再清理内联 transform，滑出单调不回弹",
+            "两段式 display: none + <dh-companion> 卸载：移动端对话舱关闭完成后切换为 display: none 并卸载头部 Navi 动态头像组件，彻底销毁 Shadow DOM 独立 GPU 图层与悬浮动画",
+            "顶栏合成层保护与重绘刷新：修正 .dock-hd .mascot-host 裁剪选择器并增加 contain: paint；退出时自动刷新 .ios-status-cap 与 .topbar 合成层，防止 iOS WebKit 旧瓦片残留",
+            "新增 WebKit 逐帧 + 0..160pt 像素零残留门禁：自动化验证真实多步右划手势单调离场、关闭后 display: none、以及退出前后顶部 0..160pt 像素误差为 0.0",
+          ],
+          en: [
+            "Zero pre-close snap-back: useSwipeDismiss hides offscreen at 105% before invoking onDismiss and waits two animation frames after React commits closed state before clearing inline styles",
+            "2-phase display: none & <dh-companion> teardown: hides closed mobile CopilotDock via display: none and unmounts the header mascot so no Shadow DOM GPU CALayer stays alive",
+            "Paint containment & top-chrome repaint flush: fixes the .dock-hd .mascot-host clip selector with contain: paint and flushes .ios-status-cap/.topbar layers on close",
+            "Automated WebKit post-swipe remnant gate: verifies monotonic slide-out, display: none teardown, and 0.0 pixel diff across y = 0..160pt before vs after swipe dismiss",
+          ],
+        },
+        visual: "ios_swipe_dismiss_clean",
+        animated: true,
+        jumpCabin: "triage",
+      },
+    ],
+  },
   {
     version: "v0.9.1",
     date: "2026-12-09",
