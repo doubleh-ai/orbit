@@ -23,6 +23,7 @@
   --serif: "Newsreader", "Songti SC", "Noto Serif SC", Georgia, serif;
   --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
   --safe-top: env(safe-area-inset-top, 0px);
+  --safe-top-ui: var(--safe-top);
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
@@ -30,8 +31,14 @@
   color-scheme: light;
 }
 html[data-ios-standalone="true"] {
-  --safe-top: max(env(safe-area-inset-top, 0px), 56px);
+  --safe-top: max(env(safe-area-inset-top, 0px), 59px);
+  --safe-top-ui: calc(var(--safe-top) + 16px);
   --safe-bottom: max(env(safe-area-inset-bottom, 0px), 16px);
+}
+@media (display-mode: standalone) and (max-width: 900px) {
+  :root {
+    --safe-top-ui: calc(var(--safe-top) + 16px);
+  }
 }
 html[data-skin="minimal"] {
   --bg: #f6f7f9; --bg2: #eef0f4; --bg3: #e3e6ec; --surface: #ffffff;
@@ -172,7 +179,7 @@ html.dark .rail { background: linear-gradient(180deg, #14171c 0%, #111318 100%);
 
 .col-main { position: relative; min-width: 0; height: 100%; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .col-main::before, .col-main::after {
-  content: ""; position: absolute; inset: 0 0 auto 0; height: 300px; pointer-events: none;
+  content: ""; position: absolute; inset: calc(56px + var(--safe-top-ui)) 0 auto 0; height: 260px; pointer-events: none;
 }
 .col-main::before {
   background: radial-gradient(ellipse 65% 260px at 50% -40px, var(--ambient-a), transparent 75%),
@@ -189,14 +196,19 @@ html.dark .col-main::after { opacity: 0.018; }
 @media (max-width: 1080px), (display-mode: standalone) {
   .ios-status-cap {
     display: block; position: fixed; top: 0; left: 0; right: 0; width: 100%;
-    height: max(var(--safe-top), 6px); background-color: var(--surface-raised);
-    z-index: 85; pointer-events: none;
+    height: max(var(--safe-top-ui), 12px); background-color: var(--surface-raised);
+    z-index: 9999; pointer-events: none;
   }
 }
 html[data-ios-standalone="true"] .ios-status-cap {
   display: block; position: fixed; top: 0; left: 0; right: 0; width: 100%;
-  height: max(var(--safe-top), 6px); background-color: var(--surface-raised);
-  z-index: 85; pointer-events: none;
+  height: max(var(--safe-top-ui), 12px); background-color: var(--surface-raised);
+  z-index: 9999; pointer-events: none;
+}
+@media (max-width: 680px) {
+  body:has(.scrim:not(:has(.rn-modal)):not(.work-task-scrim)) .ios-status-cap {
+    background-color: color-mix(in srgb, #101411 52%, var(--surface-raised));
+  }
 }
 .topbar { position: relative; flex: none; align-self: stretch; width: 100%; z-index: 40; display: flex; align-items: center; gap: 10px; height: calc(56px + var(--safe-top)); padding: var(--safe-top) max(24px, calc(12px + var(--safe-right))) 0 max(24px, calc(12px + var(--safe-left))); background-color: var(--surface-raised); border-bottom: 1px solid var(--border); container: topbar / inline-size; min-width: 0; }
 .page-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
@@ -872,9 +884,10 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
     top: var(--vv-top, 0px); bottom: auto; height: var(--vv-height, 100dvh);
   }
   .copilot-shell[data-state="open"] { transform: none; visibility: visible; }
+  .scrim { -webkit-backdrop-filter: none; backdrop-filter: none; background-color: rgba(16, 20, 17, 0.52); }
   .copilot-shell .dock-hd {
     width: 100%;
-    padding: calc(var(--safe-top) + 8px) max(14px, calc(10px + var(--safe-right))) 6px max(12px, calc(8px + var(--safe-left)));
+    padding: calc(var(--safe-top-ui) + 4px) max(14px, calc(10px + var(--safe-right))) 6px max(12px, calc(8px + var(--safe-left)));
     min-height: 0; background-color: var(--surface-raised); border-bottom: 0;
   }
   .copilot-shell .dock-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
@@ -887,7 +900,7 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
     padding: 8px max(12px, calc(8px + var(--safe-right))) calc(8px + var(--safe-bottom)) max(12px, calc(8px + var(--safe-left)));
     background: var(--surface); border-top: 1px solid var(--border);
   }
-  .copilot-shell[data-kbd="true"] .dock-hd { padding-top: calc(var(--safe-top) + 6px); padding-bottom: 7px; }
+  .copilot-shell[data-kbd="true"] .dock-hd { padding-top: calc(var(--safe-top-ui) + 2px); padding-bottom: 6px; }
   .copilot-shell[data-kbd="true"] .dock-modes { padding: 5px 12px; gap: 5px; }
   .copilot-shell[data-kbd="true"] .dock-composer { padding-bottom: 8px; }
 }
@@ -895,19 +908,33 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
   .app, .app[data-dock="split"] { grid-template-columns: minmax(0, 1fr); }
   .rail { display: none; }
   .icon-btn.mobile-signout { display: inline-grid; }
-  .col-main { padding-top: calc(52px + var(--safe-top)); }
-  .topbar { position: fixed; top: 0; left: 0; right: 0; width: 100%; z-index: 50; height: calc(52px + var(--safe-top)); padding: var(--safe-top) max(14px, calc(10px + var(--safe-right))) 0 max(16px, calc(12px + var(--safe-left))); gap: 4px; overflow: hidden; background-color: var(--surface-raised); border-bottom: 1px solid var(--border); }
+  .col-main { padding-top: calc(48px + var(--safe-top-ui)); }
+  .col-main::before, .col-main::after { top: calc(48px + var(--safe-top-ui)); }
+  .topbar { position: fixed; top: 0; left: 0; right: 0; width: 100%; z-index: 50; height: calc(48px + var(--safe-top-ui)); padding: var(--safe-top-ui) max(14px, calc(10px + var(--safe-right))) 0 max(16px, calc(12px + var(--safe-left))); gap: 4px; overflow: hidden; background-color: var(--surface-raised); border-bottom: 1px solid var(--border); }
   .main { padding: 16px max(14px, calc(10px + var(--safe-right))) calc(136px + var(--safe-bottom)) max(14px, calc(12px + var(--safe-left))); }
   .bottom-dock { position: fixed; z-index: 50; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 6px max(4px, var(--safe-right)) calc(6px + var(--safe-bottom)) max(4px, var(--safe-left)); background: var(--surface-raised); border-top: 1px solid var(--border); }
   .bottom-dock button { position: relative; display: grid; justify-items: center; gap: 2px; padding: 6px 0; border: 0; background: none; color: var(--text3); font-size: 10px; min-width: 0; } .bottom-dock button span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .bottom-dock button[aria-current="page"] { color: var(--accent); font-weight: 600; } .bottom-dock .dot { right: 14%; }
   .toast { bottom: calc(76px + var(--safe-bottom)); }
   .dock-composer textarea { font-size: 16px; }
 }
+@media (max-width: 680px) {
+  .scrim {
+    padding: max(20px, calc(var(--safe-top-ui) + 18px)) max(14px, calc(10px + var(--safe-right))) max(16px, calc(var(--safe-bottom) + 10px)) max(14px, calc(10px + var(--safe-left)));
+  }
+  .scrim.top {
+    padding-top: max(20px, calc(var(--safe-top-ui) + 18px));
+  }
+  .modal {
+    max-height: calc(100dvh - max(36px, calc(var(--safe-top-ui) + var(--safe-bottom) + 28px)));
+  }
+}
 @media (max-width: 599px) {
   .copilot-shell, .app[data-dock="split"] .copilot-shell {
     left: 0; width: 100%; border-left: 0; box-shadow: none;
     background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none;
   }
+  .copilot-shell .dock-identity .mascot-host { width: 28px !important; height: 28px !important; overflow: hidden; border-radius: 50%; }
+  .copilot-shell .dock-identity dh-companion { --dh-size: 28px; }
   .copilot-shell .dock-body { padding: 14px 14px 16px; }
   .copilot-shell .msg-copy { padding-left: 0; }
   .copilot-shell::after {
@@ -916,12 +943,13 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
   }
 }
 @media (max-height: 480px) and (max-width: 960px) {
-  .topbar { height: calc(46px + var(--safe-top)); }
+  .topbar { height: calc(44px + var(--safe-top-ui)); }
   .bottom-dock { padding-top: 3px; padding-bottom: calc(3px + var(--safe-bottom)); }
   .bottom-dock button { padding: 4px 0; }
 }
 @media (max-height: 480px) and (max-width: 900px) {
-  .col-main { padding-top: calc(46px + var(--safe-top)); }
+  .col-main { padding-top: calc(44px + var(--safe-top-ui)); }
+  .col-main::before, .col-main::after { top: calc(44px + var(--safe-top-ui)); }
 }
 @media (horizontal-viewport-segments: 2) {
   .copilot-shell, .app[data-dock="split"] .copilot-shell { width: env(viewport-segment-width 1 0, min(392px, 48vw)); }

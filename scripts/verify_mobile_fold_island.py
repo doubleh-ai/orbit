@@ -87,7 +87,7 @@ def run_suite() -> dict:
             # Sign in via Demo account
             page.evaluate("""async () => {
                 await fetch('/api/auth/demo', { method: 'POST' });
-                localStorage.setItem('orbit.seen_release', 'v0.8.2');
+                localStorage.setItem('orbit.seen_release', 'v0.8.3');
             }""")
             page.reload(wait_until="networkidle")
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
@@ -251,15 +251,16 @@ def run_suite() -> dict:
             page.wait_for_timeout(120)
             passed.append("dynamic_island_palette_393x852")
 
-            # Release Notes Modal safe-area
+            # Release Notes Modal safe-area (full-screen mobile sheet with safe-area header/footer)
             page.locator(".top-version-pill").click()
             page.wait_for_timeout(150)
             rn_m = page.evaluate("""() => {
-                const r = document.querySelector('.modal.rn-modal')?.getBoundingClientRect();
-                return { top: r ? Math.round(r.top) : -1, bottom: r ? Math.round(r.bottom) : 9999 };
+                const hd = document.querySelector('.modal.rn-modal .rn-hd h2')?.getBoundingClientRect();
+                const ft = document.querySelector('.modal.rn-modal .rn-ft button')?.getBoundingClientRect();
+                return { hdTop: hd ? Math.round(hd.top) : -1, ftBottom: ft ? Math.round(ft.bottom) : 9999 };
             }""")
-            if rn_m["top"] < 59 or rn_m["bottom"] > 818:
-                errors.append(f"[DI release-notes] modal bounds {rn_m} outside [59..818]")
+            if rn_m["hdTop"] < 59 or rn_m["ftBottom"] > 818:
+                errors.append(f"[DI release-notes] header/footer bounds {rn_m} outside [59..818]")
             page.locator(".modal.rn-modal .rn-hd .icon-btn").click()
             page.wait_for_timeout(120)
             passed.append("dynamic_island_release_notes_393x852")
@@ -452,7 +453,7 @@ def run_suite() -> dict:
                 wpage.goto(base_url, wait_until="networkidle")
                 wpage.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.8.2');
+                    localStorage.setItem('orbit.seen_release', 'v0.8.3');
                     localStorage.setItem('orbit.theme', 'dark');
                 }""")
                 wpage.reload(wait_until="networkidle")
@@ -490,8 +491,8 @@ def run_suite() -> dict:
                         tbBg: tbCs?.backgroundColor || '',
                     };
                 }""")
-                if wk_top["tbW"] != 393 or wk_top["tbH"] != 111 or wk_top["tbTop"] != 0:
-                    errors.append(f"[WebKit topbar] unexpected geometry (expected 393x111 @ top 0): {wk_top}")
+                if wk_top["tbW"] != 393 or wk_top["tbH"] != 123 or wk_top["tbTop"] != 0:
+                    errors.append(f"[WebKit topbar] unexpected geometry (expected 393x123 @ top 0): {wk_top}")
                 if wk_top["h1W"] <= 35 or wk_top["signW"] < 28 or wk_top["signRight"] > 393:
                     errors.append(f"[WebKit topbar] title/signout clipped or collapsed: {wk_top}")
                 if (
@@ -499,7 +500,7 @@ def run_suite() -> dict:
                     or wk_top["capPos"] != "fixed"
                     or wk_top["capTop"] != 0
                     or wk_top["capW"] != 393
-                    or wk_top["capH"] != 59
+                    or wk_top["capH"] != 75
                 ):
                     errors.append(f"[WebKit status-cap] unexpected geometry/style: {wk_top}")
                 if not wk_top["capBg"].startswith("rgb(") or wk_top["capBg"] != wk_top["tbBg"]:

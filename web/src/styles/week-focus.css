@@ -209,6 +209,10 @@ html.dark .blk-trip-ic {
 
 .modal.focus-hud:not([open]) { display: none; }
 .focus-hud::backdrop { background: rgb(16 20 17 / 55%); backdrop-filter: blur(4px); }
+@media (max-width: 680px) {
+  .focus-hud::backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .modal.focus-hud { margin-top: max(24px, calc(var(--safe-top-ui) + 18px)); }
+}
 .focus-hud .modal-hd h2 { flex: 1; min-width: 0; }
 .focus-target { color: var(--text2); text-align: center; font-weight: 600; overflow-wrap: anywhere; }
 .focus-presets,

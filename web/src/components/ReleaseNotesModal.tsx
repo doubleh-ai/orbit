@@ -19,6 +19,38 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "ios26_simulator_zero_blur":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          {/* Left: iPhone 16 Pro Continuous Solid Top Chrome (0..78pt Clear) */}
+          <rect x="14" y="10" width="154" height="136" rx="18" className="rn-panel" />
+          <rect x="20" y="16" width="142" height="48" rx="12" className="rn-card-surface" />
+          <rect x="68" y="20" width="46" height="8" rx="4" fill="var(--text)" opacity="0.88" />
+          <text x="91" y="40" textAnchor="middle" className="rn-mono-sm">{zh ? "0..78pt 纯净实色净空" : "0..78pt Solid Safe Zone"}</text>
+          <text x="30" y="57" className="rn-txt-bold">{zh ? "更新日志 · 全屏零虚化" : "Full-Screen · 0 Blur"}</text>
+          <line x1="20" y1="64" x2="162" y2="64" stroke="var(--border2)" strokeWidth="1" />
+          <g className="rn-slide-a">
+            <rect x="22" y="72" width="138" height="30" rx="7" className="rn-card-tint" />
+            <text x="30" y="85" className="rn-txt-sm">{zh ? "顶栏 / 交流舱 / 弹窗" : "Topbar / Copilot / Modal"}</text>
+            <text x="30" y="97" className="rn-mono-accent">{zh ? "无边框侵入 · 零色差" : "Zero halo · Seamless"}</text>
+          </g>
+          <rect x="22" y="108" width="138" height="28" rx="7" className="rn-pill-accent" />
+          <text x="91" y="125" textAnchor="middle" className="rn-pill-txt">{zh ? "PageColorSampler 通过" : "PageColorSampler OK"}</text>
+
+          {/* Right: WebKit 27.2 + CoreImage iOS 26 Compositor Audit */}
+          <rect x="184" y="10" width="162" height="136" rx="12" className="rn-panel" />
+          <text x="196" y="30" className="rn-label">{zh ? "IOS 26 模拟器像素审计" : "IOS 26 SIMULATOR AUDIT"}</text>
+          <g className="rn-slide-b">
+            <rect x="194" y="40" width="142" height="44" rx="8" className="rn-card-surface" />
+            <text x="204" y="57" className="rn-txt-bold">{zh ? "WebKit 27.2 + CoreImage" : "WebKit 27.2 + CoreImage"}</text>
+            <text x="204" y="72" className="rn-mono-accent">{zh ? "402x874 @3x · 6 大场景" : "402x874 @3x · 6 States"}</text>
+          </g>
+          <rect x="194" y="94" width="142" height="42" rx="8" className="rn-card-tint" />
+          <text x="265" y="112" textAnchor="middle" className="rn-txt-bold">{zh ? "顶部虚化误差 < 1.0" : "Top Blur Delta < 1.0"}</text>
+          <text x="265" y="126" textAnchor="middle" className="rn-mono-sm">{zh ? "与纯色原生顶栏一致" : "Native-grade clarity"}</text>
+        </svg>
+      );
+
     case "webkit_solid_topbar":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

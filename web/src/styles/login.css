@@ -40,7 +40,7 @@ html[data-skin="minimal"] .login-shell .ios-status-cap {
 
 .login-ambient-stage {
   position: fixed;
-  inset: 0;
+  inset: max(var(--safe-top-ui), 12px) 0 0 0;
   z-index: 0;
   pointer-events: none;
   overflow: hidden;
@@ -59,7 +59,7 @@ html[data-skin="minimal"] .login-shell .ios-status-cap {
   width: 100%;
   max-width: 1080px;
   margin: 0 auto;
-  padding: max(18px, calc(var(--safe-top) + 8px)) max(28px, calc(16px + var(--safe-right))) 12px max(28px, calc(16px + var(--safe-left)));
+  padding: max(18px, calc(var(--safe-top-ui) + 4px)) max(28px, calc(16px + var(--safe-right))) 12px max(28px, calc(16px + var(--safe-left)));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -736,7 +736,7 @@ html.dark .login-submit {
 
 @media (max-width: 560px) {
   .login-topbar {
-    padding: max(12px, calc(var(--safe-top) + 6px)) max(14px, calc(12px + var(--safe-right))) 8px max(14px, calc(12px + var(--safe-left)));
+    padding: max(12px, calc(var(--safe-top-ui) + 2px)) max(14px, calc(12px + var(--safe-right))) 8px max(14px, calc(12px + var(--safe-left)));
     gap: 8px;
   }
 

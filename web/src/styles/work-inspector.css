@@ -80,8 +80,17 @@ html.dark .work-view {
   to { transform: none; opacity: 1; }
 }
 .work-task-drawer-header {
-  padding: max(13px, calc(var(--safe-top) + 8px)) max(20px, calc(14px + var(--safe-right))) 13px 20px;
-  background: var(--surface);
+  padding: max(13px, calc(var(--safe-top-ui) + 6px)) max(20px, calc(14px + var(--safe-right))) 13px max(20px, calc(14px + var(--safe-left)));
+  background-color: var(--surface-raised);
+}
+@media (max-width: 599px) {
+  .modal.work-task-drawer {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    border-radius: 0;
+    border: 0;
+  }
 }
 .work-task-drawer-header h2 { flex: 1 1 140px; }
 .work-drawer-section {

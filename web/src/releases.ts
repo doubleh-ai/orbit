@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.8.2";
+export const CURRENT_VERSION = "v0.8.3";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "ios26_simulator_zero_blur"
   | "webkit_solid_topbar"
   | "ios_appshell_polish"
   | "minimal_skin_ios_dock"
@@ -50,6 +51,49 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.8.3",
+    date: "2026-12-09",
+    headline: {
+      zh: "iOS 26 液态玻璃零虚化全端治理 · 移动端全屏无缝弹窗 · 内置 WebKit + CoreImage 模拟器审计",
+      en: "iOS 26 Zero-Blur Top Chrome Across All Views & Modals, Full-Screen Mobile Sheets & CoreImage Simulator Gate",
+    },
+    intro: {
+      zh: "依据 Apple WebKit 源码（PageColorSampler / LocalFrameView / WKWebViewIOS）与真机像素实测，全面治理顶栏、交流舱与所有弹窗的顶部安全区净空；同步引入基于 WebKit 27.2 与 macOS CoreImage 的 iOS 26 独立 PWA 模拟器审计门禁。",
+      en: "Grounded directly in Apple WebKit's PageColorSampler and LocalFrameView source plus real iPhone 16 Pro pixel measurements, clears all headers, modals, and drawers past iOS 26's 0..78pt Liquid Glass blur pocket and adds a WebKit 27.2 + CoreImage iOS 26 PWA simulator gate.",
+    },
+    features: [
+      {
+        id: "ios26-simulator-zero-blur",
+        tag: { zh: "iOS 26 零虚化", en: "iOS 26 Zero-Blur" },
+        title: {
+          zh: "全端顶部 0..78pt 纯净净空 · 移动端更新日志全屏化 · WebKit + CoreImage 模拟器门禁",
+          en: "0..78pt Clean Top Zone, Full-Screen Mobile Sheets & CoreImage Blur Delta Audit",
+        },
+        summary: {
+          zh: "统一引入 `--safe-top-ui` 安全净空，让主顶栏、交流舱、任务抽屉与更新日志弹窗的全部标题与控件彻底避开 iOS 26 顶部液态玻璃虚化区；清除 `y = 0` 处的渐变、画布与弹窗毛玻璃干扰，并通过 6 场景模拟器像素差异门禁。",
+          en: "Introduces unified `--safe-top-ui` clearance so every header, Copilot bar, task drawer, and Release Notes sheet renders a continuous solid surface across iOS 26's 0..78pt blur zone, removes y=0 gradients/canvas/backdrop-filter blockers, and enforces a 6-screen CoreImage blur-delta gate.",
+        },
+        points: {
+          zh: [
+            "消除弹窗顶部虚化光晕：移动端（<= 680px）将更新日志与任务详情抽屉升级为全屏原生视图，顶部由 `var(--surface-raised)` 从 `y = 0` 连续贯通至标题下方，彻底消除悬空弹窗边框落入 iOS 26 顶部虚化带造成的灰雾感",
+            "满足 WebKit `PageColorSampler` 采样规范：将 `.ios-status-cap` 提升至 `z-index: 9999` 与 `>= 12px` 高度，并把 `.col-main` 氛围渐变与登录页动态画布下移离开 `y = 0`，移除移动端弹窗遮罩的 `backdrop-filter` 干扰",
+            "全端顶部控件零入侵虚化区：独立 PWA 下自动预留 `--safe-top-ui`（`--safe-top + 16px`），确保顶栏文字、交流舱角色头像与返回/关闭按钮、指令面板全部位于 `y >= 78pt` 锐利区",
+            "新增自研 iOS 26 PWA 模拟器门禁（`simulate_ios26_pwa.py`）：结合真实 Apple WebKit 27.2 与 macOS `CoreImage` 高斯渐进虚化合成，对登录、分诊台、交流舱、更新日志、指令面板与简约白底 6 大场景强制校验顶部像素差异 `mean_delta < 1.0`",
+          ],
+          en: [
+            "Eliminated modal top blur halo: converts Release Notes and Task Inspector into edge-to-edge full-screen mobile sheets on <= 680px with a continuous solid `--surface-raised` header from y=0",
+            "WebKit PageColorSampler compliance: elevates `.ios-status-cap` to z-index 9999 with height > 10px, shifts ambient gradients and login canvas below y=0, and removes mobile `.scrim` backdrop-filter",
+            "0..78pt top blur clearance: standalone iOS applies `--safe-top-ui` (`--safe-top + 16px`) across topbar, CopilotDock (clamping mobile mascot height), Task Drawer, and Command Palette",
+            "Self-contained iOS 26 PWA simulator gate (`simulate_ios26_pwa.py`): pairs real Apple WebKit 27.2 with macOS CoreImage progressive top-blur compositing across 6 states, enforcing mean pixel delta < 1.0",
+          ],
+        },
+        visual: "ios26_simulator_zero_blur",
+        animated: true,
+        jumpCabin: "triage",
+      },
+    ],
+  },
   {
     version: "v0.8.2",
     date: "2026-12-09",
