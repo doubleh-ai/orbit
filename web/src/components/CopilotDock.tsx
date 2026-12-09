@@ -61,6 +61,41 @@ function fileData(file: File): Promise<string> {
   });
 }
 
+async function normalizeChatImage(file: File): Promise<File> {
+  if (IMAGE_TYPES.includes(file.type) && file.size > 0 && file.size <= IMAGE_LIMIT) {
+    return file;
+  }
+  const looksImage = file.type.startsWith("image/") || /\.(heic|heif|jpg|jpeg|png|webp|gif|bmp)$/i.test(file.name);
+  if (!looksImage || typeof document === "undefined") return file;
+  const objUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("decode"));
+      el.src = objUrl;
+    });
+    const maxSide = 2048;
+    const w0 = img.naturalWidth || 1;
+    const h0 = img.naturalHeight || 1;
+    const scale = Math.min(1, maxSide / Math.max(w0, h0));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w0 * scale));
+    canvas.height = Math.max(1, Math.round(h0 * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.86));
+    if (!blob || blob.size === 0) return file;
+    const baseName = (file.name || "photo").replace(/\.[^.]+$/, "");
+    return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+  } catch {
+    return file;
+  } finally {
+    URL.revokeObjectURL(objUrl);
+  }
+}
+
 function AttachmentThumb({ image, onOpen }: { image: ChatAttachment; onOpen: () => void }) {
   const { t } = useApp();
   const [unavailable, setUnavailable] = useState(false);
@@ -350,8 +385,9 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     return () => previous?.focus({ preventScroll: true });
   }, [open]);
 
-  // Sync iOS Safari / standalone PWA VisualViewport ONLY when virtual keyboard is open,
-  // and lock background scroll without triggering Safari's top progressive scroll-blur pocket.
+  // Sync iOS Safari / standalone PWA VisualViewport strictly from physical keyboard geometry.
+  // Never collapse --vv-height synchronously on focusout (otherwise tapping Send/Photo jumps
+  // the button away before iOS WebKit dispatches click/submit).
   useEffect(() => {
     const el = dockRef.current;
     if (!open || !el || window.innerWidth > 1080) {
@@ -362,27 +398,13 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
       }
       return;
     }
-    const isFullMobile = window.innerWidth < 600;
-    const savedScrollY = window.scrollY;
-    if (isFullMobile) {
-      if (savedScrollY > 0) window.scrollTo(0, 0);
-      document.documentElement.style.overflow = "hidden";
-      document.body.style.overflow = "hidden";
-    }
     let baseVvHeight = Math.max(Math.round(window.visualViewport?.height ?? 0), window.innerHeight);
-    let focusTimers: number[] = [];
     const syncViewport = () => {
       const vv = window.visualViewport;
       const vh = Math.round(vv ? vv.height : window.innerHeight);
       const vt = Math.round(vv ? vv.offsetTop : 0);
-      const activeEl = document.activeElement;
-      const inputFocused = Boolean(
-        activeEl && el.contains(activeEl) && (activeEl.tagName === "TEXTAREA" || activeEl.tagName === "INPUT"),
-      );
-      if (!inputFocused && vh > baseVvHeight) {
-        baseVvHeight = vh;
-      }
-      const nextKbd = inputFocused && (baseVvHeight - vh > 90 || window.innerHeight - vh > 110);
+      if (vh > baseVvHeight) baseVvHeight = vh;
+      const nextKbd = baseVvHeight - vh > 100;
       if (nextKbd) {
         el.style.setProperty("--vv-height", `${vh}px`);
         el.style.setProperty("--vv-top", `${vt}px`);
@@ -395,34 +417,18 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         return nextKbd;
       });
     };
-    const scheduleSync = () => {
-      syncViewport();
-      focusTimers.push(window.setTimeout(syncViewport, 60));
-      focusTimers.push(window.setTimeout(syncViewport, 220));
-    };
     syncViewport();
     const vv = window.visualViewport;
     vv?.addEventListener("resize", syncViewport);
     vv?.addEventListener("scroll", syncViewport);
     window.addEventListener("resize", syncViewport);
-    el.addEventListener("focusin", scheduleSync);
-    el.addEventListener("focusout", scheduleSync);
     return () => {
-      for (const tid of focusTimers) window.clearTimeout(tid);
-      focusTimers = [];
       vv?.removeEventListener("resize", syncViewport);
       vv?.removeEventListener("scroll", syncViewport);
       window.removeEventListener("resize", syncViewport);
-      el.removeEventListener("focusin", scheduleSync);
-      el.removeEventListener("focusout", scheduleSync);
       el.style.removeProperty("--vv-height");
       el.style.removeProperty("--vv-top");
       setKbdOpen(false);
-      if (isFullMobile) {
-        document.documentElement.style.overflow = "";
-        document.body.style.overflow = "";
-        if (savedScrollY > 0) window.scrollTo(0, savedScrollY);
-      }
     };
   }, [open]);
 
@@ -458,8 +464,9 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     let count = attachments.length;
     let total = attachments.reduce((sum, image) => sum + image.byte_size, 0);
     try {
-      for (const file of files) {
+      for (const rawFile of files) {
         if (count >= MAX_IMAGES) { setError("chatImageCount"); break; }
+        const file = await normalizeChatImage(rawFile);
         if (!IMAGE_TYPES.includes(file.type)) { setError("chatImageFormat"); continue; }
         if (file.size > IMAGE_LIMIT || file.size === 0) { setError("chatImageSize"); continue; }
         if (total + file.size > TOTAL_IMAGE_LIMIT) { setError("chatImageTotal"); continue; }
@@ -1020,22 +1027,34 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           />
           {error && <p className="chat-error" role="alert">{t(error)}</p>}
           <div className="dock-composer-actions">
-            <input ref={fileRef} type="file" accept={IMAGE_TYPES.join(",")} hidden multiple
-              onChange={(event) => {
-                const files = Array.from(event.currentTarget.files ?? []);
-                event.currentTarget.value = "";
-                void addImages(files);
-              }} />
-            <button type="button" className="icon-btn dock-attach-btn" aria-label={t("chatAddImages")} title={t("chatAddImages")}
-              onClick={() => fileRef.current?.click()} disabled={disabled || attachments.length >= MAX_IMAGES}>
+            <label
+              className="icon-btn dock-attach-btn"
+              data-disabled={(disabled || attachments.length >= MAX_IMAGES) || undefined}
+              aria-label={t("chatAddImages")}
+              title={t("chatAddImages")}
+            >
               <ImagePlus size={18} strokeWidth={1.65} aria-hidden="true" />
-            </button>
+              <input
+                ref={fileRef}
+                className="dock-file-overlay"
+                type="file"
+                accept="image/*"
+                multiple
+                disabled={disabled || attachments.length >= MAX_IMAGES}
+                onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? []);
+                  event.currentTarget.value = "";
+                  void addImages(files);
+                }}
+              />
+            </label>
             <button
               type="button"
               className="dock-web-btn"
               data-on={webSearch}
               aria-pressed={webSearch}
               title={webSearch ? t("chatWebSearchOnHint") : t("chatWebSearchOffHint")}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 setWebSearch((cur) => {
                   const next = !cur;
@@ -1050,12 +1069,23 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
             {uploading && <span className="muted small" role="status">{t("chatUploading")}</span>}
             {dragging && <span className="muted small">{t("chatDropImages")}</span>}
             {busy ? (
-              <button type="button" className="btn sm dock-stop-btn" onClick={stopStream}>
+              <button type="button" className="btn sm dock-stop-btn" onMouseDown={(event) => event.preventDefault()} onClick={stopStream}>
                 <Square size={11} strokeWidth={1.8} fill="currentColor" aria-hidden="true" />
                 <span>{t("stopGen")}</span>
               </button>
             ) : (
-              <button type="submit" className="btn sm primary dock-send-btn" disabled={uploading || (!text.trim() && !attachments.length)}>
+              <button
+                type="submit"
+                className="btn sm primary dock-send-btn"
+                disabled={uploading || (!text.trim() && !attachments.length)}
+                onMouseDown={(event) => event.preventDefault()}
+                onTouchEnd={(event) => {
+                  if (!uploading && !busy && (text.trim() || attachments.length)) {
+                    event.preventDefault();
+                    void send(text);
+                  }
+                }}
+              >
                 <span>{t("send")}</span>
                 <SendHorizontal size={13} strokeWidth={1.9} aria-hidden="true" />
               </button>

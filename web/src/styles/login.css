@@ -2,9 +2,12 @@
 
 .login-shell {
   position: relative;
-  min-height: 100dvh;
+  height: 100dvh;
   margin: 0;
+  overflow-y: auto;
   overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
   display: flex;
   flex-direction: column;
   background: #faf8f3;

@@ -86,6 +86,8 @@ export function useSwipeDismiss(
         }
       }
       if (locked === "horizontal") {
+        if (e.cancelable) e.preventDefault();
+        e.stopPropagation();
         lastDx = Math.max(0, dx);
         if (interactive) {
           el.style.transition = "none";
@@ -125,7 +127,7 @@ export function useSwipeDismiss(
     };
 
     el.addEventListener("touchstart", onTouchStart, { passive: true });
-    el.addEventListener("touchmove", onTouchMove, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
     el.addEventListener("touchend", onTouchEnd, { passive: true });
     el.addEventListener("touchcancel", onTouchCancel, { passive: true });
     return () => {

@@ -77,6 +77,8 @@ export default function App() {
   const rev = useRef(-1);
   const userId = useRef<number | null>(null);
   const stateRequest = useRef(0);
+  const prefMutationSeq = useRef(0);
+  const pendingSkinRef = useRef<Skin | null>(null);
   const schedDateRef = useRef("");
   const cabinHistoryRef = useRef<Cabin[]>([]);
   const [edgeDragPx, setEdgeDragPx] = useState(0);
@@ -177,7 +179,7 @@ export default function App() {
         if (d?.type === "ORBIT_NAV" && d.url) {
           const hash = d.url.includes("#") ? d.url.split("#")[1] : "";
           if (isCabin(hash)) {
-            window.location.hash = hash;
+            window.history.replaceState(null, "", `#${hash}`);
             setCabin(hash);
           }
         }
@@ -223,7 +225,7 @@ export default function App() {
       rev.current = next.revision;
       setOffline(false);
       setState(next);
-      if (next.user.skin && !getDeviceSkinPin()) {
+      if (next.user.skin && !getDeviceSkinPin() && pendingSkinRef.current === null) {
         applySkinDom(next.user.skin, next.user.theme);
       }
     } catch (e) {
@@ -325,7 +327,18 @@ export default function App() {
 
   const savePrefs = useCallback((body: Record<string, unknown>) => {
     if (userId.current === null) return Promise.resolve();
-    return api("/api/me/preferences", "PATCH", body).catch(() => undefined);
+    stateRequest.current++;
+    const seq = ++prefMutationSeq.current;
+    if (typeof body.skin === "string") {
+      pendingSkinRef.current = body.skin as Skin;
+    }
+    return api("/api/me/preferences", "PATCH", body)
+      .catch(() => undefined)
+      .finally(() => {
+        if (seq === prefMutationSeq.current) {
+          pendingSkinRef.current = null;
+        }
+      });
   }, []);
   const toggleLang = useCallback(() => {
     const next: Locale = locale === "zh" ? "en" : "zh";
@@ -371,7 +384,7 @@ export default function App() {
       }
       return c;
     });
-    window.location.hash = c;
+    window.history.replaceState(null, "", `#${c}`);
   }, []);
   const openDock = useCallback((mode?: "router" | "direct" | "roundtable", target?: string) => {
     if (mode) setDockMode(mode);
@@ -461,7 +474,7 @@ export default function App() {
       if (!ev.defaultPrevented) {
         const prev = cabinHistoryRef.current.pop();
         if (prev) {
-          window.location.hash = prev;
+          window.history.replaceState(null, "", `#${prev}`);
           setCabin(prev);
         }
       }
@@ -701,9 +714,15 @@ export default function App() {
 
 function OrbitMainStage({ cabin, View }: { cabin: Cabin; View: () => JSX.Element }) {
   const { isControlling } = useActionBus();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+  }, [cabin]);
   return (
-    <main className={`main${isControlling ? " is-agent-controlling" : ""}`} id="main">
-      <div key={cabin} className="cabin-stage"><View /></div>
-    </main>
+    <div ref={scrollRef} className="main-scroll">
+      <main className={`main${isControlling ? " is-agent-controlling" : ""}`} id="main">
+        <div key={cabin} className="cabin-stage"><View /></div>
+      </main>
+    </div>
   );
 }

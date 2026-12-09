@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.8.0";
+export const CURRENT_VERSION = "v0.8.1";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "ios_appshell_polish"
   | "minimal_skin_ios_dock"
   | "web_search_ios_kbd"
   | "mobile_fold_island"
@@ -48,6 +49,49 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.8.1",
+    date: "2026-12-09",
+    headline: {
+      zh: "iOS 原生 App-Shell 零顶栏虚化 · 一触即发与相册直选 · 消除右滑叠屏与皮肤闪烁",
+      en: "iOS Native App-Shell Zero Top Blur, Instant Send & Native Photo Picker, Clean Swipe & Zero Skin Flash",
+    },
+    intro: {
+      zh: "全面重构底层滚动容器为独立 App-Shell 架构，彻底关闭 iOS 26 顶部系统渐进虚化；修复手机端点击发送仅关闭键盘、相册按钮无响应、右滑退出触发三层叠屏以及切换皮肤偶发闪回的问题。",
+      en: "Upgrades Orbit to a locked App-Shell viewport that eliminates iOS 26 top status-bar progressive blur, fixes iOS tap-to-send keyboard dismissal and photo picker taps, eliminates triple-layer swipe collisions, and prevents stale state flashes.",
+    },
+    features: [
+      {
+        id: "ios-appshell-polish",
+        tag: { zh: "iOS 深度修复", en: "iOS Core Fixes" },
+        title: {
+          zh: "App-Shell 零顶栏虚化 · 键盘一触即发 · 原生相册直选 · 单层顺滑右滑",
+          en: "Zero Top Blur, Instant Tap-to-Send, Native Photo Picker & Single-Layer Swipe",
+        },
+        summary: {
+          zh: "锁定根文档视口并改用内层独立滚动，移除透明毛玻璃层，从根源消除顶部虚化与蒙板闪烁；发送按钮与相册按钮直连原生触摸事件并自动压缩 iPhone 照片；标签切换改为无痕历史替换，彻底告别三层页面重叠。",
+          en: "Locks the root viewport with an inner scroll container and solid opaque chrome, wires Send and Photo Picker for instant iOS touch response with automatic photo normalization, and replaces tab hash history to eliminate multi-screen swipe collisions.",
+        },
+        points: {
+          zh: [
+            "消除顶部状态栏虚化：改为固定 `100dvh` App-Shell（与原生 Web App 同构，根文档不再滚动）并移除顶栏与交流舱透明 `backdrop-filter`，iOS 26 顶部文字与按钮 100% 清晰锐利",
+            "修复「点发送只关键盘」：移除失焦瞬间的同步高度回弹竞争，并为发送按钮补齐触控即时发送与防失焦保护，键盘展开状态下轻点「发送」一次必达",
+            "修复「选照片无反应」：改用原生全覆盖 `<label><input type=\"file\" accept=\"image/*\"></label>` 触控直达，iOS 独立 PWA 稳定拉起系统相册/拍照，并自动压缩超 4MB 或 HEIC 照片",
+            "消除右滑三层叠屏与皮肤闪回：底部舱位切换改用 `history.replaceState` 避免触发 iOS 原生浏览器历史侧滑快照，并为皮肤/主题云端同步加上请求序锁，杜绝蒙板消失与旧皮肤闪回",
+          ],
+          en: [
+            "Zero top status-bar blur: locked 100dvh App-Shell viewport with inner `.main-scroll` and solid opaque topbar/dock chrome prevents iOS 26 progressive scroll-edge blur",
+            "Instant Send on iOS: removes synchronous focusout height collapse and dispatches send reliably on touch without keyboard dismissal swallowing the tap",
+            "Reliable iOS Photo Picker: native full-coverage `<input type=\"file\" accept=\"image/*\">` inside `<label>` opens iOS Photos/Camera in standalone PWAs and auto-normalizes HEIC / >4MB images",
+            "Clean swipe & zero skin flash: cabin navigation uses `history.replaceState` to prevent iOS back-swipe multi-layer snapshots, and preference mutations guard against stale `/api/state` overwrites",
+          ],
+        },
+        visual: "ios_appshell_polish",
+        animated: true,
+        jumpCabin: "trips",
+      },
+    ],
+  },
   {
     version: "v0.8.0",
     date: "2026-12-09",

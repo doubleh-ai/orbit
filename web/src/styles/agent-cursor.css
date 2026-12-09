@@ -12,10 +12,10 @@
 
 /* ---------- Floating Follow Bar inside .col-main ---------- */
 .copilot-follow-bar {
-  position: sticky;
-  top: 64px;
+  position: relative;
+  flex: none;
   z-index: 55;
-  margin: 10px auto -4px;
+  margin: 8px auto 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;

@@ -48,7 +48,9 @@ export function themeColorFor(theme: Theme, skin: Skin): string {
 }
 
 export function applySkinDom(skin: Skin, theme?: Theme) {
+  let changed = false;
   if (typeof document !== "undefined") {
+    changed = document.documentElement.dataset.skin !== skin;
     document.documentElement.dataset.skin = skin;
     document.documentElement.style.backgroundColor = "";
     const resolvedTheme: Theme = theme ?? (document.documentElement.classList.contains("dark") ? "dark" : "light");
@@ -62,7 +64,7 @@ export function applySkinDom(skin: Skin, theme?: Theme) {
   } catch {
     /* ignore storage error */
   }
-  notify();
+  if (changed) notify();
 }
 
 export function writeDeviceSkinPin(pin: Skin | null) {

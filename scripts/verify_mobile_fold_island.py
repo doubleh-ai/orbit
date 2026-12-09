@@ -87,7 +87,7 @@ def run_suite() -> dict:
             # Sign in via Demo account
             page.evaluate("""async () => {
                 await fetch('/api/auth/demo', { method: 'POST' });
-                localStorage.setItem('orbit.seen_release', 'v0.8.0');
+                localStorage.setItem('orbit.seen_release', 'v0.8.1');
             }""")
             page.reload(wait_until="networkidle")
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
@@ -115,7 +115,31 @@ def run_suite() -> dict:
                 errors.append(f"[DI shell] perch not compact/in-bounds: {shell_metrics}")
             passed.append("dynamic_island_shell_393x852")
 
-            # Copilot dock safe-area, unblurred single-row header, flush bottom (0 blank void), web toggle, keyboard lock & swipe-right dismiss
+            # App-Shell root viewport lock + zero backdrop-filter blur + zero history growth on tab switches
+            appshell_m = page.evaluate("""() => {
+                const tb = document.querySelector('.topbar');
+                const dock = document.querySelector('.copilot-shell');
+                return {
+                    rootScrollH: document.documentElement.scrollHeight,
+                    innerH: window.innerHeight,
+                    topbarBlur: tb ? getComputedStyle(tb).backdropFilter : '',
+                    dockBlur: dock ? getComputedStyle(dock).backdropFilter : '',
+                    histBefore: window.history.length,
+                };
+            }""")
+            if appshell_m["rootScrollH"] > appshell_m["innerH"]:
+                errors.append(f"[DI appshell] root document scrolls ({appshell_m['rootScrollH']} > {appshell_m['innerH']})")
+            if appshell_m["topbarBlur"] not in ("none", "") or appshell_m["dockBlur"] not in ("none", ""):
+                errors.append(f"[DI appshell] unexpected backdropFilter: {appshell_m}")
+            page.locator(".bottom-dock button[data-cabin='schedule']").click()
+            page.wait_for_timeout(120)
+            page.locator(".bottom-dock button[data-cabin='triage']").click()
+            page.wait_for_timeout(120)
+            hist_after = page.evaluate("() => window.history.length")
+            if hist_after > appshell_m["histBefore"]:
+                errors.append(f"[DI appshell] tab switches pushed browser history ({appshell_m['histBefore']} -> {hist_after})")
+
+            # Copilot dock safe-area, unblurred single-row header, flush bottom (0 blank void), native file overlay, keyboard send & swipe-right dismiss
             page.evaluate("() => { document.documentElement.dataset.iosStandalone = 'true'; }")
             page.locator(".perch-stage").click()
             page.wait_for_timeout(200)
@@ -127,6 +151,7 @@ def run_suite() -> dict:
                 const cp = document.querySelector('.copilot-shell .dock-composer')?.getBoundingClientRect();
                 const cpBox = document.querySelector('.copilot-shell .dock-composer-box')?.getBoundingClientRect();
                 const webBtn = document.querySelector('.copilot-shell .dock-web-btn')?.getBoundingClientRect();
+                const fileIn = document.querySelector('.copilot-shell .dock-attach-btn input[type="file"]');
                 return {
                     shellBottom: shell ? Math.round(shell.bottom) : 0,
                     backTop: backBtn ? Math.round(backBtn.top) : -1,
@@ -135,6 +160,7 @@ def run_suite() -> dict:
                     cpBottomEdge: cp ? Math.round(cp.bottom) : 0,
                     cpBottom: cpBox ? Math.round(cpBox.bottom) : 9999,
                     hasWebBtn: Boolean(webBtn && webBtn.width > 20),
+                    hasNativeFileOverlay: Boolean(fileIn && fileIn.getAttribute('accept') === 'image/*' && !fileIn.hidden),
                 };
             }""")
             if dock_m["backTop"] < 65 or dock_m["titleTop"] < 65 or dock_m["closeTop"] < 65:
@@ -145,6 +171,8 @@ def run_suite() -> dict:
                 errors.append(f"[DI copilot] composer box bottom {dock_m['cpBottom']} > 818")
             if not dock_m["hasWebBtn"]:
                 errors.append("[DI copilot] missing live web-search toggle button (.dock-web-btn)")
+            if not dock_m["hasNativeFileOverlay"]:
+                errors.append("[DI copilot] missing native overlaid <input type='file' accept='image/*'> inside .dock-attach-btn")
 
             # Simulate iOS virtual keyboard open (visualViewport shrinks to 480px)
             kbd_m = page.evaluate("""() => {

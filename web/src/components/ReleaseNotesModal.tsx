@@ -19,6 +19,44 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "ios_appshell_polish":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          {/* Left: Crisp App-Shell Header & Instant Send / Photo */}
+          <rect x="12" y="10" width="160" height="136" rx="16" className="rn-panel" />
+          <rect x="68" y="16" width="48" height="8" rx="4" fill="var(--text)" opacity="0.86" />
+          <rect x="20" y="30" width="144" height="22" rx="6" className="rn-card-surface" />
+          <text x="28" y="44" className="rn-mono-accent">{zh ? "返回" : "Back"}</text>
+          <text x="92" y="44" textAnchor="middle" className="rn-txt-bold">{zh ? "锐利顶栏 · 零虚化" : "Crisp Header · 0 Blur"}</text>
+          <g className="rn-slide-a">
+            <rect x="20" y="58" width="144" height="36" rx="6" className="rn-card-tint" />
+            <text x="28" y="73" className="rn-txt-sm">{zh ? "固定 App-Shell 视口" : "Locked App-Shell"}</text>
+            <text x="28" y="86" className="rn-mono-sm">{zh ? "实色防闪烁 · 无蒙板丢失" : "Solid chrome · 0 flash"}</text>
+          </g>
+          <rect x="20" y="102" width="144" height="34" rx="8" className="rn-card-surface" />
+          <rect x="26" y="109" width="24" height="20" rx="5" className="rn-card-tint" />
+          <text x="38" y="122" textAnchor="middle" className="rn-mono-sm">IMG</text>
+          <rect x="56" y="109" width="44" height="20" rx="10" className="rn-card-tint" />
+          <text x="78" y="122" textAnchor="middle" className="rn-mono-sm">{zh ? "联网" : "Web"}</text>
+          <rect x="108" y="109" width="50" height="20" rx="10" className="rn-accent-fill" />
+          <text x="133" y="122" textAnchor="middle" className="rn-pin-code">{zh ? "即刻发" : "Send"}</text>
+
+          {/* Right: Clean Single-Layer Swipe & Sync Guard */}
+          <rect x="186" y="10" width="162" height="136" rx="12" className="rn-panel" />
+          <text x="198" y="30" className="rn-label">{zh ? "单层右滑 · 状态防闪回" : "CLEAN SWIPE · SYNC LOCK"}</text>
+          <g className="rn-slide-b">
+            <rect x="196" y="40" width="142" height="42" rx="8" className="rn-card-surface" />
+            <path d="M 206 61 L 236 61" className="rn-flow-line" />
+            <polygon points="236,57 244,61 236,65" className="rn-accent-fill" />
+            <text x="252" y="57" className="rn-txt-bold">{zh ? "单层顺滑退出" : "1-Layer Dismiss"}</text>
+            <text x="252" y="72" className="rn-mono-sm">{zh ? "不再触发三层叠屏" : "No history collision"}</text>
+          </g>
+          <rect x="196" y="92" width="142" height="42" rx="8" className="rn-pill-accent" />
+          <text x="267" y="110" textAnchor="middle" className="rn-pill-txt">{zh ? "皮肤切换序锁保护" : "Skin Sync Epoch Guard"}</text>
+          <text x="267" y="124" textAnchor="middle" className="rn-mono-sm">{zh ? "稳态不闪回" : "Zero stale overwrite"}</text>
+        </svg>
+      );
+
     case "minimal_skin_ios_dock":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
