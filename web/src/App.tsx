@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { Briefcase, ChevronLeft, Sparkles, Trash2 } from "lucide-react";
+import { Briefcase, ChevronLeft, Globe, MoreHorizontal, Sparkles, Trash2 } from "lucide-react";
 import { api, ApiError, setCsrf } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { CompanionPerch } from "./components/CompanionPerch";
@@ -102,6 +102,9 @@ export default function App() {
   const lastReloadAtRef = useRef<number>(Date.now());
   const midnightReloadRef = useRef<string>("");
   const [edgeDragPx, setEdgeDragPx] = useState(0);
+  const [mainScrolled, setMainScrolled] = useState(false);
+  const [topMenuOpen, setTopMenuOpen] = useState(false);
+  const topMenuRef = useRef<HTMLDivElement>(null);
   const nowMs = useNowTick();
 
   const t = useMemo(() => makeT(locale), [locale]);
@@ -120,6 +123,25 @@ export default function App() {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", themeColorFor(theme, skin, minimalTone));
   }, [theme, skin, minimalTone]);
+  useEffect(() => {
+    setTopMenuOpen(false);
+    setMainScrolled(false);
+  }, [cabin]);
+  useEffect(() => {
+    if (!topMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!topMenuRef.current?.contains(e.target as Node)) setTopMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTopMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [topMenuOpen]);
   useEffect(() => {
     registerPwaInstallListener();
     localStorage.removeItem("orbit.offline_snapshot");
@@ -688,7 +710,7 @@ export default function App() {
             </div>
           </nav>
 
-          <div className="col-main">
+          <div className="col-main" data-scrolled={mainScrolled ? "true" : undefined}>
             <header className="topbar">
               <div className="page-title">
                 <span>{t(`group_${group}`)}</span>
@@ -717,7 +739,7 @@ export default function App() {
               <button type="button" className="top-pill cmd-btn" onClick={() => setPalette(true)} aria-label={t("cmdk")}><SearchIcon size={14} /><span>{t("cmdkShort")}</span></button>
               <button
                 type="button"
-                className="top-pill skin-btn"
+                className="top-pill skin-btn topbar-desk-ctl"
                 data-minimal={skin === "minimal" || undefined}
                 onClick={toggleSkin}
                 title={t(skin === "minimal" ? "skinSwitchToCompanion" : "skinSwitchToMinimal")}
@@ -726,24 +748,86 @@ export default function App() {
                 {skin === "minimal" ? <Briefcase size={14} strokeWidth={1.75} /> : <Sparkles size={14} strokeWidth={1.75} />}
                 <span>{t(skin === "minimal" ? "skinShortMinimal" : "skinShortCompanion")}</span>
               </button>
-              <button type="button" className="top-pill lang" onClick={toggleLang} title="Alt+L" aria-label={t("language")}>
+              <button type="button" className="top-pill lang topbar-desk-ctl" onClick={toggleLang} title="Alt+L" aria-label={t("language")}>
                 <span data-on={locale === "zh"}>中</span><i>/</i><span data-on={locale === "en"}>EN</span>
               </button>
-              <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}><span key={theme} className="theme-ic">{theme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}</span></button>
-              <button
-                type="button"
-                className="icon-btn mobile-agents-btn"
-                data-active={cabin === "agents" || undefined}
-                onClick={() => go("agents")}
-                aria-label={t("navAgents")}
-                title={t("navAgents")}
-              >
-                <AgentsIcon size={16} />
-              </button>
-              <button type="button" className="icon-btn mobile-signout" onClick={logout} aria-label={t("signOut")} title={`${liveState.user.display_name} · ${t("signOut")}`}><LogoutIcon size={16} /></button>
+              <button type="button" className="icon-btn topbar-desk-ctl" onClick={toggleTheme} aria-label={t("theme")}><span key={theme} className="theme-ic">{theme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}</span></button>
+              <div ref={topMenuRef} className="topbar-more">
+                <button
+                  type="button"
+                  className="icon-btn topbar-more-btn"
+                  data-active={(topMenuOpen || cabin === "agents") || undefined}
+                  aria-haspopup="menu"
+                  aria-expanded={topMenuOpen}
+                  aria-label={t("topMoreMenu")}
+                  title={t("topMoreMenu")}
+                  onClick={() => setTopMenuOpen((v) => !v)}
+                >
+                  <MoreHorizontal size={17} />
+                </button>
+                {topMenuOpen && (
+                  <div className="topbar-more-menu" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="agents"
+                      className="topbar-more-item"
+                      data-current={cabin === "agents" || undefined}
+                      onClick={() => { setTopMenuOpen(false); go("agents"); }}
+                    >
+                      <AgentsIcon size={15} />
+                      <span>{t("navAgents")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="skin"
+                      className="topbar-more-item"
+                      onClick={() => { setTopMenuOpen(false); toggleSkin(); }}
+                    >
+                      {skin === "minimal" ? <Sparkles size={15} strokeWidth={1.75} /> : <Briefcase size={15} strokeWidth={1.75} />}
+                      <span>{t(skin === "minimal" ? "skinSwitchToCompanion" : "skinSwitchToMinimal")}</span>
+                      <em className="topbar-more-tag">{t(skin === "minimal" ? "skinShortMinimal" : "skinShortCompanion")}</em>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="theme"
+                      className="topbar-more-item"
+                      onClick={() => { setTopMenuOpen(false); toggleTheme(); }}
+                    >
+                      {theme === "dark" ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+                      <span>{t(theme === "dark" ? "topThemeToLight" : "topThemeToDark")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="lang"
+                      className="topbar-more-item"
+                      onClick={() => { setTopMenuOpen(false); toggleLang(); }}
+                    >
+                      <Globe size={15} strokeWidth={1.75} />
+                      <span>{t("language")}</span>
+                      <em className="topbar-more-tag">{locale === "zh" ? "中文 / EN" : "EN / 中文"}</em>
+                    </button>
+                    <hr className="topbar-more-sep" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="signout"
+                      className="topbar-more-item is-danger"
+                      onClick={() => { setTopMenuOpen(false); logout(); }}
+                    >
+                      <LogoutIcon size={15} />
+                      <span>{t("signOut")}</span>
+                      <em className="topbar-more-tag">{liveState.user.display_name}</em>
+                    </button>
+                  </div>
+                )}
+              </div>
             </header>
             <OrbitFollowBar />
-            <OrbitMainStage cabin={cabin} View={View} />
+            <OrbitMainStage cabin={cabin} View={View} onScrolledChange={setMainScrolled} />
           </div>
 
           <CopilotDock open={dockOpen} onClose={() => setDockOpen(false)} mode={dockMode} setMode={setDockMode} target={dockTarget} setTarget={setDockTarget} />
@@ -901,12 +985,16 @@ function RailNav({ cabin, go, t, pending }: { cabin: Cabin; go: (c: Cabin) => vo
   );
 }
 
-function OrbitMainStage({ cabin, View }: { cabin: Cabin; View: () => JSX.Element }) {
+function OrbitMainStage({ cabin, View, onScrolledChange }: { cabin: Cabin; View: () => JSX.Element; onScrolledChange: (fn: (prev: boolean) => boolean) => void }) {
   const { isControlling } = useActionBus();
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
-  }, [cabin]);
+    const el = scrollRef.current;
+    el?.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+    const col = el?.closest<HTMLElement>(".col-main");
+    if (col) delete col.dataset.scrolled;
+    onScrolledChange(() => false);
+  }, [cabin, onScrolledChange]);
   // Pointer-follow spotlight: feed cursor coordinates to the hovered surface (mouse only, rAF throttled).
   useEffect(() => {
     const root = scrollRef.current;
@@ -936,7 +1024,19 @@ function OrbitMainStage({ cabin, View }: { cabin: Cabin; View: () => JSX.Element
     };
   }, []);
   return (
-    <div ref={scrollRef} className="main-scroll">
+    <div
+      ref={scrollRef}
+      className="main-scroll"
+      onScroll={(e) => {
+        const next = e.currentTarget.scrollTop > 6;
+        const col = e.currentTarget.closest<HTMLElement>(".col-main");
+        if (col) {
+          if (next) col.dataset.scrolled = "true";
+          else delete col.dataset.scrolled;
+        }
+        onScrolledChange((prev) => (prev === next ? prev : next));
+      }}
+    >
       <main className={`main${isControlling ? " is-agent-controlling" : ""}`} id="main">
         <div key={cabin} className="cabin-stage"><View /></div>
       </main>

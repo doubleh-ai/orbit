@@ -32,13 +32,8 @@
 }
 html[data-ios-standalone="true"] {
   --safe-top: max(env(safe-area-inset-top, 0px), 59px);
-  --safe-top-ui: max(calc(var(--safe-top) + 40px), 102px);
+  --safe-top-ui: max(calc(var(--safe-top) + 22px), 81px);
   --safe-bottom: max(env(safe-area-inset-bottom, 0px), 16px);
-}
-@media (display-mode: standalone) and (max-width: 900px) {
-  :root {
-    --safe-top-ui: max(calc(var(--safe-top) + 40px), 102px);
-  }
 }
 html[data-skin="minimal"] {
   --bg: #fafafa; --bg2: #f3f4f6; --bg3: #e8eaee; --surface: #ffffff;
@@ -990,11 +985,13 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
 @media (max-width: 900px) {
   .app, .app[data-dock="split"] { grid-template-columns: minmax(0, 1fr); }
   .rail { display: none; }
-  .icon-btn.mobile-agents-btn, .icon-btn.mobile-signout { display: inline-grid; }
-  .col-main { padding-top: calc(48px + var(--safe-top-ui)); }
-  .col-main::before, .col-main::after { top: calc(48px + var(--safe-top-ui)); }
-  .topbar { position: fixed; top: 0; left: 0; right: 0; width: 100%; z-index: 50; height: calc(48px + var(--safe-top-ui)); padding: var(--safe-top-ui) max(14px, calc(10px + var(--safe-right))) 0 max(16px, calc(12px + var(--safe-left))); gap: 4px; overflow: hidden; background-color: var(--bg); border-bottom: 1px solid var(--border); transform: translateZ(0); -webkit-backface-visibility: hidden; backface-visibility: hidden; }
-  .main { padding: 16px max(14px, calc(10px + var(--safe-right))) calc(136px + var(--safe-bottom)) max(14px, calc(12px + var(--safe-left))); }
+  .col-main { --m-topbar-h: 44px; padding-top: calc(var(--m-topbar-h) + var(--safe-top-ui)); }
+  html[data-ios-standalone="true"] .col-main { --m-topbar-h: 32px; }
+  .col-main::before, .col-main::after { top: calc(var(--m-topbar-h) + var(--safe-top-ui)); }
+  .topbar { position: fixed; top: 0; left: 0; right: 0; width: 100%; z-index: 50; height: calc(var(--m-topbar-h) + var(--safe-top-ui)); padding: var(--safe-top-ui) max(14px, calc(10px + var(--safe-right))) 0 max(16px, calc(12px + var(--safe-left))); gap: 6px; overflow: visible; background-color: var(--bg); border-bottom: 1px solid transparent; transition: border-bottom-color 160ms ease; transform: translateZ(0); -webkit-backface-visibility: hidden; backface-visibility: hidden; }
+  .col-main[data-scrolled="true"] .topbar { border-bottom-color: var(--border); }
+  .main { padding: 8px max(14px, calc(10px + var(--safe-right))) calc(136px + var(--safe-bottom)) max(14px, calc(12px + var(--safe-left))); }
+  html[data-ios-standalone="true"] .main { padding-top: 4px; }
   .bottom-dock { position: fixed; z-index: 50; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 6px max(4px, var(--safe-right)) calc(6px + var(--safe-bottom)) max(4px, var(--safe-left)); background: var(--surface-raised); border-top: 1px solid var(--border); }
   .bottom-dock button { position: relative; display: grid; justify-items: center; gap: 2px; padding: 6px 0; border: 0; background: none; color: var(--text3); font-size: 10px; min-width: 0; } .bottom-dock button span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .bottom-dock button[aria-current="page"] { color: var(--accent); font-weight: 600; } .bottom-dock .dot { right: 14%; }
   .toast { bottom: calc(76px + var(--safe-bottom)); }
@@ -1026,13 +1023,11 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
   }
 }
 @media (max-height: 480px) and (max-width: 960px) {
-  .topbar { height: calc(44px + var(--safe-top-ui)); }
   .bottom-dock { padding-top: 3px; padding-bottom: calc(3px + var(--safe-bottom)); }
   .bottom-dock button { padding: 4px 0; }
 }
 @media (max-height: 480px) and (max-width: 900px) {
-  .col-main { padding-top: calc(44px + var(--safe-top-ui)); }
-  .col-main::before, .col-main::after { top: calc(44px + var(--safe-top-ui)); }
+  .col-main, html[data-ios-standalone="true"] .col-main { --m-topbar-h: 36px; }
 }
 @media (horizontal-viewport-segments: 2) {
   .copilot-shell, .app[data-dock="split"] .copilot-shell { width: env(viewport-segment-width 1 0, min(392px, 48vw)); }

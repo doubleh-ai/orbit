@@ -19,6 +19,39 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "ios_scrolledge_compact":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="26" y="18" width="144" height="120" rx="14" className="rn-card-surface" />
+            <rect x="74" y="24" width="48" height="11" rx="5.5" fill="currentColor" opacity="0.82" />
+            <text x="38" y="53" className="rn-txt-bold">{zh ? "分诊台" : "Triage"}</text>
+            <rect x="78" y="44" width="34" height="12" rx="6" className="rn-card-tint" />
+            <text x="95" y="53" textAnchor="middle" className="rn-mono-sm">v0.12.2</text>
+            <circle cx="138" cy="50" r="4" fill="none" stroke="currentColor" opacity="0.55" />
+            <circle cx="152" cy="50" r="1.3" fill="currentColor" opacity="0.65" />
+            <circle cx="156" cy="50" r="1.3" fill="currentColor" opacity="0.65" />
+            <circle cx="160" cy="50" r="1.3" fill="currentColor" opacity="0.65" />
+            <text x="38" y="74" className="rn-txt-bold">{zh ? "你好，无界首屏" : "Seamless Top"}</text>
+            <text x="38" y="88" className="rn-mono-sm">{zh ? "整体上提 34pt · 静止零分割线" : "34pt lift · no static divider"}</text>
+            <rect x="36" y="98" width="124" height="30" rx="7" className="rn-card-tint" />
+            <text x="46" y="117" className="rn-mono-sm">{zh ? "下滑时平滑浮现 1px 顶边线" : "1px border fades in on scroll"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="184" y="18" width="150" height="120" rx="12" className="rn-card-surface" />
+            <text x="196" y="36" className="rn-label">{zh ? "⋯ 快捷设置收纳" : "⋯ QUICK SETTINGS"}</text>
+            <rect x="194" y="44" width="130" height="18" rx="5" className="rn-card-tint" />
+            <text x="202" y="56" className="rn-mono-sm">{zh ? "六席伙伴 · 风格 · 深浅色" : "Companions · Skin · Theme"}</text>
+            <rect x="194" y="66" width="130" height="18" rx="5" className="rn-card-tint" />
+            <text x="202" y="78" className="rn-mono-sm">{zh ? "中 / EN 语言 · 退出登录" : "Language · Sign out"}</text>
+            <rect x="194" y="92" width="130" height="36" rx="7" fill="var(--accent)" fillOpacity="0.13" />
+            <text x="259" y="108" textAnchor="middle" className="rn-txt-bold">{zh ? "94pt 精准零虚化净空" : "94pt Zero-Blur Pocket"}</text>
+            <text x="259" y="122" textAnchor="middle" className="rn-mono-sm">{zh ? "WebKit + CoreImage 实测通过" : "WebKit + CoreImage verified"}</text>
+          </g>
+        </svg>
+      );
+
     case "premium_details_pass":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

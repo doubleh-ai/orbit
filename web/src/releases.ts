@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.12.1";
+export const CURRENT_VERSION = "v0.12.2";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "ios_scrolledge_compact"
   | "premium_details_pass"
   | "premium_light_motion"
   | "share_sheet_live"
@@ -67,6 +68,49 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.12.2",
+    date: "2026-12-09",
+    headline: {
+      zh: "移动端无界融顶与紧凑顶栏：消除顶部大留白 · 滚动显隐分割线 · 快捷设置收纳",
+      en: "Seamless Scroll-Edge Mobile Header: 44pt Tighter Clearance, Scroll-Reveal Divider & Quick-Settings Menu",
+    },
+    intro: {
+      zh: "针对 iOS 26 独立 PWA 顶部留白偏高、底部分割线割裂的体验痛点完成专项优化：采用原生 scrollEdge 无界融顶架构，在静止时隐藏顶栏底边线并柔化灵动背景衔接、下滑滚动时平滑浮现分割线；在保证 100% 零虚化的前提下砍掉三重叠加留白，将首屏内容整体上提约 44pt，并将手机顶栏右侧低频按钮收纳进「⋯」快捷设置菜单。",
+      en: "Eliminates the tall blank header ceiling on iOS 26 standalone PWAs: adopts an Apple-style scroll-edge seamless canvas (borderless at rest with feathered ambient glow transition, hairline divider fading in only on scroll), reclaims ~44pt of stacked vertical padding while keeping every control 100% clear of the 0..85pt variable-blur pocket, and collapses secondary mobile topbar controls into a clean More menu.",
+    },
+    features: [
+      {
+        id: "ios-scrolledge-compact",
+        tag: { zh: "移动端顶栏", en: "Mobile Header" },
+        title: {
+          zh: "原生无界融顶 + 整体上提 44pt + 右侧「⋯」快捷设置收纳",
+          en: "Scroll-Edge Seamless Canvas, 44pt Vertical Lift & Collapsed Quick-Settings Menu",
+        },
+        summary: {
+          zh: "告别「顶栏上方一大块空白 + 一条灰线切开首屏」的压迫感，让手机端首屏紧凑自然、更接近原生 iOS 应用。",
+          en: "Replaces the tall framed header box with a continuous top canvas, compact zero-blur spacing, and a decluttered two-icon mobile action bar.",
+        },
+        points: {
+          zh: [
+            "原生 scrollEdge 无界融顶：页面处于顶部静止时自动隐藏顶栏底部分割线并柔化灵动皮肤氛围光晕顶边，让顶栏与正文融为同一张连续画布；向下滚动超过 6px 时平滑浮现 1px 分割线",
+            "精准贴合 85pt 清晰线、整体上提约 44pt：基于 iPhone 16 Pro 逐像素扫描将 --safe-top-ui 校准至 safe-top + 22px（81–84pt）配 32px 紧凑顶栏，砍掉顶栏内部与正文的重复上内边距，零虚化且无需重装桌面图标",
+            "手机顶栏减负收纳：移动端顶栏右侧仅保留高频「搜索」与「⋯ 快捷设置」，将六席伙伴、灵动/简约皮肤、深浅色、中英切换与退出登录统一收进精致弹出菜单",
+            "清理废弃 WebKit 标签与非 iOS 冗余留白：移除 index.html 中已废弃的 apple-mobile-web-app-status-bar-style，并取消 Android / 桌面独立 PWA 的额外顶部占位",
+          ],
+          en: [
+            "Apple-style scroll-edge header: hides the bottom hairline divider and feathers Companion ambient glow at scrollTop = 0 for a continuous top canvas, smoothly revealing the 1px border once content scrolls past 6px",
+            "Calibrated 85pt zero-blur clearance & ~44pt lift: compacts the iOS standalone topbar strip to 32px at safe-top + 22px (81–84pt) and trims redundant main top padding — zero blur without reinstalling the Home Screen icon",
+            "Decluttered mobile topbar: keeps only Search and a More (⋯) quick-settings popover housing Companions, Companion/Minimal skin, Dark/Light theme, Language, and Sign out",
+            "WebKit meta & cross-platform PWA hygiene: removes the deprecated apple-mobile-web-app-status-bar-style tag and eliminates extra standalone top padding on Android and desktop PWAs",
+          ],
+        },
+        visual: "ios_scrolledge_compact",
+        animated: true,
+        jumpCabin: "triage",
+      },
+    ],
+  },
   {
     version: "v0.12.1",
     date: "2026-12-09",

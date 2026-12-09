@@ -87,7 +87,7 @@ def run_suite() -> dict:
             # Sign in via Demo account
             page.evaluate("""async () => {
                 await fetch('/api/auth/demo', { method: 'POST' });
-                localStorage.setItem('orbit.seen_release', 'v0.12.1');
+                localStorage.setItem('orbit.seen_release', 'v0.12.2');
             }""")
             page.reload(wait_until="networkidle")
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
@@ -523,8 +523,9 @@ def run_suite() -> dict:
             if min_mobile["mascots"] != 0 or min_mobile["perchW"] > 64 or min_mobile["perchRight"] > 393:
                 errors.append(f"[Minimal skin mobile] unexpected state: {min_mobile}")
             check_no_overflow(page, "Minimal mobile 393x852", errors)
-            # Toggle back to companion
-            page.locator(".topbar .skin-btn").click()
+            # Toggle back to companion via mobile quick-settings menu (⋯)
+            page.locator(".topbar .topbar-more-btn").click()
+            page.locator(".topbar-more-menu [data-action='skin']").click()
             page.wait_for_timeout(180)
             passed.append("minimal_office_skin_desktop_and_mobile")
 
@@ -538,7 +539,7 @@ def run_suite() -> dict:
                 wpage.goto(base_url, wait_until="networkidle")
                 wpage.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.12.1');
+                    localStorage.setItem('orbit.seen_release', 'v0.12.2');
                     localStorage.setItem('orbit.theme', 'dark');
                 }""")
                 wpage.reload(wait_until="networkidle")
@@ -555,7 +556,7 @@ def run_suite() -> dict:
                     const tb = document.querySelector('.topbar');
                     const tbR = tb?.getBoundingClientRect();
                     const h1R = document.querySelector('.topbar .page-title h1')?.getBoundingClientRect();
-                    const signR = document.querySelector('.topbar .mobile-signout')?.getBoundingClientRect();
+                    const moreR = document.querySelector('.topbar .topbar-more-btn')?.getBoundingClientRect();
                     const cap = document.querySelector('.ios-status-cap');
                     const capR = cap?.getBoundingClientRect();
                     const capCs = cap ? getComputedStyle(cap) : null;
@@ -565,8 +566,8 @@ def run_suite() -> dict:
                         tbH: tbR ? Math.round(tbR.height) : 0,
                         tbTop: tbR ? Math.round(tbR.top) : -1,
                         h1W: h1R ? Math.round(h1R.width) : 0,
-                        signW: signR ? Math.round(signR.width) : 0,
-                        signRight: signR ? Math.round(signR.right) : 9999,
+                        moreW: moreR ? Math.round(moreR.width) : 0,
+                        moreRight: moreR ? Math.round(moreR.right) : 9999,
                         capDisplay: capCs?.display || '',
                         capPos: capCs?.position || '',
                         capTop: capR ? Math.round(capR.top) : -1,
@@ -574,36 +575,45 @@ def run_suite() -> dict:
                         capH: capR ? Math.round(capR.height) : 0,
                         capBg: capCs?.backgroundColor || '',
                         tbBg: tbCs?.backgroundColor || '',
+                        tbBorderRest: tbCs?.borderBottomColor || '',
                     };
                 }""")
-                if wk_top["tbW"] != 393 or wk_top["tbH"] != 150 or wk_top["tbTop"] != 0:
-                    errors.append(f"[WebKit topbar] unexpected geometry (expected 393x150 @ top 0): {wk_top}")
-                if wk_top["h1W"] <= 35 or wk_top["signW"] < 28 or wk_top["signRight"] > 393:
-                    errors.append(f"[WebKit topbar] title/signout clipped or collapsed: {wk_top}")
+                if wk_top["tbW"] != 393 or wk_top["tbH"] != 113 or wk_top["tbTop"] != 0:
+                    errors.append(f"[WebKit topbar] unexpected geometry (expected 393x113 @ top 0): {wk_top}")
+                if wk_top["h1W"] <= 35 or wk_top["moreW"] < 28 or wk_top["moreRight"] > 393:
+                    errors.append(f"[WebKit topbar] title/more-btn clipped or collapsed: {wk_top}")
+                if wk_top["tbBorderRest"] not in ("rgba(0, 0, 0, 0)", "transparent"):
+                    errors.append(f"[WebKit topbar] expected transparent scrollEdge border at rest, got: {wk_top['tbBorderRest']}")
                 if (
                     wk_top["capDisplay"] != "block"
                     or wk_top["capPos"] != "fixed"
                     or wk_top["capTop"] != 0
                     or wk_top["capW"] != 393
-                    or wk_top["capH"] != 102
+                    or wk_top["capH"] != 81
                 ):
                     errors.append(f"[WebKit status-cap] unexpected geometry/style: {wk_top}")
                 if not wk_top["capBg"].startswith("rgb(") or wk_top["capBg"] != wk_top["tbBg"]:
                     errors.append(f"[WebKit status-cap] non-opaque or mismatched bg: cap={wk_top['capBg']} tb={wk_top['tbBg']}")
 
-                # Scroll .main-scroll by 360px and verify .topbar remains fixed at top=0, width=393
+                # Scroll .main-scroll by 360px and verify .topbar remains fixed at top=0, width=393 & scroll-edge divider activates
                 wk_scroll = wpage.evaluate("""() => {
                     const sc = document.querySelector('.main-scroll');
-                    if (sc) sc.scrollTop = 360;
-                    const tbR = document.querySelector('.topbar')?.getBoundingClientRect();
+                    if (sc) {
+                        sc.scrollTop = 360;
+                        sc.dispatchEvent(new Event('scroll'));
+                    }
+                    const tb = document.querySelector('.topbar');
+                    const tbR = tb?.getBoundingClientRect();
+                    const col = document.querySelector('.col-main');
                     return {
                         scrollTop: sc ? Math.round(sc.scrollTop) : 0,
                         tbTop: tbR ? Math.round(tbR.top) : -1,
                         tbW: tbR ? Math.round(tbR.width) : 0,
+                        scrolledAttr: col?.getAttribute('data-scrolled') || '',
                     };
                 }""")
-                if wk_scroll["tbTop"] != 0 or wk_scroll["tbW"] != 393:
-                    errors.append(f"[WebKit scroll] topbar moved or collapsed after scroll: {wk_scroll}")
+                if wk_scroll["tbTop"] != 0 or wk_scroll["tbW"] != 393 or wk_scroll["scrolledAttr"] != "true":
+                    errors.append(f"[WebKit scroll] topbar moved or scrollEdge did not activate: {wk_scroll}")
 
                 # Open CopilotDock in WebKit and verify unified header + bounds
                 wpage.locator(".perch-stage").click()

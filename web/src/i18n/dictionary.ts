@@ -1212,6 +1212,9 @@ const D: Record<string, Entry> = {
   taskMetaComments: { zh: "评论", en: "Comments" },
   workMoreActions: { zh: "更多操作", en: "More actions" },
   cmdGroupMatch: { zh: "匹配结果", en: "Matches" },
+  topMoreMenu: { zh: "快捷设置与更多", en: "Quick settings & more" },
+  topThemeToLight: { zh: "切换为浅色模式", en: "Switch to light mode" },
+  topThemeToDark: { zh: "切换为深色模式", en: "Switch to dark mode" },
 };
 
 export function makeT(locale: Locale) {

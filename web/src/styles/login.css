@@ -736,7 +736,7 @@ html.dark .login-submit {
 
 @media (max-width: 560px) {
   .login-topbar {
-    padding: max(12px, calc(var(--safe-top-ui) + 2px)) max(14px, calc(12px + var(--safe-right))) 8px max(14px, calc(12px + var(--safe-left)));
+    padding: max(12px, calc(var(--safe-top-ui) + 4px)) max(14px, calc(12px + var(--safe-right))) 8px max(14px, calc(12px + var(--safe-left)));
     gap: 8px;
   }
 

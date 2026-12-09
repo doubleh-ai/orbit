@@ -6,12 +6,12 @@ Combines:
      (402x874 @3x = 1206x2622, safe-area-inset-top=62px, safe-area-inset-bottom=34px).
   2. WebKit C++ PageColorSampler & LocalFrameView::fixedContainerEdges DOM audit
      (5 horizontal hit-tests at y=1px: top element must be opaque fixed .ios-status-cap
-     with height >= 102px matching body backgroundColor, zero CSS background-image/gradient
+     with height >= 84px matching body backgroundColor, zero CSS background-image/gradient
      or <canvas> or backdrop-filter underneath, and all interactive header controls
-     clearing y >= 102pt).
-  3. Native macOS CoreImage (CIGaussianBlur + vertical progressive 0..102pt mask)
+     clearing y >= 85pt).
+  3. Native macOS CoreImage (CIMaskedVariableBlur + vertical progressive 0..85pt mask)
      iOS 26 UIScrollEdgeEffect top-pocket compositor simulation: measures pixel
-     mean_delta & max_delta across y=0..110pt between raw WebKit and iOS-26-blurred
+     mean_delta & max_delta across y=0..96pt between raw WebKit and iOS-26-blurred
      frames, asserting mean_delta < 1.0 and max_delta < 5.0 on every state.
 """
 
@@ -152,19 +152,23 @@ func drawChromeOverlay(on cgImg: CGImage, darkStatus: Bool) -> NSBitmapImageRep 
     cg.addPath(islandPath)
     cg.fillPath()
 
+    func drawUprightString(_ text: String, x: CGFloat, topY: CGFloat, font: NSFont, color: NSColor) {
+        let attrStr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+        let sz = attrStr.size()
+        cg.saveGState()
+        cg.translateBy(x: x, y: topY + sz.height)
+        cg.scaleBy(x: 1, y: -1)
+        attrStr.draw(at: .zero)
+        cg.restoreGState()
+    }
+
     // Status bar clock "13:25" (left of Dynamic Island)
     let font = NSFont.systemFont(ofSize: 16.5 * scale, weight: .semibold)
-    let attrs: [NSAttributedString.Key: Any] = [
-        .font: font,
-        .foregroundColor: fg,
-    ]
-    let clockStr = NSAttributedString(string: "13:25", attributes: attrs)
-    clockStr.draw(at: NSPoint(x: 34.0 * scale, y: 18.0 * scale))
+    drawUprightString("13:25", x: 34.0 * scale, topY: 18.0 * scale, font: font, color: fg)
 
     // Status bar right: 5G + battery pill
     let netFont = NSFont.systemFont(ofSize: 13.5 * scale, weight: .semibold)
-    let netAttrs: [NSAttributedString.Key: Any] = [.font: netFont, .foregroundColor: fg]
-    NSAttributedString(string: "5G", attributes: netAttrs).draw(at: NSPoint(x: 306.0 * scale, y: 20.5 * scale))
+    drawUprightString("5G", x: 306.0 * scale, topY: 20.0 * scale, font: netFont, color: fg)
 
     let batRect = CGRect(x: 336.0 * scale, y: 21.0 * scale, width: 25.0 * scale, height: 12.5 * scale)
     let batOutline = CGPath(roundedRect: batRect, cornerWidth: 3.5 * scale, cornerHeight: 3.5 * scale, transform: nil)
@@ -206,16 +210,15 @@ for item in items {
     let extent = CGRect(x: 0, y: 0, width: w, height: h)
 
     if cachedMask == nil || cachedSize.0 != w || cachedSize.1 != h {
-        // Real iPhone iOS 26.1+ telemetry: 0..66pt = 0..198px @3x solid blur, ramping to 0 at 102pt = 306px @3x
-        cachedMask = makeVerticalMask(width: w, height: h, solidEndPx: 198, fadeEndPx: 306)
+        // Real iPhone 16 Pro (402x874 @3x) iOS 26.1+ 1px scanline telemetry: 0..62pt = 0..186px @3x status bar, ramping variableBlur radius to 0 at 85pt = 255px @3x
+        cachedMask = makeVerticalMask(width: w, height: h, solidEndPx: 186, fadeEndPx: 255)
         cachedSize = (w, h)
     }
 
     let clamped = rawCI.clampedToExtent()
-    let blurred = clamped.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 18.0]).cropped(to: extent)
-    let blended = blurred.applyingFilter("CIBlendWithMask", parameters: [
-        kCIInputBackgroundImageKey: rawCI,
-        kCIInputMaskImageKey: cachedMask!
+    let blended = clamped.applyingFilter("CIMaskedVariableBlur", parameters: [
+        "inputMask": cachedMask!,
+        kCIInputRadiusKey: 10.0
     ]).cropped(to: extent)
 
     guard let outCG = ciCtx.createCGImage(blended, from: extent) else {
@@ -224,8 +227,8 @@ for item in items {
     }
     let simRep = NSBitmapImageRep(cgImage: outCG)
 
-    // Measure pixel delta across y = 0..330px (0..110pt @3x)
-    let checkH = min(330, h)
+    // Measure pixel delta across y = 0..288px (0..96pt @3x)
+    let checkH = min(288, h)
     var sumDelta = 0.0
     var maxDelta = 0.0
     var count = 0
@@ -342,7 +345,7 @@ def audit_webkit_dom(page: Page, state_name: str, control_selectors: list[str], 
     if res["overflow"] > 0:
         errs.append(f"[{state_name}] horizontal overflow {res['overflow']}px")
     cap = res["capInfo"]
-    if not cap["found"] or cap["pos"] != "fixed" or cap["top"] != 0 or cap["w"] != 402 or cap["h"] < 102 or cap["z"] != "9999":
+    if not cap["found"] or cap["pos"] != "fixed" or cap["top"] != 0 or cap["w"] != 402 or cap["h"] < 84 or cap["z"] != "9999":
         errs.append(f"[{state_name}] .ios-status-cap geometry/z-index invalid: {cap}")
     if not cap["bg"].startswith("rgb(") or cap["blur"] not in ("none", ""):
         errs.append(f"[{state_name}] .ios-status-cap non-opaque or blurred: {cap}")
@@ -354,8 +357,8 @@ def audit_webkit_dom(page: Page, state_name: str, control_selectors: list[str], 
     for c in res["controls"]:
         if not c["found"] or c["width"] <= 0:
             errs.append(f"[{state_name}] control missing/collapsed: {c}")
-        elif c["top"] < 102:
-            errs.append(f"[{state_name}] control intrudes into 0..102pt iOS 26 blur pocket: {c}")
+        elif c["top"] < 85:
+            errs.append(f"[{state_name}] control intrudes into 0..85pt iOS 26 blur pocket: {c}")
     return errs
 
 
@@ -418,7 +421,7 @@ def run_simulator(out_dir: Path | None) -> dict:
                 # Sign in as demo
                 page.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.12.1');
+                    localStorage.setItem('orbit.seen_release', 'v0.12.2');
                     localStorage.setItem('orbit.theme', 'dark');
                     localStorage.setItem('orbit.skin', 'companion');
                 }""")
@@ -433,7 +436,7 @@ def run_simulator(out_dir: Path | None) -> dict:
                     document.documentElement.classList.add('dark');
                 }""")
                 setup_ios26_env(page)
-                record("work_minimal_dark", page, [".topbar .page-title h1", ".topbar .mobile-signout"], dark_status=True)
+                record("work_minimal_dark", page, [".topbar .page-title h1", ".topbar .topbar-more-btn"], dark_status=True)
                 page.evaluate("""() => {
                     localStorage.setItem('orbit.skin', 'companion');
                     document.documentElement.dataset.skin = 'companion';
@@ -447,7 +450,7 @@ def run_simulator(out_dir: Path | None) -> dict:
                 # 2. Triage Scrolled Dark
                 page.evaluate("() => { const s = document.querySelector('.main-scroll'); if (s) s.scrollTop = 260; }")
                 page.wait_for_timeout(140)
-                record("triage_scrolled_dark", page, [".topbar .page-title h1", ".topbar .mobile-signout"], dark_status=True)
+                record("triage_scrolled_dark", page, [".topbar .page-title h1", ".topbar .topbar-more-btn"], dark_status=True)
 
                 # 3. Copilot Open Dark + Multi-step Touch Swipe-Right Dismiss (zero snap-back & zero top avatar remnant)
                 page.evaluate("() => { const s = document.querySelector('.main-scroll'); if (s) s.scrollTop = 0; }")
@@ -514,7 +517,7 @@ def run_simulator(out_dir: Path | None) -> dict:
                 record(
                     "copilot_after_swipe_dark",
                     page,
-                    [".topbar .page-title h1", ".topbar .mobile-signout"],
+                    [".topbar .page-title h1", ".topbar .topbar-more-btn"],
                     dark_status=True,
                     baseline_path=before_swipe_path,
                 )
@@ -524,14 +527,14 @@ def run_simulator(out_dir: Path | None) -> dict:
                 page.locator(".ledger-cabin").wait_for(state="visible", timeout=10000)
                 page.evaluate("() => { document.documentElement.classList.add('dark'); }")
                 setup_ios26_env(page)
-                record("ledger_dark", page, [".topbar .page-title h1", ".topbar .mobile-signout"], dark_status=True)
+                record("ledger_dark", page, [".topbar .page-title h1", ".topbar .topbar-more-btn"], dark_status=True)
 
                 # 3c. Schedule Symmetric 6-Column Grid Dark
                 page.goto(f"{base_url}/#schedule", wait_until="networkidle")
                 page.locator(".schedule-tools").wait_for(state="visible", timeout=10000)
                 page.evaluate("() => { document.documentElement.classList.add('dark'); }")
                 setup_ios26_env(page)
-                record("schedule_grid_dark", page, [".topbar .page-title h1", ".topbar .mobile-signout"], dark_status=True)
+                record("schedule_grid_dark", page, [".topbar .page-title h1", ".topbar .topbar-more-btn"], dark_status=True)
 
                 # 3d. Flagship Work Cabin in Minimal Graphite Dark
                 page.goto(f"{base_url}/#work", wait_until="networkidle")
@@ -543,7 +546,7 @@ def run_simulator(out_dir: Path | None) -> dict:
                     document.documentElement.classList.add('dark');
                 }""")
                 setup_ios26_env(page)
-                record("work_minimal_dark", page, [".topbar .page-title h1", ".topbar .mobile-signout"], dark_status=True)
+                record("work_minimal_dark", page, [".topbar .page-title h1", ".topbar .topbar-more-btn"], dark_status=True)
                 page.evaluate("""() => {
                     localStorage.setItem('orbit.skin', 'companion');
                     document.documentElement.dataset.skin = 'companion';
@@ -593,14 +596,15 @@ def run_simulator(out_dir: Path | None) -> dict:
                     localStorage.setItem('orbit.theme', 'light');
                     localStorage.setItem('orbit.skin', 'minimal');
                 }""")
-                page.locator(".topbar .skin-btn").click()
+                page.locator(".topbar .topbar-more-btn").click()
+                page.locator(".topbar-more-menu [data-action='skin']").click()
                 page.wait_for_timeout(180)
                 page.evaluate("""() => {
                     document.documentElement.classList.remove('dark');
                     document.documentElement.dataset.skin = 'minimal';
                 }""")
                 page.wait_for_timeout(200)
-                record("triage_minimal_light", page, [".topbar .page-title h1", ".topbar .mobile-signout"], dark_status=False)
+                record("triage_minimal_light", page, [".topbar .page-title h1", ".topbar .topbar-more-btn"], dark_status=False)
             finally:
                 wb.close()
 
