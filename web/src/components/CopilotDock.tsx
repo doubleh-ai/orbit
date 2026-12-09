@@ -1,10 +1,11 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, ArrowUpRight, Camera, Check, ChevronLeft, Globe, ImagePlus, MousePointer2, Play, Square, TriangleAlert, Zap } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Camera, Check, ChevronLeft, Download, FileText, FolderArchive, Globe, ImagePlus, MousePointer2, Play, Square, TriangleAlert, Zap } from "lucide-react";
 import { ApiError, api, apiStream } from "../api";
 import { useApp } from "../ctx";
 import { useSwipeDismiss } from "../swipeBack";
 import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, ChatStreamPacket, ManifestStep, Message, OrbitUiIntent } from "../types";
 import { Seg, Select } from "../ui";
+import { readUiCache, writeUiCache } from "../uiCache";
 import { MascotAvatar } from "./MascotAvatar";
 import { useActionBus } from "./OrbitActionBus";
 import { VoiceMicButton } from "./VoiceMicButton";
@@ -50,9 +51,15 @@ interface Props {
 }
 
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+const PDF_TYPE = "application/pdf";
 const IMAGE_LIMIT = 4 * 1024 * 1024;
-const TOTAL_IMAGE_LIMIT = 8 * 1024 * 1024;
+const PDF_LIMIT = 12 * 1024 * 1024;
+const TOTAL_ATTACHMENT_LIMIT = 16 * 1024 * 1024;
 const MAX_IMAGES = 3;
+
+function isPdfFile(file: File): boolean {
+  return file.type === PDF_TYPE || /\.pdf$/i.test(file.name || "");
+}
 
 function fileData(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -104,7 +111,25 @@ async function normalizeChatImage(file: File): Promise<File> {
 function AttachmentThumb({ image, onOpen }: { image: ChatAttachment; onOpen: () => void }) {
   const { t } = useApp();
   const [unavailable, setUnavailable] = useState(false);
-  const name = image.filename || t("chatImage");
+  const isPdf = image.mime_type === PDF_TYPE || /\.pdf$/i.test(image.filename || "");
+  const name = image.filename || (isPdf ? "document.pdf" : t("chatImage"));
+  if (isPdf) {
+    return (
+      <button
+        type="button"
+        className="chat-thumb chat-pdf-thumb"
+        onClick={onOpen}
+        aria-label={t("chatOpenImage", { name })}
+        title={name}
+      >
+        <span className="chat-pdf-ic"><FileText size={16} strokeWidth={1.75} aria-hidden="true" /></span>
+        <span className="chat-pdf-meta">
+          <strong>{name}</strong>
+          <small className="tnum">PDF · {Math.max(1, Math.round(image.byte_size / 1024))} KB</small>
+        </span>
+      </button>
+    );
+  }
   return (
     <button type="button" className="chat-thumb" onClick={onOpen} disabled={unavailable}
       aria-label={unavailable ? t("chatImageUnavailable") : t("chatOpenImage", { name })}>
@@ -242,6 +267,8 @@ function StepIcon({ kind }: { kind: string }) {
     case "add_ledger_expense":
       return <LedgerIcon size={13} />;
     case "create_booking":
+    case "create_trip_todo":
+    case "update_trip_memo":
       return <TripIcon size={13} />;
     case "create_block":
     case "move_block":
@@ -301,7 +328,7 @@ function flushIosTopChromeRepaint() {
 }
 
 export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }: Props) {
-  const { state, t, b, locale, cabin, run, reload, toast } = useApp();
+  const { state, t, b, locale, cabin, go, run, reload, toast } = useApp();
   const actionBus = useActionBus();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -521,13 +548,16 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     try {
       for (const rawFile of files) {
         if (count >= MAX_IMAGES) { setError("chatImageCount"); break; }
-        const file = await normalizeChatImage(rawFile);
-        if (!IMAGE_TYPES.includes(file.type)) { setError("chatImageFormat"); continue; }
-        if (file.size > IMAGE_LIMIT || file.size === 0) { setError("chatImageSize"); continue; }
-        if (total + file.size > TOTAL_IMAGE_LIMIT) { setError("chatImageTotal"); continue; }
+        const pdf = isPdfFile(rawFile);
+        const file = pdf ? rawFile : await normalizeChatImage(rawFile);
+        const effMime = pdf ? PDF_TYPE : file.type;
+        if (!pdf && !IMAGE_TYPES.includes(effMime)) { setError("chatFileFormat"); continue; }
+        const maxSingle = pdf ? PDF_LIMIT : IMAGE_LIMIT;
+        if (file.size > maxSingle || file.size === 0) { setError(pdf ? "chatPdfSize" : "chatImageSize"); continue; }
+        if (total + file.size > TOTAL_ATTACHMENT_LIMIT) { setError("chatFileTotal"); continue; }
         try {
           const image = await api<ChatAttachment>("/api/chat/attachments", "POST", {
-            filename: file.name, mime_type: file.type, data_base64: await fileData(file),
+            filename: file.name, mime_type: effMime, data_base64: await fileData(file),
           });
           setAttachments((current) => [...current, image]);
           count++;
@@ -567,8 +597,19 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     abortRef.current = controller;
     startTypewriter();
     try {
+      const writableTrips = state.projects.filter((p) => p.domain === "trip" && p.role !== "viewer");
+      const cachedTripId = readUiCache<number | null>(state.user.id, "trips.pid", null);
+      const activeTripId = cabin === "trips"
+        ? (writableTrips.find((p) => p.id === cachedTripId)?.id ?? writableTrips[0]?.id)
+        : undefined;
       const result = await apiStream("/api/chat/stream", {
-        message: body, mode, cabin, target, attachment_ids: draftAttachments.map((image) => image.id), web_search: webSearch,
+        message: body,
+        mode,
+        cabin,
+        target,
+        project_id: activeTripId,
+        attachment_ids: draftAttachments.map((image) => image.id),
+        web_search: webSearch,
       }, onPacket, controller.signal);
       stopTypewriter();
       setLastEngine(result.engine);
@@ -703,6 +744,10 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
       case "create_vault_item":
       case "update_vault_item":
         return { kindLabel: t("stepKindVault"), code: "", title, meta: String(step.expires_on ?? step.expiry_date ?? "").trim() };
+      case "create_trip_todo":
+        return { kindLabel: t("stepKindTripTodo"), code: "", title, meta: String(step.stage ?? "").trim() };
+      case "update_trip_memo":
+        return { kindLabel: t("stepKindTripMemo"), code: "", title, meta: "" };
       case "save_memory":
         return { kindLabel: t("stepKindMemory"), code: "", title, meta: "" };
       default:
@@ -868,6 +913,27 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                     <TriangleAlert size={13} strokeWidth={1.65} aria-hidden="true" />
                     {t("chatFallback", { reason: t(`chatReason_${m.meta.engine.reason || "upstream_error"}`) })}
                   </p>
+                )}
+                {!!m.meta?.archived_trip_docs?.length && (
+                  <div className="chat-archived-stubs">
+                    {m.meta.archived_trip_docs.map((doc) => (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        className="chat-stub-pill"
+                        onClick={() => {
+                          writeUiCache(state.user.id, "trips.pid", doc.project_id);
+                          writeUiCache(state.user.id, "trips.subTab", "vault");
+                          go("trips");
+                          if (typeof window !== "undefined" && window.innerWidth <= 900) onClose();
+                        }}
+                      >
+                        <FolderArchive size={13} strokeWidth={1.8} aria-hidden="true" />
+                        <span>{t("chatArchivedStub")} · {doc.title}.{doc.ext}</span>
+                        <ArrowUpRight size={12} strokeWidth={1.8} aria-hidden="true" />
+                      </button>
+                    ))}
+                  </div>
                 )}
                 {(() => {
                   const receipts = m.meta?.ui_intents?.length ? m.meta.ui_intents : appliedIntents[m.id];
@@ -1052,7 +1118,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
       </div>
       <form className="dock-composer" onSubmit={(event) => { event.preventDefault(); if (busy) stopStream(); else void send(text); }}
         onPaste={(event) => {
-          const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
+          const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/") || isPdfFile(file));
           if (!files.length) return;
           if (!event.clipboardData.getData("text/plain")) event.preventDefault();
           void addImages(files);
@@ -1093,15 +1159,15 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
             <label
               className="icon-btn dock-attach-btn"
               data-disabled={(disabled || attachments.length >= MAX_IMAGES) || undefined}
-              aria-label={t("chatAddImages")}
-              title={t("chatAddImages")}
+              aria-label={t("chatAddFiles")}
+              title={t("chatAddFiles")}
             >
               <ImagePlus size={18} strokeWidth={1.65} aria-hidden="true" />
               <input
                 ref={fileRef}
                 className="dock-file-overlay"
                 type="file"
-                accept="image/*"
+                accept="image/*,application/pdf,.pdf"
                 multiple
                 disabled={disabled || attachments.length >= MAX_IMAGES}
                 onChange={(event) => {
@@ -1150,7 +1216,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
               <span>{t("chatWebSearch")}</span>
             </button>
             {uploading && <span className="muted small" role="status">{t("chatUploading")}</span>}
-            {dragging && <span className="muted small">{t("chatDropImages")}</span>}
+            {dragging && <span className="muted small">{t("chatDropFiles")}</span>}
             <div className="dock-composer-right">
               <VoiceMicButton
                 compact
@@ -1190,17 +1256,47 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
       </form>
       <dialog ref={previewRef} className="chat-preview" aria-label={t("chatImagePreview")} onClose={() => setPreview(null)}
         onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
-        {preview && (
-          <div className="chat-preview-frame">
-            <div className="chat-preview-heading">
-              <strong>{preview.filename || t("chatImage")}</strong>
-              <button type="button" className="icon-btn" onClick={() => previewRef.current?.close()} aria-label={t("close")}>
-                <CloseIcon size={18} />
-              </button>
+        {preview && (() => {
+          const isPdfPreview = preview.mime_type === PDF_TYPE || /\.pdf$/i.test(preview.filename || "");
+          const writableTrips = state.projects.filter((p) => p.domain === "trip" && p.role !== "viewer");
+          const cachedTripId = readUiCache<number | null>(state.user.id, "trips.pid", null);
+          const archiveTargetTrip = writableTrips.find((p) => p.id === cachedTripId) ?? writableTrips[0];
+          return (
+            <div className={`chat-preview-frame${isPdfPreview ? " is-pdf" : ""}`}>
+              <div className="chat-preview-heading">
+                <strong>{preview.filename || t("chatImage")}</strong>
+                <div className="row-gap">
+                  {archiveTargetTrip && (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={async () => {
+                        try {
+                          await api(`/api/chat/attachments/${preview.id}/archive-to-trip`, "POST", { project_id: archiveTargetTrip.id });
+                          toast(t("chatSavedToVaultToast"));
+                          window.dispatchEvent(new CustomEvent("orbit:trip-hub-refresh", { detail: { projectId: archiveTargetTrip.id } }));
+                        } catch {
+                          toast(t("actionFailed"));
+                        }
+                      }}
+                    >
+                      <FolderArchive size={13} strokeWidth={1.75} /> {t("chatSaveToVault")}
+                    </button>
+                  )}
+                  <a className="btn sm" href={preview.url} download={preview.filename || "voucher"}>
+                    <Download size={13} strokeWidth={1.75} /> {t("chatDownloadFile")}
+                  </a>
+                  <button type="button" className="icon-btn" onClick={() => previewRef.current?.close()} aria-label={t("close")}>
+                    <CloseIcon size={18} />
+                  </button>
+                </div>
+              </div>
+              {isPdfPreview
+                ? <iframe className="chat-pdf-iframe" src={preview.url} title={preview.filename || "PDF"} />
+                : <img src={preview.url} alt={preview.filename || t("chatImage")} />}
             </div>
-            <img src={preview.url} alt={preview.filename || t("chatImage")} />
-          </div>
-        )}
+          );
+        })()}
       </dialog>
     </aside>
   );

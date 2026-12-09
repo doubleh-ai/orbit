@@ -1,16 +1,16 @@
-import { useEffect, useState, type ClipboardEvent } from "react";
-import { AlertTriangle, Copy, Download, ExternalLink, Link2, PackageCheck, Pencil, Sparkles, Trash2, Unlink, X } from "lucide-react";
+import { useCallback, useEffect, useState, type ClipboardEvent } from "react";
+import { AlertTriangle, Download, FileText, PackageCheck, Pencil, Sparkles, Trash2, Users, X } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { clockIn, fmtDuration, offsetLabel, shortDate, tzCity, zonedInstant } from "../time";
 import { buildExternalMapLinks } from "../geo/worldLand";
 import { RouteMapCanvas, type MapStyleMode } from "./RouteMapCanvas";
-import type { BookingDraft, BookingParseResponse, ChatEngineMeta, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripExpenseItem, TripItem } from "../types";
+import type { BookingDraft, BookingParseResponse, ChatEngineMeta, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripDocument, TripExpenseItem, TripHubState, TripItem, TripLinkedDoc } from "../types";
 import { Empty, Modal, Seg, Select, TzDot } from "../ui";
 import { useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
-import { copyTripPassLink } from "./GuestTripView";
 import { TrashButton } from "./TrashModal";
+import { readFileAsDataUrl, TripCoopShareModal, TripDocPreviewModal, TripTodosMemoPanel, TripVaultPanel } from "./TripHubPanels";
 import {
   BedIcon, CheckIcon, CloudIcon, CopyIcon, ExternalIcon, MapPinIcon, PaperclipIcon, PlusIcon, RadarIcon, SearchIcon, ShieldIcon, TripIcon,
 } from "./Icons";
@@ -24,9 +24,9 @@ const PACKING_CATEGORIES = [
 ];
 
 function Transit({
-  item, date, canWrite, onEdit, onDelete,
+  item, date, canWrite, onEdit, onDelete, onOpenStub,
 }: {
-  item: TripItem; date: string; canWrite: boolean; onEdit: () => void; onDelete: () => void;
+  item: TripItem; date: string; canWrite: boolean; onEdit: () => void; onDelete: () => void; onOpenStub?: (doc: TripLinkedDoc) => void;
 }) {
   const { b, t, locale } = useApp();
   const codes = `${item.title.en} ${item.title.zh}`.match(/\b[A-Z]{3}\b/g) ?? [];
@@ -62,16 +62,23 @@ function Transit({
           <strong>{b(item.title)}</strong>
           <span className="muted">{metaLine}</span>
         </div>
-        {canWrite && (
-          <div className="pass-actions">
-            <button type="button" className="icon-btn sm" onClick={onEdit} aria-label={t("editBooking")} title={t("editBooking")}>
-              <Pencil size={14} strokeWidth={1.65} />
+        <div className="row-gap">
+          {item.linked_doc && onOpenStub && (
+            <button type="button" className="trip-stub-chip" onClick={() => onOpenStub(item.linked_doc!)}>
+              <FileText size={12} strokeWidth={1.8} /> {t("tripStubBtn")}
             </button>
-            <button type="button" className="icon-btn sm trip-del-btn" onClick={onDelete} aria-label={t("deleteBooking")} title={t("deleteBooking")}>
-              <Trash2 size={14} strokeWidth={1.65} />
-            </button>
-          </div>
-        )}
+          )}
+          {canWrite && (
+            <div className="pass-actions">
+              <button type="button" className="icon-btn sm" onClick={onEdit} aria-label={t("editBooking")} title={t("editBooking")}>
+                <Pencil size={14} strokeWidth={1.65} />
+              </button>
+              <button type="button" className="icon-btn sm trip-del-btn" onClick={onDelete} aria-label={t("deleteBooking")} title={t("deleteBooking")}>
+                <Trash2 size={14} strokeWidth={1.65} />
+              </button>
+            </div>
+          )}
+        </div>
       </footer>
     </article>
   );
@@ -112,7 +119,7 @@ async function prepareBookingImage(file: File): Promise<string> {
 }
 
 export function TripsView() {
-  const { state, t, b, locale, run, go, toast } = useApp();
+  const { state, t, b, locale, run, reload, go, toast } = useApp();
   const uid = state.user.id;
   const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
   const trips = state.projects.filter((p) => p.domain === "trip");
@@ -123,13 +130,17 @@ export function TripsView() {
   const [shotName, setShotName] = useState("");
   const [shotData, setShotData] = useState("");
   const [drafts, setDrafts] = useState<BookingDraft[]>([]);
+  const [parsedVaultDocId, setParsedVaultDocId] = useState<string>("");
   const [parseEngine, setParseEngine] = useState<ChatEngineMeta | null>(null);
   const [parsing, setParsing] = useState(false);
   const [committing, setCommitting] = useState(false);
 
   const [radar, setRadar] = useState<RadarData | null>(null);
   const [routeMap, setRouteMap] = useState<RouteMapData | null>(null);
-  const [subTab, setSubTab] = useUiState<"overview" | "map" | "ledger">(uid, "trips.subTab", "overview");
+  const [hub, setHub] = useState<TripHubState | null>(null);
+  const [coopOpen, setCoopOpen] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<(TripDocument | TripLinkedDoc) | null>(null);
+  const [subTab, setSubTab] = useUiState<"overview" | "vault" | "memo" | "map" | "ledger">(uid, "trips.subTab", "overview");
   const [mapDay, setMapDay] = useUiState<number>(uid, "trips.mapDay", 0);
   const [mapScope, setMapScope] = useUiState<"local" | "transit">(uid, "trips.mapScope", "local");
   const [mapStyle, setMapStyle] = useState<MapStyleMode>(() => {
@@ -215,6 +226,24 @@ export function TripsView() {
     return () => window.removeEventListener("orbit:navigate-back", onBack);
   }, [finderOpen, subTab]);
 
+  const refreshHub = useCallback(async () => {
+    if (!trip) return;
+    try {
+      const nextHub = await api<TripHubState>(`/api/trips/${trip.id}/hub`);
+      setHub(nextHub);
+    } catch { /* ignore */ }
+  }, [trip?.id]);
+
+  useEffect(() => {
+    void refreshHub();
+  }, [refreshHub, state.revision]);
+
+  useEffect(() => {
+    const onHubEvt = () => { void refreshHub(); };
+    window.addEventListener("orbit:trip-hub-refresh", onHubEvt);
+    return () => window.removeEventListener("orbit:trip-hub-refresh", onHubEvt);
+  }, [refreshHub]);
+
   useEffect(() => {
     if (!trip) return;
     let alive = true;
@@ -265,6 +294,7 @@ export function TripsView() {
   function resetImportModal() {
     setImporting(false);
     setDrafts([]);
+    setParsedVaultDocId("");
     setParseEngine(null);
     setRawText("");
     setShotName("");
@@ -300,7 +330,9 @@ export function TripsView() {
       });
       const list = Array.isArray(res.drafts) && res.drafts.length > 0 ? res.drafts : (res.draft ? [res.draft] : []);
       setDrafts(list);
+      setParsedVaultDocId(res.vault_doc?.id ?? "");
       setParseEngine(res.engine ?? null);
+      if (res.vault_doc) void refreshHub();
     } catch {
       toast(t("actionFailed"));
     } finally {
@@ -323,6 +355,7 @@ export function TripsView() {
             dest_tz: d.dest_tz || trip.timezone,
             day_offset: d.kind === "transit" ? Math.max(0, Math.min(3, d.day_offset || 0)) : 0,
             meta_zh: d.meta_zh, meta_en: d.meta_en || d.meta_zh,
+            vault_doc_id: parsedVaultDocId,
           });
         }
         return true;
@@ -338,13 +371,14 @@ export function TripsView() {
 
   async function onFile(file: File | undefined) {
     if (!file) return;
-    if (file.type && !ALLOWED_BOOKING_IMAGE_MIMES.has(file.type)) {
-      toast(t("chatImageFormat"));
+    const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+    if (!isPdf && file.type && !ALLOWED_BOOKING_IMAGE_MIMES.has(file.type)) {
+      toast(t("chatFileFormat"));
       return;
     }
-    const name = file.name || "booking-screenshot.png";
+    const name = file.name || (isPdf ? "booking-voucher.pdf" : "booking-screenshot.png");
     setShotName(name);
-    const dataUrl = await prepareBookingImage(file);
+    const dataUrl = isPdf ? await readFileAsDataUrl(file).catch(() => "") : await prepareBookingImage(file);
     if (!dataUrl) {
       toast(t("chatImageInvalid"));
       return;
@@ -599,7 +633,11 @@ export function TripsView() {
         />
         {shotData && (
           <div className="import-shot-bar">
-            <img src={shotData} alt={shotName || t("uploadShot")} className="import-shot-thumb" />
+            {shotData.startsWith("data:application/pdf") ? (
+              <span className="chat-pdf-ic"><FileText size={18} strokeWidth={1.75} /></span>
+            ) : (
+              <img src={shotData} alt={shotName || t("uploadShot")} className="import-shot-thumb" />
+            )}
             <div className="import-shot-meta">
               <strong>{shotName || t("uploadShot")}</strong>
               <span className="muted small">{Math.max(1, Math.round((shotData.length * 0.75) / 1024))} KB</span>
@@ -617,8 +655,8 @@ export function TripsView() {
         )}
         <div className="row-gap wrap">
           <label className="btn sm upload-btn">
-            <PaperclipIcon size={14} /> {shotName || t("uploadShot")}
-            <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ""; }} />
+            <PaperclipIcon size={14} /> {shotName || t("importPdfOrImage")}
+            <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.pdf" onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ""; }} />
           </label>
           <div className="grow" />
           <button type="button" className="btn primary sm" disabled={parsing || (!rawText.trim() && !shotData)} onClick={() => void runParse()}>
@@ -751,7 +789,7 @@ export function TripsView() {
         <div className="row-gap wrap">
           <TrashButton cabin="trips" compact />
           <button type="button" className="btn" onClick={() => setFinderOpen(!finderOpen)}><SearchIcon size={15} /> {t("flightFinder")}</button>
-          {canShare && <button type="button" className="btn" onClick={() => void openShare()} disabled={sharing}><Link2 size={15} strokeWidth={1.65} /> {t("shareTripPass")}</button>}
+          {canShare && <button type="button" className="btn" onClick={() => setCoopOpen(true)} disabled={sharing}><Users size={15} strokeWidth={1.65} /> {t("tripShareCoopBtn")}</button>}
           {canWrite && <button type="button" className="btn primary" onClick={() => setImporting(true)}><PaperclipIcon size={15} /> {t("importBooking")}</button>}
           <button type="button" className="btn" onClick={() => setCreating(true)}><PlusIcon size={15} /> {t("newTrip")}</button>
         </div>
@@ -816,11 +854,41 @@ export function TripsView() {
         label={t("navTrips")}
         onChange={setSubTab}
         options={[
-          { id: "overview", label: t("tripTabOverview") },
-          { id: "map", label: t("tripTabMap") },
-          { id: "ledger", label: t("tripTabLedger") },
+          { id: "overview", label: t("tripTabOverview"), shortLabel: t("tripTabOverviewShort") },
+          { id: "vault", label: t("tripTabVault"), shortLabel: t("tripTabVaultShort") },
+          { id: "memo", label: t("tripTabMemo"), shortLabel: t("tripTabMemoShort") },
+          { id: "map", label: t("tripTabMap"), shortLabel: t("tripTabMapShort") },
+          { id: "ledger", label: t("tripTabLedger"), shortLabel: t("tripTabLedgerShort") },
         ]}
       />
+
+      {subTab === "vault" && (
+        <TripVaultPanel
+          trip={trip}
+          hub={hub}
+          items={items}
+          canWrite={canWrite}
+          retentionDays={retentionDays}
+          t={t}
+          b={b}
+          toast={toast}
+          onRefreshHub={refreshHub}
+          onReloadState={reload}
+          onPreviewDoc={(doc) => setPreviewDoc(doc)}
+        />
+      )}
+
+      {subTab === "memo" && (
+        <TripTodosMemoPanel
+          tripId={trip.id}
+          hub={hub}
+          canWrite={canWrite}
+          retentionDays={retentionDays}
+          t={t}
+          toast={toast}
+          onRefreshHub={refreshHub}
+        />
+      )}
 
       {subTab === "map" && routeMap && (() => {
         const hasDual = routeMap.mode === "local" && Boolean(routeMap.transit_stops?.length);
@@ -1202,6 +1270,7 @@ export function TripsView() {
               canWrite={canWrite}
               onEdit={() => startEditItem(i)}
               onDelete={() => setItemToDelete(i)}
+              onOpenStub={(doc) => setPreviewDoc(doc)}
             />
           ))}
           {stays.map((i) => {
@@ -1211,6 +1280,11 @@ export function TripsView() {
                 <span className="kpi-ic"><BedIcon size={18} /></span>
                 <div className="grow"><strong>{b(i.title)}</strong><p className="muted">{b(i.meta)}</p></div>
                 {i.badge && <span className="badge tnum">{i.badge}</span>}
+                {i.linked_doc && (
+                  <button type="button" className="trip-stub-chip" onClick={() => setPreviewDoc(i.linked_doc!)}>
+                    <FileText size={12} strokeWidth={1.8} /> {t("tripStubBtn")}
+                  </button>
+                )}
                 {stop && <button type="button" className="btn sm" onClick={() => setDriverStop(stop)}>{t("driverCard")}</button>}
                 {canWrite && (
                   <div className="pass-actions">
@@ -1286,6 +1360,11 @@ export function TripsView() {
                   <li key={i.id} data-trip-item-id={i.id} data-kind={i.kind}>
                     <span className="tnum when">{i.start || "—"}</span>
                     <span className="grow"><strong>{b(i.title)}</strong>{(i.meta.zh || i.meta.en) && <small className="muted"> · {b(i.meta)}</small>}</span>
+                    {i.linked_doc && (
+                      <button type="button" className="trip-stub-chip" onClick={() => setPreviewDoc(i.linked_doc!)}>
+                        <FileText size={11} strokeWidth={1.8} /> {t("tripStubBtn")}
+                      </button>
+                    )}
                     {i.home_hint && <small className="tnum hint">{i.home_hint.time} {tzCity({ city: i.home_hint.city }, locale)}{i.home_hint.day_delta !== 0 && ` ${i.home_hint.day_delta > 0 ? "+" : ""}${i.home_hint.day_delta}d`}</small>}
                     {canWrite && (
                       <span className="day-item-acts">
@@ -1340,27 +1419,22 @@ export function TripsView() {
           </Modal>
         );
       })()}
-      {share?.tripId === trip.id && (
-        <Modal title={t("shareTripPass")} closeLabel={t("close")} onClose={() => setShare(null)}>
-          <p className="muted">{t("tripPassReadOnly")}</p>
-          <input
-            type="url" readOnly aria-label={t("tripShareUrl")}
-            value={window.location.origin + share.path} onFocus={(e) => e.currentTarget.select()}
-          />
-          <div className="row-gap wrap">
-            <button type="button" className="btn primary" onClick={async () => {
-              const copied = await copyTripPassLink(window.location.origin + share.path);
-              toast(t(copied ? "tripPassCopied" : "actionFailed"));
-            }}><Copy size={14} strokeWidth={1.65} /> {t("tripPassCopy")}</button>
-            <a className="btn" href={share.path} target="_blank" rel="noopener noreferrer">
-              <ExternalLink size={14} strokeWidth={1.65} /> {t("previewTripPass")}
-            </a>
-            <button type="button" className="btn trip-danger" disabled={sharing} onClick={() => void revokeShare()}>
-              <Unlink size={14} strokeWidth={1.65} /> {t("revokeTripPass")}
-            </button>
-          </div>
-        </Modal>
+      {coopOpen && (
+        <TripCoopShareModal
+          trip={trip}
+          coop={hub?.coop ?? null}
+          legacySharePath={share?.tripId === trip.id ? share.path : ""}
+          t={t}
+          locale={locale}
+          toast={toast}
+          onClose={() => setCoopOpen(false)}
+          onCoopChange={(next) => setHub((prev) => (prev ? { ...prev, coop: next } : prev))}
+          onReloadState={reload}
+          onOpenLegacyPass={openShare}
+          onRevokeLegacyPass={revokeShare}
+        />
       )}
+      <TripDocPreviewModal doc={previewDoc} t={t} onClose={() => setPreviewDoc(null)} />
       {expenseToDelete?.project_id === trip.id && (
         <Modal title={t("deleteExpense")} closeLabel={t("close")} onClose={() => { if (!deletingExpense) setExpenseToDelete(null); }}>
           <p className="trip-expense-confirm">{t("confirmDeleteExpense", { title: b(expenseToDelete.title) })}</p>

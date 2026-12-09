@@ -64,6 +64,15 @@ export interface TaskComment {
 export interface TaskDetails {
   task: Task; subtasks: TaskSubtask[]; comments: TaskComment[];
 }
+export type TripDocKind = "flight" | "train" | "hotel" | "ticket" | "visa" | "insurance" | "receipt" | "other";
+export type TripTodoStage = "pre_trip" | "booking" | "on_trip" | "return";
+export interface TripLinkedDoc {
+  id: string;
+  title: string;
+  ext: string;
+  mime_type: string;
+  file_url: string;
+}
 export interface TripItem {
   id: number; project_id: number; day: number; kind: "transit" | "stay" | "activity" | "checklist";
   start: string; end: string; origin_tz: string; dest_tz: string; day_offset: number; badge: string;
@@ -71,6 +80,117 @@ export interface TripItem {
   title: Bi; meta: Bi; checked: boolean; assignee: string; date: string; duration_min: number | null;
   packing_category: string;
   home_hint: { time: string; day_delta: number; city: string } | null;
+  linked_doc?: TripLinkedDoc | null;
+}
+export interface TripDocument {
+  id: string;
+  project_id: number;
+  trip_item_id: number | null;
+  uploader_name: string;
+  title: string;
+  doc_kind: TripDocKind;
+  mime_type: string;
+  ext: string;
+  original_name: string;
+  byte_size: number;
+  parsed_summary: string;
+  has_extracted_text: boolean;
+  storage_backend: "local" | "local+gdrive" | string;
+  gdrive_file_id: string;
+  gdrive_web_url: string;
+  gdrive_synced_at: number;
+  created_at: number;
+  file_url: string;
+}
+export interface TripTodo {
+  id: number;
+  project_id: number;
+  title: string;
+  stage: TripTodoStage;
+  assignee: string;
+  due_date: string;
+  done: boolean;
+  note: string;
+  created_by: string;
+  created_at: number;
+  updated_at: number;
+}
+export interface TripMemo {
+  body_md: string;
+  updated_by: string;
+  updated_at: number;
+}
+export interface TripCoopSettings {
+  enabled: boolean;
+  token: string;
+  share_path: string;
+  allow_write: boolean;
+  has_passcode: boolean;
+  include_vault: boolean;
+  include_memo: boolean;
+}
+export interface TripGDriveConfig {
+  configured: boolean;
+  auth_mode: "oauth_refresh" | "access_token";
+  folder_id: string;
+  folder_name: string;
+  auto_sync: boolean;
+  last_sync_at: number;
+  last_error: string;
+}
+export interface TripStorageStats {
+  server_total_bytes: number;
+  server_free_bytes: number;
+  trip_doc_count: number;
+  trip_used_bytes: number;
+  account_used_bytes: number;
+  gdrive: TripGDriveConfig;
+}
+export interface TripHubState {
+  project_id: number;
+  documents: TripDocument[];
+  todos: TripTodo[];
+  memo: TripMemo;
+  coop: TripCoopSettings;
+  storage: TripStorageStats;
+  can_manage_coop: boolean;
+}
+export interface PublicTripCoopItem {
+  id: number;
+  day: number;
+  kind: "transit" | "stay" | "activity";
+  start: string;
+  end: string;
+  origin_tz: string;
+  dest_tz: string;
+  day_offset: number;
+  badge: string;
+  title: Bi;
+  meta: Bi;
+  who: string;
+}
+export interface PublicTripCoopData {
+  locked: boolean;
+  title?: Bi;
+  destination?: Bi;
+  allow_write?: boolean;
+  include_vault?: boolean;
+  include_memo?: boolean;
+  linked_ledger_path?: string;
+  trip?: {
+    id: number;
+    name: Bi;
+    destination: Bi;
+    timezone: string;
+    tz_offset: string;
+    start_date: string;
+    end_date: string;
+    members: { username: string; display_name: string; role: string }[];
+  };
+  items?: PublicTripCoopItem[];
+  documents?: TripDocument[];
+  todos?: TripTodo[];
+  memo?: TripMemo;
 }
 export interface Block {
   id: number; date?: string; start: string; end: string; task_id?: number | null; title: Bi; track: "human" | "agent";
@@ -118,7 +238,7 @@ export interface AutopilotRun {
 }
 export interface Channel { id: number; provider: string; label: string; enabled: boolean; min_tier: string; respect_focus_dnd: boolean; webhook_url?: string }
 export interface ManifestStep { kind: string; title: string; title_en?: string; start?: string; end?: string; date?: string; [k: string]: unknown }
-export type ChatActionKind = "create_trip" | "create_task" | "update_task" | "create_trip_item" | "update_trip_item" | "delete_trip_item" | "add_trip_expense" | "add_ledger_expense" | "create_booking" | "create_block" | "move_block" | "delete_block" | "toggle_habit" | "create_vault_item" | "update_vault_item" | "save_memory" | "manifest";
+export type ChatActionKind = "create_trip" | "create_task" | "update_task" | "create_trip_item" | "update_trip_item" | "delete_trip_item" | "create_trip_todo" | "update_trip_memo" | "add_trip_expense" | "add_ledger_expense" | "create_booking" | "create_block" | "move_block" | "delete_block" | "toggle_habit" | "create_vault_item" | "update_vault_item" | "save_memory" | "manifest";
 export interface ChatAction { kind: ChatActionKind; title: string; steps?: ManifestStep[]; [k: string]: unknown }
 export interface ChatActionResult {
   type: ChatActionKind; status: "applied" | "queued" | "observed" | "skipped" | "undone"; id?: string | number; title?: string;
@@ -252,6 +372,7 @@ export interface BookingParseResponse {
   draft: BookingDraft;
   drafts?: BookingDraft[];
   engine?: ChatEngineMeta;
+  vault_doc?: TripDocument | null;
 }
 export interface WeatherDay { date: string; min_c: number; max_c: number; precip_pct: number; condition: string; label: Bi }
 export interface RadarAlert {
@@ -300,6 +421,7 @@ export interface Message {
     citations?: string[];
     bullets?: string[];
     ui_intents?: OrbitUiIntent[];
+    archived_trip_docs?: { id: string; project_id: number; title: string; ext: string; file_url: string }[];
   };
 }
 export interface ChatStreamDone {

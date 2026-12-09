@@ -86,8 +86,10 @@ _MUTATION_FOLLOWUP_RE = re.compile(
 MEMORY_CATEGORIES = ("preference", "schedule_rule", "fact", "style")
 MAX_PLAN_ACTIONS = 12
 ALLOWED_IMAGE_MIMES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+ALLOWED_ATTACHMENT_MIMES = {**ALLOWED_IMAGE_MIMES, "application/pdf": "pdf"}
 MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
-MAX_TOTAL_ATTACHMENT_BYTES = 8 * 1024 * 1024
+MAX_PDF_ATTACHMENT_BYTES = 12 * 1024 * 1024
+MAX_TOTAL_ATTACHMENT_BYTES = 16 * 1024 * 1024
 MAX_ATTACHMENTS_PER_MESSAGE = 3
 MAX_IMAGE_DIMENSION = 8192
 MAX_IMAGE_PIXELS = 25_000_000
@@ -164,6 +166,14 @@ def verify_image_bytes(raw: bytes, declared_mime: str) -> tuple[str, int, int]:
     return ALLOWED_IMAGE_MIMES[declared_mime], width, height
 
 
+def verify_attachment_bytes(raw: bytes, declared_mime: str) -> tuple[str, int, int]:
+    if declared_mime == "application/pdf":
+        if not (0 < len(raw) <= MAX_PDF_ATTACHMENT_BYTES) or not raw.lstrip()[:5].startswith(b"%PDF-"):
+            raise ValueError("invalid or oversized PDF")
+        return "pdf", 0, 0
+    return verify_image_bytes(raw, declared_mime)
+
+
 @contextmanager
 def _attachment_directory(uid: int, *, create: bool = False):
     root = config.data_dir() / "chat_attachments"
@@ -201,15 +211,16 @@ def write_chat_attachment(uid: int, att_id: str, ext: str, raw: bytes) -> None:
 
 def read_chat_attachment(row) -> bytes:
     name = f"{row['id']}.{row['ext']}"
+    max_limit = MAX_PDF_ATTACHMENT_BYTES if row["mime_type"] == "application/pdf" else MAX_ATTACHMENT_BYTES
     with _attachment_directory(row["user_id"]) as directory:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         with os.fdopen(fd, "rb") as file:
             info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size != row["byte_size"] or info.st_size > MAX_ATTACHMENT_BYTES:
-                raise OSError("invalid image file")
+            if not stat.S_ISREG(info.st_mode) or info.st_size != row["byte_size"] or info.st_size > max_limit:
+                raise OSError("invalid attachment file")
             raw = file.read(info.st_size + 1)
     if len(raw) != info.st_size or hashlib.sha256(raw).hexdigest() != row["sha256"]:
-        raise OSError("invalid image checksum")
+        raise OSError("invalid attachment checksum")
     return raw
 
 
@@ -985,6 +996,7 @@ def explicit_chat_action(text: str, agent_key: str) -> dict | None:
 _ACTION_TYPES = frozenset((
     "create_trip", "create_task", "update_task", "create_block", "move_block", "delete_block",
     "create_trip_item", "update_trip_item", "delete_trip_item", "add_trip_expense", "add_ledger_expense",
+    "create_trip_todo", "update_trip_memo",
     "toggle_habit", "create_vault_item", "update_vault_item", "save_memory",
 ))
 # Gateway categories are normalized to the existing Work, Schedule, Trip and Life Vault schemas.
@@ -1053,6 +1065,59 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         if key in AGENT_KEYS and category in MEMORY_CATEGORIES and content:
             return {**clean, "agent_key": key, "category": category, "content": content, "title": content[:120]}
         return None
+    if kind == "update_trip_memo":
+        trip_id = _ref(action, "trip_id")
+        memo_text = _text(action, "content", 2000) or _text(action, "append", 2000)
+        mode = "replace" if _text(action, "mode", 16).lower() == "replace" else "append"
+        trip_row = db.execute(
+            "SELECT p.id, p.name_zh, p.name_en FROM projects p JOIN project_members m ON p.id=m.project_id "
+            "WHERE p.id=? AND p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor')",
+            (trip_id, user_id),
+        ).fetchone() if trip_id else db.execute(
+            "SELECT p.id, p.name_zh, p.name_en FROM projects p JOIN project_members m ON p.id=m.project_id "
+            "WHERE p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor') ORDER BY p.id LIMIT 1",
+            (user_id,),
+        ).fetchone()
+        if trip_row and memo_text:
+            return {
+                **clean, "trip_id": int(trip_row["id"]), "content": memo_text, "mode": mode,
+                "title": f"{trip_row['name_zh']} · 备忘录", "title_en": f"{trip_row['name_en']} · Memo",
+            }
+        return None
+    if kind == "create_trip_todo":
+        trip_id = _ref(action, "trip_id")
+        raw_trip = action.get("trip_id")
+        todo_title = _text(action, "title", 120)
+        if not todo_title:
+            return None
+        stage = _text(action, "stage", 20).lower()
+        if stage not in ("pre_trip", "booking", "on_trip", "return"):
+            stage = "pre_trip"
+        assignee = _text(action, "assignee", 40)
+        due_date = _iso_day(_text(action, "due_date"))
+        if trip_id is not None:
+            ok_trip = db.execute(
+                "SELECT 1 FROM projects p JOIN project_members m ON p.id=m.project_id "
+                "WHERE p.id=? AND p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor')",
+                (trip_id, user_id),
+            ).fetchone()
+            if not ok_trip:
+                return None
+        elif pending_trip and raw_trip in (None, "", "new", "NEW", 0, "0"):
+            trip_id = None
+        else:
+            fallback_trip = db.execute(
+                "SELECT p.id FROM projects p JOIN project_members m ON p.id=m.project_id "
+                "WHERE p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor') ORDER BY p.id LIMIT 1",
+                (user_id,),
+            ).fetchone()
+            if not fallback_trip:
+                return None
+            trip_id = int(fallback_trip["id"])
+        return {
+            **clean, "trip_id": trip_id, "title": todo_title, "stage": stage,
+            "assignee": assignee, "due_date": due_date,
+        }
     if kind == "update_task":
         task_id = _ref(action, "task_id")
         status = _text(action, "status")
@@ -1326,6 +1391,46 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             dest_zh=action.get("destination") or title, dest_en=action.get("destination") or title,
         )
         return ref, {"kind": "delete_trip_project", "project_id": ref}
+    if kind == "create_trip_todo":
+        target_trip_id = action["trip_id"] if action.get("trip_id") is not None else created_trip_id
+        if target_trip_id is None:
+            raise ValueError("missing trip_id for create_trip_todo")
+        user_row = db.execute("SELECT display_name, username FROM users WHERE id=?", (user_id,)).fetchone()
+        creator = (user_row["display_name"] or user_row["username"]) if user_row else "Orbit"
+        now_ts = int(time.time())
+        cur = db.execute(
+            "INSERT INTO trip_todos(project_id,title,stage,assignee,due_date,done,note,created_by,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,0,'',?,?,?)",
+            (int(target_trip_id), title, action.get("stage", "pre_trip"), action.get("assignee", ""),
+             action.get("due_date", ""), creator, now_ts, now_ts),
+        )
+        tid = int(cur.lastrowid)
+        return tid, {"kind": "delete_trip_todo", "todo_id": tid}
+    if kind == "update_trip_memo":
+        target_trip_id = int(action["trip_id"])
+        prev_row = db.execute(
+            "SELECT trip_memo_md, trip_memo_updated_by, trip_memo_updated_at FROM projects WHERE id=?",
+            (target_trip_id,),
+        ).fetchone()
+        prev_md = prev_row["trip_memo_md"] if prev_row else ""
+        if action.get("mode") == "replace" or not prev_md.strip():
+            next_md = action["content"].strip()
+        else:
+            next_md = f"{prev_md.rstrip()}\n\n{action['content'].strip()}"
+        user_row = db.execute("SELECT display_name, username FROM users WHERE id=?", (user_id,)).fetchone()
+        updater = (user_row["display_name"] or user_row["username"]) if user_row else "Orbit"
+        now_ts = int(time.time())
+        db.execute(
+            "UPDATE projects SET trip_memo_md=?, trip_memo_updated_by=?, trip_memo_updated_at=?, updated_at=? WHERE id=?",
+            (next_md[:12000], updater, now_ts, now_ts, target_trip_id),
+        )
+        return target_trip_id, {
+            "kind": "restore_trip_memo",
+            "project_id": target_trip_id,
+            "prev_md": prev_md,
+            "prev_by": prev_row["trip_memo_updated_by"] if prev_row else "",
+            "prev_at": int(prev_row["trip_memo_updated_at"] or 0) if prev_row else 0,
+        }
     if kind == "create_task":
         target_pid = project_id
         if target_pid is None:
@@ -1338,6 +1443,59 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             )
         ref = seed.add_task(db, target_pid, title, title, prio=_PRIORITIES[action["priority"]], due=action["due_date"])
         return ref, {"kind": "delete_task", "task_id": ref}
+    if kind == "update_trip_memo":
+        trip_id = _ref(action, "trip_id")
+        memo_text = _text(action, "content", 2000) or _text(action, "append", 2000)
+        mode = "replace" if _text(action, "mode", 16).lower() == "replace" else "append"
+        trip_row = db.execute(
+            "SELECT p.id, p.name_zh, p.name_en FROM projects p JOIN project_members m ON p.id=m.project_id "
+            "WHERE p.id=? AND p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor')",
+            (trip_id, user_id),
+        ).fetchone() if trip_id else db.execute(
+            "SELECT p.id, p.name_zh, p.name_en FROM projects p JOIN project_members m ON p.id=m.project_id "
+            "WHERE p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor') ORDER BY p.id LIMIT 1",
+            (user_id,),
+        ).fetchone()
+        if trip_row and memo_text:
+            return {
+                **clean, "trip_id": int(trip_row["id"]), "content": memo_text, "mode": mode,
+                "title": f"{trip_row['name_zh']} · 备忘录", "title_en": f"{trip_row['name_en']} · Memo",
+            }
+        return None
+    if kind == "create_trip_todo":
+        trip_id = _ref(action, "trip_id")
+        raw_trip = action.get("trip_id")
+        todo_title = _text(action, "title", 120)
+        if not todo_title:
+            return None
+        stage = _text(action, "stage", 20).lower()
+        if stage not in ("pre_trip", "booking", "on_trip", "return"):
+            stage = "pre_trip"
+        assignee = _text(action, "assignee", 40)
+        due_date = _iso_day(_text(action, "due_date"))
+        if trip_id is not None:
+            ok_trip = db.execute(
+                "SELECT 1 FROM projects p JOIN project_members m ON p.id=m.project_id "
+                "WHERE p.id=? AND p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor')",
+                (trip_id, user_id),
+            ).fetchone()
+            if not ok_trip:
+                return None
+        elif pending_trip and raw_trip in (None, "", "new", "NEW", 0, "0"):
+            trip_id = None
+        else:
+            fallback_trip = db.execute(
+                "SELECT p.id FROM projects p JOIN project_members m ON p.id=m.project_id "
+                "WHERE p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor') ORDER BY p.id LIMIT 1",
+                (user_id,),
+            ).fetchone()
+            if not fallback_trip:
+                return None
+            trip_id = int(fallback_trip["id"])
+        return {
+            **clean, "trip_id": trip_id, "title": todo_title, "stage": stage,
+            "assignee": assignee, "due_date": due_date,
+        }
     if kind == "update_task":
         ref = action["task_id"]
         prev_row = dict(db.execute("SELECT status,priority,due_date,estimate_min FROM tasks WHERE id=?", (ref,)).fetchone())

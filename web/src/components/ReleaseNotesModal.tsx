@@ -19,6 +19,62 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "agent_pdf_gdrive_vault":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="22" y="20" width="152" height="116" rx="10" className="rn-card-surface" />
+            <rect x="30" y="28" width="136" height="32" rx="7" className="rn-card-tint" />
+            <rect x="36" y="34" width="26" height="20" rx="4" fill="#c44536" fillOpacity="0.18" />
+            <text x="49" y="47" textAnchor="middle" className="rn-mono-sm">PDF</text>
+            <text x="114" y="42" textAnchor="middle" className="rn-txt-bold">{zh ? "机票 / 酒店单" : "Ticket PDF"}</text>
+            <text x="114" y="54" textAnchor="middle" className="rn-mono-sm">NH959 · KIX-PVG</text>
+            <rect x="30" y="68" width="136" height="28" rx="7" fill="var(--accent)" fillOpacity="0.14" stroke="var(--accent)" strokeOpacity="0.38" />
+            <text x="98" y="86" textAnchor="middle" className="rn-txt-bold">{zh ? "Roam 自动提取入舱" : "Auto-extracted"}</text>
+            <rect x="30" y="102" width="136" height="24" rx="6" className="rn-card-tint" />
+            <text x="98" y="118" textAnchor="middle" className="rn-mono-sm">{zh ? "关联行程卡 · 凭证存根" : "Linked Voucher Stub"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="182" y="20" width="156" height="116" rx="10" className="rn-card-surface" />
+            <text x="260" y="39" textAnchor="middle" className="rn-txt-bold">{zh ? "本机网盘 + Drive 备份" : "Local Vault + Drive"}</text>
+            <rect x="192" y="48" width="136" height="24" rx="6" className="rn-card-tint" />
+            <text x="260" y="64" textAnchor="middle" className="rn-mono-sm">{zh ? "本机直连预览 · 880+ GB" : "Fast Local · 880+ GB"}</text>
+            <rect x="192" y="78" width="136" height="24" rx="6" fill="var(--accent)" fillOpacity="0.13" />
+            <text x="260" y="94" textAnchor="middle" className="rn-mono-sm">{zh ? "Google Drive 自动双写" : "Google Drive Sync"}</text>
+            <text x="260" y="120" textAnchor="middle" className="rn-mono-sm">{zh ? "在线预览 · 下载 · 垃圾站" : "Preview · Download · Trash"}</text>
+          </g>
+        </svg>
+      );
+
+    case "trip_coop_vault_memo":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="22" y="20" width="152" height="116" rx="10" className="rn-card-surface" />
+            <rect x="30" y="28" width="136" height="32" rx="7" fill="var(--accent)" fillOpacity="0.14" stroke="var(--accent)" strokeOpacity="0.4" />
+            <text x="98" y="42" textAnchor="middle" className="rn-txt-bold">{zh ? "免注册同行共享" : "Zero-Signup Co-op"}</text>
+            <text x="98" y="54" textAnchor="middle" className="rn-mono-sm">/?trip_coop=...</text>
+            <rect x="30" y="68" width="65" height="24" rx="6" className="rn-card-tint" />
+            <text x="62.5" y="84" textAnchor="middle" className="rn-mono-sm">{zh ? "同行共编" : "Co-edit"}</text>
+            <rect x="101" y="68" width="65" height="24" rx="6" className="rn-card-tint" />
+            <text x="133.5" y="84" textAnchor="middle" className="rn-mono-sm">{zh ? "口令保护" : "Passcode"}</text>
+            <text x="98" y="115" textAnchor="middle" className="rn-mono-sm">{zh ? "旅伴可传 PDF · 改备忘" : "Guests upload & edit"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="182" y="20" width="156" height="116" rx="10" className="rn-card-surface" />
+            <text x="260" y="39" textAnchor="middle" className="rn-txt-bold">{zh ? "待办清单 · 共享备忘录" : "Trip Todos & Memo"}</text>
+            <rect x="192" y="48" width="136" height="22" rx="5" className="rn-card-tint" />
+            <circle cx="203" cy="59" r="4" fill="var(--accent)" />
+            <text x="214" y="63" className="rn-mono-sm">{zh ? "预订机场接送 / 保险" : "Airport transfer"}</text>
+            <rect x="192" y="76" width="136" height="48" rx="6" className="rn-card-tint" />
+            <text x="202" y="93" className="rn-txt-bold">{zh ? "# 民宿门锁与集合点" : "# Check-in & Notes"}</text>
+            <text x="202" y="111" className="rn-mono-sm">{zh ? "密码 #4512 · 11:00 退房" : "Code #4512 · 11:00 out"}</text>
+          </g>
+        </svg>
+      );
+
     case "android_gesture_bar_fusion":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

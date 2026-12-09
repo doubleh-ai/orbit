@@ -1,4 +1,4 @@
-const CACHE = "orbit-shell-v39";
+const CACHE = "orbit-shell-v40";
 const SHARE_INBOX_KEY = "/__orbit_share_inbox__";
 const SHELL = [
   "/",
@@ -87,7 +87,7 @@ self.addEventListener("fetch", (event) => {
 
   if (req.method !== "GET") return;
   if (url.origin !== self.location.origin || url.pathname.startsWith("/api/") || url.pathname === "/manifest.webmanifest") return;
-  const guestLink = url.searchParams.has("meet") || url.searchParams.has("trip") || url.searchParams.has("portal");
+  const guestLink = url.searchParams.has("meet") || url.searchParams.has("trip") || url.searchParams.has("trip_coop") || url.searchParams.has("portal") || url.searchParams.has("ledger") || url.searchParams.has("project");
   const shellAsset =
     url.pathname === "/" ||
     url.pathname.startsWith("/assets/") ||

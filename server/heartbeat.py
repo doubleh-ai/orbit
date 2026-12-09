@@ -347,6 +347,7 @@ _DELETE_TARGETS = {
     "delete_memory": ("companion_memories", "memory_id", "user_id=?"),
     "delete_task": ("tasks", "task_id", _TASK_SCOPE),
     "delete_trip_item": ("trip_items", "item_id", _MEMBER_SCOPE),
+    "delete_trip_todo": ("trip_todos", "todo_id", _MEMBER_SCOPE),
     "delete_trip_expense": ("trip_expenses", "expense_id", _MEMBER_SCOPE),
     "delete_trip_project": ("projects", "project_id", "owner_id=? AND domain='trip'"),
     "delete_vault_item": ("life_vault", "item_id", "user_id=?"),
@@ -471,6 +472,18 @@ def reverse_run_action(db, user_id: int, payload: dict) -> None:
              prev.get("billing_cycle", "once"), prev.get("cadence_days", 365), item_id, user_id),
         ).rowcount != 1:
             raise ValueError("vault item is no longer available to undo")
+    elif kind == "restore_trip_memo":
+        pid = payload.get("project_id")
+        allowed = db.execute(
+            "SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role IN ('owner','editor')",
+            (pid, user_id),
+        ).fetchone()
+        if not allowed:
+            raise ValueError("trip is no longer writable to undo")
+        db.execute(
+            "UPDATE projects SET trip_memo_md=?, trip_memo_updated_by=?, trip_memo_updated_at=? WHERE id=?",
+            (payload.get("prev_md", ""), payload.get("prev_by", ""), int(payload.get("prev_at") or 0), pid),
+        )
     else:
         raise ValueError("run has no reversible action")
 

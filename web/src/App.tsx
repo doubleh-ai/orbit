@@ -9,6 +9,7 @@ import { GuestLedgerView } from "./components/GuestLedgerView";
 import { GuestMeetView } from "./components/GuestMeetView";
 import { GuestPortalView } from "./components/GuestPortalView";
 import { GuestProjectView } from "./components/GuestProjectView";
+import { GuestTripCoopView } from "./components/GuestTripCoopView";
 import { GuestTripView } from "./components/GuestTripView";
 import { AgentsIcon, LedgerIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
 import { LedgerView } from "./components/LedgerView";
@@ -56,6 +57,7 @@ export default function App() {
   const query = useMemo(() => new URLSearchParams(window.location.search), []);
   const meetToken = query.get("meet");
   const tripToken = query.get("trip");
+  const tripCoopToken = query.get("trip_coop");
   const portalToken = query.get("portal");
   const ledgerToken = query.get("ledger");
   const projectToken = query.get("project");
@@ -679,6 +681,9 @@ export default function App() {
   }
   if (portalToken !== null) {
     return <GuestPortalView token={portalToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
+  }
+  if (tripCoopToken !== null) {
+    return <GuestTripCoopView token={tripCoopToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
   }
   if (tripToken !== null) {
     return <GuestTripView token={tripToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;

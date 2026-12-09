@@ -1,0 +1,660 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  BedDouble, CalendarDays, Check, Copy, Download, Eye, FileText, FolderArchive,
+  Image as ImageIcon, Lock, MapPin, Moon, Orbit, Pencil, Plane, Plus, Sun, Upload, Users, Wallet,
+} from "lucide-react";
+import { ApiError } from "../api";
+import { shortDate } from "../time";
+import type { Bi, Locale, PublicTripCoopData, PublicTripCoopItem, Theme, TripDocKind, TripDocument, TripTodo, TripTodoStage } from "../types";
+import { Empty, Seg, Select, Switch } from "../ui";
+import { copyTripPassLink } from "./GuestTripView";
+import { Monogram } from "./MascotAvatar";
+import { DOC_KIND_FILTERS, formatBytes, readFileAsDataUrl, TODO_STAGE_FILTERS, TripDocPreviewModal, TripMemoMarkdown } from "./TripHubPanels";
+import "../styles/trip-hub.css";
+
+async function coopFetch<T>(path: string, code: string, method = "GET", body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (code) headers["X-Orbit-Trip-Code"] = code;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const resp = await fetch(path, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!resp.ok) {
+    let detail = resp.statusText;
+    try {
+      const err = (await resp.json()) as { detail?: string };
+      if (err.detail) detail = err.detail;
+    } catch { /* ignore */ }
+    throw new ApiError(resp.status, detail);
+  }
+  return (await resp.json()) as T;
+}
+
+export function GuestTripCoopView({
+  token,
+  t,
+  locale,
+  theme,
+  toggleLang,
+  toggleTheme,
+}: {
+  token: string;
+  t: (k: string, vars?: Record<string, string | number>) => string;
+  locale: Locale;
+  theme: Theme;
+  toggleLang: () => void;
+  toggleTheme: () => void;
+}) {
+  const [passcode, setPasscode] = useState<string>(() => {
+    try { return sessionStorage.getItem(`orbit.trip_coop_code.${token}`) || ""; } catch { return ""; }
+  });
+  const [codeDraft, setCodeDraft] = useState("");
+  const [codeErr, setCodeErr] = useState("");
+  const [guestName, setGuestName] = useState<string>(() => {
+    try { return localStorage.getItem("orbit.coop_guest_name") || ""; } catch { return ""; }
+  });
+  const [data, setData] = useState<PublicTripCoopData | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const [tab, setTab] = useState<"overview" | "vault" | "memo">("overview");
+  const [copiedMsg, setCopiedMsg] = useState("");
+  const [previewDoc, setPreviewDoc] = useState<TripDocument | null>(null);
+
+  // Itinerary quick add state
+  const [stopDay, setStopDay] = useState(1);
+  const [stopKind, setStopKind] = useState<"activity" | "transit" | "stay">("activity");
+  const [stopTime, setStopTime] = useState("");
+  const [stopTitle, setStopTitle] = useState("");
+  const [addingStop, setAddingStop] = useState(false);
+
+  // Vault state
+  const [docFilter, setDocFilter] = useState<"all" | TripDocKind>("all");
+  const [autoExtract, setAutoExtract] = useState(true);
+  const [uploading, setUploading] = useState(false);
+
+  // Todos & Memo state
+  const [stageFilter, setStageFilter] = useState<"all" | TripTodoStage>("all");
+  const [todoTitle, setTodoTitle] = useState("");
+  const [todoStage, setTodoStage] = useState<TripTodoStage>("pre_trip");
+  const [addingTodo, setAddingTodo] = useState(false);
+  const [editingMemo, setEditingMemo] = useState(false);
+  const [memoDraft, setMemoDraft] = useState("");
+  const [savingMemo, setSavingMemo] = useState(false);
+
+  const bi = useCallback((val?: Bi) => {
+    if (!val) return "";
+    return val[locale] || val[locale === "zh" ? "en" : "zh"] || "";
+  }, [locale]);
+
+  const effectiveGuest = guestName.trim() || (locale === "zh" ? "同行伙伴" : "Companion");
+
+  const loadCoop = useCallback(async (codeToUse: string) => {
+    if (!token) {
+      setUnavailable(true);
+      return;
+    }
+    try {
+      const payload = await coopFetch<PublicTripCoopData>(`/api/public/trip-coop/${encodeURIComponent(token)}`, codeToUse);
+      setData(payload);
+      setUnavailable(false);
+      setCodeErr("");
+      if (!payload.locked && codeToUse) {
+        try { sessionStorage.setItem(`orbit.trip_coop_code.${token}`, codeToUse); } catch { /* ignore */ }
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setCodeErr(t("guestCoopWrongCode"));
+        setData((prev) => prev ?? { locked: true });
+      } else {
+        setUnavailable(true);
+      }
+    }
+  }, [token, t]);
+
+  useEffect(() => {
+    void loadCoop(passcode);
+  }, [loadCoop, passcode]);
+
+  function updateGuestName(val: string) {
+    setGuestName(val);
+    try { localStorage.setItem("orbit.coop_guest_name", val); } catch { /* ignore */ }
+  }
+
+  async function handleAddStop() {
+    if (!stopTitle.trim() || addingStop) return;
+    setAddingStop(true);
+    try {
+      await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/items`, passcode, "POST", {
+        kind: stopKind,
+        day_index: Math.max(1, Math.min(60, stopDay || 1)),
+        start_time: stopTime,
+        title: stopTitle.trim(),
+        guest_name: effectiveGuest,
+      });
+      setStopTitle("");
+      setStopTime("");
+      await loadCoop(passcode);
+    } finally {
+      setAddingStop(false);
+    }
+  }
+
+  async function handleUploadDocs(files: FileList | null) {
+    if (!files || !files.length || uploading) return;
+    setUploading(true);
+    try {
+      for (const file of Array.from(files)) {
+        const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+        const dataUrl = await readFileAsDataUrl(file);
+        await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/documents`, passcode, "POST", {
+          filename: file.name,
+          mime_type: isPdf ? "application/pdf" : file.type,
+          data_url: dataUrl,
+          auto_parse: autoExtract,
+          auto_commit: autoExtract,
+          guest_name: effectiveGuest,
+        });
+      }
+      await loadCoop(passcode);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleAddTodo() {
+    if (!todoTitle.trim() || addingTodo) return;
+    setAddingTodo(true);
+    try {
+      await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/todos`, passcode, "POST", {
+        title: todoTitle.trim(),
+        stage: todoStage,
+        assignee: effectiveGuest,
+        guest_name: effectiveGuest,
+      });
+      setTodoTitle("");
+      await loadCoop(passcode);
+    } finally {
+      setAddingTodo(false);
+    }
+  }
+
+  async function handleToggleTodo(td: TripTodo) {
+    if (!data?.allow_write) return;
+    await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/todos/${td.id}`, passcode, "PATCH", {
+      done: !td.done,
+    });
+    await loadCoop(passcode);
+  }
+
+  async function handleSaveMemo() {
+    setSavingMemo(true);
+    try {
+      await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/memo`, passcode, "PUT", {
+        body_md: memoDraft,
+        guest_name: effectiveGuest,
+      });
+      setEditingMemo(false);
+      await loadCoop(passcode);
+    } finally {
+      setSavingMemo(false);
+    }
+  }
+
+  if (unavailable) {
+    return (
+      <div className="guest-coop-screen">
+        <div className="guest-coop-shell">
+          <header className="guest-coop-topbar">
+            <a href="/" className="guest-coop-brand"><Orbit size={20} strokeWidth={1.7} /> Orbit</a>
+            <div className="row-gap">
+              <button type="button" className="top-pill" onClick={toggleLang}>{t("tripPassLanguage")}</button>
+              <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>
+                {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+              </button>
+            </div>
+          </header>
+          <section className="card pad"><Empty>{t("guestCoopUnavailable")}</Empty></section>
+        </div>
+      </div>
+    );
+  }
+
+  if (!data || data.locked) {
+    return (
+      <div className="guest-coop-screen">
+        <div className="guest-coop-shell">
+          <header className="guest-coop-topbar">
+            <a href="/" className="guest-coop-brand"><Orbit size={20} strokeWidth={1.7} /> Orbit</a>
+            <div className="row-gap">
+              <button type="button" className="top-pill" onClick={toggleLang}>{t("tripPassLanguage")}</button>
+              <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>
+                {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+              </button>
+            </div>
+          </header>
+          {data?.locked && (
+            <section className="card pad stack guest-coop-lock-card" style={{ marginInline: "auto" }}>
+              <div className="row-gap">
+                <Lock size={18} strokeWidth={1.8} />
+                <strong>{bi(data.title) || t("guestCoopBadge")}</strong>
+              </div>
+              <h3>{t("guestCoopLockedTitle")}</h3>
+              <p className="muted small">{t("guestCoopLockedHint")}</p>
+              <form
+                className="stack"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!codeDraft.trim()) return;
+                  setPasscode(codeDraft.trim());
+                }}
+              >
+                <input
+                  type="password"
+                  value={codeDraft}
+                  onChange={(e) => setCodeDraft(e.target.value)}
+                  placeholder="••••"
+                  autoFocus
+                  required
+                />
+                {codeErr && <p className="chat-error">{codeErr}</p>}
+                <button type="submit" className="btn primary">{t("guestCoopUnlockBtn")}</button>
+              </form>
+            </section>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const trip = data.trip!;
+  const canEdit = Boolean(data.allow_write);
+  const items = data.items ?? [];
+  const docs = data.documents ?? [];
+  const todos = data.todos ?? [];
+  const memo = data.memo ?? { body_md: "", updated_by: "", updated_at: 0 };
+  const docByItem = new Map<number, TripDocument>();
+  for (const d of docs) {
+    if (d.trip_item_id && !docByItem.has(d.trip_item_id)) docByItem.set(d.trip_item_id, d);
+  }
+
+  const days = Array.from(new Set(items.map((it) => it.day || 1))).sort((a, bNum) => a - bNum);
+  const dayDate = (n: number) => (trip.start_date ? new Date(Date.parse(trip.start_date) + (n - 1) * 86400000).toISOString().slice(0, 10) : "");
+
+  const navOptions: { id: "overview" | "vault" | "memo"; label: string; shortLabel: string }[] = [
+    { id: "overview", label: t("tripTabOverview"), shortLabel: t("tripTabOverviewShort") },
+  ];
+  if (data.include_vault) {
+    navOptions.push({ id: "vault", label: `${t("tripTabVault")} (${docs.length})`, shortLabel: t("tripTabVaultShort") });
+  }
+  if (data.include_memo) {
+    navOptions.push({ id: "memo", label: `${t("tripTabMemo")} (${todos.filter((x) => !x.done).length})`, shortLabel: t("tripTabMemoShort") });
+  }
+
+  const visibleDocs = docFilter === "all" ? docs : docs.filter((d) => d.doc_kind === docFilter);
+  const visibleTodos = stageFilter === "all" ? todos : todos.filter((td) => td.stage === stageFilter);
+
+  return (
+    <div className="guest-coop-screen">
+      <div className="guest-coop-shell">
+        <header className="guest-coop-topbar">
+          <a href="/" className="guest-coop-brand"><Orbit size={20} strokeWidth={1.75} /> Orbit</a>
+          <div className="row-gap wrap">
+            {canEdit && (
+              <label className="guest-coop-nick">
+                <Users size={13} strokeWidth={1.75} />
+                <span className="muted">{t("guestCoopNicknameLabel")}:</span>
+                <input
+                  value={guestName}
+                  onChange={(e) => updateGuestName(e.target.value)}
+                  placeholder={t("guestCoopNicknamePh")}
+                  maxLength={32}
+                />
+              </label>
+            )}
+            <button type="button" className="top-pill" onClick={toggleLang}>{t("tripPassLanguage")}</button>
+            <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>
+              {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+            </button>
+          </div>
+        </header>
+
+        <section className="card pad guest-coop-hero">
+          <div className="stack" style={{ gap: 8 }}>
+            <div className="row-gap wrap">
+              <span className="badge pin"><Users size={12} /> {t("guestCoopBadge")}</span>
+              <span className={`badge${canEdit ? " shield" : ""}`}>
+                {canEdit ? t("guestCoopEditableBadge") : t("guestCoopReadOnlyBadge")}
+              </span>
+              <span className="badge tnum">{trip.timezone} · {trip.tz_offset}</span>
+            </div>
+            <h1>{bi(trip.name)}</h1>
+            <div className="row-gap wrap muted small">
+              {bi(trip.destination) && <span><MapPin size={14} /> {bi(trip.destination)}</span>}
+              {(trip.start_date || trip.end_date) && (
+                <span className="tnum"><CalendarDays size={14} /> {shortDate(trip.start_date, locale)} – {shortDate(trip.end_date, locale)}</span>
+              )}
+            </div>
+            <div className="chips">
+              {trip.members.map((m) => (
+                <span key={m.username} className="chip">
+                  <Monogram name={m.display_name} size={18} />
+                  <span>{m.display_name}</span>
+                </span>
+              ))}
+            </div>
+          </div>
+          <div className="row-gap wrap">
+            {data.linked_ledger_path && (
+              <a className="btn sm" href={data.linked_ledger_path} target="_blank" rel="noopener noreferrer">
+                <Wallet size={14} strokeWidth={1.75} /> {t("guestCoopOpenLedger")}
+              </a>
+            )}
+            <button
+              type="button"
+              className="btn sm"
+              onClick={async () => {
+                const ok = await copyTripPassLink(window.location.href);
+                setCopiedMsg(ok ? t("tripPassCopied") : "");
+                window.setTimeout(() => setCopiedMsg(""), 2000);
+              }}
+            >
+              <Copy size={14} strokeWidth={1.75} /> {copiedMsg || t("tripPassCopy")}
+            </button>
+          </div>
+        </section>
+
+        {navOptions.length > 1 && (
+          <div className="guest-coop-nav">
+            <Seg value={tab} label={bi(trip.name)} onChange={setTab} options={navOptions} />
+          </div>
+        )}
+
+        {tab === "overview" && (
+          <div className="stack">
+            {days.length === 0 && <section className="card pad"><Empty>{t("noStops")}</Empty></section>}
+            {days.map((dNum) => {
+              const dItems = items.filter((it) => (it.day || 1) === dNum);
+              return (
+                <section key={dNum} className="card day">
+                  <header>
+                    <strong>{t("dayN", { n: dNum })}</strong>
+                    <small className="tnum">{shortDate(dayDate(dNum), locale)}</small>
+                  </header>
+                  <ol>
+                    {dItems.map((it: PublicTripCoopItem) => {
+                      const stub = docByItem.get(it.id);
+                      const KindIcon = it.kind === "transit" ? Plane : (it.kind === "stay" ? BedDouble : MapPin);
+                      return (
+                        <li key={it.id} data-kind={it.kind}>
+                          <span className="tnum when">{it.start || "—"}</span>
+                          <span className="grow">
+                            <KindIcon size={13} strokeWidth={1.75} style={{ verticalAlign: "-2px", marginRight: 5 }} />
+                            {it.badge && <span className="badge tnum" style={{ marginRight: 6 }}>{it.badge}</span>}
+                            <strong>{bi(it.title)}</strong>
+                            {bi(it.meta) && <small className="muted"> · {bi(it.meta)}</small>}
+                          </span>
+                          {stub && (
+                            <button type="button" className="trip-stub-chip" onClick={() => setPreviewDoc(stub)}>
+                              <FileText size={12} /> {t("tripStubBtn")}
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </section>
+              );
+            })}
+
+            {canEdit && (
+              <section className="card pad stack">
+                <strong>{t("guestCoopAddStopTitle")}</strong>
+                <form className="trip-todo-form" onSubmit={(e) => { e.preventDefault(); void handleAddStop(); }}>
+                  <input
+                    value={stopTitle}
+                    onChange={(e) => setStopTitle(e.target.value)}
+                    placeholder={t("addStop")}
+                    maxLength={120}
+                    required
+                  />
+                  <Select
+                    ariaLabel={t("bookingKind")}
+                    value={stopKind}
+                    onChange={(v) => setStopKind(v as "activity" | "transit" | "stay")}
+                    options={[
+                      { value: "activity", label: t("kindActivity") },
+                      { value: "transit", label: t("kindTransit") },
+                      { value: "stay", label: t("kindStay") },
+                    ]}
+                  />
+                  <div className="row-gap">
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={stopDay}
+                      onChange={(e) => setStopDay(Number(e.target.value) || 1)}
+                      aria-label={t("dayIndexLabel")}
+                      style={{ width: 64 }}
+                    />
+                    <input
+                      type="time"
+                      value={stopTime}
+                      onChange={(e) => setStopTime(e.target.value)}
+                      aria-label={t("start")}
+                    />
+                  </div>
+                  <button type="submit" className="btn primary sm" disabled={addingStop || !stopTitle.trim()}>
+                    <Plus size={14} /> {t("guestCoopAddStopBtn")}
+                  </button>
+                </form>
+              </section>
+            )}
+          </div>
+        )}
+
+        {tab === "vault" && data.include_vault && (
+          <section className="card pad stack">
+            <div className="row-gap wrap">
+              <div className="grow">
+                <h3 className="guest-coop-sec-title"><FolderArchive size={16} strokeWidth={1.75} /> {t("tripVaultTitle")}</h3>
+                <p className="muted small">{t("tripVaultSubtitle")}</p>
+              </div>
+              {canEdit && (
+                <label className="row-gap small">
+                  <span>{t("tripVaultAutoExtract")}</span>
+                  <Switch checked={autoExtract} onChange={setAutoExtract} label={t("tripVaultAutoExtract")} />
+                </label>
+              )}
+            </div>
+
+            {canEdit && (
+              <label className="trip-vault-dropzone">
+                <span className="trip-vault-drop-ic"><Upload size={18} /></span>
+                <strong>{uploading ? t("tripVaultUploading") : t("tripVaultUploadBtn")}</strong>
+                <span className="muted small">{t("tripVaultDropHint")}</span>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf,image/png,image/jpeg,image/webp"
+                  multiple
+                  disabled={uploading}
+                  onChange={(e) => {
+                    void handleUploadDocs(e.currentTarget.files);
+                    e.currentTarget.value = "";
+                  }}
+                />
+              </label>
+            )}
+
+            <div className="chips">
+              {DOC_KIND_FILTERS.map((f) => (
+                <button key={f.id} type="button" className="chip pick" data-on={docFilter === f.id} onClick={() => setDocFilter(f.id)}>
+                  {t(f.labelKey)}
+                </button>
+              ))}
+            </div>
+
+            {visibleDocs.length === 0 ? (
+              <Empty>{t("tripVaultEmpty")}</Empty>
+            ) : (
+              <div className="trip-doc-grid">
+                {visibleDocs.map((doc) => {
+                  const isPdf = doc.ext === "pdf" || doc.mime_type === "application/pdf";
+                  const dlQs = passcode ? `?code=${encodeURIComponent(passcode)}&download=1` : "?download=1";
+                  return (
+                    <article key={doc.id} className="trip-doc-card">
+                      <div>
+                        <div className="trip-doc-top">
+                          <span className="trip-doc-icon" data-ext={isPdf ? "pdf" : "img"}>
+                            {isPdf ? <FileText size={18} /> : <ImageIcon size={18} />}
+                          </span>
+                          <div className="trip-doc-body">
+                            <strong>{doc.title}</strong>
+                            <div className="trip-doc-sub tnum">
+                              {doc.ext.toUpperCase()} · {formatBytes(doc.byte_size)} · {t("tripDocUploadedBy", { who: doc.uploader_name })}
+                            </div>
+                          </div>
+                        </div>
+                        {doc.parsed_summary && <div className="trip-doc-summary">{doc.parsed_summary}</div>}
+                        <div className="trip-doc-badges">
+                          <span className="badge">{t(`tripDocKind_${doc.doc_kind}`)}</span>
+                        </div>
+                      </div>
+                      <footer className="trip-doc-foot">
+                        <div className="row-gap wrap">
+                          <button type="button" className="btn sm" onClick={() => setPreviewDoc(doc)}>
+                            <Eye size={13} /> {t("tripDocPreview")}
+                          </button>
+                          <a className="btn sm" href={`${doc.file_url}${dlQs}`} download={doc.original_name}>
+                            <Download size={13} /> {t("tripDocDownload")}
+                          </a>
+                        </div>
+                      </footer>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {tab === "memo" && data.include_memo && (
+          <div className="trip-todos-memo-grid">
+            <section className="card pad stack">
+              <div className="row-gap wrap">
+                <div className="grow">
+                  <h3>{t("tripTodosTitle")}</h3>
+                  <p className="muted small">{t("tripTodosSubtitle")}</p>
+                </div>
+                <span className="badge tnum">{t("tripTodoOpenCount", { open: todos.filter((x) => !x.done).length, total: todos.length })}</span>
+              </div>
+              <div className="chips">
+                {TODO_STAGE_FILTERS.map((st) => (
+                  <button key={st.id} type="button" className="chip pick" data-on={stageFilter === st.id} onClick={() => setStageFilter(st.id)}>
+                    {t(st.labelKey)}
+                  </button>
+                ))}
+              </div>
+              {canEdit && (
+                <form className="row-gap wrap" onSubmit={(e) => { e.preventDefault(); void handleAddTodo(); }}>
+                  <input
+                    className="grow"
+                    value={todoTitle}
+                    onChange={(e) => setTodoTitle(e.target.value)}
+                    placeholder={t("tripTodoAddPh")}
+                    maxLength={160}
+                    required
+                  />
+                  <div style={{ width: 132 }}>
+                    <Select
+                      ariaLabel={t("tripTodosTitle")}
+                      value={todoStage}
+                      onChange={(v) => setTodoStage(v as TripTodoStage)}
+                      options={[
+                        { value: "pre_trip", label: t("tripTodoStage_pre_trip") },
+                        { value: "booking", label: t("tripTodoStage_booking") },
+                        { value: "on_trip", label: t("tripTodoStage_on_trip") },
+                        { value: "return", label: t("tripTodoStage_return") },
+                      ]}
+                    />
+                  </div>
+                  <button type="submit" className="btn primary sm" disabled={addingTodo || !todoTitle.trim()}>
+                    <Plus size={14} /> {t("tripTodoAddBtn")}
+                  </button>
+                </form>
+              )}
+              <div className="card list">
+                {visibleTodos.length === 0 ? (
+                  <Empty>{t("tripTodoEmpty")}</Empty>
+                ) : (
+                  visibleTodos.map((td) => (
+                    <div key={td.id} className="trip-todo-row">
+                      <label className="check">
+                        <input type="checkbox" checked={td.done} disabled={!canEdit} onChange={() => void handleToggleTodo(td)} />
+                        <span className="box"><Check size={13} strokeWidth={2} /></span>
+                      </label>
+                      <div className="trip-todo-main">
+                        <div className="trip-todo-title" data-done={td.done}>{td.title}</div>
+                        <div className="trip-todo-meta">
+                          <span className="badge">{t(`tripTodoStage_${td.stage}`)}</span>
+                          {td.assignee && <span>@{td.assignee}</span>}
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
+
+            <section className="card pad stack">
+              <div className="row-gap wrap">
+                <div className="grow">
+                  <h3>{t("tripMemoTitle")}</h3>
+                  <p className="muted small">
+                    {memo.updated_by ? t("tripMemoUpdatedMeta", { who: memo.updated_by }) : t("tripMemoSubtitle")}
+                  </p>
+                </div>
+                {canEdit && !editingMemo && (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => {
+                      setMemoDraft(memo.body_md);
+                      setEditingMemo(true);
+                    }}
+                  >
+                    <Pencil size={13} /> {t("tripMemoEditBtn")}
+                  </button>
+                )}
+              </div>
+              {editingMemo ? (
+                <div className="stack">
+                  <textarea
+                    className="area trip-memo-area"
+                    rows={8}
+                    value={memoDraft}
+                    onChange={(e) => setMemoDraft(e.target.value)}
+                    placeholder={t("tripMemoPlaceholder")}
+                  />
+                  <div className="row-gap end">
+                    <button type="button" className="btn sm" onClick={() => setEditingMemo(false)} disabled={savingMemo}>{t("cancel")}</button>
+                    <button type="button" className="btn primary sm" onClick={() => void handleSaveMemo()} disabled={savingMemo}>
+                      <Check size={14} /> {t("tripMemoSaveBtn")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="trip-memo-pad">
+                  {memo.body_md.trim() ? <TripMemoMarkdown markdown={memo.body_md} /> : <p className="muted small">{t("tripMemoEmpty")}</p>}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        <TripDocPreviewModal doc={previewDoc} codeParam={passcode} t={t} onClose={() => setPreviewDoc(null)} />
+      </div>
+    </div>
+  );
+}

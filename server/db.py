@@ -543,6 +543,54 @@ CREATE TABLE IF NOT EXISTS project_updates (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS project_updates_proj ON project_updates(project_id, created_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS trip_documents (
+  id TEXT PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  trip_item_id INTEGER REFERENCES trip_items(id) ON DELETE SET NULL,
+  uploader_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  uploader_name TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  doc_kind TEXT NOT NULL DEFAULT 'other' CHECK(doc_kind IN ('flight','train','hotel','ticket','visa','insurance','receipt','other')),
+  mime_type TEXT NOT NULL,
+  ext TEXT NOT NULL,
+  original_name TEXT NOT NULL DEFAULT '',
+  byte_size INTEGER NOT NULL,
+  sha256 TEXT NOT NULL DEFAULT '',
+  extracted_text TEXT NOT NULL DEFAULT '',
+  parsed_summary TEXT NOT NULL DEFAULT '',
+  storage_backend TEXT NOT NULL DEFAULT 'local',
+  local_rel_path TEXT NOT NULL DEFAULT '',
+  gdrive_file_id TEXT NOT NULL DEFAULT '',
+  gdrive_web_url TEXT NOT NULL DEFAULT '',
+  gdrive_synced_at INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS trip_documents_proj ON trip_documents(project_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS trip_todos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  stage TEXT NOT NULL DEFAULT 'pre_trip' CHECK(stage IN ('pre_trip','booking','on_trip','return')),
+  assignee TEXT NOT NULL DEFAULT '',
+  due_date TEXT NOT NULL DEFAULT '',
+  done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0,1)),
+  note TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS trip_todos_proj ON trip_todos(project_id, done, id);
+CREATE TABLE IF NOT EXISTS user_gdrive_configs (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  auth_mode TEXT NOT NULL DEFAULT 'oauth_refresh' CHECK(auth_mode IN ('oauth_refresh','access_token')),
+  credentials_json TEXT NOT NULL DEFAULT '{}',
+  folder_id TEXT NOT NULL DEFAULT '',
+  folder_name TEXT NOT NULL DEFAULT '',
+  auto_sync INTEGER NOT NULL DEFAULT 0 CHECK(auto_sync IN (0,1)),
+  last_sync_at INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
 """
 
 
@@ -695,6 +743,15 @@ def init_db() -> None:
         _ensure_column(db, "projects", "share_show_backlog", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "projects", "share_show_comments", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "projects", "share_show_metrics", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(db, "projects", "coop_token", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "projects", "coop_enabled", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(db, "projects", "coop_allow_write", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(db, "projects", "coop_passcode_hash", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "projects", "coop_include_vault", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(db, "projects", "coop_include_memo", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(db, "projects", "trip_memo_md", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "projects", "trip_memo_updated_by", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "projects", "trip_memo_updated_at", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "trip_items", "packing_category", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "trip_items", "packing_user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL")
         added_expense_owner = _ensure_column(db, "trip_expenses", "user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL")

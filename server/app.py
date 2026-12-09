@@ -23,6 +23,7 @@ import urllib.request
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -32,7 +33,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from . import agent_brain, config, heartbeat, ledger, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, trash, travel, webpush, work
+from . import agent_brain, config, heartbeat, ledger, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, trash, travel, trip_hub, webpush, work
 from .db import get_db, init_db
 from .security import hash_password, new_token, throttled, token_hash, verify_password
 
@@ -284,13 +285,17 @@ class TripItemPatch(Body):
         return value
 
 
-_BOOKING_IMAGE_DATA_URL_RE = re.compile(r"^data:image/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$", re.ASCII)
+_BOOKING_FILE_DATA_URL_RE = re.compile(
+    r"^data:(?:image/(?:png|jpeg|jpg|webp)|application/pdf);base64,[A-Za-z0-9+/=]+$",
+    re.ASCII,
+)
 
 
 class BookingParseReq(Body):
-    text: str = Field(default="", max_length=8000)
-    filename: str = Field(default="", max_length=120)
-    image_data_url: str = Field(default="", max_length=8_000_000)
+    text: str = Field(default="", max_length=12000)
+    filename: str = Field(default="", max_length=160)
+    image_data_url: str = Field(default="", max_length=22_000_000)
+    save_to_vault: bool = True
 
     @field_validator("image_data_url")
     @classmethod
@@ -298,8 +303,8 @@ class BookingParseReq(Body):
         if not value:
             return ""
         compact = re.sub(r"\s+", "", value)
-        if not _BOOKING_IMAGE_DATA_URL_RE.match(compact):
-            raise ValueError("image must be a PNG, JPEG, or WebP base64 data URL")
+        if not _BOOKING_FILE_DATA_URL_RE.match(compact):
+            raise ValueError("file must be a PDF, PNG, JPEG, or WebP base64 data URL")
         if compact.startswith("data:image/jpg;base64,"):
             compact = "data:image/jpeg;base64," + compact[len("data:image/jpg;base64,"):]
         return compact
@@ -318,6 +323,7 @@ class BookingCommitReq(Body):
     day_offset: int = Field(default=0, ge=0, le=3)
     meta_zh: str = Field(default="", max_length=160)
     meta_en: str = Field(default="", max_length=160)
+    vault_doc_id: str = Field(default="", max_length=64)
 
     @field_validator("origin_tz", "dest_tz")
     @classmethod
@@ -325,6 +331,88 @@ class BookingCommitReq(Body):
         if value and not timezones.valid_tz(value):
             raise ValueError("unknown timezone")
         return value
+
+
+class TripDocUploadReq(Body):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+    filename: str = Field(min_length=1, max_length=160)
+    mime_type: str = Field(default="", max_length=80)
+    data_url: str = Field(min_length=16, max_length=22_000_000)
+    title: str = Field(default="", max_length=120)
+    doc_kind: str = Field(default="", max_length=24)
+    trip_item_id: int | None = None
+    auto_parse: bool = True
+    auto_commit: bool = False
+    guest_name: str = Field(default="", max_length=60)
+
+
+class TripDocPatchReq(Body):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    doc_kind: str | None = Field(default=None, pattern="^(flight|train|hotel|ticket|visa|insurance|receipt|other)$")
+    trip_item_id: int | None = None
+
+
+class TripTodoCreateReq(Body):
+    title: str = Field(min_length=1, max_length=160)
+    stage: str = Field(default="pre_trip", pattern="^(pre_trip|booking|on_trip|return)$")
+    assignee: str = Field(default="", max_length=60)
+    due_date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    note: str = Field(default="", max_length=400)
+    guest_name: str = Field(default="", max_length=60)
+
+    _check_due = field_validator("due_date")(_optional_day)
+
+
+class TripTodoPatchReq(Body):
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    stage: str | None = Field(default=None, pattern="^(pre_trip|booking|on_trip|return)$")
+    assignee: str | None = Field(default=None, max_length=60)
+    due_date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    done: bool | None = None
+    note: str | None = Field(default=None, max_length=400)
+
+
+class TripMemoPutReq(Body):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+    body_md: str = Field(default="", max_length=16_000)
+    guest_name: str = Field(default="", max_length=60)
+
+
+class TripCoopPatchReq(Body):
+    enabled: bool | None = None
+    allow_write: bool | None = None
+    include_vault: bool | None = None
+    include_memo: bool | None = None
+    passcode: str | None = Field(default=None, max_length=64)
+    clear_passcode: bool = False
+    rotate_token: bool = False
+
+
+class GDriveConfigPutReq(Body):
+    auth_mode: str = Field(default="oauth_refresh", pattern="^(oauth_refresh|access_token)$")
+    folder_input: str = Field(default="", max_length=300)
+    folder_name: str = Field(default="", max_length=80)
+    auto_sync: bool = False
+    client_id: str = Field(default="", max_length=240)
+    client_secret: str = Field(default="", max_length=240)
+    refresh_token: str = Field(default="", max_length=600)
+    access_token: str = Field(default="", max_length=1200)
+
+
+class GuestCoopItemCreateReq(Body):
+    kind: str = Field(default="activity", pattern="^(transit|stay|activity)$")
+    day_index: int = Field(default=1, ge=1, le=60)
+    badge: str = Field(default="", max_length=24)
+    title: str = Field(min_length=1, max_length=120)
+    start_time: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
+    end_time: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
+    meta: str = Field(default="", max_length=160)
+    guest_name: str = Field(default="Companion", max_length=60)
+    vault_doc_id: str = Field(default="", max_length=64)
+
+
+class ChatArchiveToTripReq(Body):
+    project_id: int | None = None
 
 
 class FlightSearchReq(Body):
@@ -1159,11 +1247,31 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
             trip_ids = [i for i in ids if by_id[i]["domain"] == "trip"]
             if trip_ids:
                 marks = ",".join("?" * len(trip_ids))
-                trip_items = [_trip_row(r, by_id[r["project_id"]], home) for r in db.execute(
+                doc_by_item: dict[int, dict] = {}
+                for dr in db.execute(
+                    f"SELECT id, project_id, trip_item_id, title, ext, mime_type FROM trip_documents "
+                    f"WHERE project_id IN ({marks}) AND trip_item_id IS NOT NULL ORDER BY created_at DESC",
+                    tuple(trip_ids),
+                ).fetchall():
+                    ti_id = int(dr["trip_item_id"])
+                    if ti_id not in doc_by_item:
+                        doc_by_item[ti_id] = {
+                            "id": dr["id"],
+                            "title": dr["title"],
+                            "ext": dr["ext"],
+                            "mime_type": dr["mime_type"],
+                            "file_url": f"/api/trips/{dr['project_id']}/documents/{dr['id']}/file",
+                        }
+                trip_items = []
+                for r in db.execute(
                     f"SELECT t.* FROM trip_items t JOIN projects p ON p.id=t.project_id WHERE t.project_id IN ({marks}) "
                     "AND (t.packing_category='' OR COALESCE(t.packing_user_id, p.owner_id)=?) ORDER BY t.day_index,t.start_time,t.id",
                     (*trip_ids, uid),
-                )]
+                ):
+                    row_dict = _trip_row(r, by_id[r["project_id"]], home)
+                    if row_dict["id"] in doc_by_item:
+                        row_dict["linked_doc"] = doc_by_item[row_dict["id"]]
+                    trip_items.append(row_dict)
                 for tid in trip_ids:
                     exps = [dict(r) for r in db.execute("SELECT * FROM trip_expenses WHERE project_id=? ORDER BY id DESC", (tid,)).fetchall()]
                     mnames = [m["username"] for m in proj_by_id[tid]["members"]]
@@ -1375,6 +1483,26 @@ def invite(project_id: int, body: MemberInvite, ctx=Depends(auth)):
             raise HTTPException(409, "already a member")
         db.execute("INSERT INTO project_members VALUES(?,?,?,?)", (project_id, target["id"], body.role, int(time.time())))
         db.execute("UPDATE projects SET visibility='shared', updated_at=? WHERE id=?", (int(time.time()), project_id))
+    bump()
+    return {"ok": True}
+
+
+@app.delete("/api/projects/{project_id}/members/{username}")
+def remove_project_member(project_id: int, username: str, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if _need_role(db, project_id, uid, write=True) != "owner":
+            raise HTTPException(403, "only the owner can remove members")
+        target = db.execute("SELECT id FROM users WHERE username=?", (username.lower().strip(),)).fetchone()
+        if not target or target["id"] == uid:
+            raise HTTPException(400, "cannot remove project owner")
+        cur = db.execute("DELETE FROM project_members WHERE project_id=? AND user_id=?", (project_id, target["id"]))
+        if cur.rowcount == 0:
+            raise HTTPException(404, "member not found")
+        rem = db.execute("SELECT COUNT(*) FROM project_members WHERE project_id=?", (project_id,)).fetchone()[0]
+        if rem <= 1:
+            db.execute("UPDATE projects SET visibility='private', updated_at=? WHERE id=?", (int(time.time()), project_id))
     bump()
     return {"ok": True}
 
@@ -1855,41 +1983,115 @@ def delete_trip_item(item_id: int, ctx=Depends(auth)):
     return {"ok": True, "trash_id": trash_id}
 
 
+def _parse_trip_file_or_text(
+    db,
+    owner_uid: int,
+    project: dict,
+    *,
+    text: str = "",
+    filename: str = "",
+    file_data_url: str = "",
+) -> tuple[list[dict], dict, str]:
+    """Parse booking drafts from text, image data URL, or PDF data URL."""
+    agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='roam'", (owner_uid,)).fetchone()
+    trip_days = 5
+    if project["start_date"] and project["end_date"]:
+        try:
+            trip_days = max(1, (date.fromisoformat(project["end_date"]) - date.fromisoformat(project["start_date"])).days + 1)
+        except ValueError:
+            pass
+    extracted_pdf_text = ""
+    vision_url = file_data_url
+    if file_data_url.startswith("data:application/pdf"):
+        _, raw_pdf = trip_hub.parse_data_url(file_data_url, "application/pdf")
+        extracted_pdf_text = trip_hub.extract_pdf_text(raw_pdf)
+        vision_url = trip_hub.extract_pdf_first_jpeg(raw_pdf) if len(extracted_pdf_text) < 24 else ""
+    combined_text = "\n\n".join(part for part in (text.strip(), extracted_pdf_text.strip()) if part).strip()[:10000]
+    llm.reset_call_diagnostic()
+    live = None
+    if combined_text or vision_url:
+        live = llm.try_live_booking_parse(
+            db,
+            owner_uid,
+            agent,
+            text=combined_text,
+            filename=filename,
+            image_data_url=vision_url,
+            trip=project,
+            trip_days=trip_days,
+        )
+    engine_meta = llm.last_call_diagnostic()
+    if live:
+        llm.record_usage(
+            db,
+            owner_uid,
+            "roam",
+            live["model"],
+            "booking_vision" if vision_url else "booking_parse",
+            live["prompt_tokens"],
+            live["completion_tokens"],
+            (filename or combined_text or "Smart booking import")[:80],
+        )
+    drafts = (
+        live["drafts"]
+        if (live and live["drafts"])
+        else travel.parse_bookings_local(
+            combined_text,
+            filename,
+            vision_url,
+            project["timezone"],
+            project["start_date"],
+            trip_days,
+        )
+    )
+    return drafts, engine_meta, extracted_pdf_text
+
+
 @app.post("/api/trips/{project_id}/ingest/parse")
 def parse_trip_booking(project_id: int, body: BookingParseReq, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     if not body.text and not body.image_data_url:
-        raise HTTPException(422, "provide booking text or an image")
+        raise HTTPException(422, "provide booking text, image, or PDF")
+    vault_doc = None
     with get_db() as db:
         project = dict(_need_trip(db, project_id, uid, write=True))
-        agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='roam'", (uid,)).fetchone()
-        trip_days = 5
-        if project["start_date"] and project["end_date"]:
-            try:
-                trip_days = max(1, (date.fromisoformat(project["end_date"]) - date.fromisoformat(project["start_date"])).days + 1)
-            except ValueError:
-                pass
-        llm.reset_call_diagnostic()
-        live = llm.try_live_booking_parse(
-            db, uid, agent,
-            text=body.text, filename=body.filename, image_data_url=body.image_data_url,
-            trip=project, trip_days=trip_days,
+        owner_uid = int(project["owner_id"])
+        drafts, engine_meta, extracted_pdf_text = _parse_trip_file_or_text(
+            db,
+            owner_uid,
+            project,
+            text=body.text,
+            filename=body.filename,
+            file_data_url=body.image_data_url,
         )
-        engine_meta = llm.last_call_diagnostic()
-    if live:
-        with get_db() as db:
-            db.execute("BEGIN IMMEDIATE")
-            llm.record_usage(
-                db, uid, "roam", live["model"],
-                "booking_vision" if body.image_data_url else "booking_parse",
-                live["prompt_tokens"], live["completion_tokens"],
-                (body.filename or body.text or "Smart booking import")[:80],
-            )
-        bump()
-    drafts = live["drafts"] if live and live["drafts"] else travel.parse_bookings_local(
-        body.text, body.filename, body.image_data_url, project["timezone"], project["start_date"], trip_days,
-    )
-    return {"draft": drafts[0], "drafts": drafts, "engine": engine_meta}
+        if body.image_data_url and body.save_to_vault:
+            try:
+                declared_mime, raw_bytes = trip_hub.parse_data_url(body.image_data_url)
+                mime, ext = trip_hub.verify_vault_bytes(raw_bytes, declared_mime, body.filename)
+                first_title = drafts[0]["title_zh"] if drafts else ""
+                summary_str = " · ".join(
+                    filter(None, [drafts[0].get("badge", ""), drafts[0].get("title_zh", "")])
+                )[:160] if drafts else ""
+                if not db.in_transaction:
+                    db.execute("BEGIN IMMEDIATE")
+                vault_doc = trip_hub.save_vault_document(
+                    db,
+                    project_id=project_id,
+                    raw=raw_bytes,
+                    mime_type=mime,
+                    ext=ext,
+                    original_name=body.filename or f"booking.{ext}",
+                    title=first_title or Path(body.filename or f"booking.{ext}").stem,
+                    doc_kind=trip_hub.infer_doc_kind(body.filename, extracted_pdf_text or body.text, drafts),
+                    uploader_user_id=uid,
+                    uploader_name=ctx["user"]["display_name"] or ctx["user"]["username"],
+                    extracted_text=extracted_pdf_text,
+                    parsed_summary=summary_str,
+                )
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+    bump()
+    return {"draft": drafts[0], "drafts": drafts, "engine": engine_meta, "vault_doc": vault_doc}
 
 
 @app.post("/api/trips/{project_id}/ingest/commit", status_code=201)
@@ -1903,8 +2105,573 @@ def commit_trip_booking(project_id: int, body: BookingCommitReq, ctx=Depends(aut
             body.start_time, body.end_time, body.origin_tz, body.dest_tz or project["timezone"],
             body.day_offset, body.badge, body.meta_zh, body.meta_en or body.meta_zh, who=ctx["user"]["username"],
         )
+        if body.vault_doc_id:
+            db.execute(
+                "UPDATE trip_documents SET trip_item_id=COALESCE(trip_item_id, ?), parsed_summary=CASE WHEN parsed_summary='' THEN ? ELSE parsed_summary END "
+                "WHERE id=? AND project_id=?",
+                (iid, f"{body.badge} {body.title_zh}".strip()[:160], body.vault_doc_id, project_id),
+            )
     bump()
     return {"id": iid}
+
+
+# ---- trip hub: document vault, google drive sync, unfinished todos, shared memo & multi-person co-op ----
+
+def _serve_trip_document_response(doc_row, *, download: bool = False) -> Response:
+    try:
+        raw, _ = trip_hub.read_vault_document_bytes(doc_row)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "document file missing") from exc
+    disp_mode = "attachment" if download else "inline"
+    safe_ascii = re.sub(r'[^A-Za-z0-9._-]+', '_', doc_row["original_name"] or f"voucher.{doc_row['ext']}")[:100]
+    utf8_quoted = urllib.parse.quote(doc_row["original_name"] or safe_ascii)
+    csp = (
+        "sandbox allow-same-origin; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: blob:"
+        if doc_row["mime_type"] == "application/pdf"
+        else "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"
+    )
+    return Response(
+        content=raw,
+        media_type=doc_row["mime_type"],
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": csp,
+            "Content-Disposition": f"{disp_mode}; filename=\"{safe_ascii}\"; filename*=UTF-8''{utf8_quoted}",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@app.get("/api/trips/{project_id}/hub")
+def get_trip_hub(project_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        project = _need_trip(db, project_id, uid)
+        is_owner = int(project["owner_id"]) == int(uid)
+        return trip_hub.build_trip_hub_state(db, project, viewer_is_owner=is_owner)
+
+
+@app.post("/api/trips/{project_id}/documents", status_code=201)
+def upload_trip_document(project_id: int, body: TripDocUploadReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    try:
+        declared_mime, raw_bytes = trip_hub.parse_data_url(body.data_url, body.mime_type)
+        mime, ext = trip_hub.verify_vault_bytes(raw_bytes, declared_mime, body.filename)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    extracted_text = trip_hub.extract_pdf_text(raw_bytes) if mime == "application/pdf" else ""
+    drafts: list[dict] = []
+    engine_meta = None
+    committed_ids: list[int] = []
+
+    with get_db() as db:
+        project = dict(_need_trip(db, project_id, uid, write=True))
+        owner_uid = int(project["owner_id"])
+        if body.auto_parse:
+            clean_data_url = f"data:{mime};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+            drafts, engine_meta, _ = _parse_trip_file_or_text(
+                db, owner_uid, project, filename=body.filename, file_data_url=clean_data_url,
+            )
+            # Filter out placeholder image-fallback empty draft when auto-parsing into vault
+            drafts = [d for d in drafts if d.get("engine") != "image-fallback" and (d.get("title_zh") or "").strip()]
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        linked_item_id = body.trip_item_id
+        if linked_item_id is not None:
+            chk = db.execute("SELECT 1 FROM trip_items WHERE id=? AND project_id=?", (linked_item_id, project_id)).fetchone()
+            if not chk:
+                linked_item_id = None
+        if body.auto_commit and drafts:
+            for d in drafts:
+                cid = seed.add_trip_item(
+                    db, project_id, d["kind"], d["title_zh"], d.get("title_en") or d["title_zh"],
+                    max(1, min(60, int(d.get("day_index") or 1))),
+                    d.get("start_time", ""), d.get("end_time", ""),
+                    d.get("origin_tz", "") if d["kind"] == "transit" else "",
+                    d.get("dest_tz") or project["timezone"],
+                    max(0, min(3, int(d.get("day_offset") or 0))) if d["kind"] == "transit" else 0,
+                    d.get("badge", ""), d.get("meta_zh", ""), d.get("meta_en") or d.get("meta_zh", ""),
+                    who=ctx["user"]["username"],
+                )
+                committed_ids.append(cid)
+            if committed_ids and linked_item_id is None:
+                linked_item_id = committed_ids[0]
+        summary_str = ""
+        if drafts:
+            lead_d = drafts[0]
+            summary_str = " · ".join(filter(None, [lead_d.get("badge", ""), lead_d.get("title_zh", "")]))[:160]
+        doc = trip_hub.save_vault_document(
+            db,
+            project_id=project_id,
+            raw=raw_bytes,
+            mime_type=mime,
+            ext=ext,
+            original_name=body.filename,
+            title=body.title.strip() or (drafts[0]["title_zh"] if drafts else Path(body.filename).stem),
+            doc_kind=body.doc_kind.strip() or trip_hub.infer_doc_kind(body.filename, extracted_text, drafts),
+            trip_item_id=linked_item_id,
+            uploader_user_id=uid,
+            uploader_name=ctx["user"]["display_name"] or ctx["user"]["username"],
+            extracted_text=extracted_text,
+            parsed_summary=summary_str,
+        )
+        gd_cfg = trip_hub.get_gdrive_config_public(db, owner_uid)
+        if gd_cfg["configured"] and gd_cfg["auto_sync"]:
+            doc_row = db.execute("SELECT * FROM trip_documents WHERE id=?", (doc["id"],)).fetchone()
+            try:
+                doc = trip_hub.sync_doc_to_gdrive(db, owner_uid, doc_row)
+            except RuntimeError:
+                pass
+    bump()
+    return {"document": doc, "drafts": drafts, "committed_ids": committed_ids, "engine": engine_meta}
+
+
+@app.get("/api/trips/{project_id}/documents/{doc_id}/file")
+def get_trip_document_file(project_id: int, doc_id: str, download: int = 0, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        _need_trip(db, project_id, uid)
+        row = db.execute("SELECT * FROM trip_documents WHERE id=? AND project_id=?", (doc_id, project_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "document not found")
+    return _serve_trip_document_response(row, download=bool(download))
+
+
+@app.patch("/api/trips/{project_id}/documents/{doc_id}")
+def patch_trip_document(project_id: int, doc_id: str, body: TripDocPatchReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_trip(db, project_id, uid, write=True)
+        row = db.execute("SELECT * FROM trip_documents WHERE id=? AND project_id=?", (doc_id, project_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "document not found")
+        if body.title is not None:
+            db.execute("UPDATE trip_documents SET title=? WHERE id=?", (body.title.strip()[:120], doc_id))
+        if body.doc_kind is not None:
+            db.execute("UPDATE trip_documents SET doc_kind=? WHERE id=?", (body.doc_kind, doc_id))
+        if "trip_item_id" in body.model_fields_set:
+            if body.trip_item_id is not None:
+                ok_item = db.execute("SELECT 1 FROM trip_items WHERE id=? AND project_id=?", (body.trip_item_id, project_id)).fetchone()
+                if not ok_item:
+                    raise HTTPException(404, "trip item not found")
+            db.execute("UPDATE trip_documents SET trip_item_id=? WHERE id=?", (body.trip_item_id, doc_id))
+        updated = db.execute("SELECT * FROM trip_documents WHERE id=?", (doc_id,)).fetchone()
+    bump()
+    return {"document": trip_hub.serialize_document(updated)}
+
+
+@app.delete("/api/trips/{project_id}/documents/{doc_id}")
+def delete_trip_document(project_id: int, doc_id: str, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_trip(db, project_id, uid, write=True)
+        row = db.execute("SELECT * FROM trip_documents WHERE id=? AND project_id=?", (doc_id, project_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "document not found")
+        trash_id = trash.archive_item(
+            db,
+            user_id=uid,
+            cabin="trips",
+            entity_kind="trip_document",
+            original_id=doc_id,
+            title_zh=row["title"],
+            title_en=row["title"],
+            subtitle_zh=f"{row['original_name']} · {max(1, row['byte_size'] // 1024)} KB",
+            subtitle_en=f"{row['original_name']} · {max(1, row['byte_size'] // 1024)} KB",
+            payload={"trip_document": dict(row)},
+        )
+        db.execute("DELETE FROM trip_documents WHERE id=? AND project_id=?", (doc_id, project_id))
+    bump()
+    return {"ok": True, "trash_id": trash_id}
+
+
+@app.put("/api/trips/gdrive/config")
+def put_gdrive_config(body: GDriveConfigPutReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            cfg = trip_hub.save_gdrive_config(
+                db,
+                uid,
+                auth_mode=body.auth_mode,
+                folder_input=body.folder_input,
+                folder_name=body.folder_name,
+                auto_sync=body.auto_sync,
+                client_id=body.client_id,
+                client_secret=body.client_secret,
+                refresh_token=body.refresh_token,
+                access_token=body.access_token,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    bump()
+    return {"gdrive": cfg}
+
+
+@app.delete("/api/trips/gdrive/config")
+def delete_gdrive_config(ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("DELETE FROM user_gdrive_configs WHERE user_id=?", (uid,))
+        cfg = trip_hub.get_gdrive_config_public(db, uid)
+    bump()
+    return {"gdrive": cfg}
+
+
+@app.post("/api/trips/{project_id}/documents/{doc_id}/sync-gdrive")
+def sync_single_doc_gdrive(project_id: int, doc_id: str, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        project = _need_trip(db, project_id, uid, write=True)
+        owner_uid = int(project["owner_id"])
+        row = db.execute("SELECT * FROM trip_documents WHERE id=? AND project_id=?", (doc_id, project_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "document not found")
+        try:
+            doc = trip_hub.sync_doc_to_gdrive(db, owner_uid, row)
+        except RuntimeError as exc:
+            raise HTTPException(502, str(exc)) from exc
+    bump()
+    return {"document": doc}
+
+
+@app.post("/api/trips/{project_id}/gdrive/sync-all")
+def sync_all_trip_docs_gdrive(project_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        project = _need_trip(db, project_id, uid, write=True)
+        owner_uid = int(project["owner_id"])
+        rows = db.execute(
+            "SELECT * FROM trip_documents WHERE project_id=? AND gdrive_file_id='' ORDER BY created_at ASC",
+            (project_id,),
+        ).fetchall()
+        synced = 0
+        last_err = ""
+        for r in rows:
+            try:
+                trip_hub.sync_doc_to_gdrive(db, owner_uid, r)
+                synced += 1
+            except RuntimeError as exc:
+                last_err = str(exc)
+                break
+    bump()
+    if last_err and synced == 0:
+        raise HTTPException(502, last_err)
+    return {"synced": synced, "total_pending": len(rows), "error": last_err}
+
+
+@app.post("/api/trips/{project_id}/todos", status_code=201)
+def create_trip_todo(project_id: int, body: TripTodoCreateReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    now_ts = int(time.time())
+    creator = ctx["user"]["display_name"] or ctx["user"]["username"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_trip(db, project_id, uid, write=True)
+        cur = db.execute(
+            "INSERT INTO trip_todos(project_id,title,stage,assignee,due_date,done,note,created_by,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,0,?,?,?,?)",
+            (project_id, body.title.strip(), body.stage, body.assignee.strip(), body.due_date,
+             body.note.strip(), creator, now_ts, now_ts),
+        )
+        row = db.execute("SELECT * FROM trip_todos WHERE id=?", (cur.lastrowid,)).fetchone()
+    bump()
+    return {"todo": trip_hub.serialize_todo(row)}
+
+
+@app.patch("/api/trips/{project_id}/todos/{todo_id}")
+def patch_trip_todo(project_id: int, todo_id: int, body: TripTodoPatchReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    changes = body.model_dump(exclude_none=True)
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_trip(db, project_id, uid, write=True)
+        row = db.execute("SELECT * FROM trip_todos WHERE id=? AND project_id=?", (todo_id, project_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "todo not found")
+        if changes:
+            if "done" in changes:
+                changes["done"] = int(bool(changes["done"]))
+            changes["updated_at"] = int(time.time())
+            cols = ", ".join(f"{k}=?" for k in changes)
+            db.execute(f"UPDATE trip_todos SET {cols} WHERE id=? AND project_id=?", (*changes.values(), todo_id, project_id))
+            row = db.execute("SELECT * FROM trip_todos WHERE id=?", (todo_id,)).fetchone()
+    bump()
+    return {"todo": trip_hub.serialize_todo(row)}
+
+
+@app.delete("/api/trips/{project_id}/todos/{todo_id}")
+def delete_trip_todo(project_id: int, todo_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_trip(db, project_id, uid, write=True)
+        row = db.execute("SELECT * FROM trip_todos WHERE id=? AND project_id=?", (todo_id, project_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "todo not found")
+        trash_id = trash.archive_item(
+            db,
+            user_id=uid,
+            cabin="trips",
+            entity_kind="trip_todo",
+            original_id=todo_id,
+            title_zh=row["title"],
+            title_en=row["title"],
+            subtitle_zh=row["stage"],
+            subtitle_en=row["stage"],
+            payload={"trip_todo": dict(row)},
+        )
+        db.execute("DELETE FROM trip_todos WHERE id=? AND project_id=?", (todo_id, project_id))
+    bump()
+    return {"ok": True, "trash_id": trash_id}
+
+
+@app.put("/api/trips/{project_id}/memo")
+def put_trip_memo(project_id: int, body: TripMemoPutReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    now_ts = int(time.time())
+    updater = ctx["user"]["display_name"] or ctx["user"]["username"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_trip(db, project_id, uid, write=True)
+        clean_md = body.body_md.replace("\r\n", "\n").strip()[:16000]
+        db.execute(
+            "UPDATE projects SET trip_memo_md=?, trip_memo_updated_by=?, trip_memo_updated_at=?, updated_at=? WHERE id=?",
+            (clean_md, updater, now_ts, now_ts, project_id),
+        )
+    bump()
+    return {"memo": {"body_md": clean_md, "updated_by": updater, "updated_at": now_ts}}
+
+
+@app.patch("/api/trips/{project_id}/coop")
+def patch_trip_coop(project_id: int, body: TripCoopPatchReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        project = _need_trip(db, project_id, uid, write=True)
+        if int(project["owner_id"]) != int(uid):
+            raise HTTPException(403, "only the trip owner can configure co-op sharing")
+        try:
+            coop = trip_hub.update_coop_settings(
+                db,
+                project_id,
+                enabled=body.enabled,
+                allow_write=body.allow_write,
+                include_vault=body.include_vault,
+                include_memo=body.include_memo,
+                passcode=body.passcode,
+                clear_passcode=body.clear_passcode,
+                rotate_token=body.rotate_token,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    bump()
+    return {"coop": coop}
+
+
+def _require_public_coop(db, token: str, request: Request, *, require_write: bool = False, code_param: str = ""):
+    supplied = (request.headers.get("X-Orbit-Trip-Code") or code_param or "").strip()
+    status_code, err_payload, proj = trip_hub.check_coop_access(db, token, supplied, require_write=require_write)
+    if status_code == 401 and throttled(f"trip-coop-pin:{token}", limit=10, window=60):
+        raise HTTPException(429, "too many passcode attempts", headers=PUBLIC_LINK_HEADERS)
+    if proj is None:
+        if status_code == 200 and err_payload.get("locked"):
+            return None, JSONResponse(err_payload, headers=PUBLIC_LINK_HEADERS)
+        raise HTTPException(status_code, err_payload.get("detail", "error"), headers=PUBLIC_LINK_HEADERS)
+    return proj, None
+
+
+@app.get("/api/public/trip-coop/{token}")
+def get_public_trip_coop(token: str, request: Request):
+    with get_db() as db:
+        proj, locked_resp = _require_public_coop(db, token, request, require_write=False)
+        if locked_resp is not None:
+            return locked_resp
+        payload = trip_hub.build_public_trip_coop_payload(db, proj, token)
+    return JSONResponse(payload, headers=PUBLIC_LINK_HEADERS)
+
+
+@app.post("/api/public/trip-coop/{token}/items", status_code=201)
+def add_public_trip_coop_item(token: str, body: GuestCoopItemCreateReq, request: Request):
+    if throttled(f"trip-coop-wr:{token}", limit=25, window=60):
+        raise HTTPException(429, "too many updates", headers=PUBLIC_LINK_HEADERS)
+    guest = (body.guest_name or "Companion").strip()[:40] or "Companion"
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        proj, locked_resp = _require_public_coop(db, token, request, require_write=True)
+        if locked_resp is not None:
+            raise HTTPException(401, "passcode required", headers=PUBLIC_LINK_HEADERS)
+        pid = int(proj["id"])
+        iid = seed.add_trip_item(
+            db, pid, body.kind, body.title.strip(), body.title.strip(), body.day_index,
+            body.start_time, body.end_time, "", proj["timezone"], 0,
+            body.badge.strip(), body.meta.strip(), body.meta.strip(), who=guest,
+        )
+        if body.vault_doc_id:
+            db.execute(
+                "UPDATE trip_documents SET trip_item_id=COALESCE(trip_item_id, ?) WHERE id=? AND project_id=?",
+                (iid, body.vault_doc_id, pid),
+            )
+    bump()
+    return JSONResponse({"id": iid}, status_code=201, headers=PUBLIC_LINK_HEADERS)
+
+
+@app.post("/api/public/trip-coop/{token}/documents", status_code=201)
+def upload_public_trip_coop_doc(token: str, body: TripDocUploadReq, request: Request):
+    if throttled(f"trip-coop-doc:{token}", limit=12, window=60):
+        raise HTTPException(429, "too many uploads", headers=PUBLIC_LINK_HEADERS)
+    try:
+        declared_mime, raw_bytes = trip_hub.parse_data_url(body.data_url, body.mime_type)
+        mime, ext = trip_hub.verify_vault_bytes(raw_bytes, declared_mime, body.filename)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc), headers=PUBLIC_LINK_HEADERS) from exc
+    extracted_text = trip_hub.extract_pdf_text(raw_bytes) if mime == "application/pdf" else ""
+    guest = (body.guest_name or "Companion").strip()[:40] or "Companion"
+
+    with get_db() as db:
+        proj, locked_resp = _require_public_coop(db, token, request, require_write=True)
+        if locked_resp is not None:
+            raise HTTPException(401, "passcode required", headers=PUBLIC_LINK_HEADERS)
+        if not bool(proj["coop_include_vault"]):
+            raise HTTPException(403, "document vault is not enabled on this shared link", headers=PUBLIC_LINK_HEADERS)
+        pid = int(proj["id"])
+        owner_uid = int(proj["owner_id"])
+        drafts: list[dict] = []
+        if body.auto_parse:
+            clean_url = f"data:{mime};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+            drafts, _, _ = _parse_trip_file_or_text(
+                db, owner_uid, dict(proj), filename=body.filename, file_data_url=clean_url,
+            )
+            drafts = [d for d in drafts if d.get("engine") != "image-fallback" and (d.get("title_zh") or "").strip()]
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        committed_ids: list[int] = []
+        linked_item_id = None
+        if body.auto_commit and drafts:
+            for d in drafts:
+                cid = seed.add_trip_item(
+                    db, pid, d["kind"], d["title_zh"], d.get("title_en") or d["title_zh"],
+                    max(1, min(60, int(d.get("day_index") or 1))),
+                    d.get("start_time", ""), d.get("end_time", ""),
+                    d.get("origin_tz", "") if d["kind"] == "transit" else "",
+                    d.get("dest_tz") or proj["timezone"],
+                    max(0, min(3, int(d.get("day_offset") or 0))) if d["kind"] == "transit" else 0,
+                    d.get("badge", ""), d.get("meta_zh", ""), d.get("meta_en") or d.get("meta_zh", ""),
+                    who=guest,
+                )
+                committed_ids.append(cid)
+            if committed_ids:
+                linked_item_id = committed_ids[0]
+        summary_str = " · ".join(filter(None, [drafts[0].get("badge", ""), drafts[0].get("title_zh", "")]))[:160] if drafts else ""
+        doc = trip_hub.save_vault_document(
+            db,
+            project_id=pid,
+            raw=raw_bytes,
+            mime_type=mime,
+            ext=ext,
+            original_name=body.filename,
+            title=body.title.strip() or (drafts[0]["title_zh"] if drafts else Path(body.filename).stem),
+            doc_kind=body.doc_kind.strip() or trip_hub.infer_doc_kind(body.filename, extracted_text, drafts),
+            trip_item_id=linked_item_id,
+            uploader_user_id=None,
+            uploader_name=guest,
+            extracted_text=extracted_text,
+            parsed_summary=summary_str,
+        )
+        doc["file_url"] = f"/api/public/trip-coop/{token}/documents/{doc['id']}/file"
+    bump()
+    return JSONResponse({"document": doc, "drafts": drafts, "committed_ids": committed_ids}, status_code=201, headers=PUBLIC_LINK_HEADERS)
+
+
+@app.get("/api/public/trip-coop/{token}/documents/{doc_id}/file")
+def get_public_trip_coop_doc_file(token: str, doc_id: str, request: Request, download: int = 0, code: str = ""):
+    with get_db() as db:
+        proj, locked_resp = _require_public_coop(db, token, request, require_write=False, code_param=code)
+        if locked_resp is not None:
+            raise HTTPException(401, "passcode required", headers=PUBLIC_LINK_HEADERS)
+        if not bool(proj["coop_include_vault"]):
+            raise HTTPException(404, "document not shared", headers=PUBLIC_LINK_HEADERS)
+        row = db.execute("SELECT * FROM trip_documents WHERE id=? AND project_id=?", (doc_id, int(proj["id"]))).fetchone()
+        if not row:
+            raise HTTPException(404, "document not found", headers=PUBLIC_LINK_HEADERS)
+    return _serve_trip_document_response(row, download=bool(download))
+
+
+@app.post("/api/public/trip-coop/{token}/todos", status_code=201)
+def create_public_trip_coop_todo(token: str, body: TripTodoCreateReq, request: Request):
+    if throttled(f"trip-coop-wr:{token}", limit=25, window=60):
+        raise HTTPException(429, "too many updates", headers=PUBLIC_LINK_HEADERS)
+    guest = (body.guest_name or "Companion").strip()[:40] or "Companion"
+    now_ts = int(time.time())
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        proj, locked_resp = _require_public_coop(db, token, request, require_write=True)
+        if locked_resp is not None:
+            raise HTTPException(401, "passcode required", headers=PUBLIC_LINK_HEADERS)
+        if not bool(proj["coop_include_memo"]):
+            raise HTTPException(403, "todos not enabled on this link", headers=PUBLIC_LINK_HEADERS)
+        pid = int(proj["id"])
+        cur = db.execute(
+            "INSERT INTO trip_todos(project_id,title,stage,assignee,due_date,done,note,created_by,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,0,?,?,?,?)",
+            (pid, body.title.strip(), body.stage, body.assignee.strip() or guest, body.due_date,
+             body.note.strip(), guest, now_ts, now_ts),
+        )
+        row = db.execute("SELECT * FROM trip_todos WHERE id=?", (cur.lastrowid,)).fetchone()
+    bump()
+    return JSONResponse({"todo": trip_hub.serialize_todo(row)}, status_code=201, headers=PUBLIC_LINK_HEADERS)
+
+
+@app.patch("/api/public/trip-coop/{token}/todos/{todo_id}")
+def patch_public_trip_coop_todo(token: str, todo_id: int, body: TripTodoPatchReq, request: Request):
+    if throttled(f"trip-coop-wr:{token}", limit=35, window=60):
+        raise HTTPException(429, "too many updates", headers=PUBLIC_LINK_HEADERS)
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        proj, locked_resp = _require_public_coop(db, token, request, require_write=True)
+        if locked_resp is not None:
+            raise HTTPException(401, "passcode required", headers=PUBLIC_LINK_HEADERS)
+        pid = int(proj["id"])
+        row = db.execute("SELECT * FROM trip_todos WHERE id=? AND project_id=?", (todo_id, pid)).fetchone()
+        if not row:
+            raise HTTPException(404, "todo not found", headers=PUBLIC_LINK_HEADERS)
+        changes = body.model_dump(exclude_none=True)
+        if changes:
+            if "done" in changes:
+                changes["done"] = int(bool(changes["done"]))
+            changes["updated_at"] = int(time.time())
+            cols = ", ".join(f"{k}=?" for k in changes)
+            db.execute(f"UPDATE trip_todos SET {cols} WHERE id=? AND project_id=?", (*changes.values(), todo_id, pid))
+            row = db.execute("SELECT * FROM trip_todos WHERE id=?", (todo_id,)).fetchone()
+    bump()
+    return JSONResponse({"todo": trip_hub.serialize_todo(row)}, headers=PUBLIC_LINK_HEADERS)
+
+
+@app.put("/api/public/trip-coop/{token}/memo")
+def put_public_trip_coop_memo(token: str, body: TripMemoPutReq, request: Request):
+    if throttled(f"trip-coop-wr:{token}", limit=25, window=60):
+        raise HTTPException(429, "too many updates", headers=PUBLIC_LINK_HEADERS)
+    guest = (body.guest_name or "Companion").strip()[:40] or "Companion"
+    now_ts = int(time.time())
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        proj, locked_resp = _require_public_coop(db, token, request, require_write=True)
+        if locked_resp is not None:
+            raise HTTPException(401, "passcode required", headers=PUBLIC_LINK_HEADERS)
+        if not bool(proj["coop_include_memo"]):
+            raise HTTPException(403, "memo not enabled on this link", headers=PUBLIC_LINK_HEADERS)
+        pid = int(proj["id"])
+        clean_md = body.body_md.replace("\r\n", "\n").strip()[:16000]
+        db.execute(
+            "UPDATE projects SET trip_memo_md=?, trip_memo_updated_by=?, trip_memo_updated_at=?, updated_at=? WHERE id=?",
+            (clean_md, guest, now_ts, now_ts, pid),
+        )
+    bump()
+    return JSONResponse({"memo": {"body_md": clean_md, "updated_by": guest, "updated_at": now_ts}}, headers=PUBLIC_LINK_HEADERS)
 
 
 @app.post("/api/work/weekly-report")
@@ -3959,17 +4726,24 @@ def upload_chat_attachment(body: AttachmentUpload, ctx: Annotated[dict, Depends(
     uid = ctx["user"]["id"]
     if throttled(f"chat_upload:{uid}", limit=20, window=60):
         raise HTTPException(429, "too many image uploads", headers={"Retry-After": "60"})
-    if len(body.data_base64) > 4 * ((agent_brain.MAX_ATTACHMENT_BYTES + 2) // 3):
-        raise HTTPException(422, "image exceeds 4 MiB")
     mime = body.mime_type.strip().lower()
+    if not mime and body.filename.lower().strip().endswith(".pdf"):
+        mime = "application/pdf"
+    max_bytes = (
+        agent_brain.MAX_PDF_ATTACHMENT_BYTES
+        if mime == "application/pdf"
+        else agent_brain.MAX_ATTACHMENT_BYTES
+    )
+    if len(body.data_base64) > 4 * ((max_bytes + 2) // 3):
+        raise HTTPException(422, "attachment exceeds size limit")
     try:
         raw = base64.b64decode(body.data_base64, validate=True)
-        ext, width, height = agent_brain.verify_image_bytes(raw, mime)
+        ext, width, height = agent_brain.verify_attachment_bytes(raw, mime)
     except (binascii.Error, ValueError) as exc:
-        raise HTTPException(422, "invalid image data, format, or dimensions") from exc
+        raise HTTPException(422, "invalid attachment data, format, or dimensions") from exc
     att_id = uuid4().hex
     basename = re.split(r"[/\\]", body.filename)[-1]
-    original_name = "".join(ch for ch in basename if ch.isprintable()).strip()
+    original_name = "".join(ch for ch in basename if ch.isprintable()).strip() or f"attachment.{ext}"
     digest = hashlib.sha256(raw).hexdigest()
     agent_brain.write_chat_attachment(uid, att_id, ext, raw)
     try:
@@ -4005,11 +4779,55 @@ def get_chat_attachment(att_id: str, ctx: Annotated[dict, Depends(auth)]):
         raw = agent_brain.read_chat_attachment(row)
     except OSError as exc:
         raise HTTPException(404, "attachment not found") from exc
+    csp = (
+        "sandbox allow-same-origin; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: blob:"
+        if row["mime_type"] == "application/pdf"
+        else "default-src 'none'"
+    )
     return Response(raw, media_type=row["mime_type"], headers={
-        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'",
+        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": csp,
         "Content-Disposition": f'inline; filename="orbit-{att_id[:8]}.{row["ext"]}"',
         "Cache-Control": "private, no-store",
     })
+
+
+@app.post("/api/chat/attachments/{att_id}/archive-to-trip", status_code=201)
+def archive_chat_attachment_to_trip(att_id: str, body: ChatArchiveToTripReq, ctx: Annotated[dict, Depends(auth)]):
+    uid = ctx["user"]["id"]
+    if not re.fullmatch(agent_brain.ATTACHMENT_ID_RE, att_id):
+        raise HTTPException(404, "attachment not found")
+    with get_db() as db:
+        row = db.execute(
+            "SELECT * FROM chat_attachments WHERE id=? AND user_id=? AND purged_at IS NULL",
+            (att_id, uid),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "attachment not found")
+        try:
+            raw = agent_brain.read_chat_attachment(row)
+        except OSError as exc:
+            raise HTTPException(404, "attachment not found") from exc
+        target_pid = body.project_id if body.project_id is not None else _pick_project(db, uid, "trip")
+        if target_pid is None:
+            raise HTTPException(404, "no writable trip found")
+        _need_trip(db, target_pid, uid, write=True)
+        extracted = trip_hub.extract_pdf_text(raw) if row["mime_type"] == "application/pdf" else ""
+        db.execute("BEGIN IMMEDIATE")
+        doc = trip_hub.save_vault_document(
+            db,
+            project_id=target_pid,
+            raw=raw,
+            mime_type=row["mime_type"],
+            ext=row["ext"],
+            original_name=row["original_name"] or f"chat-{att_id[:8]}.{row['ext']}",
+            title=Path(row["original_name"] or f"voucher.{row['ext']}").stem,
+            doc_kind=trip_hub.infer_doc_kind(row["original_name"], extracted),
+            uploader_user_id=uid,
+            uploader_name=ctx["user"]["display_name"] or ctx["user"]["username"],
+            extracted_text=extracted,
+        )
+    bump()
+    return {"document": doc}
 
 
 def _message_row(m) -> dict:
@@ -4362,12 +5180,32 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
     intent = agent_brain.classify_local_intent(text, body.cabin, body.mode)
     nav_intent = agent_brain.detect_navigation_intent(text) if intent == "navigate" else None
     image_urls = []
+    attachment_blobs: list[tuple[dict, bytes, str]] = []
+    pdf_context_blocks: list[str] = []
     for row in turn.attachments:
         try:
             raw = agent_brain.read_chat_attachment(row)
         except OSError as exc:
             raise HTTPException(404, "attachment not found") from exc
-        image_urls.append(f"data:{row['mime_type']};base64,{base64.b64encode(raw).decode('ascii')}")
+        if row["mime_type"] == "application/pdf":
+            pdf_txt = trip_hub.extract_pdf_text(raw)
+            attachment_blobs.append((dict(row), raw, pdf_txt))
+            if pdf_txt:
+                pdf_context_blocks.append(f"[PDF Document: {row['original_name'] or 'document.pdf'}]\n{pdf_txt}")
+            else:
+                scan_jpeg = trip_hub.extract_pdf_first_jpeg(raw)
+                if scan_jpeg:
+                    image_urls.append(scan_jpeg)
+        else:
+            attachment_blobs.append((dict(row), raw, ""))
+            image_urls.append(f"data:{row['mime_type']};base64,{base64.b64encode(raw).decode('ascii')}")
+
+    llm_prompt_text = (
+        f"{text}\n\n" + "\n\n".join(pdf_context_blocks)
+        if pdf_context_blocks
+        else text
+    ).strip()
+
     with get_db() as db:
         agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
         llm.reset_call_diagnostic()
@@ -4379,7 +5217,7 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             if on_stage is not None:
                 rt_kwargs["on_stage"] = on_stage
             live = llm.try_live_roundtable(
-                db, uid, turn.seats, text, lang, pid, turn.history, image_urls, body.cabin,
+                db, uid, turn.seats, llm_prompt_text, lang, pid, turn.history, image_urls, body.cabin,
                 **rt_kwargs,
             )
         else:
@@ -4391,20 +5229,68 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             if on_stage is not None:
                 plan_kwargs["on_stage"] = on_stage
             live = llm.try_live_plan(
-                db, uid, agent, text, lang, pid, turn.history, image_urls, body.mode, body.cabin,
+                db, uid, agent, llm_prompt_text, lang, pid, turn.history, image_urls, body.mode, body.cabin,
                 **plan_kwargs,
             )
         engine = llm.last_call_diagnostic()
         replies, candidates = _gateway_replies(live, body, turn, intent)
         if intent == "capability" and not turn.attachments:
             replies = [_capability_reply(lead, engine)]
+        if not replies and pdf_context_blocks:
+            target_trip_for_pdf = pid if (pid is not None and turn.domain == "trip") else _pick_project(db, uid, "trip")
+            if target_trip_for_pdf is not None:
+                t_proj = db.execute("SELECT * FROM projects WHERE id=?", (target_trip_for_pdf,)).fetchone()
+                t_days = 5
+                if t_proj and t_proj["start_date"] and t_proj["end_date"]:
+                    try:
+                        t_days = max(1, (date.fromisoformat(t_proj["end_date"]) - date.fromisoformat(t_proj["start_date"])).days + 1)
+                    except ValueError:
+                        pass
+                joined_pdf = "\n\n".join(b_txt for _, _, b_txt in attachment_blobs if b_txt)
+                pdf_drafts = travel.parse_bookings_local(
+                    joined_pdf,
+                    attachment_blobs[0][0].get("original_name", "voucher.pdf"),
+                    "",
+                    t_proj["timezone"] if t_proj else "Asia/Tokyo",
+                    t_proj["start_date"] if t_proj else "",
+                    t_days,
+                )
+                valid_pdf_drafts = [
+                    d for d in pdf_drafts
+                    if d.get("engine") != "image-fallback" and (d.get("title_zh") or "").strip() and (d.get("badge") or d.get("start_time"))
+                ]
+                if valid_pdf_drafts:
+                    candidates = [
+                        {
+                            "type": "create_trip_item",
+                            "trip_id": int(target_trip_for_pdf),
+                            "kind": "flight" if d["kind"] == "transit" else ("hotel" if d["kind"] == "stay" else "activity"),
+                            "title": d["title_zh"],
+                            "badge": d.get("badge", ""),
+                            "day_index": int(d.get("day_index") or 1),
+                            "start_time": d.get("start_time", ""),
+                            "end_time": d.get("end_time", ""),
+                            "origin_tz": d.get("origin_tz", ""),
+                            "dest_tz": d.get("dest_tz", ""),
+                            "day_offset": int(d.get("day_offset") or 0),
+                            "meta": d.get("meta_zh", ""),
+                        }
+                        for d in valid_pdf_drafts[:6]
+                    ]
+                    replies = [_ChatReply(
+                        lead,
+                        f"已从上传的 PDF 凭证中识别出 {len(candidates)} 项行程并存入凭证存根，请在下方确认入库。",
+                        f"Extracted {len(candidates)} itinerary items from your PDF and archived the original in Trip Vault.",
+                        "proposal",
+                    )]
         if not replies:
             replies = [_ChatReply(lead, "", "")] if explicit else _local_chat_replies(
                 db, user, body, turn, agent_brain.classify_local_intent(text, body.cabin, body.mode,
-                                                                      has_attachments=bool(image_urls)), engine,
+                                                                      has_attachments=bool(turn.attachments)), engine,
             )
 
-        db.execute("BEGIN IMMEDIATE")
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM users WHERE id=? AND is_active=1", (uid,)).fetchone():
             raise HTTPException(401, "session expired")
         projects = {pid, *(reply.project_id for reply in replies)}
@@ -4438,15 +5324,71 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             final.kind = "proposal"
             final.zh, final.en = _structured_chat_reply({"reply": final.zh}, explicit, result["results"])
             final_intents.extend(agent_brain.intents_for_results(result["results"]))
+
+        archived_trip_docs: list[dict] = []
+        if attachment_blobs:
+            trip_action_types = {"create_trip", "create_trip_item", "add_trip_expense", "create_trip_todo", "update_trip_memo"}
+            touches_trip = (
+                body.cabin == "trips"
+                or any(isinstance(c, dict) and c.get("type") in trip_action_types for c in (candidates or []))
+                or bool(re.search(r"行程|出行|存根|凭证|机票|酒店|签证|门票|trip|voucher|itinerary|flight|hotel", body.message or "", re.I))
+            )
+            if touches_trip:
+                archive_pid: int | None = None
+                applied_item_id: int | None = None
+                if isinstance(final.action, dict):
+                    for res_row in final.action.get("results") or []:
+                        if res_row.get("type") == "create_trip" and res_row.get("status") == "applied" and res_row.get("id"):
+                            archive_pid = int(res_row["id"])
+                        elif res_row.get("type") == "create_trip_item" and res_row.get("status") == "applied" and res_row.get("id"):
+                            applied_item_id = int(res_row["id"])
+                if archive_pid is None:
+                    for c in candidates or []:
+                        if isinstance(c, dict) and isinstance(c.get("trip_id"), int):
+                            archive_pid = int(c["trip_id"])
+                            break
+                if archive_pid is None:
+                    if pid is not None and turn.domain == "trip":
+                        archive_pid = pid
+                    else:
+                        archive_pid = _pick_project(db, uid, "trip")
+                if archive_pid is not None and _role(db, archive_pid, uid) in ROLES_WRITE:
+                    uploader_lbl = user["display_name"] or user["username"]
+                    for att_meta, raw_b, pdf_txt in attachment_blobs:
+                        orig_fn = att_meta.get("original_name") or f"chat-{att_meta['id'][:8]}.{att_meta['ext']}"
+                        saved_doc = trip_hub.save_vault_document(
+                            db,
+                            project_id=archive_pid,
+                            raw=raw_b,
+                            mime_type=att_meta["mime_type"],
+                            ext=att_meta["ext"],
+                            original_name=orig_fn,
+                            title=Path(orig_fn).stem,
+                            doc_kind=trip_hub.infer_doc_kind(orig_fn, pdf_txt),
+                            trip_item_id=applied_item_id,
+                            uploader_user_id=uid,
+                            uploader_name=uploader_lbl,
+                            extracted_text=pdf_txt,
+                        )
+                        archived_trip_docs.append({
+                            "id": saved_doc["id"],
+                            "project_id": archive_pid,
+                            "title": saved_doc["title"],
+                            "ext": saved_doc["ext"],
+                            "file_url": saved_doc["file_url"],
+                        })
+
         if final_intents:
             final.ui_intents = final_intents
-        for reply in replies:
+        for idx_r, reply in enumerate(replies):
             meta = {
                 "engine": engine, "reply_kind": reply.kind,
                 "citations": reply.citations or [], "bullets": reply.bullets or [],
             }
             if reply.ui_intents:
                 meta["ui_intents"] = reply.ui_intents
+            if archived_trip_docs and idx_r == len(replies) - 1:
+                meta["archived_trip_docs"] = archived_trip_docs
             _say(
                 db, uid, reply.project_id if reply.project_id is not None else pid, body.mode, reply.speaker,
                 reply.zh, reply.en, reply.action, lang=lang,
@@ -4593,10 +5535,12 @@ def _decide_structured_plan(db, uid: int, message, plan: dict, decision: str) ->
             raise HTTPException(409, "already applied")
         reversals = []
         created_trip_id: int | None = None
+        created_trip_item_id: int | None = None
+        touched_trip_id: int | None = None
         for item in plan["queued"]:
             index = item["index"]
             candidate = dict(item["action"])
-            if candidate.get("type") == "create_trip_item" and not candidate.get("trip_id") and created_trip_id is not None:
+            if candidate.get("type") in ("create_trip_item", "create_trip_todo") and not candidate.get("trip_id") and created_trip_id is not None:
                 candidate["trip_id"] = created_trip_id
             action = agent_brain.guard_action(db, uid, candidate, message["project_id"])
             if not action:
@@ -4607,8 +5551,48 @@ def _decide_structured_plan(db, uid: int, message, plan: dict, decision: str) ->
             )
             if action["type"] == "create_trip":
                 created_trip_id = int(ref)
+                touched_trip_id = created_trip_id
+            elif action["type"] == "create_trip_item":
+                created_trip_item_id = created_trip_item_id or int(ref)
+                touched_trip_id = touched_trip_id or action.get("trip_id") or created_trip_id
+            elif action.get("trip_id"):
+                touched_trip_id = touched_trip_id or int(action["trip_id"])
             results[index].update(status="applied", id=ref)
             reversals.append({"index": index, "undo": reversal})
+        # Link or archive preceding user message attachments into the approved trip & created item
+        if touched_trip_id is not None and _role(db, int(touched_trip_id), uid) in ROLES_WRITE:
+            prev_user_msg = db.execute(
+                "SELECT id FROM agent_messages WHERE user_id=? AND sender_kind='user' AND id<? ORDER BY id DESC LIMIT 1",
+                (uid, message["id"]),
+            ).fetchone()
+            if prev_user_msg:
+                atts = db.execute(
+                    "SELECT * FROM chat_attachments WHERE user_id=? AND message_id=? AND purged_at IS NULL",
+                    (uid, prev_user_msg["id"]),
+                ).fetchall()
+                u_row = db.execute("SELECT display_name, username FROM users WHERE id=?", (uid,)).fetchone()
+                u_lbl = (u_row["display_name"] or u_row["username"]) if u_row else "Orbit"
+                for att in atts:
+                    try:
+                        raw_b = agent_brain.read_chat_attachment(att)
+                        pdf_txt = trip_hub.extract_pdf_text(raw_b) if att["mime_type"] == "application/pdf" else ""
+                        orig_fn = att["original_name"] or f"chat-{att['id'][:8]}.{att['ext']}"
+                        trip_hub.save_vault_document(
+                            db,
+                            project_id=int(touched_trip_id),
+                            raw=raw_b,
+                            mime_type=att["mime_type"],
+                            ext=att["ext"],
+                            original_name=orig_fn,
+                            title=Path(orig_fn).stem,
+                            doc_kind=trip_hub.infer_doc_kind(orig_fn, pdf_txt),
+                            trip_item_id=created_trip_item_id,
+                            uploader_user_id=uid,
+                            uploader_name=u_lbl,
+                            extracted_text=pdf_txt,
+                        )
+                    except OSError:
+                        pass
         if not reversals:
             plan["queued"] = []
         state_name = "applied"
@@ -5472,6 +6456,6 @@ def spa(path: str, request: Request):
         return FileResponse(target)
     index = config.WEB_DIST / "index.html"
     if index.is_file():
-        headers = PUBLIC_LINK_HEADERS if any(k in request.query_params for k in ("trip", "meet", "portal", "ledger", "project")) else None
+        headers = PUBLIC_LINK_HEADERS if any(k in request.query_params for k in ("trip", "trip_coop", "meet", "portal", "ledger", "project")) else None
         return FileResponse(index, headers=headers)
     return JSONResponse({"detail": "frontend not built: run `npm run build` in web/"}, status_code=503)

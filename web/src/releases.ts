@@ -1,9 +1,11 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.13.1";
+export const CURRENT_VERSION = "v0.14.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "trip_coop_vault_memo"
+  | "agent_pdf_gdrive_vault"
   | "android_gesture_bar_fusion"
   | "four_device_oppo_push"
   | "ios_scrolledge_compact"
@@ -70,6 +72,74 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.14.0",
+    date: "2026-12-09",
+    headline: {
+      zh: "出行舱多人同行共享中心 · 对话与网盘 PDF/照片自动入舱留存 · Google Drive 云备份 · 待办与共享备忘录",
+      en: "Multi-Person Trip Co-op Hub · Agent PDF/Photo Extraction & Stub Vault · Google Drive Sync · Todos & Shared Memo",
+    },
+    intro: {
+      zh: "将出行舱全面升级为多人同行协作工作台：支持将机票酒店 PDF 或照片直接发给对话伙伴或拖入凭证网盘，自动解析行程并永久留存原件存根；提供本地高速直连预览 + 按需接入 Google Drive 双写备份；内置免注册同行共享链接、未完成事件清单与 Markdown 共享备忘录。",
+      en: "Upgrades Trips into a full multi-person travel collaboration hub: send flight/hotel PDFs or photos to Agent chat or drop them into the Stub Vault to auto-extract bookings while archiving original files; combines fast local previews with optional Google Drive backup, zero-signup companion co-editing links, unfinished trip todos, and a shared Markdown memo pad.",
+    },
+    features: [
+      {
+        id: "agent-pdf-stub-gdrive-vault",
+        tag: { zh: "PDF 识别 · 凭证网盘", en: "PDF Parse · Stub Vault" },
+        title: {
+          zh: "对话与出行舱直传 PDF / 照片自动转行程 · 行程凭证网盘存根 · 按需接入 Google Drive 备份",
+          en: "Direct PDF & Photo Extraction in Chat & Trips · Voucher Stub Vault · Optional Google Drive Sync",
+        },
+        summary: {
+          zh: "机票电子客票 PDF、酒店确认单或门票截图直接发给 Roam 或拖入凭证网盘，既把关键信息结构化写入行程日程，又将原文件关联到对应航班/酒店卡片充当随身网盘存根。",
+          en: "Send airline e-ticket PDFs, hotel confirmations, or ticket screenshots to Roam or drop them into the Stub Vault to populate itinerary cards and link the original file right onto each flight or stay.",
+        },
+        points: {
+          zh: [
+            "对话舱与智能导入原生支持 PDF（<= 12–15 MB）与图片（PNG / JPEG / WebP）：内置中英文 PDF 矢量文本（/FlateDecode + /ToUnicode CMap）与扫描件内嵌图像双路提取，确认入舱后自动归档至「凭证网盘」并在航班/住宿卡生成一键「凭证存根」预览芯片",
+            "出行舱新增「凭证网盘」子页：支持拖拽批量上传、按类别筛选（机票航班 / 铁路车票 / 酒店住宿 / 门票预约 / 签证保险 / 票据小票）、浏览器内嵌 PDF / 高清原图预览、原件下载及 30 天垃圾站防误删恢复",
+            "本机高速空间监测 + 可选 Google Drive 云端备份：实时展示服务器剩余可用空间（GB），支持通过 OAuth2 刷新令牌或 Access Token 绑定指定 Google Drive 目录，实现一键批量或上传即自动双写同步",
+          ],
+          en: [
+            "Native PDF (<= 12–15 MB) and image (PNG / JPEG / WebP) support in Copilot Chat & Smart Import: extracts text from CJK/ASCII /ToUnicode PDFs or embedded scans, proposes structured itinerary items, and links a 1-tap Voucher Stub preview chip directly onto flight and hotel cards",
+            "Dedicated Stub Vault tab in Trips: drag-and-drop multi-file upload with auto-extraction toggle, category filters (Flights, Trains, Stays, Tickets, Visa/Insurance, Receipts), inline PDF & image viewer, original download, and 30-day Trash recovery",
+            "Live server disk telemetry + optional Google Drive connector: displays real-time server free GB alongside an OAuth2 Refresh Token / Access Token Google Drive uploader for 1-click batch or automatic cloud mirroring",
+          ],
+        },
+        visual: "agent_pdf_gdrive_vault",
+        animated: true,
+        jumpCabin: "trips",
+      },
+      {
+        id: "trip-coop-todos-memo",
+        tag: { zh: "多人共享 · 备忘待办", en: "Co-op Link · Todos & Memo" },
+        title: {
+          zh: "免注册同行共享链接 + 平台成员邀请 · 未完成事件阶段清单 · Markdown 共享备忘录",
+          en: "Zero-Signup Companion Co-op Link + Member Invites · Staged Unfinished Todos · Shared Markdown Memo",
+        },
+        summary: {
+          zh: "一条链接发到微信群，旅伴无需注册账号即可输入昵称共同上传机酒 PDF、核对日程、勾选未完成待办与编辑出行备忘录；支持切换只读/共编模式与口令锁。",
+          en: "Share one link in your group chat so companions can view the itinerary, upload PDF/photo stubs, check off open tasks, and co-edit the trip memo without creating an account — with read/write & passcode controls.",
+        },
+        points: {
+          zh: [
+            "双模多人协作（「免注册链接共编」+「平台账号邀请」）：发起人可自由开关链接、切换「同行共编 / 仅只读查看」、设置 4 位以上访问口令、按需勾选是否开放凭证存根与备忘录，并可联动打开同行分账本",
+            "新增「待办与备忘」子页 — 未完成事件清单：按「行前准备 / 待订票务 / 旅途待办 / 返程收尾」四阶段归类未办事项，支持指派同行负责人、勾选完成进度与垃圾站恢复",
+            "本次出行共享备忘录：支持标题、列表、代码块、引用与外链的轻量 Markdown 渲染与实时共编，适合集中存放门锁密码、集合地点、紧急联络与退税须知，也可让对话伙伴直接代写更新",
+          ],
+          en: [
+            "Dual collaboration modes (Zero-signup `/?trip_coop=` link + Orbit member invites): toggle co-edit vs read-only permissions, optional 4+ char passcode lock, granular Vault/Memo visibility switches, and direct jump to the linked shared ledger",
+            "Unfinished Trip Todos board: organizes open action items across Pre-trip, To-book, On-trip, and Return stages with companion assignees, live completion counter, and 30-day Trash protection",
+            "Shared Trip Memo Pad: clean Markdown rendering and collaborative editing for door codes, Wi-Fi, meetup points, and travel notes — also writable directly via Agent chat actions",
+          ],
+        },
+        visual: "trip_coop_vault_memo",
+        animated: true,
+        jumpCabin: "trips",
+      },
+    ],
+  },
   {
     version: "v0.13.1",
     date: "2026-12-09",

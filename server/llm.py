@@ -107,6 +107,8 @@ Available action formats (use one actual value wherever options are shown):
 {"type":"update_trip_item","item_id":123,"title":"... (optional)","day_index":1,"start_time":"HH:MM","end_time":"HH:MM","meta":"..."}
 {"type":"delete_trip_item","item_id":123}
 {"type":"add_trip_expense","trip_id":123,"title":"...","amount":120,"currency":"CNY|JPY|USD|EUR|GBP|HKD|SGD|TWD|KRW|THB|AUD|CAD|CHF|MYR|NZD","category":"dining|transit|stay|tickets|shopping|other","beneficiaries":["user1","user2"]}
+{"type":"create_trip_todo","trip_id":"123 or new","title":"...","stage":"pre_trip|booking|on_trip|return","assignee":"...","due_date":"YYYY-MM-DD or empty"}
+{"type":"update_trip_memo","trip_id":123,"content":"markdown note","mode":"append|replace"}
 {"type":"add_ledger_expense","ledger_id":123,"title":"...","amount":120,"currency":"CNY|JPY|USD|EUR|GBP|HKD|SGD|TWD|KRW|THB|AUD|CAD|CHF|MYR|NZD","category":"dining|transit|stay|tickets|shopping|groceries|utilities|other","split_mode":"equal|shares|exact|reimburse","beneficiaries":["member1","member2"]}
 {"type":"toggle_habit","habit_id":123,"done":true}
 {"type":"create_vault_item","title":"...","category":"document|warranty|subscription","expires_on":"YYYY-MM-DD"}

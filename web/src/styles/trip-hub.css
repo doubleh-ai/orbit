@@ -1,0 +1,600 @@
+/* v0.14.0 — Multi-person Trip Co-op Hub, PDF/Photo Stub Vault, Google Drive Backup, Todos & Shared Memo */
+
+@container main-area (max-width: 560px) {
+  .trips-stage > .seg .seg-label { display: none; }
+  .trips-stage > .seg .seg-label-short { display: inline; }
+}
+@media (max-width: 600px) {
+  .trips-stage > .seg .seg-label,
+  .guest-coop-nav .seg-label { display: none; }
+  .trips-stage > .seg .seg-label-short,
+  .guest-coop-nav .seg-label-short { display: inline; }
+}
+
+/* CopilotDock PDF thumb, inline PDF preview & archived stub badge */
+.chat-thumb.chat-pdf-thumb,
+.msg-user-images .chat-thumb.chat-pdf-thumb,
+.dock-attachments .chat-thumb.chat-pdf-thumb {
+  width: auto;
+  min-width: 196px;
+  max-width: min(264px, 76vw);
+  height: 52px;
+  aspect-ratio: auto;
+  padding: 7px 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  border-radius: 11px;
+  border: 1px solid var(--border2);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.chat-thumb.chat-pdf-thumb > .chat-pdf-ic {
+  padding: 0;
+}
+.chat-thumb.chat-pdf-thumb > .chat-pdf-meta {
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.28;
+}
+.chat-pdf-ic {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-bg);
+  color: var(--accent);
+  flex: none;
+}
+.chat-pdf-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.chat-pdf-meta strong {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-pdf-meta small {
+  font-size: 11px;
+  color: var(--text3);
+}
+.chat-archived-stubs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.chat-stub-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border2);
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  max-width: 100%;
+  cursor: pointer;
+  transition: border-color 0.15s, transform 0.15s;
+}
+.chat-stub-pill:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+.chat-stub-pill span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-preview-frame.is-pdf {
+  width: min(860px, 94vw);
+  height: min(82dvh, 760px);
+  display: flex;
+  flex-direction: column;
+}
+.chat-pdf-iframe,
+.trip-doc-iframe {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 440px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+/* Trip card linked stub chip */
+.trip-stub-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border2);
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.trip-stub-chip:hover {
+  border-color: var(--accent);
+}
+
+/* Trip Vault Storage & Google Drive Bar */
+.trip-storage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--r-md, 14px);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.trip-storage-info {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.trip-storage-ic {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-bg);
+  color: var(--accent);
+  flex: none;
+}
+.trip-storage-copy {
+  min-width: 0;
+}
+.trip-storage-copy strong {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+}
+.trip-storage-copy p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text2);
+}
+.trip-storage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Trip Vault Dropzone */
+.trip-vault-dropzone {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 22px 16px;
+  border-radius: 14px;
+  border: 1.5px dashed var(--border2);
+  background: var(--bg2);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.16s, background 0.16s;
+}
+.trip-vault-dropzone:hover,
+.trip-vault-dropzone[data-dragging="true"] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.trip-vault-dropzone input[type="file"] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.trip-vault-drop-ic {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--accent);
+}
+
+/* Trip Vault Document Grid */
+.trip-doc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
+}
+@container main-area (max-width: 400px) {
+  .trip-doc-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 400px) {
+  .trip-doc-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.trip-doc-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 15px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  min-width: 0;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.trip-doc-card:hover {
+  border-color: var(--border2);
+  box-shadow: var(--shadow-sm);
+}
+.trip-doc-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+}
+.trip-doc-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-bg);
+  color: var(--accent);
+  flex: none;
+}
+.trip-doc-icon[data-ext="pdf"] {
+  background: rgba(196, 69, 54, 0.12);
+  color: #c44536;
+}
+.dark .trip-doc-icon[data-ext="pdf"] {
+  background: rgba(235, 111, 96, 0.16);
+  color: #f0897b;
+}
+.trip-doc-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.trip-doc-body strong {
+  display: block;
+  font-size: 14px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.trip-doc-sub {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text3);
+  overflow-wrap: anywhere;
+}
+.trip-doc-summary {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--bg2);
+  font-size: 12px;
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+.trip-doc-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 7px;
+}
+.trip-doc-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+/* Trip Doc Preview Modal */
+.trip-doc-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.trip-doc-preview-img {
+  max-width: 100%;
+  max-height: 68dvh;
+  object-fit: contain;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+  margin-inline: auto;
+}
+
+/* Todos & Shared Memo 2-column responsive layout */
+.trip-todos-memo-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+@container main-area (max-width: 780px) {
+  .trip-todos-memo-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 860px) {
+  .trip-todos-memo-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.trip-todo-form {
+  display: grid;
+  grid-template-columns: minmax(128px, 1fr) minmax(136px, 1.15fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.trip-todo-form > input:first-child {
+  grid-column: 1 / -1;
+}
+@container main-area (max-width: 460px) {
+  .trip-todo-form {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .trip-todo-form > button {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 500px) {
+  .trip-todo-form {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .trip-todo-form > button {
+    grid-column: 1 / -1;
+  }
+}
+
+.trip-todo-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.trip-todo-row:last-child {
+  border-bottom: 0;
+}
+.trip-todo-main {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+.trip-todo-title {
+  font-size: 13.5px;
+  font-weight: 540;
+  overflow-wrap: anywhere;
+}
+.trip-todo-title[data-done="true"] {
+  text-decoration: line-through;
+  color: var(--text3);
+}
+.trip-todo-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--text3);
+}
+
+/* Shared Memo Markdown */
+.trip-memo-pad {
+  min-height: 220px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+}
+.trip-memo-area {
+  min-height: 240px;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.trip-memo-md {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.trip-memo-md h3,
+.trip-memo-md h4 {
+  margin: 4px 0 2px;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+.trip-memo-md p {
+  margin: 0;
+}
+.trip-memo-md ul,
+.trip-memo-md ol {
+  margin: 0;
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.trip-memo-md blockquote {
+  margin: 2px 0;
+  padding: 6px 11px;
+  border-inline-start: 3px solid var(--accent);
+  background: var(--surface);
+  border-radius: 0 8px 8px 0;
+  color: var(--text2);
+}
+.trip-memo-md code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12.5px;
+}
+.trip-memo-md a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+/* Co-op Share Modal */
+.trip-coop-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+}
+.trip-coop-switch-row span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 540;
+}
+.trip-coop-divider {
+  width: 100%;
+  height: 1px;
+  background: var(--border);
+  align-self: stretch;
+}
+.trip-coop-sec-hd,
+.guest-coop-sec-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.guest-coop-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  text-decoration: none;
+  color: var(--accent);
+  font-family: var(--serif);
+  font-size: 19px;
+  font-weight: 650;
+}
+.guest-coop-brand:hover {
+  text-decoration: none;
+}
+.trip-coop-url-box {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.trip-coop-url-box > input {
+  flex: 1 1 220px;
+  font-size: 12.5px;
+}
+.trip-coop-invite-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(115px, 0.9fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+@media (max-width: 520px) {
+  .trip-coop-invite-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Public Guest Co-op Screen */
+.guest-coop-screen {
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+  padding: max(16px, calc(var(--safe-top, 0px) + 12px)) max(14px, calc(12px + var(--safe-right, 0px))) max(28px, calc(var(--safe-bottom, 0px) + 18px)) max(14px, calc(12px + var(--safe-left, 0px)));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+.guest-coop-shell {
+  width: min(920px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.guest-coop-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.guest-coop-nick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border2);
+  background: var(--surface);
+  font-size: 12.5px;
+}
+.guest-coop-nick input {
+  width: 96px;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.guest-coop-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+.guest-coop-hero h1 {
+  margin: 4px 0;
+  font-size: clamp(22px, 4vw, 30px);
+  line-height: 1.2;
+}
+.guest-coop-lock-card {
+  width: min(440px, 100%);
+  margin-top: 8vh;
+}

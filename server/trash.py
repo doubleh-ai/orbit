@@ -290,6 +290,25 @@ def restore_trash_item(db, user_id: int, trash_id: int) -> dict[str, Any]:
         if user_row:
             ledger.ensure_ledgers_synced(db, user_row)
 
+    elif kind == "trip_document":
+        td = dict(payload.get("trip_document") or {})
+        pid = td.get("project_id")
+        if not pid or not db.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone():
+            raise ValueError("parent trip no longer exists")
+        if td.get("trip_item_id") and not db.execute("SELECT 1 FROM trip_items WHERE id=?", (td["trip_item_id"],)).fetchone():
+            td["trip_item_id"] = None
+        if not _id_available(db, "trip_documents", td.get("id")):
+            td["id"] = secrets.token_hex(16)
+        restored_id = _insert_row(db, "trip_documents", td, keep_id=True)
+
+    elif kind == "trip_todo":
+        tt = dict(payload.get("trip_todo") or {})
+        pid = tt.get("project_id")
+        if not pid or not db.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone():
+            raise ValueError("parent trip no longer exists")
+        tt["updated_at"] = now
+        restored_id = _insert_row(db, "trip_todos", tt, keep_id=_id_available(db, "trip_todos", tt.get("id")))
+
     elif kind == "schedule_block":
         blk = dict(payload.get("block") or {})
         blk["user_id"] = user_id

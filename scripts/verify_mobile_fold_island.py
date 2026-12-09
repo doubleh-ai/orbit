@@ -87,7 +87,7 @@ def run_suite() -> dict:
             # Sign in via Demo account
             page.evaluate("""async () => {
                 await fetch('/api/auth/demo', { method: 'POST' });
-                localStorage.setItem('orbit.seen_release', 'v0.13.1');
+                localStorage.setItem('orbit.seen_release', 'v0.14.0');
             }""")
             page.reload(wait_until="networkidle")
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
@@ -165,7 +165,7 @@ def run_suite() -> dict:
                     cpBottomEdge: cp ? Math.round(cp.bottom) : 0,
                     cpBottom: cpBox ? Math.round(cpBox.bottom) : 9999,
                     hasWebBtn: Boolean(webBtn && webBtn.width > 20),
-                    hasNativeFileOverlay: Boolean(fileIn && fileIn.getAttribute('accept') === 'image/*' && !fileIn.hidden),
+                    hasNativeFileOverlay: Boolean(fileIn && (fileIn.getAttribute('accept') || '').includes('image/*') && !fileIn.hidden),
                 };
             }""")
             if dock_m["backTop"] < 65 or dock_m["titleTop"] < 65 or dock_m["closeTop"] < 65:
@@ -539,7 +539,7 @@ def run_suite() -> dict:
                 wpage.goto(base_url, wait_until="networkidle")
                 wpage.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.13.1');
+                    localStorage.setItem('orbit.seen_release', 'v0.14.0');
                     localStorage.setItem('orbit.theme', 'dark');
                 }""")
                 wpage.reload(wait_until="networkidle")
