@@ -18,10 +18,11 @@ export function TriageView() {
   const pct = Math.min(100, Math.round((planned / limit) * 100));
   const overlap = state.timezones.overlap_team[0] ?? state.timezones.overlap_secondary[0];
   const shield = state.travel_shield;
+  const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
   const decide = async (id: number, action: "approve" | "snooze" | "dismiss") => {
     const res = await run(() => api<{ status: string; trash_id?: number }>(`/api/triage/${id}/decide`, "POST", { action }));
     if (action === "dismiss" && res?.trash_id) {
-      toast(t("trashMovedToast"), { undoTrashId: res.trash_id });
+      toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: res.trash_id });
     }
   };
 

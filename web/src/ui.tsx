@@ -219,12 +219,17 @@ export function useModalFocus(onClose: () => void) {
     if (!modal.contains(document.activeElement)) focusable()[0]?.focus({ preventScroll: true });
 
     function handleKey(event: globalThis.KeyboardEvent) {
-      if (event.defaultPrevented || !modal?.contains(document.activeElement)) return;
-      if (event.key === "Escape" && !modal.querySelector('.select-btn[aria-expanded="true"]')) {
+      if (event.defaultPrevented || !modal) return;
+      const active = document.activeElement;
+      const inside = modal.contains(active);
+      const modals = document.querySelectorAll(".modal");
+      const isTopModal = modals[modals.length - 1] === modal;
+      const bodyFallback = isTopModal && (!active || active === document.body || active === document.documentElement);
+      if (event.key === "Escape" && (inside || bodyFallback) && !modal.querySelector('.select-btn[aria-expanded="true"]')) {
         event.preventDefault();
         closeRef.current();
       }
-      if (event.key !== "Tab") return;
+      if (event.key !== "Tab" || !inside) return;
       const elements = focusable();
       const first = elements[0];
       const last = elements[elements.length - 1];

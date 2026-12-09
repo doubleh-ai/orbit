@@ -59,7 +59,7 @@
 }
 
 .top-version-pill {
-  display: inline-flex;
+  display: none;
   align-items: center;
   gap: 4px;
   height: 22px;
@@ -88,6 +88,12 @@
   border-radius: 50%;
   background: var(--accent);
   flex: none;
+}
+
+@media (max-width: 900px) {
+  .top-version-pill {
+    display: inline-flex;
+  }
 }
 
 @container topbar (max-width: 440px) {

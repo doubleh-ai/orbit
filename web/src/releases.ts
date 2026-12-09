@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.10.1";
+export const CURRENT_VERSION = "v0.10.2";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "e2e_hygiene_single_version"
   | "live_wallclock_sync"
   | "work_linear_portal"
   | "universal_trash_30d"
@@ -59,6 +60,49 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.10.2",
+    date: "2026-12-09",
+    headline: {
+      zh: "修复垃圾站保留天数占位符 · 桌面端版本号去重 · 全平台真实浏览器端到端巡检治理",
+      en: "Fixed Trash Retention Placeholders, Single Version Badge & Full-Platform Browser E2E Hardening",
+    },
+    intro: {
+      zh: "针对垃圾站保留天数占位符与桌面端版本号重复显示问题开展全平台 7 舱 + 5 个对外门户的真实浏览器端到端全量巡检，一并修复工作舱新建里程碑提交校验、垃圾站卡片样式与弹窗 Esc 关闭体验，并将占位符校验与浏览器 E2E 回归永久纳入发布门禁。",
+      en: "Fixes uninterpolated day-count placeholders in Recycle Bin and Triage Undo toasts, eliminates the duplicate desktop version pill, and resolves Milestone creation validation, Trash item card layout, and Modal Escape handling discovered during a full-platform headless browser E2E sweep across all 7 cabins and 5 public portals.",
+    },
+    features: [
+      {
+        id: "e2e-hygiene-single-version",
+        tag: { zh: "全量巡检", en: "E2E Polish" },
+        title: {
+          zh: "垃圾站天数正确渲染 · 版本号单点呈现 · 里程碑描述落库与全平台浏览器回归门禁",
+          en: "Clean Trash Retention Labels, Single Version Entry, Milestone Notes & Full Browser E2E Gate",
+        },
+        summary: {
+          zh: "修复变量名错位导致的「保留天数 / 剩余天数」占位符显示异常；桌面端仅在左侧栏展示唯一版本入口，移动端自动切换至顶栏展示；同步修复全量浏览器实测发现的里程碑提交与弹窗按键细节。",
+          en: "Fixes day-count interpolation across Recycle Bin and Undo toasts, keeps exactly one version badge per viewport (>900px left rail, <=900px top bar), persists Milestone descriptions end-to-end, and adds permanent static + Playwright E2E regression gates.",
+        },
+        points: {
+          zh: [
+            "修复垃圾站与分诊台占位符：正确渲染「保留 7 / 14 / 30 / 90 天」「剩余 X 天」与撤销轻提示，同时补齐垃圾站条目卡片排版与计数徽标样式",
+            "版本号严格去重：宽屏（> 900px）仅在左侧导航栏显示版本号，平板与手机端（<= 900px）仅在顶栏显示版本号，任意屏幕始终只呈现 1 处",
+            "浏览器全量实测顺手修复：工作舱「新建里程碑」支持保存交付说明并同步展示在对外进展门户；修复弹窗内点击恢复按钮后按 Esc 无法关闭的问题",
+            "永久固化双门禁：`check_ui_hygiene.py` 新增全站 i18n 模板变量静态校验，新增 `verify_full_browser_e2e.py` 覆盖全 7 舱与 5 个对外门户的真实浏览器交互回归",
+          ],
+          en: [
+            "Fixed Recycle Bin & Triage placeholder interpolation ('Keep 30 days', '30d left', Undo toast) and aligned Trash item card & count pill styles",
+            "Single version badge per viewport: visible only in the left rail above 900px and only in the top bar at 900px and below",
+            "Browser E2E sweep fixes: Work 'Add Milestone' now persists optional descriptions to DB and public portals; Escape key reliably closes modals even after inner buttons unmount",
+            "Permanent gates added: static template-variable verification in `check_ui_hygiene.py` plus full-platform Playwright E2E suite `verify_full_browser_e2e.py`",
+          ],
+        },
+        visual: "e2e_hygiene_single_version",
+        animated: true,
+        jumpCabin: "work",
+      },
+    ],
+  },
   {
     version: "v0.10.1",
     date: "2026-12-09",

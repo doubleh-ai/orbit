@@ -49,6 +49,10 @@ def enrich_work_projects(db, projects: list[dict[str, Any]], raw_project_rows: d
             "id": m["id"],
             "project_id": m["project_id"],
             "title": {"zh": m["title_zh"], "en": m["title_en"]},
+            "description": {
+                "zh": (m["description_zh"] if "description_zh" in m.keys() else "") or "",
+                "en": (m["description_en"] if "description_en" in m.keys() else "") or "",
+            },
             "target_date": m["target_date"] or "",
             "sort_order": int(m["sort_order"] or 0),
             "total_tasks": total,
@@ -180,6 +184,10 @@ def build_public_project_portal(db, token: str, passcode: str, today_iso: str) -
         milestones.append({
             "id": m["id"],
             "title": {"zh": m["title_zh"], "en": m["title_en"]},
+            "description": {
+                "zh": (m["description_zh"] if "description_zh" in m.keys() else "") or "",
+                "en": (m["description_en"] if "description_en" in m.keys() else "") or "",
+            },
             "target_date": m["target_date"] or "",
             "total_tasks": mtot,
             "done_tasks": mdone,

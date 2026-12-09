@@ -33,8 +33,12 @@ def test_work_milestones_health_and_public_portal(tmp_path, monkeypatch):
         assert pr.status_code in (200, 201), pr.text
         pid = pr.json()["id"]
 
-        # Create a milestone
-        ms = client.post(f"/api/projects/{pid}/milestones", json={"title": "Beta Cut", "target_date": "2026-12-20"}, headers=hdr)
+        # Create a milestone (including description to verify full UI payload)
+        ms = client.post(
+            f"/api/projects/{pid}/milestones",
+            json={"title": "Beta Cut", "description": "Core API + E2E ready", "target_date": "2026-12-20"},
+            headers=hdr,
+        )
         assert ms.status_code in (200, 201), ms.text
         ms_id = ms.json()["id"]
 

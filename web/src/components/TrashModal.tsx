@@ -31,7 +31,7 @@ export function TrashButton({ cabin, compact = false }: { cabin: Cabin | "all"; 
     >
       <Trash2 size={14} strokeWidth={1.65} aria-hidden="true" />
       <span>{t("trashBtn")}</span>
-      {count > 0 && <span className="trash-count-pill tnum">{count}</span>}
+      {count > 0 && <span className="trash-trigger-cnt tnum">{count}</span>}
     </button>
   );
 }
@@ -136,7 +136,7 @@ export function TrashModal({
     setBusyId("ret");
     try {
       await api("/api/trash/settings", "PATCH", { retention_days: days });
-      toast(t("trashRetentionSaved", { d: days }));
+      toast(t("trashRetentionSaved", { n: days }));
       await reload();
       await fetchTrash(filterCabin);
     } catch {
@@ -148,19 +148,19 @@ export function TrashModal({
 
   return (
     <Modal title={t("trashTitle")} closeLabel={t("close")} onClose={onClose}>
-      <div className="stack">
-        <div className="row-gap wrap trash-controls">
-          <p className="muted small grow">{t("trashHint", { d: retentionDays })}</p>
+      <div className="trash-modal-body">
+        <div className="trash-modal-top">
+          <p className="muted small grow">{t("trashHint")}</p>
           <div className="trash-ret-select">
             <Select
               ariaLabel={t("trashRetentionLabel")}
               value={String(retentionDays)}
               onChange={(v) => void changeRetention(v)}
               options={[
-                { value: "7", label: t("trashRetDays", { d: 7 }) },
-                { value: "14", label: t("trashRetDays", { d: 14 }) },
-                { value: "30", label: t("trashRetDays", { d: 30 }) },
-                { value: "90", label: t("trashRetDays", { d: 90 }) },
+                { value: "7", label: t("trashRetDays", { n: 7 }) },
+                { value: "14", label: t("trashRetDays", { n: 14 }) },
+                { value: "30", label: t("trashRetDays", { n: 30 }) },
+                { value: "90", label: t("trashRetDays", { n: 90 }) },
               ]}
             />
           </div>
@@ -214,21 +214,21 @@ export function TrashModal({
         ) : items.length === 0 ? (
           <Empty>{t("trashEmpty")}</Empty>
         ) : (
-          <div className="trash-list">
+          <ul className="trash-list">
             {items.map((it) => (
-              <article key={it.id} className="trash-row">
-                <div className="trash-row-main">
-                  <div className="row-gap wrap">
+              <li key={it.id} className="trash-item">
+                <div className="trash-item-main">
+                  <div className="trash-item-meta">
                     <span className="badge">{t(`trashKind_${it.entity_kind}`) !== `trashKind_${it.entity_kind}` ? t(`trashKind_${it.entity_kind}`) : it.entity_kind}</span>
-                    <strong className="trash-row-title">{b(it.title)}</strong>
+                    <strong className="trash-item-title">{b(it.title)}</strong>
                   </div>
-                  <div className="muted small tnum">
-                    {[b(it.subtitle), dateFmt.format(new Date(it.deleted_at * 1000)), t("trashDaysLeft", { d: it.days_left })]
+                  <p className="muted small tnum trash-item-sub">
+                    {[b(it.subtitle), dateFmt.format(new Date(it.deleted_at * 1000)), t("trashDaysLeft", { n: it.days_left })]
                       .filter(Boolean)
                       .join(" · ")}
-                  </div>
+                  </p>
                 </div>
-                <div className="row-gap">
+                <div className="trash-item-actions">
                   <button
                     type="button"
                     className="btn sm primary"
@@ -248,9 +248,9 @@ export function TrashModal({
                     <Trash2 size={14} strokeWidth={1.65} aria-hidden="true" />
                   </button>
                 </div>
-              </article>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
       </div>
     </Modal>

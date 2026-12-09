@@ -12,6 +12,7 @@ export interface ProjectMilestone {
   id: number;
   project_id: number;
   title: Bi;
+  description?: Bi;
   target_date: string;
   sort_order: number;
   total_tasks: number;

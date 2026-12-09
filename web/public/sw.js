@@ -1,4 +1,4 @@
-const CACHE = "orbit-shell-v31";
+const CACHE = "orbit-shell-v32";
 const SHARE_INBOX_KEY = "/__orbit_share_inbox__";
 const SHELL = [
   "/",

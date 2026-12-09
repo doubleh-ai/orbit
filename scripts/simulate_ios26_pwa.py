@@ -367,8 +367,8 @@ def run_simulator(out_dir: Path | None) -> dict:
     tasks: list[dict] = []
 
     preview_map = {
-        "schedule_grid_dark": "orbit_v0101_ios26_sim_schedule_live_clock.png",
-        "release_notes_minimal_dark": "orbit_v0101_ios26_sim_release_notes_minimal_dark.png",
+        "schedule_grid_dark": "orbit_v0102_ios26_sim_schedule.png",
+        "release_notes_minimal_dark": "orbit_v0102_ios26_sim_release_notes_minimal_dark.png",
     }
 
     def record(
@@ -418,7 +418,7 @@ def run_simulator(out_dir: Path | None) -> dict:
                 # Sign in as demo
                 page.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.10.1');
+                    localStorage.setItem('orbit.seen_release', 'v0.10.2');
                     localStorage.setItem('orbit.theme', 'dark');
                     localStorage.setItem('orbit.skin', 'companion');
                 }""")

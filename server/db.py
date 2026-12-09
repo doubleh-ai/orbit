@@ -512,6 +512,8 @@ CREATE TABLE IF NOT EXISTS project_milestones (
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   title_zh TEXT NOT NULL,
   title_en TEXT NOT NULL,
+  description_zh TEXT NOT NULL DEFAULT '',
+  description_en TEXT NOT NULL DEFAULT '',
   target_date TEXT NOT NULL DEFAULT '',
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
@@ -622,6 +624,8 @@ def init_db() -> None:
         _ensure_column(db, "users", "skin", "TEXT NOT NULL DEFAULT 'companion'")
         _ensure_column(db, "users", "minimal_tone", "TEXT NOT NULL DEFAULT 'graphite'")
         _ensure_column(db, "users", "trash_retention_days", "INTEGER NOT NULL DEFAULT 30")
+        _ensure_column(db, "project_milestones", "description_zh", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "project_milestones", "description_en", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "autopilot_runs", "title_zh", "TEXT")
         _ensure_column(db, "autopilot_runs", "title_en", "TEXT")
         _ensure_column(db, "autopilot_runs", "summary_zh", "TEXT")

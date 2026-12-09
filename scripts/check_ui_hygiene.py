@@ -78,6 +78,41 @@ def run_checks() -> list[str]:
         if "<select" in path.read_text(encoding="utf-8"):
             errors.append(f"raw <select> found in {path.relative_to(ROOT)} (use <Select> from ui.tsx)")
 
+    # 6. i18n placeholder interpolation check: every t("key", ...) passes all required {var} placeholders
+    entry_re = re.compile(r'^\s*([A-Za-z0-9_]+):\s*\{\s*zh:\s*"([^"]*)",\s*en:\s*"([^"]*)"\s*\}', re.M)
+    placeholders: dict[str, set[str]] = {}
+    for m in entry_re.finditer(dict_text):
+        key, zh_val, en_val = m.group(1), m.group(2), m.group(3)
+        vars_zh = set(re.findall(r"\{([A-Za-z0-9_]+)\}", zh_val))
+        vars_en = set(re.findall(r"\{([A-Za-z0-9_]+)\}", en_val))
+        if vars_zh != vars_en:
+            errors.append(f"i18n placeholder mismatch in dictionary.ts for '{key}': zh={sorted(vars_zh)} en={sorted(vars_en)}")
+        if vars_zh or vars_en:
+            placeholders[key] = vars_zh | vars_en
+    call_re = re.compile(r'\bt\(\s*["\']([A-Za-z0-9_]+)["\']\s*(?:,\s*\{([^}]*)\})?\s*\)')
+    for path in sorted(WEB_SRC.rglob("*.ts*")):
+        if path.name == "dictionary.ts":
+            continue
+        for idx, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for m in call_re.finditer(line):
+                key, args_raw = m.group(1), m.group(2)
+                req = placeholders.get(key)
+                if not req:
+                    continue
+                if args_raw is None:
+                    errors.append(f"missing i18n vars in {path.relative_to(ROOT)}:{idx}: t('{key}') requires {sorted(req)}")
+                else:
+                    passed = {
+                        (part.split(":", 1)[0].strip() if ":" in part else part.strip())
+                        for part in args_raw.split(",")
+                        if part.strip()
+                    }
+                    missing_vars = sorted(req - passed)
+                    if missing_vars:
+                        errors.append(
+                            f"wrong i18n vars in {path.relative_to(ROOT)}:{idx}: t('{key}') missing {missing_vars}"
+                        )
+
     return errors
 
 

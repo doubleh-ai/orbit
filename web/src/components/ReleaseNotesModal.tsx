@@ -19,6 +19,34 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "e2e_hygiene_single_version":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="160" height="136" rx="14" className="rn-panel" />
+          <text x="26" y="30" className="rn-label">{zh ? "占位符与单点版本号" : "CLEAN UI · SINGLE BADGE"}</text>
+          <g className="rn-slide-a">
+            <rect x="24" y="38" width="140" height="36" rx="8" className="rn-card-surface" />
+            <text x="34" y="54" className="rn-txt-bold">{zh ? "保留 30 天 · 剩余 30 天" : "Keep 30 days · 30d left"}</text>
+            <text x="34" y="67" className="rn-mono-accent">{zh ? "静态校验 + 卡片排版修复" : "Static Guard + Card UI"}</text>
+          </g>
+          <rect x="24" y="82" width="140" height="24" rx="7" className="rn-card-tint" />
+          <text x="94" y="98" textAnchor="middle" className="rn-mono-sm">{zh ? ">900px 左侧栏 · <=900px 顶栏" : ">900px Rail · <=900px Top"}</text>
+          <rect x="24" y="114" width="140" height="22" rx="7" className="rn-pill-accent" />
+          <text x="94" y="129" textAnchor="middle" className="rn-pill-txt">{zh ? "任意视口仅 1 处版本号" : "1 Version Pill Everywhere"}</text>
+
+          <rect x="184" y="10" width="162" height="136" rx="14" className="rn-panel" />
+          <text x="196" y="30" className="rn-label">{zh ? "全平台浏览器 E2E 门禁" : "FULL BROWSER E2E GATE"}</text>
+          <g className="rn-slide-b">
+            <rect x="194" y="40" width="142" height="44" rx="8" className="rn-card-surface" />
+            <text x="204" y="57" className="rn-txt-bold">{zh ? "7 舱 + 5 对外门户全测" : "7 Cabins + 5 Guest Portals"}</text>
+            <text x="204" y="72" className="rn-mono-accent">{zh ? "4 视口 · 0 报错 · 0 溢出" : "4 Viewports · 0 Errors"}</text>
+          </g>
+          <rect x="194" y="92" width="142" height="42" rx="8" className="rn-card-tint" />
+          <text x="265" y="110" textAnchor="middle" className="rn-txt-bold">{zh ? "里程碑说明 + Esc 关窗" : "Milestone Desc + Esc Fix"}</text>
+          <text x="265" y="125" textAnchor="middle" className="rn-mono-sm">{zh ? "真实交互端到端通过" : "Real Playwright Verified"}</text>
+        </svg>
+      );
+
     case "live_wallclock_sync":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

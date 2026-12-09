@@ -187,14 +187,16 @@ class TaskPatch(Body):
 
 
 class MilestoneCreate(Body):
-    title: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=1000)
     target_date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
 
     _check_date = field_validator("target_date")(_optional_day)
 
 
 class MilestonePatch(Body):
-    title: str | None = Field(default=None, min_length=1, max_length=80)
+    title: str | None = Field(default=None, min_length=1, max_length=100)
+    description: str | None = Field(default=None, max_length=1000)
     target_date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     sort_order: int | None = Field(default=None, ge=0, le=1000)
 
@@ -203,7 +205,7 @@ class MilestonePatch(Body):
 
 class ProjectUpdateCreate(Body):
     health: str = Field(default="on_track", pattern="^(on_track|at_risk|off_track)$")
-    body: str = Field(min_length=1, max_length=1000)
+    body: str = Field(min_length=1, max_length=2000)
 
 
 class ProjectSharePatch(Body):
@@ -5116,8 +5118,8 @@ def create_milestone_api(project_id: int, body: MilestoneCreate, ctx=Depends(aut
         _need_role(db, project_id, uid, write=True)
         nxt = db.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM project_milestones WHERE project_id=?", (project_id,)).fetchone()[0]
         mid = db.execute(
-            "INSERT INTO project_milestones(project_id,title_zh,title_en,target_date,sort_order,created_at) VALUES(?,?,?,?,?,?)",
-            (project_id, body.title, body.title, body.target_date, int(nxt), int(time.time())),
+            "INSERT INTO project_milestones(project_id,title_zh,title_en,description_zh,description_en,target_date,sort_order,created_at) VALUES(?,?,?,?,?,?,?,?)",
+            (project_id, body.title, body.title, body.description, body.description, body.target_date, int(nxt), int(time.time())),
         ).lastrowid
     bump()
     return {"id": int(mid)}
@@ -5135,6 +5137,8 @@ def patch_milestone_api(project_id: int, milestone_id: int, body: MilestonePatch
         changes = {}
         if body.title is not None:
             changes["title_zh"] = changes["title_en"] = body.title
+        if body.description is not None:
+            changes["description_zh"] = changes["description_en"] = body.description
         if body.target_date is not None:
             changes["target_date"] = body.target_date
         if body.sort_order is not None:

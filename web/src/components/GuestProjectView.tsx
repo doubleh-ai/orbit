@@ -219,6 +219,7 @@ export function GuestProjectView({
                         <span className="badge tnum">{ms.pct ?? 0}%</span>
                       </div>
                       <div className="milestone-bar"><span style={{ width: `${ms.pct ?? 0}%` }} /></div>
+                      {ms.description && bi(ms.description) && <p className="muted small">{bi(ms.description)}</p>}
                       <div className="milestone-foot tnum">
                         <span>{ms.done_tasks ?? 0}/{ms.total_tasks ?? 0}</span>
                         {ms.target_date && <span>{shortDate(ms.target_date, locale)}</span>}
