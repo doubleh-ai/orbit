@@ -4,15 +4,17 @@ import { api } from "../api";
 import { useApp } from "../ctx";
 import type { Habit, JournalEntry, VaultItem } from "../types";
 import { Empty, Modal, Seg, Select } from "../ui";
+import { useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
+import { TrashButton } from "./TrashModal";
 import "../styles/life.css";
 
 const ICON_STROKE = 1.65;
 const MOODS: JournalEntry["mood"][] = ["energized", "calm", "focused", "tired", "stressed"];
 
 export function LifeView() {
-  const { t } = useApp();
-  const [tab, setTab] = useState<"routines" | "habits" | "vault">("routines");
+  const { state, t } = useApp();
+  const [tab, setTab] = useUiState<"routines" | "habits" | "vault">(state.user.id, "life.tab", "routines");
 
   useEffect(() => {
     try {
@@ -24,7 +26,7 @@ export function LifeView() {
         else if (f === "routines") setTab("routines");
       }
     } catch { /* ignore */ }
-  }, []);
+  }, [setTab]);
 
   return (
     <div className="stack-lg life-view">
@@ -39,6 +41,8 @@ export function LifeView() {
             { id: "vault", label: t("lifeTabVaultJournal") },
           ]}
         />
+        <div className="grow" />
+        <TrashButton cabin="life" compact />
       </div>
       <div role="tabpanel" aria-label={t("lifeTabRoutines")} hidden={tab !== "routines"}><Rhythm /></div>
       <div role="tabpanel" aria-label={t("lifeTabHabits")} hidden={tab !== "habits"}><HabitMatrix /></div>
@@ -55,7 +59,7 @@ export function LifeView() {
 function Rhythm() {
   const { state, t, b, run, openRitual } = useApp();
   const spaces = state.projects.filter((p) => p.domain === "life");
-  const [pid, setPid] = useState<number | null>(null);
+  const [pid, setPid] = useUiState<number | null>(state.user.id, "life.pid", null);
   const space = spaces.find((p) => p.id === pid) ?? spaces[0];
   const canWrite = space?.role !== "viewer";
   const agents = Object.fromEntries(state.agents.map((a) => [a.slug, a]));

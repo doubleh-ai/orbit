@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Briefcase, ChevronLeft, Sparkles } from "lucide-react";
+import { Briefcase, ChevronLeft, Sparkles, Trash2 } from "lucide-react";
 import { api, ApiError, setCsrf } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { CompanionPerch } from "./components/CompanionPerch";
@@ -8,6 +8,7 @@ import { DailyRitualModal } from "./components/DailyRitualModal";
 import { GuestLedgerView } from "./components/GuestLedgerView";
 import { GuestMeetView } from "./components/GuestMeetView";
 import { GuestPortalView } from "./components/GuestPortalView";
+import { GuestProjectView } from "./components/GuestProjectView";
 import { GuestTripView } from "./components/GuestTripView";
 import { AgentsIcon, LedgerIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
 import { LedgerView } from "./components/LedgerView";
@@ -19,18 +20,20 @@ import { registerPwaInstallListener } from "./components/PwaCenterCard";
 import { QuickIngestModal, type QuickIngestInitial } from "./components/QuickIngestModal";
 import { ReleaseNotesModal } from "./components/ReleaseNotesModal";
 import { ScheduleView } from "./components/ScheduleView";
+import { TrashModal } from "./components/TrashModal";
 import { TriageView } from "./components/TriageView";
 import { TripsView } from "./components/TripsView";
 import { WorkView } from "./components/WorkView";
 import { AgentsView } from "./components/AgentsView";
-import { AppContext, type Ctx } from "./ctx";
+import { AppContext, type Ctx, type ToastOpts } from "./ctx";
 import { makeT } from "./i18n/dictionary";
 import { CURRENT_VERSION, SEEN_RELEASE_KEY } from "./releases";
-import { applySkinDom, getDeviceSkinPin, themeColorFor, useDeviceSkinPin, useSkin, writeDeviceSkinPin } from "./skin";
+import { applySkinDom, getDeviceSkinPin, themeColorFor, useDeviceSkinPin, useMinimalTone, useSkin, writeDeviceSkinPin } from "./skin";
 import { isInsideHorizontalScroller } from "./swipeBack";
 import { tzCity } from "./time";
-import type { AppState, Bi, BookingDraft, Cabin, Locale, Skin, Theme, UserInfo } from "./types";
+import type { AppState, Bi, BookingDraft, Cabin, Locale, MinimalTone, Skin, Theme, UserInfo } from "./types";
 import { Modal, TzDot } from "./ui";
+import { useUiState } from "./uiCache";
 
 const NAV: { id: Cabin; icon: (p: { size?: number }) => JSX.Element; key: string; group: "global" | "areas" | "crew" }[] = [
   { id: "triage", icon: TriageIcon, key: "navTriage", group: "global" },
@@ -54,23 +57,27 @@ export default function App() {
   const tripToken = query.get("trip");
   const portalToken = query.get("portal");
   const ledgerToken = query.get("ledger");
+  const projectToken = query.get("project");
   const [boot, setBoot] = useState<"loading" | "login" | "ready">("loading");
   const [state, setState] = useState<AppState | null>(null);
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
   const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("orbit.theme") as Theme) || "light");
   const skin = useSkin();
+  const minimalTone = useMinimalTone();
   const deviceSkinPin = useDeviceSkinPin();
   const [cabin, setCabin] = useState<Cabin>(readCabin);
   const [scheduleDate, setScheduleDateState] = useState<string>("");
   const [dockOpen, setDockOpen] = useState(false);
-  const [dockMode, setDockMode] = useState<"router" | "direct" | "roundtable">("router");
-  const [dockTarget, setDockTarget] = useState("scout");
+  const [dockMode, setDockMode] = useUiState<"router" | "direct" | "roundtable">(state?.user.id, "dock.mode", "router");
+  const [dockTarget, setDockTarget] = useUiState<string>(state?.user.id, "dock.target", "scout");
   const [ritual, setRitual] = useState<"kickoff" | "shutdown" | null>(null);
   const [quickImportOpen, setQuickImportOpen] = useState(false);
   const [quickImportInit, setQuickImportInit] = useState<QuickIngestInitial | null>(null);
   const [pasteDraft, setPasteDraft] = useState<{ tripId: number; draft: BookingDraft } | null>(null);
   const [offline, setOffline] = useState(false);
   const [palette, setPalette] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashCabin, setTrashCabin] = useState<Cabin | "all">("all");
   const [releasesOpen, setReleasesOpen] = useState(false);
   const [seenRelease, setSeenRelease] = useState<string>(() => {
     try { return localStorage.getItem(SEEN_RELEASE_KEY) || ""; } catch { return ""; }
@@ -81,7 +88,8 @@ export default function App() {
       return raw !== null ? Number(raw) || 0 : -1;
     } catch { return -1; }
   });
-  const [toastMsg, setToastMsg] = useState("");
+  const [toastState, setToastState] = useState<{ msg: string; undoTrashId?: number } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const [desktop, setDesktop] = useState(() => window.matchMedia(DESKTOP).matches);
   const suspended = useRef(false);
   const rev = useRef(-1);
@@ -103,19 +111,24 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     document.documentElement.dataset.skin = skin;
+    document.documentElement.dataset.minimalTone = minimalTone;
     document.documentElement.style.backgroundColor = "";
     localStorage.setItem("orbit.theme", theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", themeColorFor(theme, skin));
-  }, [theme, skin]);
+    if (meta) meta.setAttribute("content", themeColorFor(theme, skin, minimalTone));
+  }, [theme, skin, minimalTone]);
   useEffect(() => {
     registerPwaInstallListener();
     localStorage.removeItem("orbit.offline_snapshot");
   }, []);
 
-  const toast = useCallback((m: string) => {
-    setToastMsg(m);
-    window.setTimeout(() => setToastMsg((cur) => (cur === m ? "" : cur)), 2400);
+  const toast = useCallback((m: string, opts?: ToastOpts) => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    setToastState({ msg: m, undoTrashId: opts?.undoTrashId });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastState(null);
+      toastTimerRef.current = null;
+    }, opts?.undoTrashId ? 5000 : 2400);
   }, []);
 
   const hasUnreadRelease = seenRelease !== CURRENT_VERSION;
@@ -236,7 +249,9 @@ export default function App() {
       setOffline(false);
       setState(next);
       if (next.user.skin && !getDeviceSkinPin() && pendingSkinRef.current === null) {
-        applySkinDom(next.user.skin, next.user.theme);
+        applySkinDom(next.user.skin, next.user.theme, next.user.minimal_tone);
+      } else if (next.user.minimal_tone) {
+        applySkinDom(getDeviceSkinPin() || next.user.skin || skin, next.user.theme, next.user.minimal_tone);
       }
     } catch (e) {
       if (request !== stateRequest.current) return;
@@ -271,7 +286,9 @@ export default function App() {
     setLocale(user.locale);
     setTheme(user.theme);
     if (user.skin && !getDeviceSkinPin()) {
-      applySkinDom(user.skin, user.theme);
+      applySkinDom(user.skin, user.theme, user.minimal_tone);
+    } else if (user.minimal_tone) {
+      applySkinDom(getDeviceSkinPin() || user.skin || skin, user.theme, user.minimal_tone);
     }
     if (window.location.search.includes("invite=")) {
       const clean = new URL(window.location.href);
@@ -291,11 +308,11 @@ export default function App() {
   }, [state, dockOpen, seenMsgId]);
 
   useEffect(() => {
-    if (tripToken !== null || meetToken || portalToken !== null || ledgerToken !== null) return;
+    if (tripToken !== null || meetToken || portalToken !== null || ledgerToken !== null || projectToken !== null) return;
     api<{ user: UserInfo; csrf: string }>("/api/me")
       .then((me) => enter(me.user, me.csrf))
       .catch(() => setBoot("login"));
-  }, [enter, meetToken, tripToken, portalToken, ledgerToken]);
+  }, [enter, meetToken, tripToken, portalToken, ledgerToken, projectToken]);
 
   useEffect(() => {
     if (boot !== "ready") return;
@@ -372,30 +389,41 @@ export default function App() {
   const setSkin = useCallback((next: Skin) => {
     if (getDeviceSkinPin() !== null) {
       writeDeviceSkinPin(next);
-      applySkinDom(next, theme);
+      applySkinDom(next, theme, minimalTone);
       if (userId.current !== null) toast(t("skinSavedDevice"));
     } else {
-      applySkinDom(next, theme);
+      applySkinDom(next, theme, minimalTone);
       if (userId.current !== null) {
         void savePrefs({ skin: next });
         toast(t("skinSavedAccount"));
       }
     }
-  }, [theme, savePrefs, toast, t]);
+  }, [theme, minimalTone, savePrefs, toast, t]);
+  const setMinimalTone = useCallback((next: MinimalTone) => {
+    applySkinDom(skin, theme, next);
+    if (userId.current !== null) {
+      void savePrefs({ minimal_tone: next });
+      toast(t("minimalToneSaved"));
+    }
+  }, [skin, theme, savePrefs, toast, t]);
   const toggleSkin = useCallback(() => {
     setSkin(skin === "minimal" ? "companion" : "minimal");
   }, [skin, setSkin]);
   const setDeviceSkinPin = useCallback((pin: Skin | null) => {
     writeDeviceSkinPin(pin);
     if (pin !== null) {
-      applySkinDom(pin, theme);
+      applySkinDom(pin, theme, minimalTone);
       toast(t("skinSavedDevice"));
     } else {
-      applySkinDom(skin, theme);
+      applySkinDom(skin, theme, minimalTone);
       void savePrefs({ skin });
       toast(t("skinSavedAccount"));
     }
-  }, [skin, theme, savePrefs, toast, t]);
+  }, [skin, theme, minimalTone, savePrefs, toast, t]);
+  const openTrash = useCallback((cab?: Cabin | "all") => {
+    setTrashCabin(cab || "all");
+    setTrashOpen(true);
+  }, []);
   const go = useCallback((c: Cabin) => {
     setCabin((prev) => {
       if (prev !== c) {
@@ -432,7 +460,7 @@ export default function App() {
   }, [toggleLang]);
 
   useEffect(() => {
-    const anyOverlay = dockOpen || palette || releasesOpen || Boolean(ritual) || quickImportOpen || Boolean(pasteDraft);
+    const anyOverlay = dockOpen || palette || trashOpen || releasesOpen || Boolean(ritual) || quickImportOpen || Boolean(pasteDraft);
     if (boot !== "ready" || anyOverlay) {
       setEdgeDragPx(0);
       return;
@@ -509,7 +537,7 @@ export default function App() {
       window.removeEventListener("touchend", onEnd);
       window.removeEventListener("touchcancel", onEnd);
     };
-  }, [boot, dockOpen, palette, releasesOpen, ritual, quickImportOpen, pasteDraft]);
+  }, [boot, dockOpen, palette, trashOpen, releasesOpen, ritual, quickImportOpen, pasteDraft]);
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -530,6 +558,9 @@ export default function App() {
     return () => window.removeEventListener("paste", onPaste);
   }, [boot, state]);
 
+  if (projectToken !== null) {
+    return <GuestProjectView token={projectToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
+  }
   if (ledgerToken !== null) {
     return <GuestLedgerView token={ledgerToken} locale={locale} t={t} />;
   }
@@ -547,7 +578,8 @@ export default function App() {
     return <LoginView t={t} locale={locale} theme={theme} skin={skin} toggleLang={toggleLang} toggleTheme={toggleTheme} toggleSkin={toggleSkin} onAuthed={enter} />;
   }
 
-  const ctx: Ctx = { locale, t, b, state, reload, run, go, cabin, scheduleDate: scheduleDate || state.schedule_date || state.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, deviceSkinPin, setDeviceSkinPin, dockMode, offline };
+  const ctx: Ctx = { locale, t, b, state, reload, run, go, cabin, scheduleDate: scheduleDate || state.schedule_date || state.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, openTrash, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin, dockMode, offline };
+  const trashTotal = state.trash_summary?.total ?? 0;
   const lead = state.agents.find((a) => a.slug === LEAD[cabin]) ?? state.agents[0];
   const perchAgent = dockMode === "direct" ? (state.agents.find((a) => a.slug === dockTarget) ?? lead) : lead;
   const pending = state.triage.filter((i) => i.tier === "action").length;
@@ -583,6 +615,17 @@ export default function App() {
                 </div>
               ))}
             </div>
+            <button
+              type="button"
+              className="rail-version-btn rail-trash-btn"
+              onClick={() => openTrash("all")}
+              title={t("trashTitle")}
+              aria-label={t("trashTitle")}
+            >
+              <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span className="rail-version-lbl">{t("trashBtn")}</span>
+              {trashTotal > 0 && <span className="rail-count tnum">{trashTotal}</span>}
+            </button>
             <button
               type="button"
               className="rail-version-btn"
@@ -674,7 +717,7 @@ export default function App() {
             unreadChat={unreadChat}
             isQuiet={tz.home.state === "quiet"}
             dockOpen={dockOpen}
-            overlayOpen={palette || releasesOpen || Boolean(ritual) || quickImportOpen || Boolean(pasteDraft)}
+            overlayOpen={palette || trashOpen || releasesOpen || Boolean(ritual) || quickImportOpen || Boolean(pasteDraft)}
             onOpenDock={() => setDockOpen(true)}
             t={t}
           />
@@ -695,6 +738,7 @@ export default function App() {
             onOpenReleases={openReleases}
           />
         )}
+        <TrashModal open={trashOpen} initialCabin={trashCabin} onClose={() => setTrashOpen(false)} />
         <ReleaseNotesModal
           open={releasesOpen}
           onClose={closeReleases}
@@ -743,7 +787,31 @@ export default function App() {
             <span>{t("backShort")}</span>
           </div>
         )}
-        {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+        {toastState && (
+          <div className="toast" role="status">
+            <span>{toastState.msg}</span>
+            {toastState.undoTrashId && (
+              <button
+                type="button"
+                className="toast-undo"
+                onClick={async () => {
+                  const id = toastState.undoTrashId;
+                  setToastState(null);
+                  if (!id) return;
+                  try {
+                    await api(`/api/trash/${id}/restore`, "POST");
+                    await reload();
+                    toast(t("trashRestored"));
+                  } catch {
+                    toast(t("trashRestoreFailed"));
+                  }
+                }}
+              >
+                {t("trashUndo")}
+              </button>
+            )}
+          </div>
+        )}
       </OrbitActionBusProvider>
     </AppContext.Provider>
   );

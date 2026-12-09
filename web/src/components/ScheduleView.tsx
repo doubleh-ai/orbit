@@ -5,9 +5,11 @@ import { useApp } from "../ctx";
 import { convert, localizeTzHint, toMinutes, tzCity } from "../time";
 import type { Block, Overlap, ScheduleMonth, ScheduleWeek } from "../types";
 import { Empty, Modal, Seg, Select, TzDot } from "../ui";
+import { fmtTaskEstimate, useUiState } from "../uiCache";
 import { DelegationAccessDrawer, PeerSchedulesDrawer } from "./DelegationDrawers";
 import { FocusTimerModal, type FocusTarget } from "./FocusTimerModal";
 import { MascotAvatar } from "./MascotAvatar";
+import { TrashButton } from "./TrashModal";
 import { ClockIcon, CloseIcon, CopyIcon, ExternalIcon, GlobeIcon, PlusIcon, RefreshIcon, TripIcon } from "./Icons";
 import "../styles/week-focus.css";
 
@@ -337,14 +339,16 @@ function Band({ w, kind, label, firstHour, lastHour }: { w: Overlap; kind: "team
 
 export function ScheduleView() {
   const { state, t, b, locale, run, go, setSecondary, openDock, scheduleDate, setScheduleDate, toast } = useApp();
-  const [view, setView] = useState<"day" | "week" | "month">("day");
-  const [weekStart, setWeekStart] = useState("");
-  const [monthCursor, setMonthCursor] = useState("");
+  const uid = state.user.id;
+  const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
+  const [view, setView] = useUiState<"day" | "week" | "month">(uid, "schedule.view", "day");
+  const [weekStart, setWeekStart] = useUiState<string>(uid, "schedule.weekStart", "");
+  const [monthCursor, setMonthCursor] = useUiState<string>(uid, "schedule.monthCursor", "");
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
   const [adding, setAdding] = useState(false);
   const [addStart, setAddStart] = useState("");
   const [addEnd, setAddEnd] = useState("");
-  const [drawer, setDrawer] = useState<"none" | "pool" | "scrubber" | "ics" | "access" | "peers">("none");
+  const [drawer, setDrawer] = useUiState<"none" | "pool" | "scrubber" | "ics" | "access" | "peers">(uid, "schedule.drawer", "none");
   const [scrubSlot, setScrubSlot] = useState(34); // 17:00
   const [icsUrl, setIcsUrl] = useState("");
   const [dragTaskId, setDragTaskId] = useState<number | null>(null);
@@ -568,7 +572,17 @@ export function ScheduleView() {
         {s.track === "human" && s.kind === "focus" && !compact && (
           <div className="blk-acts">
             <button type="button" className="blk-btn" aria-label={t("moveBlockLater")} title={t("moveBlockLater")} onClick={() => void nudgeBlock(s, 30)}>+30</button>
-            <button type="button" className="blk-btn" title={t("close")} aria-label={t("close")} onClick={() => void run(() => api(`/api/schedule/blocks/${s.id}`, "DELETE"))}><CloseIcon size={11} /></button>
+            <button
+              type="button"
+              className="blk-btn"
+              title={t("close")}
+              aria-label={t("close")}
+              onClick={() => void run(() => api<{ ok: boolean; trash_id?: number }>(`/api/schedule/blocks/${s.id}`, "DELETE")).then((res) => {
+                if (res) toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: res.trash_id });
+              })}
+            >
+              <CloseIcon size={11} />
+            </button>
           </div>
         )}
         {canDrag && (
@@ -668,6 +682,7 @@ export function ScheduleView() {
             <button type="button" className="btn sm" onClick={() => setFocusTarget({ durationMin: 25 })}>
               <Play size={14} strokeWidth={1.65} /> {t("startFocus")}
             </button>
+            <TrashButton cabin="schedule" compact />
           </div>
         </div>
         <div className="tz-pair">
@@ -762,7 +777,7 @@ export function ScheduleView() {
               >
                 <div className="grow">
                   <strong>{b(tk.title)}</strong>
-                  <div className="small muted tnum">{tk.priority} · {t("appetite")} {tk.appetite_blocks}</div>
+                  <div className="small muted tnum">{tk.priority} · {t("appetite")} {fmtTaskEstimate(tk.estimate_min, tk.appetite_blocks)}</div>
                 </div>
                 <button type="button" className="btn sm" onClick={() => void timeboxTask(tk.id)}>{t("slotFree")}</button>
               </div>
@@ -838,7 +853,15 @@ export function ScheduleView() {
                       <RefreshIcon size={13} /> {t("icsRefreshBtn")}
                     </button>
                   )}
-                  <button type="button" className="icon-btn" aria-label={t("delete")} title={t("delete")} onClick={() => void run(() => api(`/api/schedule/ics-subscriptions/${sub.id}`, "DELETE"))}>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={t("delete")}
+                    title={t("delete")}
+                    onClick={() => void run(() => api<{ ok: boolean; trash_id?: number }>(`/api/schedule/ics-subscriptions/${sub.id}`, "DELETE")).then((res) => {
+                      if (res) toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: res.trash_id });
+                    })}
+                  >
                     <Trash2 size={14} strokeWidth={1.65} aria-hidden="true" />
                   </button>
                 </div>

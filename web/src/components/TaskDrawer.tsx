@@ -20,6 +20,7 @@ type TaskFields = {
   status?: Task["status"];
   priority?: Task["priority"];
   project_id?: number | null;
+  milestone_id?: number | null;
   due_date?: string;
   estimate_min?: string;
 };
@@ -153,6 +154,9 @@ export function TaskDrawer({ task, canWrite, projects, onClose }: {
 
   const current = details?.task ?? task;
   const projectId = fields.project_id === undefined ? current.project_id : fields.project_id;
+  const milestoneId = fields.milestone_id === undefined ? (current.milestone_id ?? null) : fields.milestone_id;
+  const targetProject = projects.find((project) => project.id === projectId);
+  const projectMilestones = targetProject?.milestones ?? [];
   const noteText = notes ?? current.notes_md ?? "";
   const completed = details?.subtasks.filter((item) => item.done).length ?? 0;
   const total = details?.subtasks.length ?? 0;
@@ -177,6 +181,7 @@ export function TaskDrawer({ task, canWrite, projects, onClose }: {
     if (status !== current.status) changes.status = status;
     if (priority !== current.priority) changes.priority = priority;
     if (canMove && projectId !== current.project_id) changes.project_id = projectId;
+    if (milestoneId !== (current.milestone_id ?? null)) changes.milestone_id = milestoneId;
     if (dueDate !== (current.due_date ?? "")) changes.due_date = dueDate;
     if (Number(estimate) !== (current.estimate_min ?? 30)) changes.estimate_min = Number(estimate);
     if (!Object.keys(changes).length) return;
@@ -240,11 +245,31 @@ export function TaskDrawer({ task, canWrite, projects, onClose }: {
               </div>
               <div className="field work-field-wide">
                 <span>{t("workProject")}</span>
-                {canMove ? <Select value={projectId == null ? "" : String(projectId)} onChange={(value) => setFields({ ...fields, project_id: value ? Number(value) : null })} ariaLabel={t("workProject")} options={[
+                {canMove ? <Select value={projectId == null ? "" : String(projectId)} onChange={(value) => setFields({ ...fields, project_id: value ? Number(value) : null, milestone_id: null })} ariaLabel={t("workProject")} options={[
                   { value: "", label: t("workNoProject") },
                   ...projects.filter((project) => project.role !== "viewer" || project.id === projectId).map((project) => ({ value: String(project.id), label: b(project.name) })),
                 ]} /> : <span className="work-read-field">{currentProject ? b(currentProject.name) : t("workNoProject")}</span>}
               </div>
+              {projectMilestones.length > 0 && (
+                <div className="field work-field-wide">
+                  <span>{t("workMilestoneLabel")}</span>
+                  {editable ? (
+                    <Select
+                      value={milestoneId == null ? "" : String(milestoneId)}
+                      onChange={(value) => setFields({ ...fields, milestone_id: value ? Number(value) : null })}
+                      ariaLabel={t("workMilestoneLabel")}
+                      options={[
+                        { value: "", label: t("workNoMilestone") },
+                        ...projectMilestones.map((ms) => ({ value: String(ms.id), label: b(ms.title) })),
+                      ]}
+                    />
+                  ) : (
+                    <span className="work-read-field">
+                      {projectMilestones.find((m) => m.id === milestoneId) ? b(projectMilestones.find((m) => m.id === milestoneId)!.title) : t("workNoMilestone")}
+                    </span>
+                  )}
+                </div>
+              )}
               <label className="field">{t("workDueDate")}
                 <input type="date" value={dueDate} onChange={(event) => setFields({ ...fields, due_date: event.target.value })} readOnly={!editable} />
               </label>
@@ -359,7 +384,20 @@ export function TaskDrawer({ task, canWrite, projects, onClose }: {
               <p>{t("workDeleteTaskHint")}</p>
               <div className="work-drawer-actions">
                 <button type="button" className="btn sm" onClick={() => setConfirmDelete(false)} disabled={busy}>{t("cancel")}</button>
-                <button type="button" className="btn sm work-delete-button" disabled={busy} onClick={() => { void mutate("delete", () => api(path, "DELETE"), onClose); }}>{t("workConfirmDelete")}</button>
+                <button
+                  type="button"
+                  className="btn sm work-delete-button"
+                  disabled={busy}
+                  onClick={() => {
+                    void mutate("delete", () => api<{ ok: boolean; trash_id?: number }>(path, "DELETE"), (res) => {
+                      const days = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
+                      toast(t("trashMovedToast", { n: days }), { undoTrashId: res?.trash_id });
+                      onClose();
+                    });
+                  }}
+                >
+                  {t("workConfirmDelete")}
+                </button>
               </div>
             </> : <div className="work-drawer-actions">
               <button type="button" className="btn ghost sm work-delete-button" disabled={busy} onClick={() => setConfirmDelete(true)}><Trash2 size={15} strokeWidth={1.65} /> {t("workDeleteTask")}</button>

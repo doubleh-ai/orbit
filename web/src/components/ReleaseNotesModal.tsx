@@ -19,6 +19,91 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "work_linear_portal":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="160" height="136" rx="14" className="rn-panel" />
+          <text x="26" y="30" className="rn-label">{zh ? "工作舱 · 三视图与里程碑" : "WORK · 3-VIEW & MILESTONES"}</text>
+          <g className="rn-slide-a">
+            <rect x="24" y="38" width="140" height="32" rx="8" className="rn-card-surface" />
+            <text x="34" y="53" className="rn-txt-bold">{zh ? "看板 · 列表 · 时间线" : "Board · List · Timeline"}</text>
+            <text x="34" y="64" className="rn-mono-accent">{zh ? "健康度绿灯 · 预估 30m" : "On Track · Est. 30m"}</text>
+          </g>
+          <rect x="24" y="78" width="140" height="24" rx="7" className="rn-card-tint" />
+          <rect x="30" y="87" width="74" height="6" rx="3" fill="var(--ok, #16a34a)" />
+          <rect x="106" y="87" width="30" height="6" rx="3" fill="var(--accent)" />
+          <rect x="138" y="87" width="20" height="6" rx="3" fill="var(--border2)" />
+          <rect x="24" y="110" width="140" height="24" rx="7" className="rn-pill-accent" />
+          <text x="94" y="126" textAnchor="middle" className="rn-pill-txt">{zh ? "里程碑进度与项目删除" : "Milestones & Safe Delete"}</text>
+
+          <rect x="184" y="10" width="162" height="136" rx="14" className="rn-panel" />
+          <text x="196" y="30" className="rn-label">{zh ? "对外进展门户 ?project=" : "SHARE PORTAL ?project="}</text>
+          <g className="rn-slide-b">
+            <rect x="194" y="40" width="142" height="44" rx="8" className="rn-card-surface" />
+            <text x="204" y="57" className="rn-txt-bold">{zh ? "免登录只读进展数据" : "Read-Only Live Progress"}</text>
+            <text x="204" y="72" className="rn-mono-accent">{zh ? "口令保护 · 维度开关" : "Passcode · Privacy Toggles"}</text>
+          </g>
+          <rect x="194" y="92" width="142" height="42" rx="8" className="rn-card-tint" />
+          <text x="265" y="110" textAnchor="middle" className="rn-txt-bold">{zh ? "Bento 指标 + 更新流" : "Bento KPIs + Updates"}</text>
+          <text x="265" y="125" textAnchor="middle" className="rn-mono-sm">{zh ? "一键复制 · 随时撤销" : "1-Click Copy · Revocable"}</text>
+        </svg>
+      );
+
+    case "universal_trash_30d":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="160" height="136" rx="14" className="rn-panel" />
+          <text x="26" y="30" className="rn-label">{zh ? "全 7 舱 30 天垃圾站" : "30-DAY UNIVERSAL TRASH"}</text>
+          <g className="rn-slide-a">
+            <rect x="24" y="38" width="140" height="36" rx="8" className="rn-card-surface" />
+            <text x="34" y="54" className="rn-txt-bold">{zh ? "项目 / 任务 / 行程 / 账本" : "Projects / Tasks / Trips"}</text>
+            <text x="34" y="66" className="rn-mono-accent">{zh ? "7 / 14 / 30 / 90 天保留" : "7 / 14 / 30 / 90d Retention"}</text>
+          </g>
+          <rect x="24" y="82" width="140" height="24" rx="7" className="rn-card-tint" />
+          <text x="94" y="98" textAnchor="middle" className="rn-mono-sm">{zh ? "快照归档 · 一键原位恢复" : "Snapshot · 1-Click Restore"}</text>
+          <rect x="24" y="114" width="140" height="22" rx="7" className="rn-pill-accent" />
+          <text x="94" y="129" textAnchor="middle" className="rn-pill-txt">{zh ? "删除即时「撤销」轻提示" : "Instant Undo Toast"}</text>
+
+          <rect x="184" y="10" width="162" height="136" rx="14" className="rn-panel" />
+          <text x="196" y="30" className="rn-label">{zh ? "全平台筛选与选项记忆" : "PLATFORM UI CACHE"}</text>
+          <g className="rn-slide-b">
+            <rect x="194" y="40" width="142" height="44" rx="8" className="rn-card-surface" />
+            <text x="204" y="57" className="rn-txt-bold">{zh ? "跨舱切换状态零丢失" : "Zero Reset Across Cabins"}</text>
+            <text x="204" y="72" className="rn-mono-accent">{zh ? "重置筛选 -> 持久保持" : "Filter Reset -> Persisted"}</text>
+          </g>
+          <rect x="194" y="92" width="142" height="42" rx="8" className="rn-card-tint" />
+          <text x="265" y="110" textAnchor="middle" className="rn-txt-bold">{zh ? "按账号隔离本地缓存" : "Per-User Local Storage"}</text>
+          <text x="265" y="125" textAnchor="middle" className="rn-mono-sm">{zh ? "工作 / 日程 / 出行 / 账本" : "Work / Sched / Trips / Book"}</text>
+        </svg>
+      );
+
+    case "minimal_precision_skin":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="160" height="136" rx="14" className="rn-panel" />
+          <text x="26" y="30" className="rn-label">{zh ? "曜石精工 · PRECISION" : "PRECISION GRAPHITE"}</text>
+          <g className="rn-slide-a">
+            <rect x="24" y="40" width="140" height="40" rx="8" fill="#0b0c0f" stroke="rgba(255,255,255,0.14)" />
+            <text x="34" y="57" fill="#f4f4f6" fontSize="11" fontWeight="600">{zh ? "Linear / Vercel 极简克制" : "Linear / Vercel Monochrome"}</text>
+            <text x="34" y="71" fill="#818cf8" fontSize="9.5" fontFamily="monospace">#0b0c0f · #818cf8</text>
+          </g>
+          <rect x="24" y="88" width="140" height="46" rx="8" fill="#faf8f5" stroke="rgba(28,25,23,0.14)" />
+          <text x="34" y="107" fill="#1c1917" fontSize="11" fontWeight="600">{zh ? "温润纸感 · Warm Stone" : "Warm Stone · Attio / Notion"}</text>
+          <text x="34" y="122" fill="#9a5233" fontSize="9.5" fontFamily="monospace">#faf8f5 · #9a5233</text>
+
+          <rect x="184" y="10" width="162" height="136" rx="14" className="rn-panel" />
+          <text x="196" y="30" className="rn-label">{zh ? "矢量图标 + 分诊台去噪" : "VECTOR BADGES & TRIAGE"}</text>
+          <g className="rn-slide-b">
+            <rect x="194" y="40" width="142" height="44" rx="8" className="rn-card-surface" />
+            <text x="204" y="57" className="rn-txt-bold">{zh ? "Lucide 席位角色徽章" : "Crisp Lucide Role Icons"}</text>
+            <text x="204" y="72" className="rn-mono-accent">{zh ? "告别灰方块单字母" : "No More Gray Letter Boxes"}</text>
+          </g>
+          <rect x="194" y="92" width="142" height="42" rx="8" className="rn-card-tint" />
+          <text x="265" y="110" textAnchor="middle" className="rn-txt-bold">{zh ? "移除六席横条更清爽" : "6-Crew Banner Removed"}</text>
+          <text x="265" y="125" textAnchor="middle" className="rn-mono-sm">{zh ? "对话舱随时直连伙伴" : "Chat Anytime in Copilot"}</text>
+        </svg>
+      );
+
     case "ios_swipe_dismiss_clean":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

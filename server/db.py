@@ -491,6 +491,42 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ledger_entries_ledger_created ON ledger_entries(ledger_id, spent_date DESC, id DESC);
+CREATE TABLE IF NOT EXISTS trash_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  cabin TEXT NOT NULL CHECK(cabin IN ('triage','schedule','work','trips','ledger','life','agents')),
+  entity_kind TEXT NOT NULL,
+  original_id TEXT NOT NULL,
+  title_zh TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  subtitle_zh TEXT NOT NULL DEFAULT '',
+  subtitle_en TEXT NOT NULL DEFAULT '',
+  payload_json TEXT NOT NULL,
+  deleted_at INTEGER NOT NULL,
+  purge_after INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS trash_items_user_deleted ON trash_items(user_id, deleted_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS trash_items_purge ON trash_items(purge_after);
+CREATE TABLE IF NOT EXISTS project_milestones (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  title_zh TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  target_date TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS project_milestones_proj ON project_milestones(project_id, sort_order, id);
+CREATE TABLE IF NOT EXISTS project_updates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  author_name TEXT NOT NULL DEFAULT '',
+  health TEXT NOT NULL DEFAULT 'on_track' CHECK(health IN ('on_track','at_risk','off_track')),
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS project_updates_proj ON project_updates(project_id, created_at DESC, id DESC);
 """
 
 
@@ -584,6 +620,8 @@ def init_db() -> None:
         _ensure_column(db, "users", "is_owner", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "users", "is_active", "INTEGER NOT NULL DEFAULT 1")
         _ensure_column(db, "users", "skin", "TEXT NOT NULL DEFAULT 'companion'")
+        _ensure_column(db, "users", "minimal_tone", "TEXT NOT NULL DEFAULT 'graphite'")
+        _ensure_column(db, "users", "trash_retention_days", "INTEGER NOT NULL DEFAULT 30")
         _ensure_column(db, "autopilot_runs", "title_zh", "TEXT")
         _ensure_column(db, "autopilot_runs", "title_en", "TEXT")
         _ensure_column(db, "autopilot_runs", "summary_zh", "TEXT")
@@ -627,9 +665,17 @@ def init_db() -> None:
         _ensure_column(db, "tasks", "notes_md", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "tasks", "estimate_min", "INTEGER NOT NULL DEFAULT 30")
         _ensure_column(db, "tasks", "owner_id", "INTEGER REFERENCES users(id) ON DELETE CASCADE")
+        _ensure_column(db, "tasks", "milestone_id", "INTEGER REFERENCES project_milestones(id) ON DELETE SET NULL")
         _ensure_column(db, "projects", "status", "TEXT NOT NULL DEFAULT 'active'")
         _ensure_column(db, "projects", "target_date", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "projects", "color", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "projects", "health", "TEXT NOT NULL DEFAULT 'on_track'")
+        _ensure_column(db, "projects", "share_token", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "projects", "share_enabled", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(db, "projects", "share_passcode_hash", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "projects", "share_show_backlog", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(db, "projects", "share_show_comments", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(db, "projects", "share_show_metrics", "INTEGER NOT NULL DEFAULT 1")
         _ensure_column(db, "trip_items", "packing_category", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "trip_items", "packing_user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL")
         added_expense_owner = _ensure_column(db, "trip_expenses", "user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL")
@@ -681,3 +727,40 @@ def init_db() -> None:
         if v064.rowcount:
             db.execute("UPDATE personal_agents SET avatar_style='cel' WHERE avatar_style != 'cel'")
             db.execute("UPDATE triage_items SET title_zh = REPLACE(title_zh, '待拍板', '待确认') WHERE title_zh LIKE '%待拍板%'")
+        has_domain = "domain" in {r["name"] for r in db.execute("PRAGMA table_info(projects)")}
+        if has_domain:
+            import secrets as _secrets
+            for (pid,) in db.execute("SELECT id FROM projects WHERE domain='work' AND (share_token IS NULL OR share_token='')").fetchall():
+                db.execute("UPDATE projects SET share_token=? WHERE id=?", (_secrets.token_urlsafe(14), pid))
+            v0100 = db.execute(
+                "INSERT OR IGNORE INTO system_settings(key,value,updated_at) "
+                "VALUES('seed_v0100_work_milestones','1',strftime('%s','now'))"
+            )
+            if v0100.rowcount and has_username:
+                import time as _time
+                now_ts = int(_time.time())
+                work_rows = db.execute("SELECT id, owner_id, target_date FROM projects WHERE domain='work'").fetchall()
+                for wp in work_rows:
+                    has_ms = db.execute("SELECT 1 FROM project_milestones WHERE project_id=? LIMIT 1", (wp["id"],)).fetchone()
+                    if has_ms:
+                        continue
+                    tdate = wp["target_date"] or ""
+                    m1 = db.execute(
+                        "INSERT INTO project_milestones(project_id,title_zh,title_en,target_date,sort_order,created_at) VALUES(?,?,?,?,?,?)",
+                        (wp["id"], "M1 · 核心能力交付", "M1 · Core Delivery", tdate, 1, now_ts),
+                    ).lastrowid
+                    m2 = db.execute(
+                        "INSERT INTO project_milestones(project_id,title_zh,title_en,target_date,sort_order,created_at) VALUES(?,?,?,?,?,?)",
+                        (wp["id"], "M2 · 联调验收与上线", "M2 · QA & Launch", tdate, 2, now_ts),
+                    ).lastrowid
+                    ptasks = db.execute("SELECT id, status FROM tasks WHERE project_id=? ORDER BY id", (wp["id"],)).fetchall()
+                    for idx, tk in enumerate(ptasks):
+                        target_ms = m1 if (tk["status"] in ("done", "review") or idx < max(1, len(ptasks) // 2)) else m2
+                        db.execute("UPDATE tasks SET milestone_id=? WHERE id=?", (target_ms, tk["id"]))
+                    owner_row = db.execute("SELECT display_name FROM users WHERE id=?", (wp["owner_id"],)).fetchone()
+                    author_name = owner_row["display_name"] if owner_row else "Orbit"
+                    db.execute(
+                        "INSERT INTO project_updates(project_id,author_id,author_name,health,body,created_at) VALUES(?,?,?,?,?,?)",
+                        (wp["id"], wp["owner_id"], author_name, "on_track",
+                         "项目按计划推进，当前聚焦 M1 核心交付与关键阻塞排查。", now_ts),
+                    )

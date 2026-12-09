@@ -1,26 +1,29 @@
-import { useState } from "react";
 import { api } from "../api";
 import { useApp } from "../ctx";
-import { longDate, toMinutes, tzCity } from "../time";
+import { longDate, tzCity } from "../time";
+import { useUiState } from "../uiCache";
 import { Empty } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { ClockIcon, GlobeIcon, ShieldIcon, TriageIcon } from "./Icons";
+import { TrashButton } from "./TrashModal";
 
 export function TriageView() {
-  const { state, t, b, locale, run, go, openDock, openRitual, openQuickImport } = useApp();
-  const [pulseOpen, setPulseOpen] = useState(false);
+  const { state, t, b, locale, run, go, openRitual, openQuickImport, toast } = useApp();
+  const [pulseOpen, setPulseOpen] = useUiState<boolean>(state.user.id, "triage.pulseOpen", false);
   const agents = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
   const actions = state.triage.filter((i) => i.tier === "action");
   const briefs = state.triage.filter((i) => i.tier === "briefing");
   const pulses = state.triage.filter((i) => i.tier === "pulse");
   const { planned, limit } = state.capacity;
   const pct = Math.min(100, Math.round((planned / limit) * 100));
-  const nowMin = toMinutes(state.timezones.home.local_time);
   const overlap = state.timezones.overlap_team[0] ?? state.timezones.overlap_secondary[0];
   const shield = state.travel_shield;
-  const isQuiet = state.timezones.home.state === "quiet";
-  const decide = (id: number, action: "approve" | "snooze" | "dismiss") =>
-    run(() => api(`/api/triage/${id}/decide`, "POST", { action }));
+  const decide = async (id: number, action: "approve" | "snooze" | "dismiss") => {
+    const res = await run(() => api<{ status: string; trash_id?: number }>(`/api/triage/${id}/decide`, "POST", { action }));
+    if (action === "dismiss" && res?.trash_id) {
+      toast(t("trashMovedToast"), { undoTrashId: res.trash_id });
+    }
+  };
 
   return (
     <div className="stack-lg">
@@ -33,6 +36,7 @@ export function TriageView() {
           <button type="button" className="btn primary sm" onClick={openQuickImport}>{t("pwaQuickImportBtn")}</button>
           <button type="button" className="btn sm" data-ritual="kickoff" onClick={() => openRitual("kickoff")}>{t("morningKickoff")}</button>
           <button type="button" className="btn ghost sm" data-ritual="shutdown" onClick={() => openRitual("shutdown")}>{t("eveningShutdown")}</button>
+          <TrashButton cabin="triage" compact />
         </div>
       </section>
 
@@ -54,26 +58,6 @@ export function TriageView() {
           <div className="metric-lbl"><ShieldIcon size={14} /><span>{shield ? b(shield.destination) : t("kpiShield")}</span></div>
           <div className="metric-val">{shield ? (shield.active ? t("shieldActive") : t("shieldIn", { n: shield.days_until })) : t("shieldNone")}</div>
         </button>
-      </section>
-
-      <section>
-        <div className="sec-hd"><h3>{t("crew")}</h3><span className="muted small">{t("crewHint")}</span></div>
-        <div className="crew-strip">
-          {state.agents.map((a) => {
-            const working = state.schedule.some((s) => s.agent === a.slug && toMinutes(s.start) <= nowMin && nowMin < toMinutes(s.end));
-            return (
-              <button type="button" key={a.id} className="crew-chip" data-agent={a.slug} onClick={() => openDock("direct", a.slug)}>
-                <span className="crew-avatar">
-                  <MascotAvatar url={a.avatar_url} name={a.name} size={38} status={isQuiet ? "resting" : actions.length === 0 && a.slug === "navi" ? "celebrate" : working ? "working" : "idle"} />
-                </span>
-                <span className="crew-meta">
-                  <span className="crew-name"><strong>{a.name}</strong><em data-on={working}>{working ? t("statusWorking") : t(`gear_${a.gear}`)}</em></span>
-                  <small>{b(a.role)}</small>
-                </span>
-              </button>
-            );
-          })}
-        </div>
       </section>
 
       <section>
@@ -101,11 +85,11 @@ export function TriageView() {
                 <h4>{b(i.title)}</h4>
                 <ul className="bullets">{i.bullets[locale].map((line) => <li key={line}>{line}</li>)}</ul>
                 <div className="row-gap wrap prep-acts">
-                  <button type="button" className="btn primary sm" onClick={() => decide(i.id, "approve")}>
+                  <button type="button" className="btn primary sm" onClick={() => void decide(i.id, "approve")}>
                     {i.kind === "schedule_proposal" || i.kind === "meeting_proposal" || i.kind === "delegated_schedule" ? t("approveSlot") : t("approve")}
                   </button>
-                  <button type="button" className="btn sm" onClick={() => decide(i.id, "snooze")}>{t("snooze")}</button>
-                  <button type="button" className="btn ghost sm" onClick={() => decide(i.id, "dismiss")}>{t("dismiss")}</button>
+                  <button type="button" className="btn sm" onClick={() => void decide(i.id, "snooze")}>{t("snooze")}</button>
+                  <button type="button" className="btn ghost sm" onClick={() => void decide(i.id, "dismiss")}>{t("dismiss")}</button>
                 </div>
               </article>
             );
@@ -125,7 +109,7 @@ export function TriageView() {
               <div key={i.id} className="list-row">
                 {agent ? <MascotAvatar url={agent.avatar_url} name={agent.name} size={28} ring={false} /> : <Monogram name={i.agent} size={28} />}
                 <span className="grow">{b(i.title)}</span>
-                <button type="button" className="btn ghost sm" onClick={() => decide(i.id, "dismiss")}>{t("archive")}</button>
+                <button type="button" className="btn ghost sm" onClick={() => void decide(i.id, "dismiss")}>{t("archive")}</button>
               </div>
             );
           })}

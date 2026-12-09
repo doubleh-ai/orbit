@@ -97,8 +97,17 @@ export function MemoryDuty() {
                       }} />
                     {t(memory.active ? "memoryActive" : "memoryPaused")}
                   </label>
-                  <button type="button" className="icon-btn memory-delete" aria-label={t("memoryDelete")} title={t("memoryDelete")}
-                    disabled={Boolean(pending)} onClick={() => void mutate(memory.id, () => api(`/api/memories/${memory.id}`, "DELETE"))}>
+                  <button
+                    type="button"
+                    className="icon-btn memory-delete"
+                    aria-label={t("memoryDelete")}
+                    title={t("memoryDelete")}
+                    disabled={Boolean(pending)}
+                    onClick={() => void mutate(String(memory.id), () => api<{ ok: boolean; trash_id?: number }>(`/api/memories/${memory.id}`, "DELETE")).then((res) => {
+                      const days = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
+                      if (res) toast(t("trashMovedToast", { n: days }), { undoTrashId: res.trash_id });
+                    })}
+                  >
                     <Trash2 size={16} strokeWidth={1.65} aria-hidden="true" />
                   </button>
                 </div>

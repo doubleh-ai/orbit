@@ -5,9 +5,13 @@
     var pin = localStorage.getItem("orbit.skin_device_pin");
     var savedSkin = pin === "minimal" || pin === "companion" ? pin : localStorage.getItem("orbit.skin");
     var isMinimal = savedSkin === "minimal";
+    var savedTone = localStorage.getItem("orbit.minimal_tone") === "stone" ? "stone" : "graphite";
     document.documentElement.dataset.skin = isMinimal ? "minimal" : "companion";
+    document.documentElement.dataset.minimalTone = savedTone;
     document.documentElement.classList.toggle("dark", isDark);
-    var bg = isMinimal ? (isDark ? "#0f1115" : "#f6f7f9") : (isDark ? "#131917" : "#faf8f3");
+    var bg = isMinimal
+      ? (savedTone === "stone" ? (isDark ? "#131312" : "#faf8f5") : (isDark ? "#0b0c0f" : "#f9f9fb"))
+      : (isDark ? "#131917" : "#faf8f3");
     document.documentElement.style.backgroundColor = bg;
     var m = document.querySelector('meta[name="theme-color"]');
     if (m) m.setAttribute("content", bg);

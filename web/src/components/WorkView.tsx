@@ -1,13 +1,35 @@
 import { useEffect, useState } from "react";
-import { BookMarked, Clock, Copy, FileText, ListChecks, NotebookText, Plus, Search } from "lucide-react";
+import {
+  AlertTriangle,
+  BookMarked,
+  CalendarRange,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Diamond,
+  ExternalLink,
+  FileText,
+  List,
+  ListChecks,
+  NotebookText,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  Share2,
+  Trash2,
+  XCircle,
+} from "lucide-react";
 import { api, ApiError } from "../api";
 import { useApp } from "../ctx";
 import { shortDate, tzCity } from "../time";
-import type { Task } from "../types";
-import { Empty, Modal, Select, TzDot } from "../ui";
+import type { ProjectHealth, ProjectShareConfig, Task } from "../types";
+import { Empty, Modal, Seg, Select, TzDot } from "../ui";
+import { fmtTaskEstimate, useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { ArrowRightIcon, FlagIcon, LockIcon, PaperclipIcon, PlusIcon, UsersIcon } from "./Icons";
 import { MarkdownPreview, stripMarkdown, TaskDrawer } from "./TaskDrawer";
+import { TrashButton } from "./TrashModal";
 import "../styles/work-inspector.css";
 
 const COLS: { id: Task["status"]; key: string }[] = [
@@ -18,16 +40,43 @@ const COLS: { id: Task["status"]; key: string }[] = [
 ];
 const NEXT: Record<string, Task["status"]> = { backlog: "in_progress", in_progress: "review", review: "done" };
 
+function HealthIcon({ health }: { health: ProjectHealth }) {
+  if (health === "on_track") return <CheckCircle2 size={14} strokeWidth={1.85} />;
+  if (health === "at_risk") return <AlertTriangle size={14} strokeWidth={1.85} />;
+  return <XCircle size={14} strokeWidth={1.85} />;
+}
+
 export function WorkView() {
   const { state, t, b, locale, run, toast } = useApp();
+  const uid = state.user.id;
   const projects = state.projects.filter((p) => p.domain === "work");
-  const [projectFilter, setProjectFilter] = useState<string | null>(null);
-  const [priorityFilter, setPriorityFilter] = useState("");
-  const [search, setSearch] = useState("");
+  const [projectFilter, setProjectFilter] = useUiState<string>(uid, "work.projectFilter", "");
+  const [milestoneFilter, setMilestoneFilter] = useUiState<string>(uid, "work.milestoneFilter", "");
+  const [priorityFilter, setPriorityFilter] = useUiState<string>(uid, "work.priorityFilter", "");
+  const [search, setSearch] = useUiState<string>(uid, "work.search", "");
+  const [viewMode, setViewMode] = useUiState<"board" | "list" | "timeline">(uid, "work.viewMode", "board");
+
   const [taskId, setTaskId] = useState<number | null>(null);
   const [newProject, setNewProject] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
   const [invite, setInvite] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [confirmDeleteProj, setConfirmDeleteProj] = useState(false);
+  const [healthOpen, setHealthOpen] = useState(false);
+  const [healthDraft, setHealthDraft] = useState<ProjectHealth>("on_track");
+  const [healthSummary, setHealthSummary] = useState("");
+  const [msModalOpen, setMsModalOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareForm, setShareForm] = useState<{
+    enabled: boolean;
+    passcode: string;
+    clear_passcode: boolean;
+    show_backlog: boolean;
+    show_comments: boolean;
+    show_metrics: boolean;
+  }>({ enabled: false, passcode: "", clear_passcode: false, show_backlog: true, show_comments: false, show_metrics: true });
+  const [shareBusy, setShareBusy] = useState(false);
+
   const [drag, setDrag] = useState<number | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
@@ -45,6 +94,42 @@ export function WorkView() {
     } catch { /* ignore */ }
   }, []);
 
+  const projectIds = new Set(projects.map((p) => p.id));
+  // Explicit "all" stays "all" across cabin switches; empty "" defaults to first project
+  const selectedScope = projectFilter || (projects[0] ? String(projects[0].id) : "all");
+  const scope = selectedScope === "all" || selectedScope === "unassigned" || projectIds.has(Number(selectedScope))
+    ? selectedScope
+    : (projects[0] ? String(projects[0].id) : "all");
+  const project = projects.find((p) => String(p.id) === scope);
+  const milestones = project?.milestones ?? [];
+  const milestoneMap = new Map(milestones.map((m) => [m.id, m]));
+  const activeMsFilter = milestoneFilter && milestones.some((m) => String(m.id) === milestoneFilter) ? milestoneFilter : "";
+
+  const workTasks = state.tasks.filter((task) => task.project_id == null || projectIds.has(task.project_id));
+  const cycleTasks = workTasks.filter((task) => scope === "all" || (scope === "unassigned" ? task.project_id == null : task.project_id === project?.id));
+  const keyword = search.trim().toLocaleLowerCase(locale);
+  const tasks = cycleTasks.filter((task) =>
+    (!priorityFilter || task.priority === priorityFilter)
+    && (!activeMsFilter || String(task.milestone_id ?? "") === activeMsFilter)
+    && (!keyword || [task.title.zh, task.title.en, task.notes_md ?? "", task.assignee].some((value) => value.toLocaleLowerCase(locale).includes(keyword))),
+  );
+
+  const done = cycleTasks.filter((task) => task.status === "done").length;
+  const inProgress = cycleTasks.filter((task) => task.status === "in_progress").length;
+  const inReview = cycleTasks.filter((task) => task.status === "review").length;
+  const backlogCnt = cycleTasks.filter((task) => task.status === "backlog").length;
+  const completion = cycleTasks.length ? Math.round((100 * done) / cycleTasks.length) : 0;
+  const highPriority = cycleTasks.filter((task) => task.status !== "done" && task.priority !== "P2").length;
+  const overdueCount = cycleTasks.filter((task) => task.status !== "done" && task.due_date && task.due_date < state.today).length;
+  const focusMinTotal = cycleTasks.reduce((sum, tk) => sum + (tk.actual_focus_min ?? 0), 0);
+
+  const activeTask = state.tasks.find((task) => task.id === taskId);
+  const hasFilters = scope !== "all" || priorityFilter !== "" || search !== "" || activeMsFilter !== "";
+  const agents = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
+  const canWrite = (task: Task) => task.project_id == null || state.projects.some((p) => p.id === task.project_id && p.role !== "viewer");
+  const move = (id: number, status: Task["status"]) => run(() => api(`/api/tasks/${id}`, "PATCH", { status }));
+  const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
+
   async function openWeeklyReport() {
     setReportOpen(true);
     setReportBusy(true);
@@ -59,29 +144,13 @@ export function WorkView() {
       setReportBusy(false);
     }
   }
-  const projectIds = new Set(projects.map((p) => p.id));
-  const selectedScope = projectFilter ?? (projects[0] ? String(projects[0].id) : "all");
-  const scope = selectedScope === "unassigned" || projectIds.has(Number(selectedScope)) ? selectedScope : "all";
-  const project = projects.find((p) => String(p.id) === scope);
-  const workTasks = state.tasks.filter((task) => task.project_id == null || projectIds.has(task.project_id));
-  const cycleTasks = workTasks.filter((task) => scope === "all" || (scope === "unassigned" ? task.project_id == null : task.project_id === project?.id));
-  const keyword = search.trim().toLocaleLowerCase(locale);
-  const tasks = cycleTasks.filter((task) => (!priorityFilter || task.priority === priorityFilter) && (
-    !keyword || [task.title.zh, task.title.en, task.notes_md ?? "", task.assignee].some((value) => value.toLocaleLowerCase(locale).includes(keyword))
-  ));
-  const done = cycleTasks.filter((task) => task.status === "done").length;
-  const completion = cycleTasks.length ? Math.round(100 * done / cycleTasks.length) : 0;
-  const highPriority = cycleTasks.filter((task) => task.status !== "done" && task.priority !== "P2").length;
-  const activeTask = state.tasks.find((task) => task.id === taskId);
-  const hasFilters = scope !== "all" || priorityFilter !== "" || search !== "";
-  const agents = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
-  const canWrite = (task: Task) => task.project_id == null || state.projects.some((p) => p.id === task.project_id && p.role !== "viewer");
-  const move = (id: number, status: Task["status"]) => run(() => api(`/api/tasks/${id}`, "PATCH", { status }));
 
   async function addTask(form: HTMLFormElement) {
     const title = String(new FormData(form).get("title") ?? "").trim();
     if (!title || !project) return;
-    if (await run(() => api("/api/tasks", "POST", { project_id: project.id, title }))) form.reset();
+    const payload: Record<string, unknown> = { project_id: project.id, title };
+    if (activeMsFilter) payload.milestone_id = Number(activeMsFilter);
+    if (await run(() => api("/api/tasks", "POST", payload))) form.reset();
   }
 
   async function createProject(form: HTMLFormElement) {
@@ -91,17 +160,122 @@ export function WorkView() {
     setCreatingProject(true);
     try {
       const result = await run(() => api<{ id: number }>("/api/projects", "POST", {
-        name, summary: String(data.get("summary")).trim(), target_date: String(data.get("target_date")),
-        domain: "work", timezone: state.user.home_timezone,
+        name,
+        summary: String(data.get("summary")).trim(),
+        target_date: String(data.get("target_date")),
+        domain: "work",
+        timezone: state.user.home_timezone,
       }));
       if (result) {
         setProjectFilter(String(result.id));
+        setMilestoneFilter("");
         setPriorityFilter("");
         setSearch("");
         setNewProject(false);
       }
     } finally {
       setCreatingProject(false);
+    }
+  }
+
+  async function saveProjectSettings(form: HTMLFormElement) {
+    if (!project) return;
+    const data = new FormData(form);
+    const name = String(data.get("name")).trim();
+    if (!name) return;
+    const ok = await run(() => api(`/api/projects/${project.id}`, "PATCH", {
+      name,
+      summary: String(data.get("summary")).trim(),
+      cycle: String(data.get("cycle")).trim(),
+      target_date: String(data.get("target_date")),
+      health: String(data.get("health")) as ProjectHealth,
+    }));
+    if (ok) {
+      setSettingsOpen(false);
+      toast(t("workSave"));
+    }
+  }
+
+  async function deleteCurrentProject() {
+    if (!project) return;
+    const res = await run(() => api<{ ok: boolean; trash_id?: number }>(`/api/projects/${project.id}`, "DELETE"));
+    if (res) {
+      setSettingsOpen(false);
+      setConfirmDeleteProj(false);
+      setProjectFilter("all");
+      setMilestoneFilter("");
+      toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: res.trash_id });
+    }
+  }
+
+  async function createMilestone(form: HTMLFormElement) {
+    if (!project) return;
+    const data = new FormData(form);
+    const title = String(data.get("title")).trim();
+    if (!title) return;
+    const ok = await run(() => api(`/api/projects/${project.id}/milestones`, "POST", {
+      title,
+      description: String(data.get("description")).trim(),
+      target_date: String(data.get("target_date")),
+    }));
+    if (ok) setMsModalOpen(false);
+  }
+
+  async function deleteMilestone(msId: number) {
+    if (!project) return;
+    const res = await run(() => api<{ ok: boolean; trash_id?: number }>(`/api/projects/${project.id}/milestones/${msId}`, "DELETE"));
+    if (res) {
+      if (activeMsFilter === String(msId)) setMilestoneFilter("");
+      toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: res.trash_id });
+    }
+  }
+
+  async function postHealthUpdate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!project || !healthSummary.trim()) return;
+    const ok = await run(() => api(`/api/projects/${project.id}/updates`, "POST", {
+      health: healthDraft,
+      body: healthSummary.trim(),
+    }));
+    if (ok) {
+      setHealthSummary("");
+    }
+  }
+
+  function openShareModal() {
+    if (!project) return;
+    const s = project.share;
+    setShareForm({
+      enabled: Boolean(s?.enabled),
+      passcode: "",
+      clear_passcode: false,
+      show_backlog: s ? s.show_backlog : true,
+      show_comments: s ? s.show_comments : false,
+      show_metrics: s ? s.show_metrics : true,
+    });
+    setShareOpen(true);
+  }
+
+  async function saveShare(regenerate = false) {
+    if (!project) return;
+    setShareBusy(true);
+    try {
+      const payload: Record<string, unknown> = {
+        enabled: shareForm.enabled,
+        show_backlog: shareForm.show_backlog,
+        show_comments: shareForm.show_comments,
+        show_metrics: shareForm.show_metrics,
+        regenerate_token: regenerate,
+      };
+      if (shareForm.passcode.trim()) payload.passcode = shareForm.passcode.trim();
+      else if (shareForm.clear_passcode) payload.clear_passcode = true;
+      const res = await run(() => api<ProjectShareConfig>(`/api/projects/${project.id}/share`, "PUT", payload));
+      if (res) {
+        setShareForm((cur) => ({ ...cur, passcode: "", clear_passcode: false }));
+        toast(regenerate ? t("delegationLinkRotated") : t("workShareSaved"));
+      }
+    } finally {
+      setShareBusy(false);
     }
   }
 
@@ -118,146 +292,650 @@ export function WorkView() {
     }
   }
 
+  const shareUrl = project?.share?.token ? `${window.location.origin}/?project=${encodeURIComponent(project.share.token)}` : "";
+  const projHealth: ProjectHealth = project?.health ?? "on_track";
+
+  // Timeline items: milestones + dated tasks sorted chronologically
+  const timelineTasks = [...tasks].filter((tk) => tk.due_date || tk.milestone_id).sort((a, z) => (a.due_date || "9999").localeCompare(z.due_date || "9999"));
+
   return (
     <div className="stack-lg work-view">
       <section className="toolbar work-projects">
         <div className="chips" role="tablist" aria-label={t("navWork")}>
           {projects.map((p) => (
-            <button type="button" key={p.id} role="tab" aria-selected={p.id === project?.id} className="chip pick" data-on={p.id === project?.id} onClick={() => setProjectFilter(String(p.id))}>
+            <button
+              type="button"
+              key={p.id}
+              role="tab"
+              aria-selected={p.id === project?.id}
+              className="chip pick"
+              data-on={p.id === project?.id}
+              onClick={() => { setProjectFilter(String(p.id)); setMilestoneFilter(""); }}
+            >
               {p.visibility === "private" ? <LockIcon size={14} /> : <UsersIcon size={14} />} <span>{b(p.name)}</span>
             </button>
           ))}
         </div>
         <div className="row-gap wrap">
+          <TrashButton cabin="work" compact />
           <button type="button" className="btn" onClick={() => void openWeeklyReport()}>
             <FileText size={15} strokeWidth={1.65} aria-hidden="true" /> {t("workWeeklyReport")}
           </button>
-          <button type="button" className="btn primary" onClick={() => setNewProject(true)}><Plus size={15} strokeWidth={1.65} /> {t("newProject")}</button>
+          <button type="button" className="btn primary" onClick={() => setNewProject(true)}>
+            <Plus size={15} strokeWidth={1.65} /> {t("newProject")}
+          </button>
         </div>
       </section>
 
       {projects.length === 0 && <Empty>{t("noProjects")}</Empty>}
-      {project && <section className="card proj-card">
-        <div className="proj-head">
-          <div className="grow">
-            <h2>{b(project.name)}</h2>
-            <p className="muted">{b(project.description)}</p>
-            <div className="row-gap wrap">
-              {project.cycle && <span className="badge">{t("cycle")} {project.cycle}</span>}
-              <span className="badge">{project.visibility === "private" ? t("private") : t("sharedLive")}</span>
-              <span className="badge">{t("projectTz")} {project.timezone}</span>
-              {project.target_date && <span className="badge">{t("workProjectTarget")} {shortDate(project.target_date, locale)}</span>}
+      {project && (
+        <section className="card proj-card">
+          <div className="proj-head">
+            <div className="grow">
+              <div className="row-gap wrap proj-title-row">
+                <h2>{b(project.name)}</h2>
+                <button
+                  type="button"
+                  className="health-pill"
+                  data-health={projHealth}
+                  onClick={() => { setHealthDraft(projHealth); setHealthOpen(true); }}
+                  title={t("workHealthUpdates")}
+                >
+                  <HealthIcon health={projHealth} />
+                  <span>{t(`workHealth_${projHealth}`)}</span>
+                </button>
+              </div>
+              <p className="muted">{b(project.description)}</p>
+              <div className="row-gap wrap">
+                {project.cycle && <span className="badge">{t("cycle")} {project.cycle}</span>}
+                <span className="badge">{project.visibility === "private" ? t("private") : t("sharedLive")}</span>
+                <span className="badge">{t("projectTz")} {project.timezone}</span>
+                {project.target_date && <span className="badge">{t("workProjectTarget")} {shortDate(project.target_date, locale)}</span>}
+                {project.share?.enabled && <span className="badge shield">{t("workShareProgress")}</span>}
+              </div>
+            </div>
+            <div className="proj-actions-col">
+              <div className="row-gap wrap end">
+                {project.role !== "viewer" && (
+                  <button type="button" className="btn sm" onClick={openShareModal}>
+                    <Share2 size={14} strokeWidth={1.7} /> {t("workShareProgress")}
+                  </button>
+                )}
+                {project.role === "owner" && (
+                  <>
+                    <button type="button" className="btn sm" onClick={() => setInvite(true)}>
+                      <PlusIcon size={14} /> {t("invite")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => { setConfirmDeleteProj(false); setSettingsOpen(true); }}
+                      aria-label={t("workProjectSettings")}
+                      title={t("workProjectSettings")}
+                    >
+                      <Settings size={14} strokeWidth={1.7} /> {t("workProjectSettings")}
+                    </button>
+                  </>
+                )}
+              </div>
+              <div className="members">
+                {project.members.map((m) => (
+                  <span key={m.username} className="member" title={`${m.display_name} · ${m.timezone.tz}`}>
+                    <Monogram name={m.display_name} size={26} />
+                    <span className="member-meta">
+                      <strong>{m.display_name}</strong>
+                      <small className="tnum"><TzDot state={m.timezone.state} /> {tzCity(m.timezone, locale)} {m.timezone.local_time}</small>
+                    </span>
+                    <em>{t(`role_${m.role}`)}</em>
+                  </span>
+                ))}
+              </div>
             </div>
           </div>
-          <div className="members">
-            {project.members.map((m) => (
-              <span key={m.username} className="member" title={`${m.display_name} · ${m.timezone.tz}`}>
-                <Monogram name={m.display_name} size={28} />
-                <span className="member-meta">
-                  <strong>{m.display_name}</strong>
-                  <small className="tnum"><TzDot state={m.timezone.state} /> {tzCity(m.timezone, locale)} {m.timezone.local_time}</small>
-                </span>
-                <em>{t(`role_${m.role}`)}</em>
+
+          <div className="milestone-strip">
+            <div className="milestone-strip-hd">
+              <span className="milestone-strip-title">
+                <Diamond size={13} strokeWidth={1.85} /> {t("workMilestones")} ({milestones.length})
               </span>
-            ))}
-            {project.role === "owner" && <button type="button" className="btn sm" onClick={() => setInvite(true)}><PlusIcon size={14} /> {t("invite")}</button>}
+              {activeMsFilter && (
+                <button type="button" className="link sm" onClick={() => setMilestoneFilter("")}>
+                  {t("workAllMilestones")}
+                </button>
+              )}
+              {project.role !== "viewer" && (
+                <button type="button" className="btn ghost sm" onClick={() => setMsModalOpen(true)}>
+                  <Plus size={13} strokeWidth={1.8} /> {t("workAddMilestone")}
+                </button>
+              )}
+            </div>
+            {milestones.length > 0 && (
+              <div className="milestone-grid">
+                {milestones.map((ms) => {
+                  const selected = activeMsFilter === String(ms.id);
+                  return (
+                    <div
+                      key={ms.id}
+                      className="milestone-card"
+                      data-current={ms.is_current || undefined}
+                      data-selected={selected || undefined}
+                      onClick={() => setMilestoneFilter(selected ? "" : String(ms.id))}
+                    >
+                      <div className="milestone-top">
+                        <strong><Diamond size={12} strokeWidth={2} /> {b(ms.title)}</strong>
+                        <div className="row-gap">
+                          <span className="badge tnum">{ms.pct ?? 0}%</span>
+                          {project.role !== "viewer" && (
+                            <button
+                              type="button"
+                              className="icon-btn sm"
+                              aria-label={t("delete")}
+                              title={t("delete")}
+                              onClick={(e) => { e.stopPropagation(); void deleteMilestone(ms.id); }}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="milestone-bar"><span style={{ width: `${ms.pct ?? 0}%` }} /></div>
+                      <div className="milestone-foot tnum">
+                        <span>{ms.done_tasks ?? 0}/{ms.total_tasks ?? 0}</span>
+                        {ms.target_date && <span>{shortDate(ms.target_date, locale)}</span>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
-        </div>
-        {project.role !== "viewer" && (
-          <form className="proj-quick-add" onSubmit={(e) => { e.preventDefault(); void addTask(e.currentTarget); }}>
-            <PlusIcon size={15} />
-            <input name="title" className="plain" placeholder={t("taskPh")} maxLength={120} aria-label={t("newTask")} />
-            <button className="btn primary sm">{t("newTask")}</button>
-          </form>
-        )}
-      </section>}
+
+          {project.role !== "viewer" && (
+            <form className="proj-quick-add" onSubmit={(e) => { e.preventDefault(); void addTask(e.currentTarget); }}>
+              <PlusIcon size={15} />
+              <input name="title" className="plain" placeholder={t("taskPh")} maxLength={120} aria-label={t("newTask")} />
+              <button className="btn primary sm">{t("newTask")}</button>
+            </form>
+          )}
+        </section>
+      )}
 
       <section className="card work-board-tools" aria-label={t("workCycleVelocity")}>
-        <div className="work-velocity">
-          <h3>{t("workCycleVelocity")}</h3>
-          <dl>
-            <div><dt>{t("workTasksDone")}</dt><dd className="tnum">{done}/{cycleTasks.length}</dd></div>
-            <div><dt>{t("workCompletion")}</dt><dd className="tnum">{completion}%</dd></div>
-            <div><dt>{t("workHighPriority")}</dt><dd className="tnum">{highPriority}</dd></div>
-          </dl>
-        </div>
-        <div className="toolbar work-filters">
-          <div className="work-filter-select">
-            <Select value={scope} onChange={setProjectFilter} ariaLabel={t("workProject")} options={[
-              { value: "all", label: t("workAllProjects") },
-              ...projects.map((p) => ({ value: String(p.id), label: b(p.name) })),
-              { value: "unassigned", label: t("workNoProject") },
-            ]} />
+        <div className="work-bento-wrap">
+          <div className="work-bento-grid">
+            <div className="work-bento-cell">
+              <span className="work-bento-lbl">{t("workCompletion")}</span>
+              <strong className="work-bento-val tnum">{completion}%</strong>
+              <small className="muted tnum">{done}/{cycleTasks.length} {t("workTasksDone")}</small>
+            </div>
+            <div className="work-bento-cell">
+              <span className="work-bento-lbl">{t("colDoing")}</span>
+              <strong className="work-bento-val tnum">{inProgress + inReview}</strong>
+              <small className="muted tnum">{t("colReview")} {inReview} · P0/P1 {highPriority}</small>
+            </div>
+            <div className="work-bento-cell">
+              <span className="work-bento-lbl">{t("workOverdue")}</span>
+              <strong className="work-bento-val tnum" data-warn={overdueCount > 0 || undefined}>{overdueCount}</strong>
+              <small className="muted tnum">{t("colBacklog")} {backlogCnt}</small>
+            </div>
+            <div className="work-bento-cell">
+              <span className="work-bento-lbl">{t("workFocusEffort")}</span>
+              <strong className="work-bento-val tnum">{focusMinTotal}m</strong>
+              <small className="muted tnum">{t("workActualFocus")}</small>
+            </div>
           </div>
+          {cycleTasks.length > 0 && (
+            <div className="work-seg-bar" aria-label={t("workCycleVelocity")}>
+              <span className="seg-done" style={{ width: `${(done / cycleTasks.length) * 100}%` }} />
+              <span className="seg-review" style={{ width: `${(inReview / cycleTasks.length) * 100}%` }} />
+              <span className="seg-doing" style={{ width: `${(inProgress / cycleTasks.length) * 100}%` }} />
+              <span className="seg-backlog" style={{ width: `${(backlogCnt / cycleTasks.length) * 100}%` }} />
+            </div>
+          )}
+        </div>
+
+        <div className="toolbar work-filters">
+          <Seg
+            value={viewMode}
+            onChange={setViewMode}
+            label={t("navWork")}
+            options={[
+              { id: "board", label: t("workViewBoard") },
+              { id: "list", label: t("workViewList") },
+              { id: "timeline", label: t("workViewTimeline") },
+            ]}
+          />
           <div className="work-filter-select">
-            <Select value={priorityFilter} onChange={setPriorityFilter} ariaLabel={t("workPriority")} options={[
-              { value: "", label: t("workAllPriorities") },
-              ...["P0", "P1", "P2"].map((priority) => ({ value: priority, label: priority })),
-            ]} />
+            <Select
+              value={scope}
+              onChange={(v) => { setProjectFilter(v); setMilestoneFilter(""); }}
+              ariaLabel={t("workProject")}
+              options={[
+                { value: "all", label: t("workAllProjects") },
+                ...projects.map((p) => ({ value: String(p.id), label: b(p.name) })),
+                { value: "unassigned", label: t("workNoProject") },
+              ]}
+            />
+          </div>
+          {milestones.length > 0 && (
+            <div className="work-filter-select">
+              <Select
+                value={activeMsFilter}
+                onChange={setMilestoneFilter}
+                ariaLabel={t("workMilestoneLabel")}
+                options={[
+                  { value: "", label: t("workAllMilestones") },
+                  ...milestones.map((m) => ({ value: String(m.id), label: b(m.title) })),
+                ]}
+              />
+            </div>
+          )}
+          <div className="work-filter-select">
+            <Select
+              value={priorityFilter}
+              onChange={setPriorityFilter}
+              ariaLabel={t("workPriority")}
+              options={[
+                { value: "", label: t("workAllPriorities") },
+                ...["P0", "P1", "P2"].map((priority) => ({ value: priority, label: priority })),
+              ]}
+            />
           </div>
           <label className="work-search">
             <Search size={15} strokeWidth={1.65} aria-hidden="true" />
             <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} aria-label={t("workSearch")} placeholder={t("workSearch")} />
           </label>
-          {hasFilters && <button type="button" className="btn ghost" onClick={() => { setProjectFilter("all"); setPriorityFilter(""); setSearch(""); }}>{t("workResetFilters")}</button>}
+          {hasFilters && (
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => {
+                setProjectFilter("all");
+                setMilestoneFilter("");
+                setPriorityFilter("");
+                setSearch("");
+              }}
+            >
+              {t("workResetFilters")}
+            </button>
+          )}
         </div>
       </section>
 
-      <section className="kanban">
-        {COLS.map((col) => {
-          const items = tasks.filter((x) => x.status === col.id);
-          return (
-            <div
-              key={col.id}
-              className="col"
-              data-col={col.id}
-              data-over={over === col.id}
-              onDragOver={(e) => { if (drag !== null) { e.preventDefault(); setOver(col.id); } }}
-              onDragLeave={() => setOver(null)}
-              onDrop={(e) => { e.preventDefault(); setOver(null); if (drag !== null) void move(drag, col.id); setDrag(null); }}
-            >
-              <header>
-                <span className="col-title"><i className="col-dot" data-col={col.id} /><strong>{t(col.key)}</strong></span>
-                <span className="col-cnt tnum">{items.length}</span>
-              </header>
-              {items.map((k) => {
-                const agent = agents[k.assignee];
-                const title = b(k.title);
-                const subtaskTotal = k.subtasks_total ?? 0;
-                const subtaskDone = k.subtasks_done ?? 0;
-                const writable = canWrite(k);
+      {viewMode === "board" && (
+        <section className="kanban">
+          {COLS.map((col) => {
+            const items = tasks.filter((x) => x.status === col.id);
+            return (
+              <div
+                key={col.id}
+                className="col"
+                data-col={col.id}
+                data-over={over === col.id}
+                onDragOver={(e) => { if (drag !== null) { e.preventDefault(); setOver(col.id); } }}
+                onDragLeave={() => setOver(null)}
+                onDrop={(e) => { e.preventDefault(); setOver(null); if (drag !== null) void move(drag, col.id); setDrag(null); }}
+              >
+                <header>
+                  <span className="col-title"><i className="col-dot" data-col={col.id} /><strong>{t(col.key)}</strong></span>
+                  <span className="col-cnt tnum">{items.length}</span>
+                </header>
+                {items.map((k) => {
+                  const agent = agents[k.assignee];
+                  const title = b(k.title);
+                  const subtaskTotal = k.subtasks_total ?? 0;
+                  const subtaskDone = k.subtasks_done ?? 0;
+                  const writable = canWrite(k);
+                  const ms = k.milestone_id ? milestoneMap.get(k.milestone_id) : undefined;
+                  return (
+                    <article
+                      key={k.id}
+                      data-task-id={k.id}
+                      className="task work-task"
+                      draggable={writable}
+                      onClick={() => setTaskId(k.id)}
+                      onDragStart={() => setDrag(k.id)}
+                      onDragEnd={() => { setDrag(null); setOver(null); }}
+                    >
+                      <div className="task-top">
+                        <span className="badge tnum" data-prio={k.priority}>{k.priority}</span>
+                        {k.is_milestone && <span className="badge pin"><FlagIcon size={11} /></span>}
+                        {ms && <span className="badge"><Diamond size={10} /> {b(ms.title)}</span>}
+                        {subtaskTotal > 0 && <span className="badge tnum" title={t("workSubtaskProgress", { done: subtaskDone, total: subtaskTotal })}><ListChecks size={12} strokeWidth={1.65} aria-hidden="true" /> {subtaskDone}/{subtaskTotal}</span>}
+                        {(k.actual_focus_min ?? 0) > 0 && <span className="badge shield tnum" title={t("workActualFocus")}><Clock size={11} strokeWidth={1.65} aria-hidden="true" /> {k.actual_focus_min}/{k.estimate_min || 30}m</span>}
+                        {k.notes_md?.trim() && <span className="work-task-note" role="img" aria-label={t("workNotes")} title={t("workNotes")}><NotebookText size={14} strokeWidth={1.65} /></span>}
+                        {k.due_date && <span className="task-due tnum">{shortDate(k.due_date, locale)}</span>}
+                      </div>
+                      <button type="button" className="task-t work-task-title" aria-label={t("workOpenTask", { title })}>{title}</button>
+                      {k.artifact && <div className="row-gap wrap"><span className="badge"><PaperclipIcon size={12} /> <span className="work-task-artifact">{b(k.artifact)}</span></span></div>}
+                      <div className="task-foot">
+                        <span className="who" data-agent={k.assignee_kind !== "human"}>
+                          {agent ? <MascotAvatar url={agent.avatar_url} name={agent.name} size={18} ring={false} /> : <Monogram name={k.assignee || "?"} size={18} />}
+                          <span>{agent ? agent.name : k.assignee}</span>
+                          <small className="muted tnum">· {t("appetite")} {fmtTaskEstimate(k.estimate_min, k.appetite_blocks)}</small>
+                        </span>
+                        {writable && NEXT[k.status] && (
+                          <button type="button" className="link" onClick={(event) => { event.stopPropagation(); void move(k.id, NEXT[k.status]); }}>{t("advance")} <ArrowRightIcon size={13} /></button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+                {items.length === 0 && <div className="col-empty">{t("dropHere")}</div>}
+              </div>
+            );
+          })}
+        </section>
+      )}
+
+      {viewMode === "list" && (
+        <section className="stack work-list-view" aria-label={t("workViewList")}>
+          {tasks.length === 0 ? (
+            <Empty>{t("workNoTasksMatch")}</Empty>
+          ) : (
+            COLS.map((col) => {
+              const items = tasks.filter((x) => x.status === col.id);
+              if (items.length === 0) return null;
+              return (
+                <div key={col.id} className="card work-list-group">
+                  <header className="work-list-group-hd">
+                    <span className="col-title"><i className="col-dot" data-col={col.id} /><strong>{t(col.key)}</strong></span>
+                    <span className="badge tnum">{items.length}</span>
+                  </header>
+                  <ul className="work-list-rows">
+                    {items.map((k) => {
+                      const agent = agents[k.assignee];
+                      const writable = canWrite(k);
+                      const ms = k.milestone_id ? milestoneMap.get(k.milestone_id) : undefined;
+                      return (
+                        <li key={k.id} className="work-list-row" onClick={() => setTaskId(k.id)}>
+                          <span className="badge tnum" data-prio={k.priority}>{k.priority}</span>
+                          <span className="work-list-title">{b(k.title)}</span>
+                          {ms && <span className="badge"><Diamond size={10} /> {b(ms.title)}</span>}
+                          <span className="work-list-meta tnum">
+                            <span className="muted">{t("appetite")} {fmtTaskEstimate(k.estimate_min, k.appetite_blocks)}</span>
+                            {k.due_date && <span>{shortDate(k.due_date, locale)}</span>}
+                            <span className="who-mini">{agent ? agent.name : k.assignee}</span>
+                          </span>
+                          {writable && NEXT[k.status] && (
+                            <button
+                              type="button"
+                              className="link sm"
+                              onClick={(e) => { e.stopPropagation(); void move(k.id, NEXT[k.status]); }}
+                            >
+                              {t("advance")} <ArrowRightIcon size={12} />
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              );
+            })
+          )}
+        </section>
+      )}
+
+      {viewMode === "timeline" && (
+        <section className="card work-timeline-view" aria-label={t("workViewTimeline")}>
+          <header className="work-timeline-hd">
+            <h3><CalendarRange size={16} strokeWidth={1.7} /> {t("workViewTimeline")}</h3>
+            <span className="muted small tnum">{milestones.length} {t("workMilestones")} · {timelineTasks.length} {t("workPortalDeliverables")}</span>
+          </header>
+          {milestones.length === 0 && timelineTasks.length === 0 ? (
+            <Empty>{t("workTimelineEmpty")}</Empty>
+          ) : (
+            <div className="work-timeline-list">
+              {milestones.map((ms) => {
+                const msTasks = tasks.filter((tk) => tk.milestone_id === ms.id);
                 return (
-                  <article key={k.id} data-task-id={k.id} className="task work-task" draggable={writable} onClick={() => setTaskId(k.id)} onDragStart={() => setDrag(k.id)} onDragEnd={() => { setDrag(null); setOver(null); }}>
-                    <div className="task-top">
-                      <span className="badge tnum" data-prio={k.priority}>{k.priority}</span>
-                      {k.is_milestone && <span className="badge pin"><FlagIcon size={11} /></span>}
-                      {subtaskTotal > 0 && <span className="badge tnum" title={t("workSubtaskProgress", { done: subtaskDone, total: subtaskTotal })}><ListChecks size={12} strokeWidth={1.65} aria-hidden="true" /> {subtaskDone}/{subtaskTotal}</span>}
-                      {(k.actual_focus_min ?? 0) > 0 && <span className="badge shield tnum" title={t("workActualFocus")}><Clock size={11} strokeWidth={1.65} aria-hidden="true" /> {k.actual_focus_min}/{k.estimate_min || 30}m</span>}
-                      {k.notes_md?.trim() && <span className="work-task-note" role="img" aria-label={t("workNotes")} title={t("workNotes")}><NotebookText size={14} strokeWidth={1.65} /></span>}
-                      {k.due_date && <span className="task-due tnum">{shortDate(k.due_date, locale)}</span>}
+                  <div key={ms.id} className="work-timeline-band">
+                    <div className="work-timeline-ms">
+                      <Diamond size={14} strokeWidth={2} />
+                      <strong>{b(ms.title)}</strong>
+                      {ms.target_date && <span className="badge tnum">{shortDate(ms.target_date, locale)}</span>}
+                      <span className="badge shield tnum">{ms.pct ?? 0}%</span>
                     </div>
-                    <button type="button" className="task-t work-task-title" aria-label={t("workOpenTask", { title })}>{title}</button>
-                    {k.artifact && <div className="row-gap wrap"><span className="badge"><PaperclipIcon size={12} /> <span className="work-task-artifact">{b(k.artifact)}</span></span></div>}
-                    <div className="task-foot">
-                      <span className="who" data-agent={k.assignee_kind !== "human"}>
-                        {agent ? <MascotAvatar url={agent.avatar_url} name={agent.name} size={18} ring={false} /> : <Monogram name={k.assignee || "?"} size={18} />}
-                        <span>{agent ? agent.name : k.assignee}</span>
-                        <small className="muted tnum">· {t("appetite")} {k.appetite_blocks}</small>
-                      </span>
-                      {writable && NEXT[k.status] && (
-                        <button type="button" className="link" onClick={(event) => { event.stopPropagation(); void move(k.id, NEXT[k.status]); }}>{t("advance")} <ArrowRightIcon size={13} /></button>
-                      )}
+                    <div className="work-timeline-items">
+                      {msTasks.map((tk) => (
+                        <button key={tk.id} type="button" className="work-timeline-chip" data-status={tk.status} onClick={() => setTaskId(tk.id)}>
+                          <span className="badge tnum" data-prio={tk.priority}>{tk.priority}</span>
+                          <span className="work-timeline-chip-title">{b(tk.title)}</span>
+                          <span className="muted small tnum">{tk.due_date ? shortDate(tk.due_date, locale) : fmtTaskEstimate(tk.estimate_min, tk.appetite_blocks)}</span>
+                        </button>
+                      ))}
+                      {msTasks.length === 0 && <span className="muted small">{t("workNoTasksMatch")}</span>}
                     </div>
-                  </article>
+                  </div>
                 );
               })}
-              {items.length === 0 && <div className="col-empty">{t("dropHere")}</div>}
+              {timelineTasks.filter((tk) => !tk.milestone_id).length > 0 && (
+                <div className="work-timeline-band">
+                  <div className="work-timeline-ms">
+                    <List size={14} strokeWidth={1.8} />
+                    <strong>{t("workNoMilestone")}</strong>
+                  </div>
+                  <div className="work-timeline-items">
+                    {timelineTasks.filter((tk) => !tk.milestone_id).map((tk) => (
+                      <button key={tk.id} type="button" className="work-timeline-chip" data-status={tk.status} onClick={() => setTaskId(tk.id)}>
+                        <span className="badge tnum" data-prio={tk.priority}>{tk.priority}</span>
+                        <span className="work-timeline-chip-title">{b(tk.title)}</span>
+                        <span className="muted small tnum">{tk.due_date ? shortDate(tk.due_date, locale) : fmtTaskEstimate(tk.estimate_min, tk.appetite_blocks)}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
-          );
-        })}
-      </section>
+          )}
+        </section>
+      )}
 
       {activeTask && <TaskDrawer key={activeTask.id} task={activeTask} canWrite={canWrite(activeTask)} projects={projects} onClose={() => setTaskId(null)} />}
+
+      {healthOpen && project && (
+        <Modal title={t("workHealthUpdates")} closeLabel={t("close")} onClose={() => setHealthOpen(false)}>
+          <div className="stack">
+            {project.role !== "viewer" && (
+              <form className="stack" onSubmit={(e) => void postHealthUpdate(e)}>
+                <Seg
+                  value={healthDraft}
+                  onChange={setHealthDraft}
+                  label={t("workProjectHealth")}
+                  options={[
+                    { id: "on_track", label: t("workHealth_on_track") },
+                    { id: "at_risk", label: t("workHealth_at_risk") },
+                    { id: "off_track", label: t("workHealth_off_track") },
+                  ]}
+                />
+                <textarea
+                  rows={3}
+                  maxLength={2000}
+                  value={healthSummary}
+                  onChange={(e) => setHealthSummary(e.target.value)}
+                  placeholder={t("workUpdatePh")}
+                  required
+                />
+                <div className="row-gap end">
+                  <button className="btn primary sm" disabled={!healthSummary.trim()}>{t("workPostUpdate")}</button>
+                </div>
+              </form>
+            )}
+            {(project.updates?.length ?? 0) === 0 ? (
+              <Empty>{t("workNoUpdates")}</Empty>
+            ) : (
+              <div className="health-update-list">
+                {project.updates!.map((u) => (
+                  <article key={u.id} className="health-update-item">
+                    <div className="row-gap wrap">
+                      <span className="health-pill sm" data-health={u.health}>
+                        <HealthIcon health={u.health} />
+                        <span>{t(`workHealth_${u.health}`)}</span>
+                      </span>
+                      <strong>{u.author_name}</strong>
+                      <span className="muted small tnum">{new Date(u.created_at * 1000).toISOString().slice(0, 10)}</span>
+                    </div>
+                    <p>{u.body}</p>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {msModalOpen && project && (
+        <Modal title={t("workAddMilestone")} closeLabel={t("close")} onClose={() => setMsModalOpen(false)}>
+          <form className="stack work-project-form" onSubmit={(e) => { e.preventDefault(); void createMilestone(e.currentTarget); }}>
+            <label className="field">{t("workMilestoneTitle")}<input name="title" required maxLength={100} autoFocus /></label>
+            <label className="field">{t("workMilestoneDesc")}<textarea name="description" rows={2} maxLength={1000} /></label>
+            <label className="field">{t("workMilestoneTarget")}<input name="target_date" type="date" /></label>
+            <div className="row-gap end">
+              <button type="button" className="btn" onClick={() => setMsModalOpen(false)}>{t("cancel")}</button>
+              <button className="btn primary">{t("create")}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {shareOpen && project && (
+        <Modal title={t("workShareTitle")} closeLabel={t("close")} onClose={() => setShareOpen(false)}>
+          <div className="stack">
+            <p className="muted small">{t("workShareHint")}</p>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={shareForm.enabled}
+                onChange={(e) => setShareForm((cur) => ({ ...cur, enabled: e.target.checked }))}
+              />
+              <span className="box" aria-hidden="true" />
+              <span>{t("workShareEnable")}</span>
+            </label>
+            {shareForm.enabled && shareUrl && (
+              <div className="row-gap wrap">
+                <input readOnly value={shareUrl} className="grow" aria-label={t("workShareProgress")} />
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => void navigator.clipboard.writeText(shareUrl).then(() => toast(t("copied")))}
+                >
+                  <Copy size={14} /> {t("copy")}
+                </button>
+                <a className="btn sm" href={shareUrl} target="_blank" rel="noreferrer">
+                  <ExternalLink size={14} /> {t("openPreview")}
+                </a>
+              </div>
+            )}
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={shareForm.show_metrics}
+                onChange={(e) => setShareForm((cur) => ({ ...cur, show_metrics: e.target.checked }))}
+              />
+              <span className="box" aria-hidden="true" />
+              <span>{t("workShareShowMetrics")}</span>
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={shareForm.show_backlog}
+                onChange={(e) => setShareForm((cur) => ({ ...cur, show_backlog: e.target.checked }))}
+              />
+              <span className="box" aria-hidden="true" />
+              <span>{t("workShareShowBacklog")}</span>
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={shareForm.show_comments}
+                onChange={(e) => setShareForm((cur) => ({ ...cur, show_comments: e.target.checked }))}
+              />
+              <span className="box" aria-hidden="true" />
+              <span>{t("workShareShowComments")}</span>
+            </label>
+            <label className="field">
+              <span>{t("workSharePasscode")} {project.share?.has_passcode ? `(${t("delegationPasscodeSet")})` : ""}</span>
+              <input
+                type="password"
+                value={shareForm.passcode}
+                onChange={(e) => setShareForm((cur) => ({ ...cur, passcode: e.target.value, clear_passcode: false }))}
+                placeholder={t("delegationPasscodePh")}
+              />
+            </label>
+            {project.share?.has_passcode && (
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => setShareForm((cur) => ({ ...cur, passcode: "", clear_passcode: true }))}
+              >
+                {t("delegationClearPasscode")}
+              </button>
+            )}
+            <div className="row-gap wrap end">
+              <button type="button" className="btn sm" disabled={shareBusy} onClick={() => void saveShare(true)}>
+                <RefreshCw size={13} /> {t("workShareRegen")}
+              </button>
+              <button type="button" className="btn primary sm" disabled={shareBusy} onClick={() => void saveShare(false)}>
+                {t("workSave")}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {settingsOpen && project && (
+        <Modal title={t("workProjectSettings")} closeLabel={t("close")} onClose={() => setSettingsOpen(false)}>
+          <div className="stack-lg">
+            <form className="stack work-project-form" onSubmit={(e) => { e.preventDefault(); void saveProjectSettings(e.currentTarget); }}>
+              <label className="field">{t("workProjectName")}<input name="name" defaultValue={b(project.name)} required maxLength={60} /></label>
+              <label className="field">{t("workProjectSummary")}<textarea name="summary" defaultValue={b(project.description)} rows={3} maxLength={2000} /></label>
+              <div className="work-task-fields">
+                <label className="field">{t("workProjectCycle")}<input name="cycle" defaultValue={project.cycle} maxLength={40} /></label>
+                <label className="field">{t("workProjectTarget")}<input name="target_date" type="date" defaultValue={project.target_date ?? ""} /></label>
+              </div>
+              <div className="field">
+                <span>{t("workProjectHealth")}</span>
+                <Select
+                  name="health"
+                  ariaLabel={t("workProjectHealth")}
+                  defaultValue={projHealth}
+                  options={[
+                    { value: "on_track", label: t("workHealth_on_track") },
+                    { value: "at_risk", label: t("workHealth_at_risk") },
+                    { value: "off_track", label: t("workHealth_off_track") },
+                  ]}
+                />
+              </div>
+              <div className="row-gap end">
+                <button type="button" className="btn" onClick={() => setSettingsOpen(false)}>{t("cancel")}</button>
+                <button className="btn primary">{t("workSave")}</button>
+              </div>
+            </form>
+
+            <div className="work-danger-box">
+              {confirmDeleteProj ? (
+                <div className="stack">
+                  <p className="small">{t("workDeleteProjectHint", { n: retentionDays })}</p>
+                  <div className="row-gap end">
+                    <button type="button" className="btn sm" onClick={() => setConfirmDeleteProj(false)}>{t("cancel")}</button>
+                    <button type="button" className="btn sm danger" onClick={() => void deleteCurrentProject()}>
+                      <Trash2 size={14} /> {t("workConfirmDelete")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="row-gap between wrap">
+                  <span className="muted small">{t("workDeleteProjectHint", { n: retentionDays })}</span>
+                  <button type="button" className="btn ghost sm danger" onClick={() => setConfirmDeleteProj(true)}>
+                    <Trash2 size={14} /> {t("workDeleteProject")}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {reportOpen && (
         <Modal title={t("workWeeklyReport")} closeLabel={t("close")} onClose={() => setReportOpen(false)}>

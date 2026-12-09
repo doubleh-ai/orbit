@@ -32,7 +32,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from . import agent_brain, config, heartbeat, ledger, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, travel, webpush
+from . import agent_brain, config, heartbeat, ledger, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, trash, travel, webpush, work
 from .db import get_db, init_db
 from .security import hash_password, new_token, throttled, token_hash, verify_password
 
@@ -85,6 +85,8 @@ class Preferences(Body):
     locale: str | None = Field(default=None, pattern="^(zh|en)$")
     theme: str | None = Field(default=None, pattern="^(light|dark)$")
     skin: str | None = Field(default=None, pattern="^(companion|minimal)$")
+    minimal_tone: str | None = Field(default=None, pattern="^(graphite|stone)$")
+    trash_retention_days: int | None = None
     focus_dnd: bool | None = None
     home_timezone: str | None = None
     secondary_timezone: str | None = None
@@ -93,6 +95,13 @@ class Preferences(Body):
     @classmethod
     def check_tz(cls, value):
         return _tz(value)
+
+    @field_validator("trash_retention_days")
+    @classmethod
+    def check_retention(cls, value):
+        if value is not None and value not in trash.VALID_RETENTION_DAYS:
+            raise ValueError("trash_retention_days must be 7, 14, 30, or 90")
+        return value
 
 
 class ProjectCreate(Body):
@@ -104,6 +113,8 @@ class ProjectCreate(Body):
     destination: str = Field(default="", max_length=60)
     summary: str | None = Field(default=None, max_length=2000)
     description: str | None = Field(default=None, max_length=2000)
+    cycle: str = Field(default="", max_length=40)
+    health: str = Field(default="on_track", pattern="^(on_track|at_risk|off_track)$")
     status: str = Field(default="active", min_length=1, max_length=32)
     target_date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     color: str = Field(default="", max_length=32)
@@ -124,6 +135,8 @@ class ProjectPatch(Body):
     summary: str | None = Field(default=None, max_length=2000)
     description: str | None = Field(default=None, max_length=2000)
     destination: str | None = Field(default=None, max_length=60)
+    cycle: str | None = Field(default=None, max_length=40)
+    health: str | None = Field(default=None, pattern="^(on_track|at_risk|off_track)$")
     timezone: str | None = None
     start_date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     end_date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
@@ -153,6 +166,7 @@ class TaskCreate(Body):
     project_id: int
     title: str = Field(min_length=1, max_length=120)
     priority: str = Field(default="P2", pattern="^P[012]$")
+    milestone_id: int | None = None
 
 
 class TaskPatch(Body):
@@ -161,6 +175,7 @@ class TaskPatch(Body):
     priority: str | None = Field(default=None, pattern="^P[012]$")
     appetite_blocks: int | None = Field(default=None, ge=1, le=20)
     project_id: int | None = None
+    milestone_id: int | None = None
     due_date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     notes_md: Annotated[str, StringConstraints(strip_whitespace=False, max_length=16000)] | None = None
     estimate_min: int | None = Field(default=None, ge=1, le=1440)
@@ -169,6 +184,47 @@ class TaskPatch(Body):
     @classmethod
     def check_date(cls, value):
         return _optional_day(value)
+
+
+class MilestoneCreate(Body):
+    title: str = Field(min_length=1, max_length=80)
+    target_date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+
+    _check_date = field_validator("target_date")(_optional_day)
+
+
+class MilestonePatch(Body):
+    title: str | None = Field(default=None, min_length=1, max_length=80)
+    target_date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    sort_order: int | None = Field(default=None, ge=0, le=1000)
+
+    _check_date = field_validator("target_date")(_optional_day)
+
+
+class ProjectUpdateCreate(Body):
+    health: str = Field(default="on_track", pattern="^(on_track|at_risk|off_track)$")
+    body: str = Field(min_length=1, max_length=1000)
+
+
+class ProjectSharePatch(Body):
+    enabled: bool | None = None
+    passcode: str | None = Field(default=None, max_length=64)
+    clear_passcode: bool | None = None
+    show_backlog: bool | None = None
+    show_comments: bool | None = None
+    show_metrics: bool | None = None
+    regenerate_token: bool | None = None
+
+
+class TrashSettingsPatch(Body):
+    retention_days: int
+
+    @field_validator("retention_days")
+    @classmethod
+    def check_days(cls, value):
+        if value not in trash.VALID_RETENTION_DAYS:
+            raise ValueError("retention_days must be 7, 14, 30, or 90")
+        return value
 
 
 class SubtaskCreate(Body):
@@ -578,9 +634,13 @@ def _start_session(db, response: Response, user_id: int) -> str:
 
 
 def _public_user(u) -> dict:
-    skin = u["skin"] if "skin" in u.keys() and u["skin"] in ("companion", "minimal") else "companion"
+    keys = u.keys()
+    skin = u["skin"] if "skin" in keys and u["skin"] in ("companion", "minimal") else "companion"
+    minimal_tone = u["minimal_tone"] if "minimal_tone" in keys and u["minimal_tone"] in ("graphite", "stone") else "graphite"
+    ret_days = int(u["trash_retention_days"]) if "trash_retention_days" in keys and u["trash_retention_days"] in trash.VALID_RETENTION_DAYS else 30
     return {"id": u["id"], "username": u["username"], "display_name": u["display_name"], "locale": u["locale"],
-            "theme": u["theme"], "skin": skin, "focus_dnd": bool(u["focus_dnd"]), "daily_capacity_hours": u["daily_capacity_hours"],
+            "theme": u["theme"], "skin": skin, "minimal_tone": minimal_tone, "trash_retention_days": ret_days,
+            "focus_dnd": bool(u["focus_dnd"]), "daily_capacity_hours": u["daily_capacity_hours"],
             "home_timezone": u["home_timezone"], "secondary_timezone": u["secondary_timezone"],
             "quiet_hours": u["quiet_hours"], "ics_path": f"/api/calendar/{u['ics_token']}.ics"}
 
@@ -974,7 +1034,8 @@ _TASK_WITH_COUNTS = """
 
 
 def _task_row(r) -> dict:
-    return {"id": r["id"], "project_id": r["project_id"], "title": {"zh": r["title_zh"], "en": r["title_en"]},
+    return {"id": r["id"], "project_id": r["project_id"], "milestone_id": r["milestone_id"] if "milestone_id" in r.keys() else None,
+            "title": {"zh": r["title_zh"], "en": r["title_en"]},
             "status": r["status"], "priority": r["priority"], "assignee_kind": r["assignee_kind"],
             "assignee": r["assignee"], "appetite_blocks": r["appetite_blocks"], "due_date": r["due_date"],
             "artifact": {"zh": r["artifact_label_zh"], "en": r["artifact_label_en"]} if r["artifact_label_zh"] else None,
@@ -1182,6 +1243,8 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
         ledger.ensure_ledgers_synced(db, user)
         fx_map, fx_source, fx_updated_at = ledger.get_fx_to_cny(db)
         ledger_books = _user_ledgers_state(db, uid, today)
+        work.enrich_work_projects(db, projects, by_id, tasks)
+        trash_sum = trash.trash_summary(db, uid)
     peers = [m["timezone"]["tz"] for m in team.values()]
     shield = None
     for p in projects:
@@ -1207,7 +1270,8 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
             "triage": triage, "agents": agents, "channels": channels, "messages": messages, "revision": _revision["n"],
             "memories": memories, "autopilot_runs": autopilot_runs, "focus_summary": focus_summary,
             "habits": habits, "journal_entries": journal_entries, "delegation": delegation,
-            "ledgers": ledger_books, "fx_rates": {"rates": fx_map, "source": fx_source, "updated_at": fx_updated_at}}
+            "ledgers": ledger_books, "fx_rates": {"rates": fx_map, "source": fx_source, "updated_at": fx_updated_at},
+            "trash_summary": trash_sum}
 
 
 # ---- projects ----
@@ -1217,9 +1281,13 @@ def create_project(body: ProjectCreate, ctx=Depends(auth)):
     description = body.description if body.description is not None else (body.summary or "")
     with get_db() as db:
         slug = f"p-{uuid4().hex}"
-        pid = seed.add_project(db, uid, slug, body.name, body.name, description, description, "", domain=body.domain, tz=body.timezone,
+        pid = seed.add_project(db, uid, slug, body.name, body.name, description, description, body.cycle, domain=body.domain, tz=body.timezone,
                                start=body.start_date, end=body.end_date, dest_zh=body.destination, dest_en=body.destination)
-        db.execute("UPDATE projects SET status=?, target_date=?, color=? WHERE id=?", (body.status, body.target_date, body.color, pid))
+        share_tok = secrets.token_urlsafe(14) if body.domain == "work" else ""
+        db.execute(
+            "UPDATE projects SET status=?, target_date=?, color=?, health=?, share_token=? WHERE id=?",
+            (body.status, body.target_date, body.color, body.health, share_tok, pid),
+        )
     bump()
     return {"id": pid}
 
@@ -1228,7 +1296,9 @@ def create_project(body: ProjectCreate, ctx=Depends(auth)):
 def patch_project(project_id: int, body: ProjectPatch, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     changes = {key: value for key, value in body.model_dump(exclude_none=True).items()
-               if key in ("status", "target_date", "color", "timezone", "start_date", "end_date")}
+               if key in ("status", "target_date", "color", "timezone", "start_date", "end_date", "health")}
+    if body.cycle is not None:
+        changes["cycle_label"] = body.cycle
     for key, value in (("name", body.name), ("description", body.description if body.description is not None else body.summary),
                        ("destination", body.destination)):
         if value is not None:
@@ -1245,7 +1315,8 @@ def patch_project(project_id: int, body: ProjectPatch, ctx=Depends(auth)):
         bump()
     return {"id": project_id, "name": {"zh": row["name_zh"], "en": row["name_en"]},
             "description": {"zh": row["description_zh"], "en": row["description_en"]},
-            "status": row["status"], "target_date": row["target_date"], "color": row["color"]}
+            "status": row["status"], "target_date": row["target_date"], "color": row["color"],
+            "cycle": row["cycle_label"], "health": row["health"]}
 
 
 @app.delete("/api/projects/{project_id}")
@@ -1255,11 +1326,33 @@ def delete_project(project_id: int, ctx=Depends(auth)):
         db.execute("BEGIN IMMEDIATE")
         if _need_role(db, project_id, uid, write=True) != "owner":
             raise HTTPException(403, "only the owner can delete the project")
-        db.execute("UPDATE tasks SET owner_id=?, project_id=NULL, updated_at=? WHERE project_id=?",
+        proj = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+        members = [dict(r) for r in db.execute("SELECT * FROM project_members WHERE project_id=?", (project_id,)).fetchall()]
+        if proj["domain"] == "trip":
+            trip_items = [dict(r) for r in db.execute("SELECT * FROM trip_items WHERE project_id=?", (project_id,)).fetchall()]
+            trip_expenses = [dict(r) for r in db.execute("SELECT * FROM trip_expenses WHERE project_id=?", (project_id,)).fetchall()]
+            trash_id = trash.archive_item(
+                db, user_id=uid, cabin="trips", entity_kind="trip", original_id=project_id,
+                title_zh=proj["name_zh"], title_en=proj["name_en"],
+                subtitle_zh=f"{proj['destination_zh']} · {proj['start_date']}–{proj['end_date']}".strip(" ·–"),
+                subtitle_en=f"{proj['destination_en']} · {proj['start_date']}–{proj['end_date']}".strip(" ·–"),
+                payload={"project": dict(proj), "members": members, "trip_items": trip_items, "trip_expenses": trip_expenses},
+            )
+        else:
+            milestones = [dict(r) for r in db.execute("SELECT * FROM project_milestones WHERE project_id=?", (project_id,)).fetchall()]
+            updates = [dict(r) for r in db.execute("SELECT * FROM project_updates WHERE project_id=?", (project_id,)).fetchall()]
+            detached = [dict(r) for r in db.execute("SELECT id, milestone_id FROM tasks WHERE project_id=?", (project_id,)).fetchall()]
+            trash_id = trash.archive_item(
+                db, user_id=uid, cabin="work", entity_kind="project", original_id=project_id,
+                title_zh=proj["name_zh"], title_en=proj["name_en"],
+                subtitle_zh=proj["description_zh"][:120], subtitle_en=proj["description_en"][:120],
+                payload={"project": dict(proj), "members": members, "milestones": milestones, "updates": updates, "detached_tasks": detached},
+            )
+        db.execute("UPDATE tasks SET owner_id=?, project_id=NULL, milestone_id=NULL, updated_at=? WHERE project_id=?",
                    (uid, int(time.time()), project_id))
         db.execute("DELETE FROM projects WHERE id=?", (project_id,))
     bump()
-    return {"ok": True}
+    return {"ok": True, "trash_id": trash_id}
 
 
 @app.post("/api/projects/{project_id}/members", status_code=201)
@@ -1286,7 +1379,13 @@ def create_task(body: TaskCreate, ctx=Depends(auth)):
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         _need_role(db, body.project_id, uid, write=True)
+        if body.milestone_id is not None:
+            ms = db.execute("SELECT 1 FROM project_milestones WHERE id=? AND project_id=?", (body.milestone_id, body.project_id)).fetchone()
+            if not ms:
+                raise HTTPException(404, "milestone not found")
         tid = seed.add_task(db, body.project_id, body.title, body.title, "backlog", body.priority, "human", ctx["user"]["username"])
+        if body.milestone_id is not None:
+            db.execute("UPDATE tasks SET milestone_id=? WHERE id=?", (body.milestone_id, tid))
     bump()
     return {"id": tid}
 
@@ -1294,12 +1393,13 @@ def create_task(body: TaskCreate, ctx=Depends(auth)):
 @app.patch("/api/tasks/{task_id}")
 def patch_task(task_id: int, body: TaskPatch, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
-    changes = body.model_dump(exclude_none=True, exclude={"title", "project_id"})
+    changes = body.model_dump(exclude_none=True, exclude={"title", "project_id", "milestone_id"})
     if body.title is not None:
         changes["title_zh"] = changes["title_en"] = body.title
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         task = _need_task(db, task_id, uid, write=True)
+        eff_project_id = task["project_id"]
         if "project_id" in body.model_fields_set and body.project_id != task["project_id"]:
             if task["owner_id"] != uid:
                 raise HTTPException(403, "only the project owner can move the task")
@@ -1310,6 +1410,18 @@ def patch_task(task_id: int, body: TaskPatch, ctx=Depends(auth)):
                 project = db.execute("SELECT owner_id FROM projects WHERE id=?", (body.project_id,)).fetchone()
                 changes["owner_id"] = project["owner_id"]
             changes["project_id"] = body.project_id
+            changes["milestone_id"] = None
+            eff_project_id = body.project_id
+        if "milestone_id" in body.model_fields_set:
+            if body.milestone_id is None:
+                changes["milestone_id"] = None
+            else:
+                if eff_project_id is None:
+                    raise HTTPException(422, "unassigned task cannot have a milestone")
+                ms = db.execute("SELECT 1 FROM project_milestones WHERE id=? AND project_id=?", (body.milestone_id, eff_project_id)).fetchone()
+                if not ms:
+                    raise HTTPException(404, "milestone not found")
+                changes["milestone_id"] = body.milestone_id
         if changes:
             changes["updated_at"] = int(time.time())
             assignments = ", ".join(f"{key}=?" for key in changes)
@@ -1326,9 +1438,19 @@ def delete_task(task_id: int, ctx=Depends(auth)):
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         _need_task(db, task_id, uid, write=True)
+        raw_task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        subtasks = [dict(r) for r in db.execute("SELECT * FROM task_subtasks WHERE task_id=?", (str(task_id),)).fetchall()]
+        comments = [dict(r) for r in db.execute("SELECT * FROM task_comments WHERE task_id=?", (str(task_id),)).fetchall()]
+        trash_id = trash.archive_item(
+            db, user_id=uid, cabin="work", entity_kind="task", original_id=task_id,
+            title_zh=raw_task["title_zh"], title_en=raw_task["title_en"],
+            subtitle_zh=f"{raw_task['priority']} · {raw_task['status']}",
+            subtitle_en=f"{raw_task['priority']} · {raw_task['status']}",
+            payload={"task": dict(raw_task), "subtasks": subtasks, "comments": comments},
+        )
         db.execute("DELETE FROM tasks WHERE id=?", (task_id,))
     bump()
-    return {"ok": True}
+    return {"ok": True, "trash_id": trash_id}
 
 
 def _subtask_row(row) -> dict:
@@ -1707,16 +1829,23 @@ def delete_trip_item(item_id: int, ctx=Depends(auth)):
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         item = db.execute(
-            "SELECT t.project_id FROM trip_items t JOIN projects p ON p.id=t.project_id WHERE t.id=? "
+            "SELECT t.* FROM trip_items t JOIN projects p ON p.id=t.project_id WHERE t.id=? "
             "AND (t.packing_category='' OR COALESCE(t.packing_user_id,p.owner_id)=?)",
             (item_id, uid),
         ).fetchone()
         if not item:
             raise HTTPException(404, "item not found")
         _need_trip(db, item["project_id"], uid, write=True)
+        trash_id = trash.archive_item(
+            db, user_id=uid, cabin="trips", entity_kind="trip_item", original_id=item_id,
+            title_zh=item["title_zh"], title_en=item["title_en"],
+            subtitle_zh=f"Day {item['day_index']} · {item['code_badge'] or item['kind']}",
+            subtitle_en=f"Day {item['day_index']} · {item['code_badge'] or item['kind']}",
+            payload={"trip_item": dict(item)},
+        )
         db.execute("DELETE FROM trip_items WHERE id=?", (item_id,))
     bump()
-    return {"ok": True}
+    return {"ok": True, "trash_id": trash_id}
 
 
 @app.post("/api/trips/{project_id}/ingest/parse")
@@ -1973,12 +2102,20 @@ def delete_trip_expense_api(project_id: int, expense_id: int, ctx=Depends(auth))
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         _need_trip(db, project_id, uid, write=True)
-        cur = db.execute("DELETE FROM trip_expenses WHERE id=? AND project_id=? AND user_id=?", (expense_id, project_id, uid))
-        if cur.rowcount == 0:
+        exp = db.execute("SELECT * FROM trip_expenses WHERE id=? AND project_id=? AND user_id=?", (expense_id, project_id, uid)).fetchone()
+        if not exp:
             raise HTTPException(404, "expense not found")
+        trash_id = trash.archive_item(
+            db, user_id=uid, cabin="trips", entity_kind="trip_expense", original_id=expense_id,
+            title_zh=exp["title_zh"], title_en=exp["title_en"],
+            subtitle_zh=f"{exp['currency']} {exp['amount']}",
+            subtitle_en=f"{exp['currency']} {exp['amount']}",
+            payload={"trip_expense": dict(exp)},
+        )
+        db.execute("DELETE FROM trip_expenses WHERE id=? AND project_id=? AND user_id=?", (expense_id, project_id, uid))
         ledger.delete_trip_expense_from_ledger(db, expense_id)
     bump()
-    return {"ok": True}
+    return {"ok": True, "trash_id": trash_id}
 
 
 @app.get("/api/trips/{project_id}/expenses.csv")
@@ -2083,9 +2220,17 @@ def decide(item_id: int, body: Decision, ctx=Depends(auth)):
                 _need_task(db, payload["task_id"], uid, write=True)
                 db.execute("UPDATE tasks SET due_date=?, updated_at=? WHERE id=?",
                            (payload["new_due"], int(time.time()), payload["task_id"]))
+        trash_id = None
+        if body.action == "dismiss":
+            trash_id = trash.archive_item(
+                db, user_id=uid, cabin="triage", entity_kind="triage_item", original_id=item_id,
+                title_zh=item["title_zh"], title_en=item["title_en"],
+                subtitle_zh=item["tier"], subtitle_en=item["tier"],
+                payload={"triage_item": dict(item)},
+            )
         db.execute("UPDATE triage_items SET status=? WHERE id=?", (status, item_id))
     bump()
-    return {"status": status}
+    return {"status": status, **({"trash_id": trash_id} if trash_id is not None else {})}
 
 
 # ---- schedule ----
@@ -2216,13 +2361,20 @@ def delete_block(block_id: int, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT date FROM schedule_blocks WHERE id=? AND user_id=?", (block_id, uid)).fetchone()
+        row = db.execute("SELECT * FROM schedule_blocks WHERE id=? AND user_id=?", (block_id, uid)).fetchone()
         if not row:
             raise HTTPException(404, "block not found")
+        trash_id = trash.archive_item(
+            db, user_id=uid, cabin="schedule", entity_kind="schedule_block", original_id=block_id,
+            title_zh=row["title_zh"], title_en=row["title_en"],
+            subtitle_zh=f"{row['date']} {row['start_time']}–{row['end_time']}",
+            subtitle_en=f"{row['date']} {row['start_time']}–{row['end_time']}",
+            payload={"block": dict(row)},
+        )
         db.execute("DELETE FROM schedule_blocks WHERE id=? AND user_id=?", (block_id, uid))
         schedule.recompute_conflicts(db, uid, row["date"])
     bump()
-    return {"ok": True}
+    return {"ok": True, "trash_id": trash_id}
 
 
 @app.post("/api/schedule/timebox", status_code=201)
@@ -2295,18 +2447,25 @@ def refresh_ics_subscription(sub_id: int, ctx=Depends(auth)):
 def delete_ics_subscription(sub_id: int, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     with get_db() as db:
-        sub = db.execute("SELECT id FROM ics_subscriptions WHERE id=? AND user_id=?", (sub_id, uid)).fetchone()
+        sub = db.execute("SELECT * FROM ics_subscriptions WHERE id=? AND user_id=?", (sub_id, uid)).fetchone()
         if not sub:
             raise HTTPException(404, "subscription not found")
-        days = [r["date"] for r in db.execute(
-            "SELECT DISTINCT date FROM schedule_blocks WHERE user_id=? AND subscription_id=?", (uid, sub_id),
+        blocks = [dict(r) for r in db.execute(
+            "SELECT * FROM schedule_blocks WHERE user_id=? AND subscription_id=?", (uid, sub_id),
         ).fetchall()]
+        days = sorted({b["date"] for b in blocks})
+        trash_id = trash.archive_item(
+            db, user_id=uid, cabin="schedule", entity_kind="ics_subscription", original_id=sub_id,
+            title_zh=sub["label"], title_en=sub["label"],
+            subtitle_zh=f"{len(blocks)} 条日历事件", subtitle_en=f"{len(blocks)} calendar events",
+            payload={"subscription": dict(sub), "blocks": blocks},
+        )
         db.execute("DELETE FROM schedule_blocks WHERE user_id=? AND subscription_id=?", (uid, sub_id))
         db.execute("DELETE FROM ics_subscriptions WHERE id=? AND user_id=?", (sub_id, uid))
         for d in days:
             schedule.recompute_conflicts(db, uid, d)
     bump()
-    return {"ok": True}
+    return {"ok": True, "trash_id": trash_id}
 
 
 @app.post("/api/schedule/booking-links", status_code=201)
@@ -2840,11 +2999,22 @@ def patch_habit(habit_id: str, body: HabitPatch, ctx=Depends(auth)):
 
 @app.delete("/api/habits/{habit_id}")
 def delete_habit(habit_id: str, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
     with get_db() as db:
-        if not db.execute("DELETE FROM habits WHERE id=? AND user_id=?", (habit_id, ctx["user"]["id"])).rowcount:
+        db.execute("BEGIN IMMEDIATE")
+        h = db.execute("SELECT * FROM habits WHERE id=? AND user_id=?", (habit_id, uid)).fetchone()
+        if not h:
             raise HTTPException(404, "habit not found")
+        logs = [dict(r) for r in db.execute("SELECT * FROM habit_logs WHERE habit_id=? AND user_id=?", (habit_id, uid)).fetchall()]
+        trash_id = trash.archive_item(
+            db, user_id=uid, cabin="life", entity_kind="habit", original_id=habit_id,
+            title_zh=h["title"], title_en=h["title"],
+            subtitle_zh=f"{len(logs)} 次打卡记录", subtitle_en=f"{len(logs)} check-ins",
+            payload={"habit": dict(h), "logs": logs},
+        )
+        db.execute("DELETE FROM habits WHERE id=? AND user_id=?", (habit_id, uid))
     bump()
-    return {"ok": True}
+    return {"ok": True, "trash_id": trash_id}
 
 
 @app.post("/api/habits/{habit_id}/toggle")
@@ -2926,11 +3096,21 @@ def patch_journal_entry(entry_id: str, body: JournalPatch, ctx=Depends(auth)):
 
 @app.delete("/api/journal/{entry_id}")
 def delete_journal_entry(entry_id: str, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
     with get_db() as db:
-        if not db.execute("DELETE FROM journal_entries WHERE id=? AND user_id=?", (entry_id, ctx["user"]["id"])).rowcount:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM journal_entries WHERE id=? AND user_id=?", (entry_id, uid)).fetchone()
+        if not row:
             raise HTTPException(404, "journal entry not found")
+        trash_id = trash.archive_item(
+            db, user_id=uid, cabin="life", entity_kind="journal_entry", original_id=entry_id,
+            title_zh=row["title"] or row["body"][:40], title_en=row["title"] or row["body"][:40],
+            subtitle_zh=row["entry_date"], subtitle_en=row["entry_date"],
+            payload={"journal_entry": dict(row)},
+        )
+        db.execute("DELETE FROM journal_entries WHERE id=? AND user_id=?", (entry_id, uid))
     bump()
-    return {"ok": True}
+    return {"ok": True, "trash_id": trash_id}
 
 
 @app.post("/api/life/vault", status_code=201)
@@ -2998,11 +3178,19 @@ def patch_vault_item(item_id: int, body: VaultPatch, ctx=Depends(auth)):
 def delete_vault_item(item_id: int, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     with get_db() as db:
-        cur = db.execute("DELETE FROM life_vault WHERE id=? AND user_id=?", (item_id, uid))
-        if cur.rowcount == 0:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM life_vault WHERE id=? AND user_id=?", (item_id, uid)).fetchone()
+        if not row:
             raise HTTPException(404, "vault item not found")
+        trash_id = trash.archive_item(
+            db, user_id=uid, cabin="life", entity_kind="vault_item", original_id=item_id,
+            title_zh=row["title_zh"], title_en=row["title_en"],
+            subtitle_zh=f"{row['kind']} · {row['expiry_date']}", subtitle_en=f"{row['kind']} · {row['expiry_date']}",
+            payload={"vault_item": dict(row)},
+        )
+        db.execute("DELETE FROM life_vault WHERE id=? AND user_id=?", (item_id, uid))
     bump()
-    return {"ok": True}
+    return {"ok": True, "trash_id": trash_id}
 
 
 @app.post("/api/rituals/kickoff")
@@ -3244,14 +3432,21 @@ def memory_patch(memory_id: str, body: MemoryPatch, ctx=Depends(auth)):
 
 @app.delete("/api/memories/{memory_id}")
 def memory_delete(memory_id: str, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
     with get_db() as db:
-        deleted = db.execute(
-            "DELETE FROM companion_memories WHERE id=? AND user_id=?", (memory_id, ctx["user"]["id"])
-        ).rowcount
-        if not deleted:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM companion_memories WHERE id=? AND user_id=?", (memory_id, uid)).fetchone()
+        if not row:
             raise HTTPException(404, "memory not found")
+        trash_id = trash.archive_item(
+            db, user_id=uid, cabin="agents", entity_kind="memory", original_id=memory_id,
+            title_zh=row["content"][:60], title_en=row["content"][:60],
+            subtitle_zh=row["category"], subtitle_en=row["category"],
+            payload={"memory": dict(row)},
+        )
+        db.execute("DELETE FROM companion_memories WHERE id=? AND user_id=?", (memory_id, uid))
     bump()
-    return {"ok": True}
+    return {"ok": True, "trash_id": trash_id}
 
 
 @app.post("/api/agents/run-duty")
@@ -4622,9 +4817,18 @@ def delete_ledger_api(ledger_id: int, ctx=Depends(auth)):
         row = _need_ledger(db, ledger_id, uid, owner_only=True)
         if row["project_id"] is not None:
             raise HTTPException(409, "trip-linked ledger cannot be deleted directly")
+        parts = [dict(r) for r in db.execute("SELECT * FROM ledger_participants WHERE ledger_id=?", (ledger_id,)).fetchall()]
+        entries = [dict(r) for r in db.execute("SELECT * FROM ledger_entries WHERE ledger_id=?", (ledger_id,)).fetchall()]
+        trash_id = trash.archive_item(
+            db, user_id=uid, cabin="ledger", entity_kind="ledger", original_id=ledger_id,
+            title_zh=row["name_zh"], title_en=row["name_en"],
+            subtitle_zh=f"{row['base_currency']} · {len(entries)} 笔流水",
+            subtitle_en=f"{row['base_currency']} · {len(entries)} entries",
+            payload={"ledger": dict(row), "participants": parts, "entries": entries},
+        )
         db.execute("DELETE FROM ledgers WHERE id=?", (ledger_id,))
     bump()
-    return {"ok": True}
+    return {"ok": True, "trash_id": trash_id}
 
 
 @app.post("/api/ledgers/{ledger_id}/participants", status_code=201)
@@ -4715,10 +4919,17 @@ def delete_ledger_entry_api(ledger_id: int, entry_id: int, ctx=Depends(auth)):
             raise HTTPException(404, "entry not found")
         if int(lrow["owner_id"]) != int(uid) and entry["created_by_user_id"] != uid:
             raise HTTPException(403, "cannot delete another member's entry")
+        trash_id = trash.archive_item(
+            db, user_id=uid, cabin="ledger", entity_kind="ledger_entry", original_id=entry_id,
+            title_zh=entry["title_zh"], title_en=entry["title_en"],
+            subtitle_zh=f"{entry['currency']} {entry['amount']}",
+            subtitle_en=f"{entry['currency']} {entry['amount']}",
+            payload={"entry": dict(entry)},
+        )
         ledger.delete_ledger_entry_from_trip_expense(db, entry)
         db.execute("DELETE FROM ledger_entries WHERE id=?", (entry_id,))
     bump()
-    return {"ok": True}
+    return {"ok": True, "trash_id": trash_id}
 
 
 @app.post("/api/ledgers/{ledger_id}/parse")
@@ -4896,6 +5107,188 @@ def public_ledger_parse(token: str, body: LedgerParseReq, request: Request):
     return JSONResponse({"draft": local}, headers=PUBLIC_LINK_HEADERS)
 
 
+# ---- work milestones, health updates & public project portal ----
+@app.post("/api/projects/{project_id}/milestones", status_code=201)
+def create_milestone_api(project_id: int, body: MilestoneCreate, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_role(db, project_id, uid, write=True)
+        nxt = db.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM project_milestones WHERE project_id=?", (project_id,)).fetchone()[0]
+        mid = db.execute(
+            "INSERT INTO project_milestones(project_id,title_zh,title_en,target_date,sort_order,created_at) VALUES(?,?,?,?,?,?)",
+            (project_id, body.title, body.title, body.target_date, int(nxt), int(time.time())),
+        ).lastrowid
+    bump()
+    return {"id": int(mid)}
+
+
+@app.patch("/api/projects/{project_id}/milestones/{milestone_id}")
+def patch_milestone_api(project_id: int, milestone_id: int, body: MilestonePatch, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_role(db, project_id, uid, write=True)
+        row = db.execute("SELECT * FROM project_milestones WHERE id=? AND project_id=?", (milestone_id, project_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "milestone not found")
+        changes = {}
+        if body.title is not None:
+            changes["title_zh"] = changes["title_en"] = body.title
+        if body.target_date is not None:
+            changes["target_date"] = body.target_date
+        if body.sort_order is not None:
+            changes["sort_order"] = body.sort_order
+        if changes:
+            sql = ", ".join(f"{k}=?" for k in changes)
+            db.execute(f"UPDATE project_milestones SET {sql} WHERE id=?", (*changes.values(), milestone_id))
+    if changes:
+        bump()
+    return {"ok": True}
+
+
+@app.delete("/api/projects/{project_id}/milestones/{milestone_id}")
+def delete_milestone_api(project_id: int, milestone_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_role(db, project_id, uid, write=True)
+        row = db.execute("SELECT * FROM project_milestones WHERE id=? AND project_id=?", (milestone_id, project_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "milestone not found")
+        tids = [r["id"] for r in db.execute("SELECT id FROM tasks WHERE project_id=? AND milestone_id=?", (project_id, milestone_id)).fetchall()]
+        trash_id = trash.archive_item(
+            db, user_id=uid, cabin="work", entity_kind="milestone", original_id=milestone_id,
+            title_zh=row["title_zh"], title_en=row["title_en"],
+            subtitle_zh=row["target_date"] or f"{len(tids)} 个关联任务",
+            subtitle_en=row["target_date"] or f"{len(tids)} linked tasks",
+            payload={"milestone": dict(row), "task_ids": tids},
+        )
+        db.execute("UPDATE tasks SET milestone_id=NULL WHERE project_id=? AND milestone_id=?", (project_id, milestone_id))
+        db.execute("DELETE FROM project_milestones WHERE id=?", (milestone_id,))
+    bump()
+    return {"ok": True, "trash_id": trash_id}
+
+
+@app.post("/api/projects/{project_id}/updates", status_code=201)
+def create_project_update_api(project_id: int, body: ProjectUpdateCreate, ctx=Depends(auth)):
+    user = ctx["user"]
+    uid = user["id"]
+    now_ts = int(time.time())
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_role(db, project_id, uid, write=True)
+        uid_row = db.execute(
+            "INSERT INTO project_updates(project_id,author_id,author_name,health,body,created_at) VALUES(?,?,?,?,?,?)",
+            (project_id, uid, user["display_name"] or user["username"], body.health, body.body, now_ts),
+        ).lastrowid
+        db.execute("UPDATE projects SET health=?, updated_at=? WHERE id=?", (body.health, now_ts, project_id))
+    bump()
+    return {"id": int(uid_row), "health": body.health, "body": body.body, "created_at": now_ts}
+
+
+@app.put("/api/projects/{project_id}/share")
+def update_project_share_api(project_id: int, body: ProjectSharePatch, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if _need_role(db, project_id, uid, write=True) != "owner":
+            raise HTTPException(403, "only the project owner can configure sharing")
+        tok = work.ensure_share_token(db, project_id)
+        changes: dict[str, object] = {}
+        if body.enabled is not None:
+            changes["share_enabled"] = int(body.enabled)
+        if body.show_backlog is not None:
+            changes["share_show_backlog"] = int(body.show_backlog)
+        if body.show_comments is not None:
+            changes["share_show_comments"] = int(body.show_comments)
+        if body.show_metrics is not None:
+            changes["share_show_metrics"] = int(body.show_metrics)
+        if body.clear_passcode:
+            changes["share_passcode_hash"] = ""
+        elif body.passcode is not None and body.passcode.strip():
+            changes["share_passcode_hash"] = hash_password(body.passcode.strip())
+        if body.regenerate_token:
+            tok = secrets.token_urlsafe(14)
+            changes["share_token"] = tok
+        if changes:
+            changes["updated_at"] = int(time.time())
+            sql = ", ".join(f"{k}=?" for k in changes)
+            db.execute(f"UPDATE projects SET {sql} WHERE id=?", (*changes.values(), project_id))
+        row = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+    bump()
+    return {
+        "enabled": bool(row["share_enabled"]),
+        "token": row["share_token"],
+        "has_passcode": bool(row["share_passcode_hash"]),
+        "show_backlog": bool(row["share_show_backlog"]),
+        "show_comments": bool(row["share_show_comments"]),
+        "show_metrics": bool(row["share_show_metrics"]),
+    }
+
+
+@app.get("/api/public/project/{token}")
+def public_project_portal_api(token: str, request: Request):
+    passcode = (request.headers.get("X-Orbit-Project-Code") or "").strip()
+    today_iso = date.today().isoformat()
+    with get_db() as db:
+        status_code, payload = work.build_public_project_portal(db, token, passcode, today_iso)
+    if status_code != 200:
+        raise HTTPException(status_code, payload.get("detail", "error"))
+    return JSONResponse(payload, headers=PUBLIC_LINK_HEADERS)
+
+
+# ---- universal 30-day trash / recycle bin ----
+@app.get("/api/trash")
+def list_trash_api(cabin: str | None = None, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        return trash.list_trash(db, uid, cabin=cabin)
+
+
+@app.post("/api/trash/{trash_id}/restore")
+def restore_trash_api(trash_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            res = trash.restore_trash_item(db, uid, trash_id)
+        except KeyError as exc:
+            raise HTTPException(404, "trash item not found") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+    bump()
+    return res
+
+
+@app.delete("/api/trash/{trash_id}")
+def delete_trash_item_api(trash_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        if not trash.delete_trash_item(db, uid, trash_id):
+            raise HTTPException(404, "trash item not found")
+    bump()
+    return {"ok": True}
+
+
+@app.delete("/api/trash")
+def empty_trash_api(cabin: str | None = None, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        removed = trash.empty_trash(db, uid, cabin=cabin)
+    bump()
+    return {"ok": True, "removed": removed}
+
+
+@app.patch("/api/trash/settings")
+def update_trash_settings_api(body: TrashSettingsPatch, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        summary = trash.update_retention(db, uid, body.retention_days)
+    bump()
+    return summary
+
+
 # ---- live sync ----
 @app.get("/api/events/stream")
 async def events(request: Request, ctx=Depends(auth)):
@@ -4932,6 +5325,6 @@ def spa(path: str, request: Request):
         return FileResponse(target)
     index = config.WEB_DIST / "index.html"
     if index.is_file():
-        headers = PUBLIC_LINK_HEADERS if any(k in request.query_params for k in ("trip", "meet", "portal")) else None
+        headers = PUBLIC_LINK_HEADERS if any(k in request.query_params for k in ("trip", "meet", "portal", "ledger", "project")) else None
         return FileResponse(index, headers=headers)
     return JSONResponse({"detail": "frontend not built: run `npm run build` in web/"}, status_code=503)

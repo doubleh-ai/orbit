@@ -87,7 +87,7 @@ def run_suite() -> dict:
             # Sign in via Demo account
             page.evaluate("""async () => {
                 await fetch('/api/auth/demo', { method: 'POST' });
-                localStorage.setItem('orbit.seen_release', 'v0.9.2');
+                localStorage.setItem('orbit.seen_release', 'v0.10.0');
             }""")
             page.reload(wait_until="networkidle")
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
@@ -390,16 +390,17 @@ def run_suite() -> dict:
             page.locator(".copilot-shell .dock-hd .icon-btn").last.click()
             page.wait_for_timeout(120)
 
-            # Check 3-col crew strip on Triage and 2-col seats on Agents at 768x840
+            # Check 6-companion crew strip is removed from Triage and 2-col seats on Agents at 768x840
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
-            crew_cols = page.evaluate("""() => {
-                const chips = Array.from(document.querySelectorAll('.crew-strip .crew-chip')).slice(0, 3);
-                return new Set(chips.map(c => Math.round(c.getBoundingClientRect().left))).size;
-            }""")
-            if crew_cols < 3:
-                errors.append(f"[DualFold 768x840 triage] expected 3 crew cols, got {crew_cols}")
+            crew_count = page.evaluate("() => document.querySelectorAll('.crew-strip').length")
+            if crew_count != 0:
+                errors.append(f"[DualFold 768x840 triage] expected 0 .crew-strip, got {crew_count}")
 
             page.goto(f"{base_url}/#agents", wait_until="networkidle")
+            seats_tab = page.locator(".agents-nav button[role='tab'], .agents-nav .seg button").first
+            if seats_tab.count() > 0:
+                seats_tab.click()
+                page.wait_for_timeout(150)
             seat_cols = page.evaluate("""() => {
                 const seats = Array.from(document.querySelectorAll('.seats .seat')).slice(0, 2);
                 return new Set(seats.map(c => Math.round(c.getBoundingClientRect().left))).size;
@@ -439,11 +440,43 @@ def run_suite() -> dict:
                 skin: document.documentElement.dataset.skin,
                 mascots: document.querySelectorAll('dh-companion').length,
                 monograms: document.querySelectorAll('.mascot-minimal').length,
+                vectorIcons: document.querySelectorAll('.mascot-minimal svg').length,
                 hasMinimalPerch: Boolean(document.querySelector('.companion-perch.is-minimal .perch-minimal-btn')),
             })""")
-            if min_desktop["skin"] != "minimal" or min_desktop["mascots"] != 0 or min_desktop["monograms"] < 4 or not min_desktop["hasMinimalPerch"]:
+            if (
+                min_desktop["skin"] != "minimal"
+                or min_desktop["mascots"] != 0
+                or min_desktop["monograms"] < 1
+                or min_desktop["vectorIcons"] < 1
+                or not min_desktop["hasMinimalPerch"]
+            ):
                 errors.append(f"[Minimal skin desktop] unexpected state: {min_desktop}")
             check_no_overflow(page, "Minimal desktop 1280x800", errors)
+
+            # Verify Work filter persistence ("重置筛选" -> "all" survives #work -> #schedule -> #work) & "预估" wording
+            page.goto(f"{base_url}/#work", wait_until="networkidle")
+            page.wait_for_timeout(160)
+            reset_btn = page.get_by_role("button", name="重置筛选")
+            if reset_btn.count() > 0:
+                reset_btn.first.click()
+                page.wait_for_timeout(140)
+            page.goto(f"{base_url}/#schedule", wait_until="networkidle")
+            page.wait_for_timeout(120)
+            page.goto(f"{base_url}/#work", wait_until="networkidle")
+            page.wait_for_timeout(160)
+            work_check = page.evaluate("""() => {
+                const bodyText = document.querySelector('.work-view')?.textContent || '';
+                const keys = Object.keys(localStorage).filter(k => k.endsWith('.work.projectFilter'));
+                const cachedVal = keys.length ? localStorage.getItem(keys[0]) : null;
+                return {
+                    cachedVal,
+                    hasEst: bodyText.includes('预估'),
+                    hasLegacyBudget: bodyText.includes('· 预算 '),
+                };
+            }""")
+            if work_check["cachedVal"] != '"all"' or not work_check["hasEst"] or work_check["hasLegacyBudget"]:
+                errors.append(f"[Work filter cache & estimate wording] unexpected state: {work_check}")
+            page.goto(f"{base_url}/#triage", wait_until="networkidle")
 
             page.set_viewport_size({"width": 393, "height": 852})
             page.wait_for_timeout(160)
@@ -473,7 +506,7 @@ def run_suite() -> dict:
                 wpage.goto(base_url, wait_until="networkidle")
                 wpage.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.9.2');
+                    localStorage.setItem('orbit.seen_release', 'v0.10.0');
                     localStorage.setItem('orbit.theme', 'dark');
                 }""")
                 wpage.reload(wait_until="networkidle")

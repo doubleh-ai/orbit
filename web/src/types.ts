@@ -1,19 +1,53 @@
 export type Locale = "zh" | "en";
 export type Theme = "light" | "dark";
 export type Skin = "companion" | "minimal";
+export type MinimalTone = "graphite" | "stone";
+export type ProjectHealth = "on_track" | "at_risk" | "off_track";
 export type Cabin = "triage" | "schedule" | "work" | "trips" | "ledger" | "life" | "agents";
 export type Bi = { zh: string; en: string };
 export type TzState = "work" | "evening" | "quiet";
 export interface TzSnap { tz: string; city: string; city_name?: Bi; offset: string; local_time: string; date: string; state: TzState }
 export interface Member { username: string; display_name: string; role: "owner" | "editor" | "viewer"; timezone: TzSnap }
+export interface ProjectMilestone {
+  id: number;
+  project_id: number;
+  title: Bi;
+  target_date: string;
+  sort_order: number;
+  total_tasks: number;
+  done_tasks: number;
+  pct: number;
+  is_current: boolean;
+}
+export interface ProjectUpdate {
+  id: number;
+  project_id: number;
+  author_name: string;
+  health: ProjectHealth;
+  body: string;
+  created_at: number;
+}
+export interface ProjectShareConfig {
+  enabled: boolean;
+  token: string;
+  has_passcode: boolean;
+  show_backlog: boolean;
+  show_comments: boolean;
+  show_metrics: boolean;
+}
 export interface Project {
   id: number; slug: string; domain: "work" | "trip" | "life"; name: Bi; description: Bi;
   visibility: "private" | "shared"; cycle: string; timezone: string; start_date: string; end_date: string;
   destination: Bi; role: "owner" | "editor" | "viewer"; members: Member[];
   status: string; target_date: string; color: string;
+  health?: ProjectHealth;
+  milestones?: ProjectMilestone[];
+  updates?: ProjectUpdate[];
+  latest_update?: ProjectUpdate | null;
+  share?: ProjectShareConfig;
 }
 export interface Task {
-  id: number; project_id: number | null; title: Bi; status: "backlog" | "in_progress" | "review" | "done";
+  id: number; project_id: number | null; milestone_id?: number | null; title: Bi; status: "backlog" | "in_progress" | "review" | "done";
   priority: "P0" | "P1" | "P2"; assignee_kind: "human" | "agent" | "cowork"; assignee: string;
   appetite_blocks: number; due_date: string; artifact: Bi | null; is_milestone: boolean;
   notes_md: string; estimate_min: number; actual_focus_min?: number; subtasks_total: number; subtasks_done: number; comments_count: number;
@@ -281,8 +315,87 @@ export type ChatStreamPacket =
   | ChatStreamDone;
 export interface Overlap { start: string; end: string }
 export interface UserInfo {
-  id: number; username: string; display_name: string; locale: Locale; theme: Theme; skin?: Skin; focus_dnd: boolean;
+  id: number; username: string; display_name: string; locale: Locale; theme: Theme; skin?: Skin; minimal_tone?: MinimalTone;
+  trash_retention_days?: number; focus_dnd: boolean;
   daily_capacity_hours: number; home_timezone: string; secondary_timezone: string; quiet_hours: string; ics_path: string;
+}
+export interface TrashSummary {
+  total: number;
+  retention_days: number;
+  by_cabin: Record<Cabin, number>;
+}
+export interface TrashItem {
+  id: number;
+  cabin: Cabin;
+  entity_kind: string;
+  original_id: string;
+  title: Bi;
+  subtitle: Bi;
+  deleted_at: number;
+  purge_after: number;
+  days_left: number;
+}
+export interface TrashListResponse {
+  retention_days: number;
+  total: number;
+  by_cabin: Record<Cabin, number>;
+  items: TrashItem[];
+}
+export interface PublicProjectTask {
+  id: number;
+  title: Bi;
+  status: Task["status"];
+  priority: Task["priority"];
+  due_date: string;
+  milestone_id: number | null;
+  milestone_title: Bi | null;
+  is_milestone: boolean;
+  subtasks_total: number;
+  subtasks_done: number;
+  actual_focus_min: number;
+  estimate_min: number;
+  artifact: Bi | null;
+  notes_md?: string;
+  comments?: { author_name: string; body: string; created_at: string }[];
+}
+export interface PublicProjectPortalData {
+  locked: boolean;
+  project_name?: Bi;
+  project?: {
+    id: number;
+    name: Bi;
+    description: Bi;
+    cycle: string;
+    target_date: string;
+    timezone: string;
+    health: ProjectHealth;
+    status: string;
+    owner_name: string;
+    member_count: number;
+    updated_at: number;
+  };
+  metrics?: {
+    total_tasks: number;
+    done_tasks: number;
+    in_progress_tasks: number;
+    review_tasks: number;
+    backlog_tasks: number;
+    completion_pct: number;
+    overdue_tasks: number;
+    high_priority_open: number;
+    focus_min: number;
+    estimate_min: number;
+    by_status: Record<string, number>;
+    by_priority: Record<string, number>;
+  } | null;
+  milestones?: ProjectMilestone[];
+  updates?: ProjectUpdate[];
+  tasks?: PublicProjectTask[];
+  options?: {
+    show_backlog: boolean;
+    show_comments: boolean;
+    show_metrics: boolean;
+  };
 }
 export interface Shield {
   project_id: number; name: Bi; destination: Bi; timezone: string; start_date: string; end_date: string;
@@ -401,5 +514,6 @@ export interface OrbitState {
   delegation: DelegationState;
   ledgers?: LedgerBook[];
   fx_rates?: FxRatesInfo;
+  trash_summary?: TrashSummary;
 }
 export type AppState = OrbitState;

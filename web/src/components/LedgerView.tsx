@@ -8,7 +8,9 @@ import type {
   LedgerSplitMode,
 } from "../types";
 import { Modal } from "../ui";
+import { useUiState } from "../uiCache";
 import { CloseIcon, CopyIcon, PlusIcon, RefreshIcon, UsersIcon } from "./Icons";
+import { TrashButton } from "./TrashModal";
 import { VoiceMicButton } from "./VoiceMicButton";
 import "../styles/ledger.css";
 
@@ -44,22 +46,25 @@ function fileToDataUrl(file: File): Promise<string> {
 
 export function LedgerView() {
   const { state, locale, t, reload, toast } = useApp();
+  const uid = state.user.id;
+  const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
   const books = state.ledgers ?? [];
   const fxRates = state.fx_rates?.rates;
 
-  const [activeId, setActiveId] = useState<number | null>(() => {
+  const [activeId, setActiveId] = useUiState<number | null>(uid, "ledger.activeId", books[0]?.id ?? null);
+
+  useEffect(() => {
     try {
       const saved = sessionStorage.getItem("orbit.focus_ledger_id");
       if (saved) {
         sessionStorage.removeItem("orbit.focus_ledger_id");
         const num = Number(saved);
-        if (Number.isFinite(num) && num > 0) return num;
+        if (Number.isFinite(num) && num > 0) setActiveId(num);
       }
     } catch {
       /* ignore storage errors */
     }
-    return books[0]?.id ?? null;
-  });
+  }, [setActiveId]);
 
   useEffect(() => {
     if (!books.some((b) => b.id === activeId) && books.length > 0) {
@@ -79,7 +84,7 @@ export function LedgerView() {
   const [fxInput, setFxInput] = useState("1");
   const [category, setCategory] = useState<string>("dining");
   const [payerKey, setPayerKey] = useState(state.user.username);
-  const [splitMode, setSplitMode] = useState<LedgerSplitMode>("equal");
+  const [splitMode, setSplitMode] = useUiState<LedgerSplitMode>(uid, "ledger.splitMode", "equal");
   const [beneficiaries, setBeneficiaries] = useState<string[]>([]);
   const [splits, setSplits] = useState<Record<string, string>>({});
   const [spentDate, setSpentDate] = useState(state.today);
@@ -91,7 +96,7 @@ export function LedgerView() {
   const [lastTranscript, setLastTranscript] = useState("");
 
   // Filters & modals
-  const [catFilter, setCatFilter] = useState<string>("all");
+  const [catFilter, setCatFilter] = useUiState<string>(uid, "ledger.catFilter", "all");
   const [newBookOpen, setNewBookOpen] = useState(false);
   const [newBookName, setNewBookName] = useState("");
   const [newBookKind, setNewBookKind] = useState<LedgerKind>("shared");
@@ -256,10 +261,11 @@ export function LedgerView() {
 
   const handleDeleteBook = async () => {
     if (!book || book.project_id !== null) return;
-    await api(`/api/ledgers/${book.id}`, "DELETE");
+    const res = await api<{ ok: boolean; trash_id?: number }>(`/api/ledgers/${book.id}`, "DELETE");
     setShareModalOpen(false);
     setActiveId(null);
     await reload();
+    toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: res?.trash_id });
   };
 
   const handleAddParticipant = async (e: React.FormEvent) => {
@@ -316,6 +322,7 @@ export function LedgerView() {
     return (
       <section className="ledger-cabin">
         <div className="empty">{t("ledgerEmptyEntries")}</div>
+        <div className="row-gap wrap"><TrashButton cabin="ledger" /></div>
       </section>
     );
   }
@@ -362,6 +369,7 @@ export function LedgerView() {
         <button type="button" className="btn sm" onClick={() => setNewBookOpen(true)}>
           <PlusIcon size={14} /> {t("ledgerNewBook")}
         </button>
+        <TrashButton cabin="ledger" compact />
       </div>
 
       <div className="ledger-kpi-grid">

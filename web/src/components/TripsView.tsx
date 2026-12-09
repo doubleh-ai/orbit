@@ -7,8 +7,10 @@ import { buildExternalMapLinks } from "../geo/worldLand";
 import { RouteMapCanvas, type MapStyleMode } from "./RouteMapCanvas";
 import type { BookingDraft, BookingParseResponse, ChatEngineMeta, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripExpenseItem, TripItem } from "../types";
 import { Empty, Modal, Seg, Select, TzDot } from "../ui";
+import { useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { copyTripPassLink } from "./GuestTripView";
+import { TrashButton } from "./TrashModal";
 import {
   BedIcon, CheckIcon, CloudIcon, CopyIcon, ExternalIcon, MapPinIcon, PaperclipIcon, PlusIcon, RadarIcon, SearchIcon, ShieldIcon, TripIcon,
 } from "./Icons";
@@ -111,8 +113,10 @@ async function prepareBookingImage(file: File): Promise<string> {
 
 export function TripsView() {
   const { state, t, b, locale, run, go, toast } = useApp();
+  const uid = state.user.id;
+  const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
   const trips = state.projects.filter((p) => p.domain === "trip");
-  const [pid, setPid] = useState<number | null>(null);
+  const [pid, setPid] = useUiState<number | null>(uid, "trips.pid", null);
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [rawText, setRawText] = useState("");
@@ -125,9 +129,9 @@ export function TripsView() {
 
   const [radar, setRadar] = useState<RadarData | null>(null);
   const [routeMap, setRouteMap] = useState<RouteMapData | null>(null);
-  const [subTab, setSubTab] = useState<"overview" | "map" | "ledger">("overview");
-  const [mapDay, setMapDay] = useState<number>(0);
-  const [mapScope, setMapScope] = useState<"local" | "transit">("local");
+  const [subTab, setSubTab] = useUiState<"overview" | "map" | "ledger">(uid, "trips.subTab", "overview");
+  const [mapDay, setMapDay] = useUiState<number>(uid, "trips.mapDay", 0);
+  const [mapScope, setMapScope] = useUiState<"local" | "transit">(uid, "trips.mapScope", "local");
   const [mapStyle, setMapStyle] = useState<MapStyleMode>(() => {
     try {
       const saved = localStorage.getItem("orbit.map_style");
@@ -542,11 +546,11 @@ export function TripsView() {
     if (!trip) return;
     setDeletingTrip(true);
     try {
-      const ok = await run(() => api(`/api/projects/${trip.id}`, "DELETE"));
+      const ok = await run(() => api<{ ok: boolean; trash_id?: number }>(`/api/projects/${trip.id}`, "DELETE"));
       if (ok) {
         setDeletingTripOpen(false);
         setPid(null);
-        toast(t("tripDeleted"));
+        toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: ok.trash_id });
       }
     } finally {
       setDeletingTrip(false);
@@ -719,7 +723,7 @@ export function TripsView() {
     </Modal>
   );
 
-  if (!trip) return <div className="stack-lg"><Empty>{t("noTrips")}</Empty><button type="button" className="btn primary" onClick={() => setCreating(true)}><PlusIcon size={16} /> {t("newTrip")}</button>{modal}</div>;
+  if (!trip) return <div className="stack-lg"><Empty>{t("noTrips")}</Empty><div className="row-gap wrap"><TrashButton cabin="trips" /><button type="button" className="btn primary" onClick={() => setCreating(true)}><PlusIcon size={16} /> {t("newTrip")}</button></div>{modal}</div>;
 
   const transit = items.filter((i) => i.kind === "transit");
   const stays = items.filter((i) => i.kind === "stay");
@@ -745,6 +749,7 @@ export function TripsView() {
         </div>
         <div className="grow" />
         <div className="row-gap wrap">
+          <TrashButton cabin="trips" compact />
           <button type="button" className="btn" onClick={() => setFinderOpen(!finderOpen)}><SearchIcon size={15} /> {t("flightFinder")}</button>
           {canShare && <button type="button" className="btn" onClick={() => void openShare()} disabled={sharing}><Link2 size={15} strokeWidth={1.65} /> {t("shareTripPass")}</button>}
           {canWrite && <button type="button" className="btn primary" onClick={() => setImporting(true)}><PaperclipIcon size={15} /> {t("importBooking")}</button>}

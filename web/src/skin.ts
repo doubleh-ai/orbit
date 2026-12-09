@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from "react";
-import type { Skin, Theme } from "./types";
+import type { MinimalTone, Skin, Theme } from "./types";
 
 const SKIN_KEY = "orbit.skin";
 const SKIN_PIN_KEY = "orbit.skin_device_pin";
+const TONE_KEY = "orbit.minimal_tone";
 
 const listeners = new Set<() => void>();
 
@@ -42,29 +43,61 @@ export function getEffectiveSkin(): Skin {
   return "companion";
 }
 
-export function themeColorFor(theme: Theme, skin: Skin): string {
-  if (skin === "minimal") return theme === "dark" ? "#0f1115" : "#f6f7f9";
+export function getEffectiveMinimalTone(): MinimalTone {
+  try {
+    const saved = localStorage.getItem(TONE_KEY);
+    if (saved === "stone" || saved === "graphite") return saved;
+  } catch {
+    /* ignore storage error */
+  }
+  if (typeof document !== "undefined" && document.documentElement.dataset.minimalTone === "stone") {
+    return "stone";
+  }
+  return "graphite";
+}
+
+export function themeColorFor(theme: Theme, skin: Skin, minimalTone: MinimalTone = getEffectiveMinimalTone()): string {
+  if (skin === "minimal") {
+    if (minimalTone === "stone") return theme === "dark" ? "#131312" : "#faf8f5";
+    return theme === "dark" ? "#0b0c0f" : "#f9f9fb";
+  }
   return theme === "dark" ? "#131917" : "#faf8f3";
 }
 
-export function applySkinDom(skin: Skin, theme?: Theme) {
+export function applySkinDom(skin: Skin, theme?: Theme, minimalTone?: MinimalTone) {
   let changed = false;
+  const resolvedTone = minimalTone ?? getEffectiveMinimalTone();
   if (typeof document !== "undefined") {
-    changed = document.documentElement.dataset.skin !== skin;
+    changed = document.documentElement.dataset.skin !== skin || document.documentElement.dataset.minimalTone !== resolvedTone;
     document.documentElement.dataset.skin = skin;
+    document.documentElement.dataset.minimalTone = resolvedTone;
     document.documentElement.style.backgroundColor = "";
     const resolvedTheme: Theme = theme ?? (document.documentElement.classList.contains("dark") ? "dark" : "light");
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", themeColorFor(resolvedTheme, skin));
+    if (meta) meta.setAttribute("content", themeColorFor(resolvedTheme, skin, resolvedTone));
   }
   try {
     if (!getDeviceSkinPin()) {
       localStorage.setItem(SKIN_KEY, skin);
     }
+    if (minimalTone) {
+      localStorage.setItem(TONE_KEY, resolvedTone);
+    }
   } catch {
     /* ignore storage error */
   }
   if (changed) notify();
+}
+
+export function applyMinimalToneDom(tone: MinimalTone, theme?: Theme, skin?: Skin) {
+  const resolvedSkin = skin ?? getEffectiveSkin();
+  try {
+    localStorage.setItem(TONE_KEY, tone);
+  } catch {
+    /* ignore storage error */
+  }
+  applySkinDom(resolvedSkin, theme, tone);
+  notify();
 }
 
 export function writeDeviceSkinPin(pin: Skin | null) {
@@ -82,6 +115,10 @@ export function writeDeviceSkinPin(pin: Skin | null) {
 
 export function useSkin(): Skin {
   return useSyncExternalStore(subscribe, getEffectiveSkin, () => "companion");
+}
+
+export function useMinimalTone(): MinimalTone {
+  return useSyncExternalStore(subscribe, getEffectiveMinimalTone, () => "graphite");
 }
 
 export function useDeviceSkinPin(): Skin | null {

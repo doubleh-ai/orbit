@@ -5,10 +5,12 @@ import { useApp } from "../ctx";
 import { tzCity } from "../time";
 import type { Agent } from "../types";
 import { Modal, Seg, Select } from "../ui";
+import { useUiState } from "../uiCache";
 import { companionThumbUrl, MascotAvatar } from "./MascotAvatar";
 import { ChevronDownIcon, CopyIcon } from "./Icons";
 import { MemoryDuty } from "./MemoryDuty";
 import { PwaCenterCard } from "./PwaCenterCard";
+import { TrashButton } from "./TrashModal";
 
 type Tab = "seats" | "finops" | "time" | "memory";
 
@@ -71,8 +73,8 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
 }
 
 export function AgentsView() {
-  const { state, t, b, locale, run, setHome, setSecondary, openQuickImport, toast, skin, setSkin, deviceSkinPin, setDeviceSkinPin } = useApp();
-  const [tab, setTab] = useState<Tab>("seats");
+  const { state, t, b, locale, run, setHome, setSecondary, openQuickImport, toast, skin, setSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin } = useApp();
+  const [tab, setTab] = useUiState<Tab>(state.user.id, "agents.tab", "seats");
   const [openSeat, setOpenSeat] = useState<number | null>(null);
   const [editRouteSeat, setEditRouteSeat] = useState<Agent | null>(null);
   const [webhooks, setWebhooks] = useState<Record<number, string>>({});
@@ -104,13 +106,15 @@ export function AgentsView() {
   };
   return (
     <div className="stack-lg">
-      <div className="agents-nav">
+      <div className="agents-nav row-gap wrap">
         <Seg value={tab} label={t("navAgents")} onChange={setTab} options={[
           { id: "seats", label: t("tabSeats") },
           { id: "finops", label: t("tabFinops"), shortLabel: t("tabFinopsShort") },
           { id: "time", label: t("tabTime"), shortLabel: t("tabTimeShort") },
           { id: "memory", label: t("tabMemoryDuty") },
         ]} />
+        <div className="grow" />
+        <TrashButton cabin="agents" compact />
       </div>
 
       {tab === "memory" && <MemoryDuty />}
@@ -209,6 +213,19 @@ export function AgentsView() {
                   ]}
                 />
               </div>
+              {skin === "minimal" && (
+                <div className="field"><span>{t("minimalToneLabel")}</span>
+                  <Seg
+                    value={minimalTone}
+                    label={t("minimalToneLabel")}
+                    onChange={setMinimalTone}
+                    options={[
+                      { id: "graphite", label: t("minimalToneGraphite") },
+                      { id: "stone", label: t("minimalToneStone") },
+                    ]}
+                  />
+                </div>
+              )}
               <div className="field"><span>{t("skinScopeLabel")}</span>
                 <Seg
                   value={deviceSkinPin ? "device" : "account"}

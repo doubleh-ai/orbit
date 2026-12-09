@@ -8,7 +8,7 @@ import type { Cabin } from "../types";
 import { CloseIcon, SearchIcon } from "./Icons";
 
 export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose: () => void; onReflow: () => void; onOpenReleases: () => void }) {
-  const { state, t, b, locale, go, toggleLang, toggleTheme, skin, toggleSkin, openDock, openRitual, openQuickImport, setSecondary, setScheduleDate, run } = useApp();
+  const { state, t, b, locale, go, toggleLang, toggleTheme, skin, toggleSkin, setMinimalTone, openDock, openRitual, openQuickImport, openTrash, setSecondary, setScheduleDate, run } = useApp();
   const [q, setQ] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const ref = useRef<HTMLInputElement>(null);
@@ -115,9 +115,12 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
       { id: "lang", label: t("cmdLang"), badge: t("cmdGroupAction"), keywords: "language 语言 中文 english", run: toggleLang },
       { id: "theme", label: t("cmdTheme"), badge: t("cmdGroupAction"), keywords: "theme dark light 主题 深色", run: toggleTheme },
       { id: "skin", label: t(skin === "minimal" ? "skinSwitchToCompanion" : "skinSwitchToMinimal"), badge: t("cmdGroupAction"), keywords: "skin minimal office companion 皮肤 简约 办公 灵动", run: toggleSkin },
+      { id: "minimal-graphite", label: t("cmdMinimalGraphite"), badge: t("skinShortMinimal"), keywords: "minimal graphite obsidian linear vercel 曜石 精工 简约 配色", run: () => setMinimalTone("graphite") },
+      { id: "minimal-stone", label: t("cmdMinimalStone"), badge: t("skinShortMinimal"), keywords: "minimal stone warm attio notion 温润 纸感 简约 配色", run: () => setMinimalTone("stone") },
+      { id: "trash", label: t("cmdOpenTrash", { n: state.trash_summary?.total ?? 0 }), badge: t("trashBtn"), keywords: "trash recycle bin restore deleted 垃圾站 回收站 恢复 误删", run: () => openTrash("all") },
       { id: "whatsNew", label: t("cmdWhatsNew", { v: CURRENT_VERSION }), badge: CURRENT_VERSION, keywords: "version release changelog whats new 版本 更新 日志 新功能", run: onOpenReleases },
     ];
-  }, [t, go, openDock, openRitual, onReflow, onOpenReleases, toggleLang, toggleTheme, skin, toggleSkin]);
+  }, [t, go, openDock, openRitual, openQuickImport, openTrash, onReflow, onOpenReleases, toggleLang, toggleTheme, skin, toggleSkin, setMinimalTone, state.trash_summary?.total]);
 
   const needle = q.trim().toLowerCase();
 

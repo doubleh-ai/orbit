@@ -1,9 +1,12 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.9.2";
+export const CURRENT_VERSION = "v0.10.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "work_linear_portal"
+  | "universal_trash_30d"
+  | "minimal_precision_skin"
   | "ios_swipe_dismiss_clean"
   | "ios26_real_device_102pt"
   | "ledger_collab_multicurrency"
@@ -55,6 +58,103 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.10.0",
+    date: "2026-12-09",
+    headline: {
+      zh: "工作舱旗舰升级与一键对外进展门户 · 全舱 30 天垃圾站 · 曜石精工简约皮肤 · 全平台状态记忆",
+      en: "Flagship Work Cabin & Progress Portal · 30-Day Universal Recycle Bin · Precision Minimal Skin · Platform UI Cache",
+    },
+    intro: {
+      zh: "对标 Linear / Plane / Attio 全面重塑工作舱（里程碑、健康度更新、看板/列表/时间线三视图、项目设置与删除、免登录对外进展数据链接）；全 7 舱接入 30 天可配置垃圾站与删除即时撤销；主界面移除占空间的六席伙伴横条；重构简约办公皮肤为「曜石精工 + 温润纸感」双配色；并实现全平台筛选与视图选项跨舱缓存，同时将任务「预算」更名为清晰的「预估 30m」。",
+      en: "Upgrades Work into a Linear/Plane-class workspace (milestones, health updates, Board/List/Timeline views, project settings & deletion, and 1-click read-only external progress portals); adds a configurable 30-day Recycle Bin with instant Undo across all 7 cabins; declutters Triage by removing the 6-companion banner; overhauls the Minimal Office skin into Precision Graphite & Warm Stone; persists view/filter state across all cabins; and clarifies task 'Appetite' as 'Est. 30m'.",
+    },
+    features: [
+      {
+        id: "work-linear-portal",
+        tag: { zh: "工作舱旗舰", en: "Flagship Work" },
+        title: {
+          zh: "里程碑 · 健康度周报 · 三视图切换 · 项目删除 · 一键分享进展门户",
+          en: "Milestones, Health Updates, 3-View Switcher, Project Delete & Shareable Portal",
+        },
+        summary: {
+          zh: "工作舱升级为专业项目管理面板：新增项目健康度红黄绿灯与更新流、里程碑进度条与点击筛选、四格执行 Bento 指标与分段状态条、看板/列表/时间线三视图、项目设置与安全删除，以及像行程卡一样的 `?project=` 免登录只读进展门户。",
+          en: "Full project management upgrade: On Track / At Risk / Off Track health updates, milestone progress bars with click-to-filter, 4-metric Executive Bento + segmented status bar, Board/List/Timeline views, project settings & deletion, and a `?project=` external progress portal.",
+        },
+        points: {
+          zh: [
+            "一键对外进展与数据门户（`?project=<token>`）：支持开关控制、可选访问口令、公开维度勾选（待办/评论/核心指标）与链接重置，对方免登录即可查看项目健康度、里程碑与实时数据",
+            "里程碑与三视图切换：支持为项目创建/删除里程碑并关联任务，自由在「看板 · 列表 · 时间线」间切换，四格 Bento 指标实时汇总完成率、进行中、逾期数与累计专注时长",
+            "项目设置与删除能力：支持修改项目名称/简介/周期/目标日期/健康度，支持删除项目并自动进入垃圾站保留 30 天",
+            "清晰时长表达：原「预算 1」（源自 Shape Up Appetite 专注块）现已全面更名为直观的「预估 30m」",
+          ],
+          en: [
+            "1-click external Progress & Data Portal (`?project=<token>`) with enable toggle, optional passcode, privacy switches (backlog/comments/metrics), and link rotation",
+            "Milestones & 3-View Switcher (Board / List / Timeline) plus 4-cell Executive Bento metrics and multi-segment status bar",
+            "Project Settings modal to edit name, summary, cycle, target date, health, and safely Delete Project to the 30-day Recycle Bin",
+            "Clarified 'Appetite' blocks into explicit human-readable 'Est. 30m' across Work and Schedule",
+          ],
+        },
+        visual: "work_linear_portal",
+        animated: true,
+        jumpCabin: "work",
+      },
+      {
+        id: "universal-trash-30d",
+        tag: { zh: "全舱垃圾站", en: "Recycle Bin" },
+        title: {
+          zh: "全 7 舱统一 30 天垃圾站 · 删除即时撤销 · 自动到期清理",
+          en: "Universal 30-Day Recycle Bin Across All 7 Cabins with Instant Undo",
+        },
+        summary: {
+          zh: "所有舱室的删除操作（工作项目、任务、里程碑、出行行程、日程块、外部日历、账本、证照、习惯、随笔、长期记忆、分诊条目）均安全快照归档至全舱垃圾站，支持自定义 7/14/30/90 天保留周期与一键还原。",
+          en: "Every deletion across Work, Trips, Schedule, Ledger, Life, Agents, and Triage archives a recoverable snapshot into the universal Recycle Bin with configurable 7/14/30/90-day retention and instant Undo toast.",
+        },
+        points: {
+          zh: [
+            "删除即弹底部「撤销」轻提示（5 秒内一键秒撤），左侧导航栏、各舱室工具栏与 Cmd+K 均可随时打开垃圾站",
+            "支持按舱室筛选、关键词搜索、一键恢复原位、单条彻底删除与清空垃圾站，并支持配置 7 / 14 / 30 / 90 天自动清理周期",
+            "全平台筛选与视图选项缓存：工作舱「重置筛选（全部项目）」、日程视图、出行/账本/生活/伙伴当前选项均按账号本地记忆，跨舱切换与刷新不丢失",
+          ],
+          en: [
+            "Instant 5-second Undo toast on delete, plus Trash access from every cabin toolbar, left navigation rail, and Cmd+K",
+            "Filter by cabin, search deleted snapshots, 1-click Restore, Purge Forever, Empty Trash, and configurable 7/14/30/90-day auto-purge",
+            "Platform-wide UI option caching: Work 'All projects' reset, Schedule view/panel, Trips/Ledger/Life/Agents tabs persist across cabin switches and reloads",
+          ],
+        },
+        visual: "universal_trash_30d",
+        animated: true,
+        jumpCabin: "triage",
+      },
+      {
+        id: "minimal-precision-skin",
+        tag: { zh: "美学重塑", en: "Precision Minimal" },
+        title: {
+          zh: "曜石精工 / 温润纸感双简约皮肤 · 矢量角色徽章 · 分诊台去噪",
+          en: "Precision Graphite & Warm Stone Minimal Skin, Vector Badges & Decluttered Triage",
+        },
+        summary: {
+          zh: "彻底告别旧版刺眼纯蓝按钮与灰方块字母头像：简约办公皮肤全面升级为 Linear/Vercel 风格「曜石精工」与 Attio/Notion 风格「温润纸感」双配色，搭配 Lucide 精细角色图标；同时移除分诊台顶部占空间的六席伙伴横条。",
+          en: "Replaces the harsh blue Minimal theme and plain letter boxes with Linear/Vercel-inspired Precision Graphite and Attio/Notion Warm Stone palettes plus crisp Lucide vector role badges, and removes the 6-companion strip from Triage.",
+        },
+        points: {
+          zh: [
+            "「曜石精工」默认配色：深色 `#0b0c0f` 曜石底面配高对比纯白主按钮与 `#818cf8` 雾靛蓝焦点，浅色 `#f9f9fb` 冷灰底面配纯黑主按钮，公司电脑打开高级克制",
+            "「温润纸感」可选配色：在「伙伴 → 时区与偏好」或 Cmd+K 一键切换至暖石纸面与陶土强调色，同步保存到账号多端生效",
+            "主界面分诊台移除顶部六席伙伴卡片横条，直接聚焦高信噪比待办与简报，随时通过右下角对话舱与任意伙伴沟通",
+          ],
+          en: [
+            "Precision Graphite default: `#0b0c0f` dark obsidian / `#f9f9fb` crisp light surfaces with high-contrast monochrome primary buttons and muted indigo accents",
+            "Selectable Warm Stone palette in Agents -> Preferences or Cmd+K, synced across devices",
+            "Removed the space-consuming 6-companion banner from Triage so actionable items take center stage",
+          ],
+        },
+        visual: "minimal_precision_skin",
+        animated: true,
+        jumpCabin: "agents",
+      },
+    ],
+  },
   {
     version: "v0.9.2",
     date: "2026-12-09",

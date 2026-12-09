@@ -367,9 +367,9 @@ def run_simulator(out_dir: Path | None) -> dict:
     tasks: list[dict] = []
 
     preview_map = {
-        "copilot_open_dark": "orbit_v092_ios26_sim_copilot_open.png",
-        "copilot_after_swipe_dark": "orbit_v092_ios26_sim_after_swipe_dismiss.png",
-        "release_notes_minimal_dark": "orbit_v092_ios26_sim_release_notes_minimal_dark.png",
+        "work_minimal_dark": "orbit_v0100_ios26_sim_work_minimal_dark.png",
+        "release_notes_minimal_dark": "orbit_v0100_ios26_sim_release_notes_minimal_dark.png",
+        "triage_minimal_light": "orbit_v0100_ios26_sim_triage_minimal_light.png",
     }
 
     def record(
@@ -419,11 +419,27 @@ def run_simulator(out_dir: Path | None) -> dict:
                 # Sign in as demo
                 page.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.9.2');
+                    localStorage.setItem('orbit.seen_release', 'v0.10.0');
                     localStorage.setItem('orbit.theme', 'dark');
                     localStorage.setItem('orbit.skin', 'companion');
                 }""")
                 page.reload(wait_until="networkidle")
+                # 3d. Flagship Work Cabin in Minimal Graphite Dark
+                page.goto(f"{base_url}/#work", wait_until="networkidle")
+                page.locator(".work-view").wait_for(state="visible", timeout=10000)
+                page.evaluate("""() => {
+                    localStorage.setItem('orbit.skin', 'minimal');
+                    document.documentElement.dataset.skin = 'minimal';
+                    document.documentElement.dataset.minimalTone = 'graphite';
+                    document.documentElement.classList.add('dark');
+                }""")
+                setup_ios26_env(page)
+                record("work_minimal_dark", page, [".topbar .page-title h1", ".topbar .mobile-signout"], dark_status=True)
+                page.evaluate("""() => {
+                    localStorage.setItem('orbit.skin', 'companion');
+                    document.documentElement.dataset.skin = 'companion';
+                }""")
+
                 page.goto(f"{base_url}/#triage", wait_until="networkidle")
                 page.locator(".perch-stage").wait_for(state="visible", timeout=10000)
                 page.evaluate("() => { document.documentElement.classList.add('dark'); }")
@@ -517,6 +533,22 @@ def run_simulator(out_dir: Path | None) -> dict:
                 page.evaluate("() => { document.documentElement.classList.add('dark'); }")
                 setup_ios26_env(page)
                 record("schedule_grid_dark", page, [".topbar .page-title h1", ".topbar .mobile-signout"], dark_status=True)
+
+                # 3d. Flagship Work Cabin in Minimal Graphite Dark
+                page.goto(f"{base_url}/#work", wait_until="networkidle")
+                page.locator(".work-view").wait_for(state="visible", timeout=10000)
+                page.evaluate("""() => {
+                    localStorage.setItem('orbit.skin', 'minimal');
+                    document.documentElement.dataset.skin = 'minimal';
+                    document.documentElement.dataset.minimalTone = 'graphite';
+                    document.documentElement.classList.add('dark');
+                }""")
+                setup_ios26_env(page)
+                record("work_minimal_dark", page, [".topbar .page-title h1", ".topbar .mobile-signout"], dark_status=True)
+                page.evaluate("""() => {
+                    localStorage.setItem('orbit.skin', 'companion');
+                    document.documentElement.dataset.skin = 'companion';
+                }""")
 
                 page.goto(f"{base_url}/#triage", wait_until="networkidle")
                 page.evaluate("() => { document.documentElement.classList.add('dark'); }")

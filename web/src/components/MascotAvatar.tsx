@@ -1,3 +1,4 @@
+import { Activity, Clock, Compass, Layers, Plane, Radar, Terminal } from "lucide-react";
 import { useSkin } from "../skin";
 import type { DhCompanionAttributes } from "../vendor/dh-companion/react";
 import type { ArtStyle, CompanionPose, CompanionVariant, ContainerShape, EngineMode } from "../vendor/dh-companion/types";
@@ -44,6 +45,38 @@ export function companionThumbUrl(animalId: string, _style = "cel"): string {
   return `/companions/cutouts/medallion/bust_cel_${animalId}.webp`;
 }
 
+function resolveSeatKey(name: string, animal?: string, url?: string): string {
+  const n = (name || "").trim().toLowerCase();
+  if (n.includes("navi")) return "navi";
+  if (n.includes("tempo")) return "tempo";
+  if (n.includes("forge")) return "forge";
+  if (n.includes("roam")) return "roam";
+  if (n.includes("scout")) return "scout";
+  if (n.includes("iggy")) return "iggy";
+  const a = (animal || url || "").toLowerCase();
+  if (a.includes("devon")) return "navi";
+  if (a.includes("bluegold")) return "tempo";
+  if (a.includes("cheetah")) return "forge";
+  if (a.includes("bengal")) return "roam";
+  if (a.includes("aby")) return "scout";
+  if (a.includes("iggy")) return "iggy";
+  return "default";
+}
+
+function SeatMinimalIcon({ seat, size }: { seat: string; size: number }) {
+  const iconSize = Math.max(11, Math.round(size * 0.48));
+  const props = { size: iconSize, strokeWidth: 1.85, "aria-hidden": true as const };
+  switch (seat) {
+    case "navi": return <Compass {...props} />;
+    case "tempo": return <Clock {...props} />;
+    case "forge": return <Terminal {...props} />;
+    case "roam": return <Plane {...props} />;
+    case "scout": return <Radar {...props} />;
+    case "iggy": return <Activity {...props} />;
+    default: return <Layers {...props} />;
+  }
+}
+
 /** Live animated companion powered by doubleh-companions (<dh-companion>). */
 export function MascotAvatar({
   url,
@@ -60,16 +93,17 @@ export function MascotAvatar({
 }: Props) {
   const skin = useSkin();
   if (skin === "minimal") {
-    const fontSize = Math.max(10, Math.round(size * 0.4));
+    const seat = resolveSeatKey(name, animal, url);
     return (
       <span
         className="mascot-minimal"
+        data-seat={seat}
         data-status={status}
-        style={{ width: size, height: size, fontSize }}
+        style={{ width: size, height: size }}
         aria-label={name}
         title={name}
       >
-        {name.slice(0, 1).toUpperCase()}
+        <SeatMinimalIcon seat={seat} size={size} />
       </span>
     );
   }
