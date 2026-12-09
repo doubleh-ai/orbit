@@ -25,16 +25,28 @@ const ESTIMATE_OPTIONS = [
 export function DelegationAccessDrawer() {
   const { state, t, run, toast } = useApp();
   const { settings, grants, directory } = state.delegation;
+  const friendUsernames = new Set((state.connections?.friends ?? []).map((f) => f.username.toLowerCase()));
+  const mergedDirectory = [
+    ...(state.connections?.friends ?? []).map((f) => ({
+      username: f.username,
+      display_name: f.alias || f.display_name,
+      timezone: f.timezone,
+      isFriend: true,
+    })),
+    ...directory
+      .filter((u) => !friendUsernames.has(u.username.toLowerCase()))
+      .map((u) => ({ ...u, isFriend: false })),
+  ];
   const [passcodeInput, setPasscodeInput] = useState("");
-  const [pickedUser, setPickedUser] = useState(directory[0]?.username ?? "");
+  const [pickedUser, setPickedUser] = useState(mergedDirectory[0]?.username ?? "");
   const [grantView, setGrantView] = useState(true);
   const [grantTier, setGrantTier] = useState<"free_busy" | "full">("free_busy");
   const [grantTrips, setGrantTrips] = useState(false);
   const [grantPropose, setGrantPropose] = useState(true);
 
   useEffect(() => {
-    if (!pickedUser && directory.length > 0) setPickedUser(directory[0].username);
-  }, [directory, pickedUser]);
+    if (!pickedUser && mergedDirectory.length > 0) setPickedUser(mergedDirectory[0].username);
+  }, [mergedDirectory, pickedUser]);
 
   const portalUrl = `${window.location.origin}${settings.link_path}`;
 
@@ -195,7 +207,7 @@ export function DelegationAccessDrawer() {
           <div className="row-gap wrap">
             <strong className="grow"><Users size={14} strokeWidth={1.65} /> {t("delegationGrantsTitle")}</strong>
           </div>
-          {directory.length > 0 ? (
+          {mergedDirectory.length > 0 ? (
             <div className="stack">
               <div className="field">
                 <span>{t("delegationPickMember")}</span>
@@ -203,7 +215,10 @@ export function DelegationAccessDrawer() {
                   ariaLabel={t("delegationPickMember")}
                   value={pickedUser}
                   onChange={setPickedUser}
-                  options={directory.map((u) => ({ value: u.username, label: `${u.display_name} (@${u.username}) · ${u.timezone.city}` }))}
+                  options={mergedDirectory.map((u) => ({
+                    value: u.username,
+                    label: `${u.display_name} (@${u.username}) · ${u.timezone.city}${u.isFriend ? ` · ${t("connBadgePlatform")}` : ""}`,
+                  }))}
                 />
               </div>
               <div className="row-gap wrap">

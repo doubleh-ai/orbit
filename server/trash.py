@@ -10,7 +10,7 @@ from typing import Any
 from . import ledger
 
 VALID_RETENTION_DAYS = (7, 14, 30, 90)
-VALID_CABINS = ("triage", "schedule", "work", "trips", "ledger", "life", "agents")
+VALID_CABINS = ("triage", "schedule", "work", "trips", "ledger", "life", "connections", "agents")
 
 
 def _now() -> int:
@@ -406,6 +406,15 @@ def restore_trash_item(db, user_id: int, trash_id: int) -> dict[str, Any]:
         if not _id_available(db, "companion_memories", m.get("id")):
             m["id"] = f"mem-{secrets.token_hex(8)}"
         restored_id = _insert_row(db, "companion_memories", m, keep_id=True)
+
+    elif kind == "contact":
+        c = dict(payload.get("contact") or {})
+        c["owner_id"] = user_id
+        c["linked_user_id"] = None
+        c["updated_at"] = now
+        if not c.get("bind_token"):
+            c["bind_token"] = "bnd_" + secrets.token_urlsafe(12)
+        restored_id = _insert_row(db, "network_contacts", c, keep_id=_id_available(db, "network_contacts", c.get("id")))
 
     elif kind == "triage_item":
         ti = dict(payload.get("triage_item") or {})

@@ -27,10 +27,10 @@ import { CURRENT_VERSION } from "../releases";
 import { useSwipeDismiss } from "../swipeBack";
 import { clockIn, tzCity } from "../time";
 import type { Cabin } from "../types";
-import { AgentsIcon, CloseIcon, LedgerIcon, LifeIcon, ScheduleIcon, SearchIcon, TriageIcon, TripIcon, WorkIcon } from "./Icons";
+import { AgentsIcon, CloseIcon, ConnectionsIcon, LedgerIcon, LifeIcon, ScheduleIcon, SearchIcon, TriageIcon, TripIcon, WorkIcon } from "./Icons";
 
 const NAV_ICONS: Record<string, (p: { size?: number }) => JSX.Element> = {
-  triage: TriageIcon, schedule: ScheduleIcon, work: WorkIcon, trips: TripIcon, ledger: LedgerIcon, life: LifeIcon, agents: AgentsIcon,
+  triage: TriageIcon, schedule: ScheduleIcon, work: WorkIcon, trips: TripIcon, ledger: LedgerIcon, life: LifeIcon, connections: ConnectionsIcon, agents: AgentsIcon,
 };
 
 function rowIcon(id: string): ReactNode {
@@ -45,6 +45,7 @@ function rowIcon(id: string): ReactNode {
   if (id.startsWith("omni-habit")) return <Repeat {...p} />;
   if (id.startsWith("omni-journal")) return <BookOpen {...p} />;
   if (id.startsWith("omni-mem")) return <Brain {...p} />;
+  if (id.startsWith("omni-contact")) return <Users {...p} />;
   const fixed: Record<string, ReactNode> = {
     "pwa-quick-import": <ScanLine {...p} />,
     "pwa-push-settings": <BellRing {...p} />,
@@ -146,7 +147,7 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
     const nav = (cabin: Cabin, key: string): PaletteRow => ({ id: cabin, label: t(key), keywords: `${key} ${cabin}`, run: () => go(cabin) });
     return [
       nav("triage", "navTriage"), nav("schedule", "navSchedule"), nav("work", "navWork"), nav("trips", "navTrips"),
-      nav("ledger", "navLedger"), nav("life", "navLife"), nav("agents", "navAgents"),
+      nav("ledger", "navLedger"), nav("life", "navLife"), nav("connections", "navConnections"), nav("agents", "navAgents"),
       {
         id: "pwa-quick-import",
         label: t("pwaQuickImportTitle"),
@@ -311,6 +312,30 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
             try { sessionStorage.setItem("orbit.focus_agents_tab", "memory"); } catch { /* ignore */ }
             go("agents");
           },
+        });
+      }
+    }
+    for (const f of state.connections?.friends ?? []) {
+      if (hit(f.display_name) || hit(f.username) || hit(f.alias) || hit(f.role_title)) {
+        out.push({
+          id: `omni-contact-f-${f.friendship_id}`,
+          label: `${f.alias || f.display_name} (@${f.username})`,
+          sub: `${tzCity(f.timezone, locale)} · ${f.timezone.local_time}`,
+          badge: t("navConnections"),
+          keywords: "",
+          run: () => go("connections"),
+        });
+      }
+    }
+    for (const c of state.connections?.external_contacts ?? []) {
+      if (hit(c.display_name) || hit(c.handle) || hit(c.role_title) || hit(c.preferences)) {
+        out.push({
+          id: `omni-contact-c-${c.id}`,
+          label: `${c.display_name}${c.handle ? ` (${c.handle})` : ""}`,
+          sub: `${c.role_title ? `${c.role_title} · ` : ""}${tzCity(c.timezone, locale)}`,
+          badge: t("navConnections"),
+          keywords: "",
+          run: () => go("connections"),
         });
       }
     }

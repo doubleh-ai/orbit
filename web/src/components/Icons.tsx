@@ -66,6 +66,16 @@ export const LifeIcon = ({ size }: P) => (
     <path className="ic-pulse" d="M7.6 11.6h2l1.2-2.2 2 4 1.2-1.8h2.4" />
   </NavSvg>
 );
+export const ConnectionsIcon = ({ size }: P) => (
+  <NavSvg size={size}>
+    <circle className="ic-fill" cx="9" cy="10" r="3.2" />
+    <circle cx="9" cy="10" r="3.2" />
+    <circle cx="17.2" cy="8.2" r="2.3" />
+    <path d="M3.5 18.8c.6-2.9 2.7-4.6 5.5-4.6s4.9 1.7 5.5 4.6" />
+    <path d="M15.2 13.2c2.3-.3 4.3.9 5.2 3.6" />
+    <path d="M4.2 6.2a9.5 9.5 0 0 1 14.2-.5" strokeDasharray="2 2.2" />
+  </NavSvg>
+);
 export const AgentsIcon = ({ size }: P) => (
   <NavSvg size={size}>
     <circle className="ic-fill" cx="8" cy="9" r="3" />

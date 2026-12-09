@@ -12,6 +12,7 @@ const CABIN_TABS: { id: Cabin | "all"; key: string }[] = [
   { id: "schedule", key: "navSchedule" },
   { id: "ledger", key: "navLedger" },
   { id: "life", key: "navLife" },
+  { id: "connections", key: "navConnections" },
   { id: "triage", key: "navTriage" },
   { id: "agents", key: "navAgents" },
 ];

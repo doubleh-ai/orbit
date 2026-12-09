@@ -283,15 +283,27 @@ export function LedgerView() {
 
   const handleAddParticipant = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!book || (!virtualName.trim() && !orbitUsername.trim())) return;
+    const cleanUser = orbitUsername.trim().replace(/^@/, "").trim();
+    if (!book || (!virtualName.trim() && !cleanUser)) return;
     await api(`/api/ledgers/${book.id}/participants`, "POST", {
-      username: orbitUsername.trim(),
+      username: cleanUser,
       display_name: virtualName.trim(),
       role: "editor",
     });
     setVirtualName("");
     setOrbitUsername("");
     await reload();
+  };
+
+  const handleQuickPickConnection = async (displayName: string, username = "") => {
+    if (!book) return;
+    await api(`/api/ledgers/${book.id}/participants`, "POST", {
+      username,
+      display_name: displayName,
+      role: "editor",
+    });
+    await reload();
+    toast(t("connAddedToLedgerToast", { name: displayName, ledger: book.name[locale] }));
   };
 
   const handleRemoveParticipant = async (memberKey: string) => {
@@ -881,6 +893,49 @@ export function LedgerView() {
                 <button type="submit" className="btn primary" style={{ flex: "none" }}>{t("ledgerAddMemberBtn")}</button>
               </div>
             </form>
+
+            {(() => {
+              const existingKeys = new Set(book.participants.map((p) => p.member_key.toLowerCase()));
+              const existingNames = new Set(book.participants.map((p) => p.display_name.toLowerCase()));
+              const availFriends = (state.connections?.friends ?? []).filter(
+                (f) => !existingKeys.has(f.username.toLowerCase()),
+              );
+              const availExternal = (state.connections?.external_contacts ?? []).filter(
+                (c) => !existingNames.has(c.display_name.toLowerCase()),
+              );
+              if (!availFriends.length && !availExternal.length) return null;
+              return (
+                <div className="conn-quick-picker">
+                  <span className="conn-quick-picker-lbl">{t("connQuickPickFriends")}</span>
+                  <div className="conn-quick-chips">
+                    {availFriends.map((f) => (
+                      <button
+                        key={`lf-${f.friendship_id}`}
+                        type="button"
+                        className="conn-quick-chip"
+                        onClick={() => void handleQuickPickConnection(f.alias || f.display_name, f.username)}
+                      >
+                        <PlusIcon size={11} />
+                        <span>{f.alias || f.display_name}</span>
+                        <small>@{f.username}</small>
+                      </button>
+                    ))}
+                    {availExternal.map((c) => (
+                      <button
+                        key={`lc-${c.id}`}
+                        type="button"
+                        className="conn-quick-chip is-external"
+                        onClick={() => void handleQuickPickConnection(c.display_name, "")}
+                      >
+                        <PlusIcon size={11} />
+                        <span>{c.display_name}</span>
+                        {c.handle && <small>{c.handle}</small>}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="ledger-balance-list">
               {book.participants.map((p) => (

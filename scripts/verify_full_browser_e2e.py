@@ -26,7 +26,7 @@ from ui_viewport_gate import _start_ephemeral_orbit, _stop_ephemeral_orbit  # no
 
 PLACEHOLDER_RE = re.compile(r"\{[a-zA-Z_][a-zA-Z0-9_]*\}")
 RAW_KEY_RE = re.compile(
-    r"\b(?:workHealth_|trashKind_|ledgerKind_|ledgerCat_|ledgerSplit_|expCat_|vaultCycle_|lifeMood_|memoryCategory_|chatReason_|role_|group_)[A-Za-z0-9_]+\b"
+    r"\b(?:workHealth_|trashKind_|ledgerKind_|ledgerCat_|ledgerSplit_|expCat_|vaultCycle_|lifeMood_|memoryCategory_|chatReason_|role_|group_|connCircle_)[A-Za-z0-9_]+\b"
 )
 
 
@@ -128,7 +128,7 @@ def run_suite() -> dict:
 
                 page.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.14.0');
+                    localStorage.setItem('orbit.seen_release', 'v0.15.0');
                 }""")
                 page.reload(wait_until="networkidle")
                 page.wait_for_timeout(160)
@@ -167,11 +167,21 @@ def run_suite() -> dict:
                         page.wait_for_timeout(120)
                         audit(page, f"{vp_name}:work_{wv}")
 
-                # Trips / Ledger / Life / Agents
-                for cab in ["trips", "ledger", "life", "agents"]:
+                # Trips / Ledger / Life / Connections / Agents
+                for cab in ["trips", "ledger", "life", "connections", "agents"]:
                     page.goto(f"{base_url}/#{cab}", wait_until="networkidle")
                     page.wait_for_timeout(140)
                     audit(page, f"{vp_name}:{cab}")
+                    if cab == "connections":
+                        orb_tab = page.get_by_role("tab", name="星轨图谱")
+                        if orb_tab.count() > 0:
+                            orb_tab.first.click()
+                            page.wait_for_timeout(140)
+                            audit(page, f"{vp_name}:connections_orbit")
+                        dir_tab = page.get_by_role("tab", name="名录视图")
+                        if dir_tab.count() > 0:
+                            dir_tab.first.click()
+                            page.wait_for_timeout(120)
 
                 if vp_name == "desktop_1360x860":
                     # Triage dismiss -> check Undo toast has interpolated days (no {n})

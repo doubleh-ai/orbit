@@ -273,6 +273,34 @@ def ensure_phase2_demo(db, owner: int) -> None:
             second_title = "整理模型评测样本" if lang == "zh" else "Organize model evaluation samples"
             add_focus_session(db, owner, second_title, 25, 20, "completed", earlier - timedelta(minutes=20), earlier,
                               created_at=earlier)
+    if not db.execute("SELECT 1 FROM friendships WHERE requester_id=? OR addressee_id=? LIMIT 1", (owner, owner)).fetchone():
+        now_ts = _now()
+        for uname, circle_tag, role_lbl, pref_txt in (
+            ("lin", "travel", "设计协作 · 东京", "靠窗座位 · 清淡日料"),
+            ("alex", "work", "后端架构 · 伦敦", "偏好伦敦上午重叠窗同步"),
+        ):
+            peer_row = db.execute("SELECT id, display_name, home_timezone FROM users WHERE username=?", (uname,)).fetchone()
+            if peer_row:
+                db.execute(
+                    "INSERT OR IGNORE INTO friendships(requester_id,addressee_id,status,note,created_at,updated_at) VALUES(?,?,'accepted','',?,?)",
+                    (owner, peer_row["id"], now_ts, now_ts),
+                )
+                db.execute(
+                    "INSERT OR IGNORE INTO network_contacts(owner_id,linked_user_id,display_name,handle,circle,role_title,timezone,preferences,created_at,updated_at) "
+                    "VALUES(?,?,?,'',?,?,?,?,?,?)",
+                    (owner, peer_row["id"], peer_row["display_name"], circle_tag, role_lbl, peer_row["home_timezone"], pref_txt, now_ts, now_ts),
+                )
+    if not db.execute("SELECT 1 FROM network_contacts WHERE owner_id=? AND linked_user_id IS NULL LIMIT 1", (owner,)).fetchone():
+        now_ts = _now()
+        for d_name, hdl, c_tag, r_title, tz_n, hint, pref in (
+            ("陈静", "@jing", "inner", "家人 · 上海", "Asia/Shanghai", "微信已置顶", "海鲜不过敏 · 偏爱直飞午后航班"),
+            ("Kenji Sato", "@kenji", "external", "北海道当地向导", "Asia/Tokyo", "LINE: kenji_sapporo", "熟悉札幌与小樽包车接送"),
+        ):
+            db.execute(
+                "INSERT INTO network_contacts(owner_id,linked_user_id,display_name,handle,circle,role_title,timezone,contact_hint,preferences,bind_token,created_at,updated_at) "
+                "VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?)",
+                (owner, d_name, hdl, c_tag, r_title, tz_n, hint, pref, "bnd_" + secrets.token_urlsafe(12), now_ts, now_ts),
+            )
 
 
 def agent_duty(db, uid: int, day: str) -> None:

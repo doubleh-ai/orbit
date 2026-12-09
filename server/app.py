@@ -33,13 +33,13 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from . import agent_brain, config, heartbeat, ledger, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, trash, travel, trip_hub, webpush, work
+from . import agent_brain, config, connections, heartbeat, ledger, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, trash, travel, trip_hub, webpush, work
 from .db import get_db, init_db
 from .security import hash_password, new_token, throttled, token_hash, verify_password
 
 ROLES_WRITE = ("owner", "editor")
 _revision = {"n": 0}
-LEAD = {"triage": "navi", "schedule": "tempo", "work": "forge", "trips": "roam", "ledger": "iggy", "life": "iggy", "agents": "navi"}
+LEAD = {"triage": "navi", "schedule": "tempo", "work": "forge", "trips": "roam", "ledger": "iggy", "life": "iggy", "connections": "navi", "agents": "navi"}
 AGENT_NAMES = {"navi": "Navi", "tempo": "Tempo", "forge": "Forge", "roam": "Roam", "iggy": "Iggy", "scout": "Scout"}
 DATE_RE = r"^\d{4}-\d{2}-\d{2}$"
 TIME_RE = r"^([01]\d|2[0-3]):[0-5]\d$"
@@ -159,8 +159,16 @@ class ProjectPatch(Body):
 
 
 class MemberInvite(Body):
-    username: str = Field(min_length=3, max_length=32)
+    username: str = Field(min_length=2, max_length=40)
     role: str = Field(default="editor", pattern="^(editor|viewer)$")
+
+    @field_validator("username")
+    @classmethod
+    def clean_user(cls, value: str) -> str:
+        clean = value.strip().lstrip("@").strip().lower()
+        if len(clean) < 2:
+            raise ValueError("username too short")
+        return clean
 
 
 class TaskCreate(Body):
@@ -676,7 +684,7 @@ class ChannelPatch(Body):
 class ChatSend(Body):
     message: str = Field(default="", max_length=2000)
     mode: str = Field(default="router", pattern="^(router|direct|roundtable)$")
-    cabin: str = Field(default="triage", pattern="^(triage|schedule|work|trips|ledger|life|agents)$")
+    cabin: str = Field(default="triage", pattern="^(triage|schedule|work|trips|ledger|life|connections|agents)$")
     project_id: int | None = None
     target: str = Field(default="scout", pattern=f"^({'|'.join(sorted(agent_brain.AGENT_KEYS))})$")
     attachment_ids: list[str] = Field(default_factory=list, max_length=agent_brain.MAX_ATTACHMENTS_PER_MESSAGE)
@@ -1360,6 +1368,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
         ledger_books = _user_ledgers_state(db, uid, today)
         work.enrich_work_projects(db, projects, by_id, tasks)
         trash_sum = trash.trash_summary(db, uid)
+        connections_state = connections.build_connections_state(db, user, now_utc)
     peers = [m["timezone"]["tz"] for m in team.values()]
     shield = None
     for p in projects:
@@ -1386,7 +1395,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
             "memories": memories, "autopilot_runs": autopilot_runs, "focus_summary": focus_summary,
             "habits": habits, "journal_entries": journal_entries, "delegation": delegation,
             "ledgers": ledger_books, "fx_rates": {"rates": fx_map, "source": fx_source, "updated_at": fx_updated_at},
-            "trash_summary": trash_sum}
+            "trash_summary": trash_sum, "connections": connections_state}
 
 
 # ---- projects ----
@@ -2994,6 +3003,21 @@ def decide(item_id: int, body: Decision, ctx=Depends(auth)):
                 _need_task(db, payload["task_id"], uid, write=True)
                 db.execute("UPDATE tasks SET due_date=?, updated_at=? WHERE id=?",
                            (payload["new_due"], int(time.time()), payload["task_id"]))
+            elif item["kind"] == "friend_request":
+                fid = int(payload.get("friendship_id") or 0)
+                if fid:
+                    try:
+                        connections.accept_friend_request(db, uid, fid)
+                    except (LookupError, PermissionError):
+                        pass
+        elif body.action == "dismiss" and item["kind"] == "friend_request":
+            payload = json.loads(item["payload_json"])
+            fid = int(payload.get("friendship_id") or 0)
+            if fid:
+                try:
+                    connections.decline_friend_request(db, uid, fid)
+                except (LookupError, PermissionError):
+                    pass
         trash_id = None
         if body.action == "dismiss":
             trash_id = trash.archive_item(
@@ -6389,6 +6413,303 @@ async def events(request: Request, ctx=Depends(auth)):
 app.include_router(ops.router)
 
 
+# ---- connections cabin (联络舱: bidirectional friends, invite links & external network contacts) ----
+
+class FriendRequestCreate(Body):
+    username: str = Field(min_length=2, max_length=40)
+    note: str = Field(default="", max_length=200)
+    circle: str = Field(default="friend", pattern="^(inner|friend|travel|work|external)$")
+
+
+class FriendRequestDecision(Body):
+    action: Literal["accept", "decline"]
+
+
+class FriendMetaPatch(Body):
+    alias: str | None = Field(default=None, max_length=80)
+    circle: str | None = Field(default=None, pattern="^(inner|friend|travel|work|external)$")
+    role_title: str | None = Field(default=None, max_length=80)
+    contact_hint: str | None = Field(default=None, max_length=120)
+    important_date: str | None = Field(default=None, max_length=20)
+    preferences: str | None = Field(default=None, max_length=240)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class ExternalContactCreate(Body):
+    display_name: str = Field(min_length=1, max_length=80)
+    handle: str = Field(default="", max_length=48)
+    circle: str = Field(default="friend", pattern="^(inner|friend|travel|work|external)$")
+    role_title: str = Field(default="", max_length=80)
+    timezone: str = Field(default="Asia/Shanghai")
+    contact_hint: str = Field(default="", max_length=120)
+    important_date: str = Field(default="", max_length=20)
+    preferences: str = Field(default="", max_length=240)
+    notes: str = Field(default="", max_length=1000)
+
+    _check_tz = field_validator("timezone")(_tz)
+
+
+class ExternalContactPatch(Body):
+    display_name: str | None = Field(default=None, min_length=1, max_length=80)
+    handle: str | None = Field(default=None, max_length=48)
+    circle: str | None = Field(default=None, pattern="^(inner|friend|travel|work|external)$")
+    role_title: str | None = Field(default=None, max_length=80)
+    timezone: str | None = None
+    contact_hint: str | None = Field(default=None, max_length=120)
+    important_date: str | None = Field(default=None, max_length=20)
+    preferences: str | None = Field(default=None, max_length=240)
+    notes: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("timezone")
+    @classmethod
+    def check_opt_tz(cls, value):
+        return _tz(value) if value is not None else value
+
+
+class ExternalContactBindReq(Body):
+    username: str = Field(min_length=2, max_length=40)
+
+
+class FriendLinkPatchReq(Body):
+    enabled: bool | None = None
+    rotate_token: bool = False
+
+
+class FriendInviteBundleReq(Body):
+    contact_id: int | None = None
+    include_signup_code: bool = False
+
+
+class PublicFriendConnectReq(Body):
+    bind_token: str = Field(default="", max_length=64)
+
+
+@app.post("/api/connections/requests", status_code=201)
+def create_friend_request(body: FriendRequestCreate, ctx=Depends(auth)):
+    user = ctx["user"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            res = connections.send_friend_request(db, user, body.username, note=body.note, circle=body.circle)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    bump()
+    return res
+
+
+@app.post("/api/connections/requests/{request_id}/decide")
+def decide_friend_request(request_id: int, body: FriendRequestDecision, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            if body.action == "accept":
+                res = connections.accept_friend_request(db, uid, request_id)
+            else:
+                res = connections.decline_friend_request(db, uid, request_id)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+    bump()
+    return res
+
+
+@app.delete("/api/connections/friends/{friendship_id}")
+def delete_friendship(friendship_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            connections.remove_friendship(db, uid, friendship_id)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+    bump()
+    return {"ok": True}
+
+
+@app.patch("/api/connections/friends/{friend_user_id}/meta")
+def patch_friend_meta(friend_user_id: int, body: FriendMetaPatch, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        pair = connections._find_friendship_pair(db, uid, friend_user_id)
+        if not pair or pair["status"] != "accepted":
+            raise HTTPException(404, "friendship not found")
+        connections.upsert_friend_meta(
+            db,
+            uid,
+            friend_user_id,
+            alias=body.alias,
+            circle=body.circle,
+            role_title=body.role_title,
+            contact_hint=body.contact_hint,
+            important_date=body.important_date,
+            preferences=body.preferences,
+            notes=body.notes,
+        )
+    bump()
+    return {"ok": True}
+
+
+@app.post("/api/connections/contacts", status_code=201)
+def create_network_contact(body: ExternalContactCreate, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            contact = connections.create_external_contact(
+                db,
+                uid,
+                display_name=body.display_name,
+                handle=body.handle,
+                circle=body.circle,
+                role_title=body.role_title,
+                timezone=body.timezone,
+                contact_hint=body.contact_hint,
+                important_date=body.important_date,
+                preferences=body.preferences,
+                notes=body.notes,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    bump()
+    return {"contact": contact}
+
+
+@app.patch("/api/connections/contacts/{contact_id}")
+def patch_network_contact(contact_id: int, body: ExternalContactPatch, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    changes = body.model_dump(exclude_none=True)
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            contact = connections.update_external_contact(db, uid, contact_id, changes)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    bump()
+    return {"contact": contact}
+
+
+@app.delete("/api/connections/contacts/{contact_id}")
+def delete_network_contact(contact_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT * FROM network_contacts WHERE id=? AND owner_id=? AND linked_user_id IS NULL",
+            (contact_id, uid),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "contact not found")
+        trash_id = trash.archive_item(
+            db,
+            user_id=uid,
+            cabin="connections",
+            entity_kind="contact",
+            original_id=contact_id,
+            title_zh=row["display_name"],
+            title_en=row["display_name"],
+            subtitle_zh=f"{row['circle']} · {row['timezone']}",
+            subtitle_en=f"{row['circle']} · {row['timezone']}",
+            payload={"contact": dict(row)},
+        )
+        db.execute("DELETE FROM network_contacts WHERE id=? AND owner_id=?", (contact_id, uid))
+    bump()
+    return {"ok": True, "trash_id": trash_id}
+
+
+@app.post("/api/connections/contacts/{contact_id}/bind")
+def bind_network_contact(contact_id: int, body: ExternalContactBindReq, ctx=Depends(auth)):
+    user = ctx["user"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            res = connections.bind_external_contact_to_user(db, user, contact_id, body.username)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    bump()
+    return res
+
+
+@app.patch("/api/connections/friend-link")
+def patch_friend_link(body: FriendLinkPatchReq, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        link = connections.update_friend_link(db, uid, enabled=body.enabled, rotate_token=body.rotate_token)
+    bump()
+    return {"friend_link": link}
+
+
+@app.post("/api/connections/friend-link/invite-bundle")
+def build_friend_invite_bundle(body: FriendInviteBundleReq, ctx=Depends(auth)):
+    user = ctx["user"]
+    uid = int(user["id"])
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        link = connections.ensure_friend_link(db, uid)
+        if not link["enabled"]:
+            link = connections.update_friend_link(db, uid, enabled=True)
+        params: list[tuple[str, str]] = [("friend", link["token"])]
+        contact_name = ""
+        if body.contact_id is not None:
+            c_row = db.execute(
+                "SELECT display_name, bind_token FROM network_contacts WHERE id=? AND owner_id=? AND linked_user_id IS NULL",
+                (body.contact_id, uid),
+            ).fetchone()
+            if c_row and c_row["bind_token"]:
+                params.append(("bind", c_row["bind_token"]))
+                contact_name = c_row["display_name"]
+        signup_code = ""
+        if body.include_signup_code:
+            try:
+                signup_code = connections.create_signup_invite_for_friend(db, user, label=contact_name or "Friend link")
+                params.append(("invite", signup_code))
+            except PermissionError as exc:
+                raise HTTPException(403, str(exc)) from exc
+        qs = urllib.parse.urlencode(params)
+    bump()
+    return {"path": f"/?{qs}", "signup_code": signup_code}
+
+
+@app.get("/api/public/friend/{token}")
+def get_public_friend_info(token: str, bind: str = ""):
+    if throttled(f"pub-friend:{token}", limit=30, window=60):
+        raise HTTPException(429, "too many requests", headers=PUBLIC_LINK_HEADERS)
+    with get_db() as db:
+        try:
+            payload = connections.get_public_friend_link_info(db, token, bind_token=bind)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc), headers=PUBLIC_LINK_HEADERS) from exc
+    return JSONResponse(payload, headers=PUBLIC_LINK_HEADERS)
+
+
+@app.post("/api/public/friend/{token}/connect")
+def accept_public_friend_link(token: str, body: PublicFriendConnectReq, ctx=Depends(auth)):
+    user = ctx["user"]
+    if throttled(f"pub-friend-conn:{user['id']}", limit=20, window=60):
+        raise HTTPException(429, "too many requests", headers=PUBLIC_LINK_HEADERS)
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            res = connections.connect_via_friend_token(db, user, token, bind_token=body.bind_token)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc), headers=PUBLIC_LINK_HEADERS) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc), headers=PUBLIC_LINK_HEADERS) from exc
+    bump()
+    return JSONResponse(res, headers=PUBLIC_LINK_HEADERS)
+
+
 _VALID_UI_BGS = {"#131917", "#101114", "#131312", "#faf8f3", "#fafafa", "#faf8f5"}
 
 
@@ -6456,6 +6777,6 @@ def spa(path: str, request: Request):
         return FileResponse(target)
     index = config.WEB_DIST / "index.html"
     if index.is_file():
-        headers = PUBLIC_LINK_HEADERS if any(k in request.query_params for k in ("trip", "trip_coop", "meet", "portal", "ledger", "project")) else None
+        headers = PUBLIC_LINK_HEADERS if any(k in request.query_params for k in ("trip", "trip_coop", "meet", "portal", "ledger", "project", "friend")) else None
         return FileResponse(index, headers=headers)
     return JSONResponse({"detail": "frontend not built: run `npm run build` in web/"}, status_code=503)

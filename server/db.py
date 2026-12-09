@@ -508,7 +508,7 @@ CREATE INDEX IF NOT EXISTS ledger_entries_ledger_created ON ledger_entries(ledge
 CREATE TABLE IF NOT EXISTS trash_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  cabin TEXT NOT NULL CHECK(cabin IN ('triage','schedule','work','trips','ledger','life','agents')),
+  cabin TEXT NOT NULL CHECK(cabin IN ('triage','schedule','work','trips','ledger','life','connections','agents')),
   entity_kind TEXT NOT NULL,
   original_id TEXT NOT NULL,
   title_zh TEXT NOT NULL,
@@ -591,6 +591,46 @@ CREATE TABLE IF NOT EXISTS user_gdrive_configs (
   last_error TEXT NOT NULL DEFAULT '',
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS user_friend_links (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  token TEXT NOT NULL UNIQUE,
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS friendships (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  requester_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  addressee_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','accepted')),
+  note TEXT NOT NULL DEFAULT '',
+  triage_id INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE(requester_id, addressee_id),
+  CHECK(requester_id != addressee_id)
+);
+CREATE INDEX IF NOT EXISTS friendships_addressee ON friendships(addressee_id, status);
+CREATE INDEX IF NOT EXISTS friendships_requester ON friendships(requester_id, status);
+CREATE TABLE IF NOT EXISTS network_contacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  linked_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  display_name TEXT NOT NULL,
+  handle TEXT NOT NULL DEFAULT '',
+  circle TEXT NOT NULL DEFAULT 'friend' CHECK(circle IN ('inner','friend','travel','work','external')),
+  role_title TEXT NOT NULL DEFAULT '',
+  timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+  contact_hint TEXT NOT NULL DEFAULT '',
+  important_date TEXT NOT NULL DEFAULT '',
+  preferences TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  bind_token TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS network_contacts_owner ON network_contacts(owner_id, circle, id);
+CREATE UNIQUE INDEX IF NOT EXISTS network_contacts_owner_linked ON network_contacts(owner_id, linked_user_id)
+  WHERE linked_user_id IS NOT NULL;
 """
 
 
@@ -674,6 +714,31 @@ def _allow_cel_avatar_style(db) -> None:
         raise RuntimeError("personal_agents avatar_style constraint migration failed integrity check")
 
 
+def _allow_connections_trash_cabin(db) -> None:
+    """Expand trash_items.cabin CHECK constraint in place to include 'connections'."""
+    row = db.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name='trash_items'").fetchone()
+    if not row:
+        return
+    schema = row[0]
+    new_check = "cabin TEXT NOT NULL CHECK(cabin IN ('triage','schedule','work','trips','ledger','life','connections','agents'))"
+    old_check = "cabin TEXT NOT NULL CHECK(cabin IN ('triage','schedule','work','trips','ledger','life','agents'))"
+    if new_check in schema or schema.count(old_check) != 1:
+        return
+    version = db.execute("PRAGMA schema_version").fetchone()[0]
+    db.execute("PRAGMA writable_schema=ON")
+    try:
+        db.execute(
+            "UPDATE sqlite_schema SET sql=? WHERE type='table' AND name='trash_items'",
+            (schema.replace(old_check, new_check),),
+        )
+        db.execute(f"PRAGMA schema_version={version + 1}")
+    finally:
+        db.execute("PRAGMA writable_schema=RESET")
+        db.execute("PRAGMA writable_schema=OFF")
+    if db.execute("PRAGMA integrity_check('trash_items')").fetchone()[0] != "ok":
+        raise RuntimeError("trash_items cabin constraint migration failed integrity check")
+
+
 def init_db() -> None:
     with get_db() as db:
         db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
@@ -697,6 +762,7 @@ def init_db() -> None:
         db.execute("CREATE INDEX IF NOT EXISTS autopilot_runs_user_duty ON autopilot_runs(user_id, duty_key)")
         _allow_unassigned_tasks(db)
         _allow_cel_avatar_style(db)
+        _allow_connections_trash_cabin(db)
         if not db.execute("SELECT 1 FROM system_settings WHERE key='companions_cel_default_v1'").fetchone():
             db.execute("UPDATE personal_agents SET avatar_style='cel' WHERE avatar_style='matte'")
             db.execute(

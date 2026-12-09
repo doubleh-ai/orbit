@@ -3,7 +3,7 @@ export type Theme = "light" | "dark";
 export type Skin = "companion" | "minimal";
 export type MinimalTone = "graphite" | "stone";
 export type ProjectHealth = "on_track" | "at_risk" | "off_track";
-export type Cabin = "triage" | "schedule" | "work" | "trips" | "ledger" | "life" | "agents";
+export type Cabin = "triage" | "schedule" | "work" | "trips" | "ledger" | "life" | "connections" | "agents";
 export type Bi = { zh: string; en: string };
 export type TzState = "work" | "evening" | "quiet";
 export interface TzSnap { tz: string; city: string; city_name?: Bi; offset: string; local_time: string; date: string; state: TzState }
@@ -238,7 +238,7 @@ export interface AutopilotRun {
 }
 export interface Channel { id: number; provider: string; label: string; enabled: boolean; min_tier: string; respect_focus_dnd: boolean; webhook_url?: string }
 export interface ManifestStep { kind: string; title: string; title_en?: string; start?: string; end?: string; date?: string; [k: string]: unknown }
-export type ChatActionKind = "create_trip" | "create_task" | "update_task" | "create_trip_item" | "update_trip_item" | "delete_trip_item" | "create_trip_todo" | "update_trip_memo" | "add_trip_expense" | "add_ledger_expense" | "create_booking" | "create_block" | "move_block" | "delete_block" | "toggle_habit" | "create_vault_item" | "update_vault_item" | "save_memory" | "manifest";
+export type ChatActionKind = "create_trip" | "create_task" | "update_task" | "create_trip_item" | "update_trip_item" | "delete_trip_item" | "create_trip_todo" | "update_trip_memo" | "add_trip_expense" | "add_ledger_expense" | "create_booking" | "create_block" | "move_block" | "delete_block" | "toggle_habit" | "create_vault_item" | "update_vault_item" | "create_contact" | "save_memory" | "manifest";
 export interface ChatAction { kind: ChatActionKind; title: string; steps?: ManifestStep[]; [k: string]: unknown }
 export interface ChatActionResult {
   type: ChatActionKind; status: "applied" | "queued" | "observed" | "skipped" | "undone"; id?: string | number; title?: string;
@@ -405,7 +405,7 @@ export interface OrbitUiIntent {
   action_id: string;
   change_kind: "navigate" | "write";
   cabin: Cabin;
-  target_kind?: "cabin" | "trip" | "task" | "block" | "trip_item" | "vault" | "memory" | "ritual" | "week";
+  target_kind?: "cabin" | "trip" | "task" | "block" | "trip_item" | "vault" | "memory" | "ritual" | "week" | "contact";
   target_id?: string | number;
   date?: string;
   label: Bi;
@@ -617,6 +617,81 @@ export interface SharedScheduleData {
   trips: SharedTrip[];
   catalog?: { tz: string; city: string; offset: string }[];
 }
+export type ConnectionCircle = "inner" | "friend" | "travel" | "work" | "external";
+export interface FriendLinkInfo {
+  enabled: boolean;
+  token: string;
+  path: string;
+}
+export interface PlatformFriend {
+  friendship_id: number;
+  contact_id: number | null;
+  user_id: number;
+  username: string;
+  display_name: string;
+  alias: string;
+  circle: ConnectionCircle;
+  role_title: string;
+  timezone: TzSnap;
+  contact_hint: string;
+  important_date: string;
+  preferences: string;
+  notes: string;
+  connected_at: number;
+}
+export interface ExternalContact {
+  id: number;
+  display_name: string;
+  handle: string;
+  circle: ConnectionCircle;
+  role_title: string;
+  timezone: TzSnap;
+  contact_hint: string;
+  important_date: string;
+  preferences: string;
+  notes: string;
+  bind_token: string;
+  created_at: number;
+  updated_at: number;
+}
+export interface IncomingFriendRequest {
+  id: number;
+  from_user_id: number;
+  username: string;
+  display_name: string;
+  timezone: TzSnap;
+  note: string;
+  created_at: number;
+}
+export interface OutgoingFriendRequest {
+  id: number;
+  to_user_id: number;
+  username: string;
+  display_name: string;
+  timezone: TzSnap;
+  note: string;
+  created_at: number;
+}
+export interface ConnectionsState {
+  friends: PlatformFriend[];
+  external_contacts: ExternalContact[];
+  incoming_requests: IncomingFriendRequest[];
+  outgoing_requests: OutgoingFriendRequest[];
+  friend_link: FriendLinkInfo;
+  can_issue_signup_invite: boolean;
+}
+export interface PublicFriendLinkData {
+  host: {
+    username: string;
+    display_name: string;
+    timezone: string;
+    city: string;
+    city_name: Bi;
+    offset: string;
+  };
+  bind_contact_name: string;
+  registration_mode: "open" | "invite_only" | "closed" | "bootstrap";
+}
 export interface OrbitState {
   user: UserInfo; today: string; schedule_date: string; version?: string; projects: Project[]; tasks: Task[]; trip_items: TripItem[];
   trip_expenses: Record<number, ExpenseSummary>; schedule: Block[]; tz_jump: TzJump | null; free_slots: Overlap[];
@@ -635,6 +710,7 @@ export interface OrbitState {
   triage: TriageItem[]; agents: Agent[]; channels: Channel[]; messages: Message[]; revision: number;
   memories: CompanionMemory[]; autopilot_runs: AutopilotRun[];
   delegation: DelegationState;
+  connections?: ConnectionsState;
   ledgers?: LedgerBook[];
   fx_rates?: FxRatesInfo;
   trash_summary?: TrashSummary;

@@ -484,6 +484,10 @@ def reverse_run_action(db, user_id: int, payload: dict) -> None:
             "UPDATE projects SET trip_memo_md=?, trip_memo_updated_by=?, trip_memo_updated_at=? WHERE id=?",
             (payload.get("prev_md", ""), payload.get("prev_by", ""), int(payload.get("prev_at") or 0), pid),
         )
+    elif kind == "delete_contact":
+        cid = payload.get("contact_id")
+        if db.execute("DELETE FROM network_contacts WHERE id=? AND owner_id=? AND linked_user_id IS NULL", (cid, user_id)).rowcount != 1:
+            raise ValueError("contact is no longer available to undo")
     else:
         raise ValueError("run has no reversible action")
 

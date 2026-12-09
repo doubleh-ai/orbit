@@ -110,6 +110,7 @@ function findTargetElement(intent: OrbitUiIntent): HTMLElement | null {
   if (intent.target_kind === "block" && id) selectors.push(`[data-block-id="${CSS.escape(id)}"]`);
   if (intent.target_kind === "trip_item" && id) selectors.push(`[data-trip-item-id="${CSS.escape(id)}"]`);
   if (intent.target_kind === "vault" && id) selectors.push(`[data-vault-id="${CSS.escape(id)}"]`);
+  if (intent.target_kind === "contact" && id) selectors.push(`[data-contact-id="${CSS.escape(id)}"]`);
   if (intent.target_kind === "memory") selectors.push(".memory-duty");
   selectors.push(".cabin-stage .card", ".cabin-stage section", ".cabin-stage");
   for (const sel of selectors) {

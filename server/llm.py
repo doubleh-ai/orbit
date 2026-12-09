@@ -113,10 +113,11 @@ Available action formats (use one actual value wherever options are shown):
 {"type":"toggle_habit","habit_id":123,"done":true}
 {"type":"create_vault_item","title":"...","category":"document|warranty|subscription","expires_on":"YYYY-MM-DD"}
 {"type":"update_vault_item","item_id":123,"title":"... (optional)","expires_on":"YYYY-MM-DD (optional)","amount":38,"currency":"CNY","billing_cycle":"monthly|quarterly|yearly|once"}
+{"type":"create_contact","display_name":"...","handle":"@alias or empty","circle":"inner|friend|travel|work|external","role_title":"...","timezone":"IANA/Zone","preferences":"...","notes":"..."}
 {"type":"save_memory","agent_key":"navi|tempo|forge|roam|iggy|scout|orbit|atlas|voyager|hearth","category":"preference|schedule_rule|fact|style","content":"..."}
 {"type":"manifest","cards":[...allowed actions...]}
 When the user states a lasting preference or recurring scheduling rule (e.g. "no meetings on Friday", "prefer morning deep work"), you may emit save_memory alongside your reply.
-When the user asks to open or jump to a cabin or ritual, you may also include optional "navigate_to":"triage|schedule|work|trips|ledger|life|agents" or "open_ritual":"kickoff|shutdown".
+When the user asks to open or jump to a cabin or ritual, you may also include optional "navigate_to":"triage|schedule|work|trips|ledger|life|connections|agents" or "open_ritual":"kickoff|shutdown".
 Outer format: {"reply":"...","actions":[]}.
 """
 _WEB_SEARCH_INSTRUCTIONS = (

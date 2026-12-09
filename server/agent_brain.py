@@ -534,7 +534,9 @@ CABIN_LABELS: dict[str, dict[str, str]] = {
     "schedule": {"zh": "日程与时区", "en": "Schedule & TZ"},
     "work": {"zh": "工作舱", "en": "Work"},
     "trips": {"zh": "出行舱", "en": "Trips"},
+    "ledger": {"zh": "账本舱", "en": "Ledger"},
     "life": {"zh": "生活舱", "en": "Life"},
+    "connections": {"zh": "联络舱", "en": "Connections"},
     "agents": {"zh": "六席伙伴", "en": "Six Companions"},
 }
 _NAV_VERB_RE = re.compile(
@@ -594,6 +596,7 @@ def detect_navigation_intent(text: str) -> dict | None:
         ("work", r"工作舱|看板|任务板|\b(?:work\s+cabin|work\s+board|kanban|work)\b"),
         ("trips", r"出行舱|行程舱|差旅|\b(?:trips?|itinerary|travel)\b"),
         ("life", r"生活舱|生活金库|习惯打卡|\b(?:life\s+cabin|life\s+vault|habits?|life)\b"),
+        ("connections", r"联络舱|好友|关系网|同路人|\b(?:connections?|friends?|contacts?|network)\b"),
         ("agents", r"六席伙伴|伙伴舱|记忆与值守|\b(?:companions?|agents?|memory|duty)\b"),
         ("triage", r"分诊台|首页|总览|\b(?:triage|home|inbox)\b"),
     ):
@@ -683,6 +686,7 @@ def intents_for_results(results: list[dict]) -> list[dict]:
         "toggle_habit": ("life", "habit", "life.focus_habit", "定位至习惯打卡", "Focus habit"),
         "create_vault_item": ("life", "vault", "life.focus_vault", "定位至生活金库", "Focus vault item"),
         "update_vault_item": ("life", "vault", "life.focus_vault", "定位至生活金库", "Focus vault item"),
+        "create_contact": ("connections", "cabin", "cabin.switch", "打开联络舱", "Open Connections"),
         "save_memory": ("agents", "memory", "agents.focus_memory", "定位至伙伴记忆", "Focus memory"),
     }
     has_created_trip = any(r.get("status") == "applied" and r.get("type") == "create_trip" for r in results)
@@ -996,7 +1000,7 @@ def explicit_chat_action(text: str, agent_key: str) -> dict | None:
 _ACTION_TYPES = frozenset((
     "create_trip", "create_task", "update_task", "create_block", "move_block", "delete_block",
     "create_trip_item", "update_trip_item", "delete_trip_item", "add_trip_expense", "add_ledger_expense",
-    "create_trip_todo", "update_trip_memo",
+    "create_trip_todo", "update_trip_memo", "create_contact",
     "toggle_habit", "create_vault_item", "update_vault_item", "save_memory",
 ))
 # Gateway categories are normalized to the existing Work, Schedule, Trip and Life Vault schemas.
@@ -1084,6 +1088,26 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
                 "title": f"{trip_row['name_zh']} · 备忘录", "title_en": f"{trip_row['name_en']} · Memo",
             }
         return None
+    if kind == "create_contact":
+        c_name = _text(action, "display_name", 80) or _text(action, "title", 80)
+        if not c_name:
+            return None
+        c_circle = _text(action, "circle", 20).lower()
+        if c_circle not in ("inner", "friend", "travel", "work", "external"):
+            c_circle = "friend"
+        c_tz = _valid_tz(_text(action, "timezone", 40), "Asia/Shanghai")
+        return {
+            "type": "create_contact",
+            "title": c_name,
+            "title_en": c_name,
+            "display_name": c_name,
+            "handle": _text(action, "handle", 48),
+            "circle": c_circle,
+            "role_title": _text(action, "role_title", 80),
+            "timezone": c_tz,
+            "preferences": _text(action, "preferences", 240),
+            "notes": _text(action, "notes", 500),
+        }
     if kind == "create_trip_todo":
         trip_id = _ref(action, "trip_id")
         raw_trip = action.get("trip_id")
@@ -1391,6 +1415,26 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             dest_zh=action.get("destination") or title, dest_en=action.get("destination") or title,
         )
         return ref, {"kind": "delete_trip_project", "project_id": ref}
+    if kind == "create_contact":
+        c_name = _text(action, "display_name", 80) or _text(action, "title", 80)
+        if not c_name:
+            return None
+        c_circle = _text(action, "circle", 20).lower()
+        if c_circle not in ("inner", "friend", "travel", "work", "external"):
+            c_circle = "friend"
+        c_tz = _valid_tz(_text(action, "timezone", 40), "Asia/Shanghai")
+        return {
+            "type": "create_contact",
+            "title": c_name,
+            "title_en": c_name,
+            "display_name": c_name,
+            "handle": _text(action, "handle", 48),
+            "circle": c_circle,
+            "role_title": _text(action, "role_title", 80),
+            "timezone": c_tz,
+            "preferences": _text(action, "preferences", 240),
+            "notes": _text(action, "notes", 500),
+        }
     if kind == "create_trip_todo":
         target_trip_id = action["trip_id"] if action.get("trip_id") is not None else created_trip_id
         if target_trip_id is None:
@@ -1462,6 +1506,26 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
                 "title": f"{trip_row['name_zh']} · 备忘录", "title_en": f"{trip_row['name_en']} · Memo",
             }
         return None
+    if kind == "create_contact":
+        c_name = _text(action, "display_name", 80) or _text(action, "title", 80)
+        if not c_name:
+            return None
+        c_circle = _text(action, "circle", 20).lower()
+        if c_circle not in ("inner", "friend", "travel", "work", "external"):
+            c_circle = "friend"
+        c_tz = _valid_tz(_text(action, "timezone", 40), "Asia/Shanghai")
+        return {
+            "type": "create_contact",
+            "title": c_name,
+            "title_en": c_name,
+            "display_name": c_name,
+            "handle": _text(action, "handle", 48),
+            "circle": c_circle,
+            "role_title": _text(action, "role_title", 80),
+            "timezone": c_tz,
+            "preferences": _text(action, "preferences", 240),
+            "notes": _text(action, "notes", 500),
+        }
     if kind == "create_trip_todo":
         trip_id = _ref(action, "trip_id")
         raw_trip = action.get("trip_id")
@@ -1644,6 +1708,20 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
     if kind == "create_vault_item":
         ref = seed.add_vault_item(db, user_id, _VAULT_KINDS[action["category"]], title, title, action["expires_on"])
         return ref, {"kind": "delete_vault_item", "item_id": ref}
+    if kind == "create_contact":
+        from . import connections as conn_mod
+        created = conn_mod.create_external_contact(
+            db,
+            user_id,
+            display_name=action["display_name"],
+            handle=action.get("handle", ""),
+            circle=action.get("circle", "friend"),
+            role_title=action.get("role_title", ""),
+            timezone=action.get("timezone", "Asia/Shanghai"),
+            preferences=action.get("preferences", ""),
+            notes=action.get("notes", ""),
+        )
+        return created["id"], {"kind": "delete_contact", "contact_id": created["id"]}
     raise ValueError("unknown companion action")
 
 

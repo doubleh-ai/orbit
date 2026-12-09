@@ -259,16 +259,42 @@ export function WorkView() {
     setShareOpen(true);
   }
 
-  async function sendInvite(form: HTMLFormElement) {
+  const [workNotFoundUser, setWorkNotFoundUser] = useState("");
+
+  async function sendInvite(form: HTMLFormElement, overrideUser?: string) {
     if (!project) return;
     const data = new FormData(form);
+    const uname = (overrideUser ?? String(data.get("username") ?? "")).trim().replace(/^@/, "").trim();
+    if (!uname) return;
+    setWorkNotFoundUser("");
     try {
-      await api(`/api/projects/${project.id}/members`, "POST", { username: String(data.get("username")).trim(), role: String(data.get("role")) });
+      await api(`/api/projects/${project.id}/members`, "POST", { username: uname, role: String(data.get("role") || "editor") });
       toast(t("inviteSent"));
       setInvite(false);
       await run(async () => undefined);
     } catch (e) {
-      toast(e instanceof ApiError && e.status === 404 ? t("userNotFound") : t("inviteFailed"));
+      if (e instanceof ApiError && e.status === 404) {
+        setWorkNotFoundUser(uname);
+      } else {
+        toast(t("inviteFailed"));
+      }
+    }
+  }
+
+  async function saveMissingWorkContact(uname: string) {
+    try {
+      await api("/api/connections/contacts", "POST", {
+        display_name: uname,
+        handle: `@${uname}`,
+        circle: "work",
+        timezone: project?.timezone || state.user.home_timezone || "Asia/Shanghai",
+      });
+      setWorkNotFoundUser("");
+      setInvite(false);
+      await run(async () => undefined);
+      toast(t("connSavedExternalToast", { name: uname }));
+    } catch {
+      toast(t("actionFailed"));
     }
   }
 
@@ -971,15 +997,58 @@ export function WorkView() {
       )}
 
       {invite && project && (
-        <Modal title={t("inviteTitle")} closeLabel={t("close")} onClose={() => setInvite(false)}>
+        <Modal title={t("inviteTitle")} closeLabel={t("close")} onClose={() => { setInvite(false); setWorkNotFoundUser(""); }}>
           <p className="muted">{t("inviteHint")}</p>
           <form className="stack" onSubmit={(e) => { e.preventDefault(); void sendInvite(e.currentTarget); }}>
-            <input name="username" placeholder={t("inviteUser")} required minLength={3} maxLength={32} autoFocus />
+            <input
+              name="username"
+              placeholder={t("inviteUser")}
+              required
+              minLength={2}
+              maxLength={40}
+              autoFocus
+              onChange={() => { if (workNotFoundUser) setWorkNotFoundUser(""); }}
+            />
             <Select name="role" ariaLabel={t("inviteTitle")} defaultValue="editor" options={[
               { value: "editor", label: t("role_editor") },
               { value: "viewer", label: t("role_viewer") },
             ]} />
-            <div className="row-gap end"><button type="button" className="btn" onClick={() => setInvite(false)}>{t("cancel")}</button><button className="btn primary">{t("sendInvite")}</button></div>
+            {workNotFoundUser && (
+              <div className="conn-fallback-box" role="status">
+                <p>{t("connUserNotFoundFallback", { user: workNotFoundUser })}</p>
+                <button type="button" className="btn sm primary" onClick={() => void saveMissingWorkContact(workNotFoundUser)}>
+                  <span>{t("connWorkFallbackSaveBtn")}</span>
+                </button>
+              </div>
+            )}
+            {(() => {
+              const curMembers = new Set(project.members.map((m) => m.username.toLowerCase()));
+              const avail = (state.connections?.friends ?? []).filter((f) => !curMembers.has(f.username.toLowerCase()));
+              if (!avail.length) return null;
+              return (
+                <div className="conn-quick-picker">
+                  <span className="conn-quick-picker-lbl">{t("connQuickPickFriends")}</span>
+                  <div className="conn-quick-chips">
+                    {avail.map((f) => (
+                      <button
+                        key={f.friendship_id}
+                        type="button"
+                        className="conn-quick-chip"
+                        onClick={(e) => {
+                          const form = e.currentTarget.closest("form");
+                          if (form) void sendInvite(form, f.username);
+                        }}
+                      >
+                        <PlusIcon size={11} />
+                        <span>{f.alias || f.display_name}</span>
+                        <small>@{f.username}</small>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+            <div className="row-gap end"><button type="button" className="btn" onClick={() => { setInvite(false); setWorkNotFoundUser(""); }}>{t("cancel")}</button><button className="btn primary">{t("sendInvite")}</button></div>
           </form>
         </Modal>
       )}

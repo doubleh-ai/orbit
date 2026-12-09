@@ -19,6 +19,67 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "connections_orbit_graph":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="22" y="20" width="160" height="116" rx="10" className="rn-card-surface" />
+            <circle cx="102" cy="78" r="26" fill="none" stroke="var(--accent)" strokeOpacity="0.38" strokeWidth="1.2" />
+            <circle cx="102" cy="78" r="44" fill="none" stroke="currentColor" strokeOpacity="0.16" strokeWidth="1.1" strokeDasharray="3 3" />
+            <line x1="102" y1="78" x2="126" y2="62" stroke="var(--accent)" strokeOpacity="0.6" strokeWidth="1.4" strokeDasharray="2 2" />
+            <circle cx="102" cy="78" r="10" fill="var(--accent)" fillOpacity="0.18" stroke="var(--accent)" strokeWidth="1.6" />
+            <text x="102" y="81" textAnchor="middle" className="rn-txt-bold">{zh ? "你" : "You"}</text>
+            <circle cx="126" cy="62" r="7.5" className="rn-card-tint" stroke="var(--accent)" strokeWidth="1.6" />
+            <text x="126" y="65" textAnchor="middle" className="rn-mono-sm">L</text>
+            <circle cx="77" cy="92" r="7.5" className="rn-card-tint" stroke="var(--accent)" strokeWidth="1.6" />
+            <text x="77" y="95" textAnchor="middle" className="rn-mono-sm">A</text>
+            <circle cx="64" cy="56" r="7.5" className="rn-card-tint" stroke="currentColor" strokeOpacity="0.55" strokeWidth="1.3" strokeDasharray="2.5 2" />
+            <text x="64" y="59" textAnchor="middle" className="rn-mono-sm">C</text>
+            <circle cx="141" cy="96" r="7.5" className="rn-card-tint" stroke="currentColor" strokeOpacity="0.55" strokeWidth="1.3" strokeDasharray="2.5 2" />
+            <text x="141" y="99" textAnchor="middle" className="rn-mono-sm">K</text>
+            <text x="102" y="130" textAnchor="middle" className="rn-mono-sm">{zh ? "同心星轨 · 好友与外部关系网" : "Concentric Orbit Network"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="190" y="20" width="148" height="116" rx="10" className="rn-card-surface" />
+            <rect x="198" y="28" width="132" height="32" rx="7" fill="var(--accent)" fillOpacity="0.14" stroke="var(--accent)" strokeOpacity="0.38" />
+            <text x="264" y="42" textAnchor="middle" className="rn-txt-bold">{zh ? "专属加友与注册邀请" : "Personal Friend Link"}</text>
+            <text x="264" y="54" textAnchor="middle" className="rn-mono-sm">/?friend=...&amp;invite</text>
+            <rect x="198" y="68" width="132" height="26" rx="6" className="rn-card-tint" />
+            <text x="264" y="85" textAnchor="middle" className="rn-mono-sm">{zh ? "外部档案绑定后自动升级" : "Auto-merge on signup"}</text>
+            <rect x="198" y="100" width="132" height="24" rx="6" className="rn-card-tint" />
+            <text x="264" y="116" textAnchor="middle" className="rn-mono-sm">{zh ? "时区 · 偏好 · 30天垃圾站" : "TZ · Prefs · 30d Trash"}</text>
+          </g>
+        </svg>
+      );
+
+    case "cross_cabin_network_picker":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="22" y="20" width="152" height="116" rx="10" className="rn-card-surface" />
+            <text x="98" y="38" textAnchor="middle" className="rn-txt-bold">{zh ? "跨舱一键点选同路人" : "1-Tap Cabin Picker"}</text>
+            <rect x="30" y="48" width="64" height="22" rx="11" fill="var(--accent)" fillOpacity="0.14" stroke="var(--accent)" strokeOpacity="0.38" />
+            <text x="62" y="62" textAnchor="middle" className="rn-mono-sm">+ @lin</text>
+            <rect x="100" y="48" width="66" height="22" rx="11" fill="var(--accent)" fillOpacity="0.14" stroke="var(--accent)" strokeOpacity="0.38" />
+            <text x="133" y="62" textAnchor="middle" className="rn-mono-sm">+ @alex</text>
+            <rect x="30" y="76" width="136" height="22" rx="11" className="rn-card-tint" strokeDasharray="3 2" />
+            <text x="98" y="90" textAnchor="middle" className="rn-mono-sm">{zh ? "+ 陈静 · 外部成员" : "+ Mei · External"}</text>
+            <text x="98" y="119" textAnchor="middle" className="rn-mono-sm">{zh ? "出行 · 账本 · 工作 · 日程" : "Trips · Ledger · Work · TZ"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="182" y="20" width="156" height="116" rx="10" className="rn-card-surface" />
+            <rect x="190" y="28" width="140" height="24" rx="6" className="rn-card-tint" />
+            <text x="200" y="44" className="rn-mono-sm">@briedgy</text>
+            <rect x="190" y="60" width="140" height="66" rx="8" fill="var(--accent)" fillOpacity="0.13" stroke="var(--accent)" strokeOpacity="0.4" />
+            <text x="260" y="79" textAnchor="middle" className="rn-txt-bold">{zh ? "未注册账号智能引导" : "Smart External Fallback"}</text>
+            <text x="260" y="96" textAnchor="middle" className="rn-mono-sm">{zh ? "一键存入联络舱关系网" : "Save to Connections"}</text>
+            <text x="260" y="113" textAnchor="middle" className="rn-mono-sm">{zh ? "并复制免注册同行链接" : "& Copy Co-op Link"}</text>
+          </g>
+        </svg>
+      );
+
     case "agent_pdf_gdrive_vault":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

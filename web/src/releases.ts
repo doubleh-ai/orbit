@@ -1,9 +1,11 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.14.0";
+export const CURRENT_VERSION = "v0.15.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "connections_orbit_graph"
+  | "cross_cabin_network_picker"
   | "trip_coop_vault_memo"
   | "agent_pdf_gdrive_vault"
   | "android_gesture_bar_fusion"
@@ -72,6 +74,78 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.15.0",
+    date: "2026-12-09",
+    headline: {
+      zh: "全新独立「联络舱」 · 平台双向好友与专属加友链接 · 外部关系网档案自动升级 · 同心星轨图谱与跨舱快捷选人",
+      en: "New Connections Cabin · Bidirectional Orbit Friends & Personal Invite Links · External Network Profiles · Concentric Orbit Map & Cross-Cabin Picker",
+    },
+    intro: {
+      zh: "正式推出独立一级舱位「联络舱」：既支持平台内成员双向加好友、分诊台一键审批与专属加友链接（支持附带单次注册码邀请新朋友），也能把尚未注册的家人、同行旅伴与外部合作伙伴沉淀进关系网档案；内置名录卡片与同心星轨图谱双视图，并将快捷选人器与未注册账号智能引导打通至出行舱、账本舱、工作舱与日程授权。",
+      en: "Introduces Connections as a dedicated cabin combining bidirectional Orbit friendships, Triage approval cards, and personal friend links (with optional single-use signup invite bundles) alongside rich external relationship profiles that auto-upgrade when contacts join Orbit — complete with an interactive Concentric Orbit Map and 1-tap person pickers across Trips, Ledgers, Work, and Schedule.",
+    },
+    features: [
+      {
+        id: "connections-cabin-orbit-map",
+        tag: { zh: "联络舱 · 星轨图谱", en: "Connections · Orbit Map" },
+        title: {
+          zh: "平台双向好友 + 外部关系网双轨沉淀 · 专属加友链接与注册邀请包 · 同心星轨图谱",
+          en: "Bidirectional Orbit Friends + External Relationship Profiles · Personal Friend Links · Concentric Orbit Map",
+        },
+        summary: {
+          zh: "在一个清爽克制的联络中心同时管理平台好友与尚未注册的外部关系人，实时查看各方当地城市时钟与昼夜节律，并通过三层同心星轨直观俯瞰核心家人、挚友旅伴与外部协作网。",
+          en: "Manage both Orbit friends and non-registered external contacts in one calm directory with live local clocks, timezone rhythm dots, and an interactive 3-ring Concentric Orbit Map.",
+        },
+        points: {
+          zh: [
+            "双向好友申请与分诊台联动：支持输入用户名（自动兼容带 @ 前缀）发送好友申请，对方可在分诊台待确认卡片或联络舱顶部一键接受连接；反向待处理申请自动双向合并通过。",
+            "专属加友链接与单次注册码邀请包：每位用户拥有可随时开关或重置的 /?friend= 专属链接，实例管理员更可一键生成附带 14 天单次注册码的组合邀请链接，新朋友点开即可完成注册并自动成为好友。",
+            "外部关系网档案与无感绑定升级：为未注册的家人、向导或合作方记录圈层（核心家人 / 挚友 / 旅伴 / 同事协作 / 外部伙伴）、常驻时区、联络渠道、纪念日与同行偏好；删除支持 30 天垃圾站撤回，且对方日后通过绑定链接或同名 @账号加入时自动原地升级为平台好友。",
+            "名录视图与同心星轨图谱双模式：支持按成员类型、五大圈层与关键词检索，切换至星轨图谱即可按内轨、中轨、外轨交互点选任意联系人查看实时时差与档案详情。",
+          ],
+          en: [
+            "Bidirectional friend requests & Triage cards: Send requests by username (with or without leading @); recipients can accept directly from Triage or Connections, with automatic mutual acceptance on reverse requests.",
+            "Personal friend links & signup invite bundles: Share a toggleable, rotatable /?friend= link for 1-click connection, or bundle a single-use 14-day signup code so newcomers register and connect in one flow.",
+            "External relationship profiles with seamless upgrade: Store circle, timezone, role, contact hints, key dates, and travel/dietary preferences for non-Orbit contacts with 30-day Trash protection — automatically merging when they join Orbit.",
+            "Directory Cards & Concentric Orbit Map: Filter across 5 relationship circles or switch to the interactive SVG Orbit Map plotting inner, mid, and outer rings around your home timezone.",
+          ],
+        },
+        visual: "connections_orbit_graph",
+        animated: true,
+        jumpCabin: "connections",
+      },
+      {
+        id: "cross-cabin-picker-fallback",
+        tag: { zh: "跨舱选人 · 智能兜底", en: "Cross-Cabin Picker" },
+        title: {
+          zh: "出行舱 / 账本舱 / 工作舱 / 日程跨舱一键选人 · 未注册 @账号一键转存外部关系网并开启同行链接",
+          en: "1-Tap Person Picker Across Trips, Ledgers, Work & Schedule · Smart External Fallback for Unregistered @Handles",
+        },
+        summary: {
+          zh: "联络舱沉淀的好友与外部成员可直接服务于所有协作场景；在多人行程共享或项目邀请中输入尚未注册的 @账号时，不再弹出笼统报错，而是提供一键存入关系网并复制免注册同行链接的顺滑闭环。",
+          en: "Connections feeds directly into every collaboration modal, replacing generic user-not-found errors with a 1-click path to save external contacts and copy zero-signup co-op links.",
+        },
+        points: {
+          zh: [
+            "联络舱卡片一键投送全平台：在任意联系人卡片上点击「拉入行程」「拉入账本」或「对齐时区」，即可将对方直接加入当前出行协作、添加为多币种分账参与人，或切换副时区查看日程重叠窗。",
+            "四大协作舱位内置快捷点选条：出行舱多人共享弹窗、账本舱参与人管理、工作舱项目成员邀请以及日程委托授权下拉框均自动展示联络舱好友与外部成员气泡，一点即入。",
+            "未注册 @账号智能引导卡：在出行舱或工作舱邀请尚未注册的 @用户名时，自动呈现内联引导卡，支持一键将其存入联络舱外部关系网并自动开启、复制免注册同行共享链接。",
+            "全端导航自适应排布：桌面端与折叠屏展开态左侧栏新增独立「联络舱」入口与待处理申请角标；手机窄屏保持底部 6 栏黄金间距，并通过右上角快捷菜单与 Cmd+K 全局搜索随时直达。",
+          ],
+          en: [
+            "1-click cross-cabin dispatch from Connections: Add any friend or external contact straight into an active trip, add them as a multi-currency ledger participant, or align your secondary timezone to their city.",
+            "Embedded quick-pick chips across cabins: Trip Co-op Share, Ledger Participants, Work Project Invites, and Schedule Delegation prioritize your Connections directory for 1-tap selection.",
+            "Smart fallback for unregistered @handles: Typing an unregistered @username in Trip or Work invites now offers a 1-click inline card to save them to your External Network and copy a zero-signup co-op link.",
+            "Adaptive 4-device navigation: Dedicated Connections rail item with pending request badge on desktop & unfolded foldables, while mobile preserves its clean 6-tab bottom dock with topbar menu & Cmd+K access.",
+          ],
+        },
+        visual: "cross_cabin_network_picker",
+        animated: true,
+        jumpCabin: "trips",
+      },
+    ],
+  },
   {
     version: "v0.14.0",
     date: "2026-12-09",

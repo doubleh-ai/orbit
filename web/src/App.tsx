@@ -3,15 +3,17 @@ import { Briefcase, ChevronLeft, Globe, MoreHorizontal, Sparkles, Trash2 } from 
 import { api, ApiError, setCsrf } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { CompanionPerch } from "./components/CompanionPerch";
+import { ConnectionsView } from "./components/ConnectionsView";
 import { CopilotDock, LEAD } from "./components/CopilotDock";
 import { DailyRitualModal } from "./components/DailyRitualModal";
+import { GuestFriendView } from "./components/GuestFriendView";
 import { GuestLedgerView } from "./components/GuestLedgerView";
 import { GuestMeetView } from "./components/GuestMeetView";
 import { GuestPortalView } from "./components/GuestPortalView";
 import { GuestProjectView } from "./components/GuestProjectView";
 import { GuestTripCoopView } from "./components/GuestTripCoopView";
 import { GuestTripView } from "./components/GuestTripView";
-import { AgentsIcon, LedgerIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
+import { AgentsIcon, ConnectionsIcon, LedgerIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
 import { LedgerView } from "./components/LedgerView";
 import { LifeView } from "./components/LifeView";
 import { LoginView } from "./components/LoginView";
@@ -44,6 +46,7 @@ const NAV: { id: Cabin; icon: (p: { size?: number }) => JSX.Element; key: string
   { id: "trips", icon: TripIcon, key: "navTrips", group: "areas" },
   { id: "ledger", icon: LedgerIcon, key: "navLedger", group: "areas" },
   { id: "life", icon: LifeIcon, key: "navLife", group: "areas" },
+  { id: "connections", icon: ConnectionsIcon, key: "navConnections", group: "areas" },
   { id: "agents", icon: AgentsIcon, key: "navAgents", group: "crew" },
 ];
 const isCabin = (v: string): v is Cabin => NAV.some((n) => n.id === v);
@@ -61,6 +64,9 @@ export default function App() {
   const portalToken = query.get("portal");
   const ledgerToken = query.get("ledger");
   const projectToken = query.get("project");
+  const [friendToken, setFriendToken] = useState<string | null>(() => query.get("friend"));
+  const friendBindToken = query.get("bind") || "";
+  const friendInviteCode = query.get("invite") || "";
   const [boot, setBoot] = useState<"loading" | "login" | "ready">("loading");
   const [state, setState] = useState<AppState | null>(null);
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
@@ -326,7 +332,7 @@ export default function App() {
     } else if (user.minimal_tone) {
       applySkinDom(getDeviceSkinPin() || user.skin || skin, user.theme, user.minimal_tone);
     }
-    if (window.location.search.includes("invite=")) {
+    if (window.location.search.includes("invite=") && !window.location.search.includes("friend=")) {
       const clean = new URL(window.location.href);
       clean.searchParams.delete("invite");
       window.history.replaceState({}, "", `${clean.pathname}${clean.search}${clean.hash}`);
@@ -393,11 +399,21 @@ export default function App() {
           })),
         }
       : state.delegation;
+    const connections = state.connections
+      ? {
+          ...state.connections,
+          friends: state.connections.friends.map((f) => ({ ...f, timezone: liveTzSnap(f.timezone, nowMs) })),
+          external_contacts: state.connections.external_contacts.map((c) => ({ ...c, timezone: liveTzSnap(c.timezone, nowMs) })),
+          incoming_requests: state.connections.incoming_requests.map((r) => ({ ...r, timezone: liveTzSnap(r.timezone, nowMs) })),
+          outgoing_requests: state.connections.outgoing_requests.map((r) => ({ ...r, timezone: liveTzSnap(r.timezone, nowMs) })),
+        }
+      : state.connections;
     return {
       ...state,
       timezones: { ...state.timezones, home, secondary, team },
       projects,
       delegation,
+      connections,
     };
   }, [state, nowMs]);
 
@@ -691,6 +707,36 @@ export default function App() {
   if (meetToken) {
     return <GuestMeetView token={meetToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
   }
+  if (friendToken !== null && boot !== "loading") {
+    return (
+      <GuestFriendView
+        token={friendToken}
+        bindToken={friendBindToken}
+        inviteCode={friendInviteCode}
+        viewer={boot === "ready" && state ? state.user : null}
+        locale={locale}
+        theme={theme}
+        t={t}
+        toggleLang={toggleLang}
+        toggleTheme={toggleTheme}
+        onExitToConnections={(authed, connectedToast) => {
+          const clean = new URL(window.location.href);
+          clean.searchParams.delete("friend");
+          clean.searchParams.delete("bind");
+          clean.searchParams.delete("invite");
+          window.history.replaceState({}, "", `${clean.pathname}${clean.search}#connections`);
+          setFriendToken(null);
+          setCabin("connections");
+          if (authed) {
+            enter(authed.user, authed.csrf);
+          } else {
+            void reload();
+          }
+          if (connectedToast) toast(t("connAcceptedToast"));
+        }}
+      />
+    );
+  }
   if (boot === "loading") return <div className="boot"><OrbitMark size={34} /></div>;
   if (boot === "login" || !liveState) {
     return <LoginView t={t} locale={locale} theme={theme} skin={skin} toggleLang={toggleLang} toggleTheme={toggleTheme} toggleSkin={toggleSkin} onAuthed={enter} />;
@@ -701,13 +747,14 @@ export default function App() {
   const lead = liveState.agents.find((a) => a.slug === LEAD[cabin]) ?? liveState.agents[0];
   const perchAgent = dockMode === "direct" ? (liveState.agents.find((a) => a.slug === dockTarget) ?? lead) : lead;
   const pending = liveState.triage.filter((i) => i.tier === "action").length;
+  const incomingFriends = liveState.connections?.incoming_requests.length ?? 0;
   const unreadChat = dockOpen || seenMsgId < 0
     ? 0
     : liveState.messages.filter((m) => m.sender === "agent" && m.id > seenMsgId).length;
   const group = NAV.find((n) => n.id === cabin)!.group;
   const tz = liveState.timezones;
   const shield = liveState.travel_shield;
-  const View = { triage: TriageView, schedule: ScheduleView, work: WorkView, trips: TripsView, ledger: LedgerView, life: LifeView, agents: AgentsView }[cabin];
+  const View = { triage: TriageView, schedule: ScheduleView, work: WorkView, trips: TripsView, ledger: LedgerView, life: LifeView, connections: ConnectionsView, agents: AgentsView }[cabin];
 
   return (
     <AppContext.Provider value={ctx}>
@@ -719,7 +766,7 @@ export default function App() {
               <span className="rail-logo"><OrbitMark size={20} /></span>
               <span className="rail-word"><strong>Orbit</strong><small>DOUBLEH · OS</small></span>
             </button>
-            <RailNav cabin={cabin} go={go} t={t} pending={pending} />
+            <RailNav cabin={cabin} go={go} t={t} pending={pending} incomingFriends={incomingFriends} />
             <button
               type="button"
               className="rail-version-btn rail-trash-btn"
@@ -799,7 +846,7 @@ export default function App() {
                 <button
                   type="button"
                   className="icon-btn topbar-more-btn"
-                  data-active={(topMenuOpen || cabin === "agents") || undefined}
+                  data-active={(topMenuOpen || cabin === "agents" || cabin === "connections") || undefined}
                   aria-haspopup="menu"
                   aria-expanded={topMenuOpen}
                   aria-label={t("topMoreMenu")}
@@ -810,6 +857,18 @@ export default function App() {
                 </button>
                 {topMenuOpen && (
                   <div className="topbar-more-menu" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="connections"
+                      className="topbar-more-item"
+                      data-current={cabin === "connections" || undefined}
+                      onClick={() => { setTopMenuOpen(false); go("connections"); }}
+                    >
+                      <ConnectionsIcon size={15} />
+                      <span>{t("navConnections")}</span>
+                      {incomingFriends > 0 && <em className="topbar-more-tag tnum">{incomingFriends}</em>}
+                    </button>
                     <button
                       type="button"
                       role="menuitem"
@@ -891,7 +950,7 @@ export default function App() {
         )}
 
         <nav className="bottom-dock" aria-label={t("navMain")}>
-          {NAV.filter((n) => n.id !== "agents").map((n) => (
+          {NAV.filter((n) => n.id !== "agents" && n.id !== "connections").map((n) => (
             <button type="button" key={n.id} data-cabin={n.id} aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)}>
               <n.icon size={22} /><span>{t(n.key)}</span>
               {n.id === "triage" && pending > 0 && <i className="dot tnum">{pending}</i>}
@@ -985,7 +1044,7 @@ export default function App() {
 }
 
 /** Rail navigation with a single sliding active indicator. */
-function RailNav({ cabin, go, t, pending }: { cabin: Cabin; go: (c: Cabin) => void; t: (key: string, vars?: Record<string, string | number>) => string; pending: number }) {
+function RailNav({ cabin, go, t, pending, incomingFriends }: { cabin: Cabin; go: (c: Cabin) => void; t: (key: string, vars?: Record<string, string | number>) => string; pending: number; incomingFriends: number }) {
   const navRef = useRef<HTMLDivElement>(null);
   const [ind, setInd] = useState<{ y: number; h: number } | null>(null);
   const [ready, setReady] = useState(false);
@@ -1020,6 +1079,7 @@ function RailNav({ cabin, go, t, pending }: { cabin: Cabin; go: (c: Cabin) => vo
               <n.icon size={17} />
               <span className="rail-text">{t(n.key)}</span>
               {n.id === "triage" && pending > 0 && <i className="rail-count tnum">{pending}</i>}
+              {n.id === "connections" && incomingFriends > 0 && <i className="rail-count tnum">{incomingFriends}</i>}
             </button>
           ))}
         </div>

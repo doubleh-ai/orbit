@@ -3,7 +3,8 @@ import {
   Check, Cloud, Copy, Download, ExternalLink, Eye, FileText, FolderArchive, HardDrive,
   Image as ImageIcon, KeyRound, Link2, Lock, Pencil, Plus, RefreshCw, Share2, Trash2, Unlink, Upload, UserPlus, Users,
 } from "lucide-react";
-import { api } from "../api";
+import { ApiError, api } from "../api";
+import { useApp } from "../ctx";
 import { copyTripPassLink } from "./GuestTripView";
 import { Monogram } from "./MascotAvatar";
 import type {
@@ -852,10 +853,18 @@ export function TripCoopShareModal({
   onOpenLegacyPass: () => Promise<void>;
   onRevokeLegacyPass: () => Promise<void>;
 }) {
+  const { state, b } = useApp();
   const [busy, setBusy] = useState(false);
   const [passInput, setPassInput] = useState("");
   const [inviteUser, setInviteUser] = useState("");
   const [inviteRole, setInviteRole] = useState<"editor" | "viewer">("editor");
+  const [notFoundHandle, setNotFoundHandle] = useState("");
+
+  const memberUsernames = new Set(trip.members.map((m) => m.username.toLowerCase()));
+  const uninvitedFriends = (state.connections?.friends ?? []).filter(
+    (f) => !memberUsernames.has(f.username.toLowerCase()),
+  );
+  const externalContacts = state.connections?.external_contacts ?? [];
 
   const cur: TripCoopSettings = coop ?? {
     enabled: false,
@@ -880,15 +889,51 @@ export function TripCoopShareModal({
     }
   }
 
-  async function inviteMember() {
-    const uname = inviteUser.trim().toLowerCase();
+  async function inviteMember(overrideUsername?: string) {
+    const uname = (overrideUsername ?? inviteUser).trim().replace(/^@/, "").trim().toLowerCase();
     if (!uname || busy) return;
     setBusy(true);
+    setNotFoundHandle("");
     try {
       await api(`/api/projects/${trip.id}/members`, "POST", { username: uname, role: inviteRole });
       setInviteUser("");
       await onReloadState();
       toast(t("tripCoopMemberInvited"));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        setNotFoundHandle(uname);
+      } else {
+        toast(t("actionFailed"));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveExternalAndCopyCoop(displayName: string, handleRaw = "") {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (handleRaw) {
+        await api("/api/connections/contacts", "POST", {
+          display_name: displayName,
+          handle: `@${handleRaw.replace(/^@/, "")}`,
+          circle: "travel",
+          timezone: trip.timezone || state.user.home_timezone || "Asia/Shanghai",
+        });
+      }
+      let activeCoop = cur;
+      if (!activeCoop.enabled || !activeCoop.share_path) {
+        const res = await api<{ coop: TripCoopSettings }>(`/api/trips/${trip.id}/coop`, "PATCH", { enabled: true });
+        activeCoop = res.coop;
+        onCoopChange(res.coop);
+      }
+      const shareUrl = `${window.location.origin}${activeCoop.share_path}`;
+      await copyTripPassLink(shareUrl);
+      await onReloadState();
+      setNotFoundHandle("");
+      setInviteUser("");
+      toast(t("connExternalTripLinkCopied", { name: displayName, trip: b(trip.name) }));
     } catch {
       toast(t("actionFailed"));
     } finally {
@@ -1008,7 +1053,10 @@ export function TripCoopShareModal({
           <form className="trip-coop-invite-row" onSubmit={(e) => { e.preventDefault(); void inviteMember(); }}>
             <input
               value={inviteUser}
-              onChange={(e) => setInviteUser(e.target.value)}
+              onChange={(e) => {
+                setInviteUser(e.target.value);
+                if (notFoundHandle) setNotFoundHandle("");
+              }}
               placeholder={t("tripCoopInviteUserPh")}
               aria-label={t("tripCoopInviteUserPh")}
               maxLength={40}
@@ -1026,6 +1074,66 @@ export function TripCoopShareModal({
               <UserPlus size={13} strokeWidth={1.75} /> {t("tripCoopInviteBtn")}
             </button>
           </form>
+
+          {notFoundHandle && (
+            <div className="conn-fallback-box" role="status">
+              <p>{t("connTripFallbackCard", { user: notFoundHandle })}</p>
+              <button
+                type="button"
+                className="btn sm primary"
+                disabled={busy}
+                onClick={() => void saveExternalAndCopyCoop(notFoundHandle, notFoundHandle)}
+              >
+                <Share2 size={13} strokeWidth={1.8} />
+                <span>{t("connTripFallbackSaveBtn")}</span>
+              </button>
+            </div>
+          )}
+
+          {(uninvitedFriends.length > 0 || externalContacts.length > 0) && (
+            <div className="conn-quick-picker">
+              {uninvitedFriends.length > 0 && (
+                <>
+                  <span className="conn-quick-picker-lbl">{t("connQuickPickFriends")}</span>
+                  <div className="conn-quick-chips">
+                    {uninvitedFriends.map((f) => (
+                      <button
+                        key={f.friendship_id}
+                        type="button"
+                        className="conn-quick-chip"
+                        disabled={busy}
+                        onClick={() => void inviteMember(f.username)}
+                      >
+                        <Plus size={12} strokeWidth={2} />
+                        <span>{f.alias || f.display_name}</span>
+                        <small>@{f.username}</small>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+              {externalContacts.length > 0 && (
+                <>
+                  <span className="conn-quick-picker-lbl">{t("connQuickPickExternalHint")}</span>
+                  <div className="conn-quick-chips">
+                    {externalContacts.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className="conn-quick-chip is-external"
+                        disabled={busy}
+                        onClick={() => void saveExternalAndCopyCoop(c.display_name, "")}
+                      >
+                        <Link2 size={12} strokeWidth={1.85} />
+                        <span>{c.display_name}</span>
+                        {c.handle && <small>{c.handle}</small>}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           <div className="chips">
             {trip.members.map((m) => (
               <span key={m.username} className="chip">

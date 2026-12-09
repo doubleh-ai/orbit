@@ -9,9 +9,9 @@ import { readUiCache, writeUiCache } from "../uiCache";
 import { MascotAvatar } from "./MascotAvatar";
 import { useActionBus } from "./OrbitActionBus";
 import { VoiceMicButton } from "./VoiceMicButton";
-import { AgentsIcon, ArrowRightIcon, CloseIcon, LedgerIcon, LifeIcon, ScheduleIcon, TripIcon, UndoIcon, WorkIcon } from "./Icons";
+import { AgentsIcon, ArrowRightIcon, CloseIcon, ConnectionsIcon, LedgerIcon, LifeIcon, ScheduleIcon, TripIcon, UndoIcon, WorkIcon } from "./Icons";
 
-export const LEAD: Record<Cabin, string> = { triage: "navi", schedule: "tempo", work: "forge", trips: "roam", ledger: "iggy", life: "iggy", agents: "navi" };
+export const LEAD: Record<Cabin, string> = { triage: "navi", schedule: "tempo", work: "forge", trips: "roam", ledger: "iggy", life: "iggy", connections: "navi", agents: "navi" };
 
 const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
   triage: [
@@ -38,6 +38,10 @@ const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
   life: [
     { title: { zh: "开启专注冲刺与打卡", en: "Focus sprint & habit check" }, body: { zh: "Iggy 陪跑今日节律与习惯", en: "Iggy coaches focus & streaks" }, prompt: { zh: "帮我看看今天还有哪些习惯没打卡，顺便安排一段专注时间", en: "Check today's remaining habits and suggest a focus block" } },
     { title: { zh: "整理证照效期", en: "Review document expiry" }, body: { zh: "提前提醒续期", en: "Renewal reminders ahead" }, prompt: { zh: "检查护照与签证的有效期", en: "Check passport and visa expiry" } },
+  ],
+  connections: [
+    { title: { zh: "添加一位外部关系网成员", en: "Add an external network contact" }, body: { zh: "记录时区、角色与出行偏好", en: "Save timezone, role & preferences" }, prompt: { zh: "帮我在联络舱添加外部伙伴 Briedgy，常驻新加坡，偏好早班机", en: "Add external contact Briedgy in Connections, based in Singapore, prefers morning flights" } },
+    { title: { zh: "梳理同行旅伴与时区重叠", en: "Review travel circle & timezones" }, body: { zh: "看看谁和我的工作时段重叠", en: "Check overlap across friends" }, prompt: { zh: "帮我看看联络舱里的好友和旅伴分别在什么时区", en: "Summarize my Connections friends and travel contacts by timezone" } },
   ],
   agents: [
     { title: { zh: "召开圆桌会诊", en: "Hold a roundtable" }, body: { zh: "多位伙伴给出不同视角", en: "Several companions weigh in" }, prompt: { zh: "元旦能不能把出行和发布都排下？", en: "Can we fit both the trip and the launch around New Year?" } },
@@ -281,6 +285,8 @@ function StepIcon({ kind }: { kind: string }) {
     case "update_vault_item":
     case "toggle_habit":
       return <LifeIcon size={13} />;
+    case "create_contact":
+      return <ConnectionsIcon size={13} />;
     default:
       return <AgentsIcon size={13} />;
   }
@@ -748,6 +754,8 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         return { kindLabel: t("stepKindTripTodo"), code: "", title, meta: String(step.stage ?? "").trim() };
       case "update_trip_memo":
         return { kindLabel: t("stepKindTripMemo"), code: "", title, meta: "" };
+      case "create_contact":
+        return { kindLabel: t("stepKindContact"), code: String(step.handle ?? "").trim(), title: String(step.display_name ?? title).trim(), meta: String(step.role_title ?? step.timezone ?? "").trim() };
       case "save_memory":
         return { kindLabel: t("stepKindMemory"), code: "", title, meta: "" };
       default:
