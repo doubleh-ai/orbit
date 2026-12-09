@@ -19,6 +19,38 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "ios26_real_device_102pt":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          {/* Left: iPhone Real-Device 102pt Clear Zone + Unified var(--bg) */}
+          <rect x="14" y="10" width="156" height="136" rx="18" className="rn-panel" />
+          <rect x="20" y="16" width="144" height="54" rx="12" className="rn-card-surface" />
+          <rect x="69" y="20" width="46" height="8" rx="4" fill="var(--text)" opacity="0.88" />
+          <text x="92" y="40" textAnchor="middle" className="rn-mono-accent">{zh ? "0..102pt 纯净 var(--bg)" : "0..102pt Pure var(--bg)"}</text>
+          <text x="92" y="54" textAnchor="middle" className="rn-mono-sm">{zh ? "与 body / theme-color 同色" : "0 Delta vs body & meta"}</text>
+          <line x1="20" y1="70" x2="164" y2="70" stroke="var(--accent)" strokeWidth="1" strokeDasharray="3 2" />
+          <g className="rn-slide-a">
+            <rect x="22" y="76" width="140" height="28" rx="7" className="rn-card-tint" />
+            <text x="30" y="90" className="rn-txt-bold">{zh ? "y >= 106pt 锐利清晰" : "y >= 106pt Razor Sharp"}</text>
+            <text x="30" y="100" className="rn-mono-sm">{zh ? "顶栏 · 更新日志 · 交流舱" : "Topbar · Modal · Copilot"}</text>
+          </g>
+          <rect x="22" y="110" width="140" height="26" rx="7" className="rn-pill-accent" />
+          <text x="92" y="127" textAnchor="middle" className="rn-pill-txt">{zh ? "零虚化 · 零深色雾感" : "Zero Blur · Zero Vignette"}</text>
+
+          {/* Right: Real-Device Calibrated 102pt CoreImage Gate */}
+          <rect x="182" y="10" width="164" height="136" rx="12" className="rn-panel" />
+          <text x="194" y="30" className="rn-label">{zh ? "真机 102pt 像素门禁" : "102PT TELEMETRY GATE"}</text>
+          <g className="rn-slide-b">
+            <rect x="192" y="40" width="144" height="44" rx="8" className="rn-card-surface" />
+            <text x="202" y="57" className="rn-txt-bold">{zh ? "极简深色更新日志校验" : "Minimal Dark Modal Audit"}</text>
+            <text x="202" y="72" className="rn-mono-accent">{zh ? "0..306px @3x · 9 场景" : "0..306px @3x · 9 States"}</text>
+          </g>
+          <rect x="192" y="92" width="144" height="44" rx="8" className="rn-card-tint" />
+          <text x="264" y="111" textAnchor="middle" className="rn-txt-bold">{zh ? "mean < 1.0 · max < 5.0" : "mean < 1.0 · max < 5.0"}</text>
+          <text x="264" y="126" textAnchor="middle" className="rn-mono-sm">{zh ? "CSS 加载顺序修正" : "CSS Import Order Fixed"}</text>
+        </svg>
+      );
+
     case "ledger_collab_multicurrency":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

@@ -83,6 +83,13 @@ html.dark .work-view {
   padding: max(13px, calc(var(--safe-top-ui) + 6px)) max(20px, calc(14px + var(--safe-right))) 13px max(20px, calc(14px + var(--safe-left)));
   background-color: var(--surface-raised);
 }
+@media (max-width: 680px) {
+  .scrim.work-task-scrim,
+  .modal.work-task-drawer,
+  .work-task-drawer-header {
+    background-color: var(--bg);
+  }
+}
 @media (max-width: 599px) {
   .modal.work-task-drawer {
     width: 100%;

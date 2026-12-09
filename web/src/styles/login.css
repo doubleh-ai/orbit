@@ -23,7 +23,7 @@
 }
 
 html.dark .login-shell {
-  background: #131b18;
+  background: var(--bg);
   --login-pose-bg: rgba(20, 29, 25, 0.78);
   --login-pose-border: rgba(138, 198, 166, 0.2);
   --login-cast-bg: rgba(18, 26, 22, 0.62);
@@ -31,7 +31,7 @@ html.dark .login-shell {
 }
 
 html.dark .login-shell .ios-status-cap {
-  background-color: #131b18;
+  background-color: var(--bg);
 }
 
 html[data-skin="minimal"] .login-shell .ios-status-cap {
@@ -905,6 +905,8 @@ html.dark .login-submit {
 @media (max-width: 560px) {
   .login-skin-btn { width: 30px; padding: 0; }
   .login-skin-btn span { display: none; }
+  html[data-ios-standalone="true"] .login-pet-stage { height: 74px; }
+  html[data-ios-standalone="true"] .login-stage-card { gap: 8px; padding: 10px 12px; }
 }
 html[data-skin="minimal"] .login-shell {
   background: var(--bg);

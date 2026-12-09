@@ -32,12 +32,12 @@
 }
 html[data-ios-standalone="true"] {
   --safe-top: max(env(safe-area-inset-top, 0px), 59px);
-  --safe-top-ui: calc(var(--safe-top) + 16px);
+  --safe-top-ui: max(calc(var(--safe-top) + 40px), 102px);
   --safe-bottom: max(env(safe-area-inset-bottom, 0px), 16px);
 }
 @media (display-mode: standalone) and (max-width: 900px) {
   :root {
-    --safe-top-ui: calc(var(--safe-top) + 16px);
+    --safe-top-ui: max(calc(var(--safe-top) + 40px), 102px);
   }
 }
 html[data-skin="minimal"] {
@@ -196,18 +196,18 @@ html.dark .col-main::after { opacity: 0.018; }
 @media (max-width: 1080px), (display-mode: standalone) {
   .ios-status-cap {
     display: block; position: fixed; top: 0; left: 0; right: 0; width: 100%;
-    height: max(var(--safe-top-ui), 12px); background-color: var(--surface-raised);
+    height: max(var(--safe-top-ui), 12px); background-color: var(--bg);
     z-index: 9999; pointer-events: none;
   }
 }
 html[data-ios-standalone="true"] .ios-status-cap {
   display: block; position: fixed; top: 0; left: 0; right: 0; width: 100%;
-  height: max(var(--safe-top-ui), 12px); background-color: var(--surface-raised);
+  height: max(var(--safe-top-ui), 12px); background-color: var(--bg);
   z-index: 9999; pointer-events: none;
 }
 @media (max-width: 680px) {
   body:has(.scrim:not(:has(.rn-modal)):not(.work-task-scrim)) .ios-status-cap {
-    background-color: color-mix(in srgb, #101411 52%, var(--surface-raised));
+    background-color: color-mix(in srgb, #101411 52%, var(--bg));
   }
 }
 .topbar { position: relative; flex: none; align-self: stretch; width: 100%; z-index: 40; display: flex; align-items: center; gap: 10px; height: calc(56px + var(--safe-top)); padding: var(--safe-top) max(24px, calc(12px + var(--safe-right))) 0 max(24px, calc(12px + var(--safe-left))); background-color: var(--surface-raised); border-bottom: 1px solid var(--border); container: topbar / inline-size; min-width: 0; }
@@ -908,12 +908,12 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
   .copilot-shell .dock-hd {
     width: 100%;
     padding: calc(var(--safe-top-ui) + 4px) max(14px, calc(10px + var(--safe-right))) 6px max(12px, calc(8px + var(--safe-left)));
-    min-height: 0; background-color: var(--surface-raised); border-bottom: 0;
+    min-height: 0; background-color: var(--bg); border-bottom: 0;
   }
   .copilot-shell .dock-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
   .dock-back-btn { display: inline-flex; }
   .dock-close-btn { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg2); color: var(--text); }
-  .copilot-shell .dock-modes { width: 100%; padding: 4px 14px 10px; gap: 6px; background-color: var(--surface-raised); border-bottom: 1px solid var(--border); }
+  .copilot-shell .dock-modes { width: 100%; padding: 4px 14px 10px; gap: 6px; background-color: var(--bg); border-bottom: 1px solid var(--border); }
   .copilot-shell .dock-toolbar > .seg:first-child { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .copilot-shell .dock-toolbar > .seg:first-child button { width: 100%; justify-content: center; }
   .copilot-shell .dock-composer {
@@ -930,7 +930,7 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
   .icon-btn.mobile-agents-btn, .icon-btn.mobile-signout { display: inline-grid; }
   .col-main { padding-top: calc(48px + var(--safe-top-ui)); }
   .col-main::before, .col-main::after { top: calc(48px + var(--safe-top-ui)); }
-  .topbar { position: fixed; top: 0; left: 0; right: 0; width: 100%; z-index: 50; height: calc(48px + var(--safe-top-ui)); padding: var(--safe-top-ui) max(14px, calc(10px + var(--safe-right))) 0 max(16px, calc(12px + var(--safe-left))); gap: 4px; overflow: hidden; background-color: var(--surface-raised); border-bottom: 1px solid var(--border); }
+  .topbar { position: fixed; top: 0; left: 0; right: 0; width: 100%; z-index: 50; height: calc(48px + var(--safe-top-ui)); padding: var(--safe-top-ui) max(14px, calc(10px + var(--safe-right))) 0 max(16px, calc(12px + var(--safe-left))); gap: 4px; overflow: hidden; background-color: var(--bg); border-bottom: 1px solid var(--border); }
   .main { padding: 16px max(14px, calc(10px + var(--safe-right))) calc(136px + var(--safe-bottom)) max(14px, calc(12px + var(--safe-left))); }
   .bottom-dock { position: fixed; z-index: 50; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 6px max(4px, var(--safe-right)) calc(6px + var(--safe-bottom)) max(4px, var(--safe-left)); background: var(--surface-raised); border-top: 1px solid var(--border); }
   .bottom-dock button { position: relative; display: grid; justify-items: center; gap: 2px; padding: 6px 0; border: 0; background: none; color: var(--text3); font-size: 10px; min-width: 0; } .bottom-dock button span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .bottom-dock button[aria-current="page"] { color: var(--accent); font-weight: 600; } .bottom-dock .dot { right: 14%; }

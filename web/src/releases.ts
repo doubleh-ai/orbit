@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.9.0";
+export const CURRENT_VERSION = "v0.9.1";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "ios26_real_device_102pt"
   | "ledger_collab_multicurrency"
   | "voice_camera_composer"
   | "ios26_simulator_zero_blur"
@@ -53,6 +54,49 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.9.1",
+    date: "2026-12-09",
+    headline: {
+      zh: "iOS 26 真机 102pt 顶部零虚化根治 · 顶栏与更新日志全端底色零色差",
+      en: "iOS 26 Real-Device 102pt Zero-Blur Fix & Unified Body-Matched Top Chrome",
+    },
+    intro: {
+      zh: "根据真机 iPhone iOS 26 截图像素实测，将独立 PWA 顶部安全净空由 78pt 提升至 102pt，并将顶栏、交流舱与更新日志/任务抽屉顶部底色全部统一为与 body / theme-color 完全一致的 var(--bg)，彻底消除顶部光学模糊与深色雾感渐变；同步修正 CSS 打包加载顺序并升级模拟器至 102pt 真机精度。",
+      en: "Calibrated from real iPhone iOS 26.1+ screenshot telemetry: raises standalone PWA top clearance from 78pt to 102pt, unifies topbar, CopilotDock, Release Notes, and Task Drawer headers to var(--bg) matching body and theme-color to eliminate the foggy top vignette, fixes CSS bundle import order, and upgrades the WebKit + CoreImage simulator to 102pt.",
+    },
+    features: [
+      {
+        id: "ios26-real-device-102pt",
+        tag: { zh: "iOS 26 根治", en: "iOS 26 Fix" },
+        title: {
+          zh: "真机 102pt 顶部零虚化 · 消除更新日志与顶栏深色雾感渐晕",
+          en: "102pt Real-Device Clearance & Zero Top Vignette on Modals and Topbar",
+        },
+        summary: {
+          zh: "实测 iOS 26.1+ 独立 PWA 系统顶部柔光虚化向下延伸至约 93–101pt；同时当顶栏底色（--surface-raised）与 body（--bg）存在色差时，系统顶部口袋会混入深色雾感。本次从光学净空与底色一致性两层彻底根治。",
+          en: "Real iPhone scanline analysis showed iOS 26.1+ standalone top blur extends to ~93–101pt, while any mismatch between header (--surface-raised) and body (--bg) paints a foggy vignette. Both root causes are eliminated cleanly.",
+        },
+        points: {
+          zh: [
+            "独立 PWA 安全净空升级至 102pt：将 --safe-top-ui 提高至 max(calc(var(--safe-top) + 40px), 102px)，使更新日志标题/图标、主顶栏按钮与交流舱头部全部位于 y >= 106pt，完全脱离系统高斯模糊区",
+            "全端顶部底色统一为 var(--bg)：将 .ios-status-cap、移动端 .topbar、交流舱头部及更新日志/任务抽屉顶部统一为 var(--bg)，与 body 及 theme-color 保持 0 色差，彻底消除 y = 0..108px 的深色雾感渐变",
+            "修正 CSS 加载优先级：在 main.tsx 中将基础设计表 prism-design.css 提前至 App 组件之前导入，确保弹窗与组件样式不再被基础规则覆盖",
+            "模拟器门禁校准至真机 102pt：WebKit 27.2 + CoreImage 审计脚本同步扩展至 0..102pt 虚化遮罩与 0..110pt 像素比对，并新增极简深色更新日志场景与 body 同色断言（误差 < 1.0）",
+          ],
+          en: [
+            "102pt standalone top clearance: raises --safe-top-ui to max(calc(var(--safe-top) + 40px), 102px) so Release Notes icons/titles, topbar controls, and Copilot headers sit cleanly at y >= 106pt",
+            "Zero-vignette unified top chrome: aligns .ios-status-cap, mobile .topbar, Copilot headers, Release Notes, and Task Drawer headers to var(--bg) for a 100% match with body and theme-color",
+            "Fixed CSS bundle import order: imports prism-design.css before App.tsx in main.tsx so base .scrim/.modal rules never override component sheets",
+            "Calibrated 102pt simulator gate: upgrades WebKit 27.2 + CoreImage compositor to 0..102pt mask / 0..110pt diff, adds Minimal Dark Release Notes check, and asserts body background equality (delta < 1.0)",
+          ],
+        },
+        visual: "ios26_real_device_102pt",
+        animated: true,
+        jumpCabin: "triage",
+      },
+    ],
+  },
   {
     version: "v0.9.0",
     date: "2026-12-09",

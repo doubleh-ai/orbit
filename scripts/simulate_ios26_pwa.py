@@ -6,12 +6,13 @@ Combines:
      (402x874 @3x = 1206x2622, safe-area-inset-top=62px, safe-area-inset-bottom=34px).
   2. WebKit C++ PageColorSampler & LocalFrameView::fixedContainerEdges DOM audit
      (5 horizontal hit-tests at y=1px: top element must be opaque fixed .ios-status-cap
-     with height > 10px, zero CSS background-image/gradient or <canvas> or backdrop-filter
-     underneath, and all interactive header controls clearing y >= 76pt).
-  3. Native macOS CoreImage (CIGaussianBlur + vertical progressive 0..80pt mask)
+     with height >= 102px matching body backgroundColor, zero CSS background-image/gradient
+     or <canvas> or backdrop-filter underneath, and all interactive header controls
+     clearing y >= 102pt).
+  3. Native macOS CoreImage (CIGaussianBlur + vertical progressive 0..102pt mask)
      iOS 26 UIScrollEdgeEffect top-pocket compositor simulation: measures pixel
-     mean_delta & max_delta across y=0..80pt between raw WebKit and iOS-26-blurred
-     frames, asserting mean_delta < 1.0 and max_delta < 6.0 on every state.
+     mean_delta & max_delta across y=0..110pt between raw WebKit and iOS-26-blurred
+     frames, asserting mean_delta < 1.0 and max_delta < 5.0 on every state.
 """
 
 from __future__ import annotations
@@ -203,8 +204,8 @@ for item in items {
     let extent = CGRect(x: 0, y: 0, width: w, height: h)
 
     if cachedMask == nil || cachedSize.0 != w || cachedSize.1 != h {
-        // 0..55pt = 0..165px @3x solid blur, ramping to 0 at 80pt = 240px @3x
-        cachedMask = makeVerticalMask(width: w, height: h, solidEndPx: 165, fadeEndPx: 240)
+        // Real iPhone iOS 26.1+ telemetry: 0..66pt = 0..198px @3x solid blur, ramping to 0 at 102pt = 306px @3x
+        cachedMask = makeVerticalMask(width: w, height: h, solidEndPx: 198, fadeEndPx: 306)
         cachedSize = (w, h)
     }
 
@@ -221,8 +222,8 @@ for item in items {
     }
     let simRep = NSBitmapImageRep(cgImage: outCG)
 
-    // Measure pixel delta across y = 0..240px (0..80pt @3x)
-    let checkH = min(240, h)
+    // Measure pixel delta across y = 0..330px (0..110pt @3x)
+    let checkH = min(330, h)
     var sumDelta = 0.0
     var maxDelta = 0.0
     var count = 0
@@ -239,7 +240,7 @@ for item in items {
         }
     }
     let meanDelta = count > 0 ? (sumDelta / Double(count)) : 0.0
-    let ok = meanDelta < 1.0 && maxDelta < 6.0
+    let ok = meanDelta < 1.0 && maxDelta < 5.0
 
     if let outPath = item.out_path {
         let framedRep = drawChromeOverlay(on: outCG, darkStatus: item.dark_status)
@@ -272,17 +273,19 @@ def setup_ios26_env(page: Page) -> None:
     page.wait_for_timeout(160)
 
 
-def audit_webkit_dom(page: Page, state_name: str, control_selectors: list[str]) -> list[str]:
+def audit_webkit_dom(page: Page, state_name: str, control_selectors: list[str], *, check_body_match: bool = True) -> list[str]:
     errs: list[str] = []
     res = page.evaluate(
         """(selectors) => {
             const cap = document.querySelector('.ios-status-cap');
             const capCs = cap ? getComputedStyle(cap) : null;
             const capR = cap ? cap.getBoundingClientRect() : null;
+            const bodyBg = getComputedStyle(document.body).backgroundColor;
             const capInfo = {
                 found: Boolean(cap),
                 pos: capCs ? capCs.position : '',
                 bg: capCs ? capCs.backgroundColor : '',
+                bodyBg,
                 z: capCs ? capCs.zIndex : '',
                 blur: capCs ? (capCs.backdropFilter || capCs.webkitBackdropFilter || 'none') : '',
                 top: capR ? Math.round(capR.top) : -1,
@@ -316,18 +319,20 @@ def audit_webkit_dom(page: Page, state_name: str, control_selectors: list[str]) 
     if res["overflow"] > 0:
         errs.append(f"[{state_name}] horizontal overflow {res['overflow']}px")
     cap = res["capInfo"]
-    if not cap["found"] or cap["pos"] != "fixed" or cap["top"] != 0 or cap["w"] != 402 or cap["h"] < 75 or cap["z"] != "9999":
+    if not cap["found"] or cap["pos"] != "fixed" or cap["top"] != 0 or cap["w"] != 402 or cap["h"] < 102 or cap["z"] != "9999":
         errs.append(f"[{state_name}] .ios-status-cap geometry/z-index invalid: {cap}")
     if not cap["bg"].startswith("rgb(") or cap["blur"] not in ("none", ""):
         errs.append(f"[{state_name}] .ios-status-cap non-opaque or blurred: {cap}")
+    if check_body_match and cap["bg"] != cap["bodyBg"]:
+        errs.append(f"[{state_name}] .ios-status-cap bg ({cap['bg']}) != body bg ({cap['bodyBg']}) — would cause iOS 26 dark vignette")
     for s in res["samples"]:
         if s["bad"]:
             errs.append(f"[{state_name}] x={s['x']} PageColorSampler blockers at y=1: {s['bad']}")
     for c in res["controls"]:
         if not c["found"] or c["width"] <= 0:
             errs.append(f"[{state_name}] control missing/collapsed: {c}")
-        elif c["top"] < 76:
-            errs.append(f"[{state_name}] control intrudes into 0..76pt iOS 26 blur pocket: {c}")
+        elif c["top"] < 102:
+            errs.append(f"[{state_name}] control intrudes into 0..102pt iOS 26 blur pocket: {c}")
     return errs
 
 
@@ -339,14 +344,14 @@ def run_simulator(out_dir: Path | None) -> dict:
     tasks: list[dict] = []
 
     preview_map = {
-        "release_notes_dark": "orbit_v090_ios26_sim_release_notes.png",
-        "ledger_dark": "orbit_v090_ios26_sim_ledger.png",
-        "schedule_grid_dark": "orbit_v090_ios26_sim_schedule_grid.png",
-        "copilot_open_dark": "orbit_v090_ios26_sim_copilot_composer.png",
+        "release_notes_minimal_dark": "orbit_v091_ios26_sim_release_notes_minimal_dark.png",
+        "triage_scrolled_dark": "orbit_v091_ios26_sim_triage_topbar.png",
+        "ledger_dark": "orbit_v091_ios26_sim_ledger.png",
+        "schedule_grid_dark": "orbit_v091_ios26_sim_schedule_grid.png",
     }
 
-    def record(name: str, page: Page, selectors: list[str], dark_status: bool) -> None:
-        dom_errs = audit_webkit_dom(page, name, selectors)
+    def record(name: str, page: Page, selectors: list[str], dark_status: bool, *, check_body_match: bool = True) -> None:
+        dom_errs = audit_webkit_dom(page, name, selectors, check_body_match=check_body_match)
         errors.extend(dom_errs)
         if not dom_errs:
             dom_passed.append(name)
@@ -382,7 +387,7 @@ def run_simulator(out_dir: Path | None) -> dict:
                 # Sign in as demo
                 page.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.9.0');
+                    localStorage.setItem('orbit.seen_release', 'v0.9.1');
                     localStorage.setItem('orbit.theme', 'dark');
                     localStorage.setItem('orbit.skin', 'companion');
                 }""")
@@ -429,11 +434,30 @@ def run_simulator(out_dir: Path | None) -> dict:
                 page.evaluate("() => { document.documentElement.classList.add('dark'); }")
                 setup_ios26_env(page)
 
-                # 4. Release Notes Modal Dark (v0.9.0)
+                # 4. Release Notes Modal Dark (Companion Dark)
                 page.locator(".top-version-pill").click()
                 page.locator(".modal.rn-modal").wait_for(state="visible", timeout=10000)
                 page.wait_for_timeout(240)
-                record("release_notes_dark", page, [".modal.rn-modal .rn-hd h2", ".modal.rn-modal .rn-hd .icon-btn"], dark_status=True)
+                record(
+                    "release_notes_dark",
+                    page,
+                    [".modal.rn-modal .rn-hd-ic", ".modal.rn-modal .rn-hd h2", ".modal.rn-modal .rn-hd .icon-btn"],
+                    dark_status=True,
+                )
+
+                # 4b. Release Notes Modal Minimal Dark (exact skin matching real-device screenshot)
+                page.evaluate("""() => {
+                    localStorage.setItem('orbit.skin', 'minimal');
+                    document.documentElement.dataset.skin = 'minimal';
+                    document.documentElement.classList.add('dark');
+                }""")
+                page.wait_for_timeout(180)
+                record(
+                    "release_notes_minimal_dark",
+                    page,
+                    [".modal.rn-modal .rn-hd-ic", ".modal.rn-modal .rn-hd h2", ".modal.rn-modal .rn-hd .icon-btn"],
+                    dark_status=True,
+                )
                 page.locator(".modal.rn-modal .rn-hd .icon-btn").click()
                 page.wait_for_timeout(160)
 
@@ -441,7 +465,7 @@ def run_simulator(out_dir: Path | None) -> dict:
                 page.locator(".cmd-btn").click()
                 page.locator(".palette").wait_for(state="visible", timeout=10000)
                 page.wait_for_timeout(200)
-                record("command_palette_dark", page, [".palette", ".palette-in input"], dark_status=True)
+                record("command_palette_dark", page, [".palette", ".palette-in input"], dark_status=True, check_body_match=False)
                 page.locator(".palette-in .icon-btn").click()
                 page.wait_for_timeout(160)
 

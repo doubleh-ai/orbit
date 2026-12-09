@@ -655,7 +655,7 @@ html.dark .rn-trip-txt {
 @media (max-width: 680px) {
   .scrim:has(.rn-modal) {
     padding: 0;
-    background-color: var(--surface-raised);
+    background-color: var(--bg);
   }
   .modal.rn-modal {
     width: 100%;
@@ -664,13 +664,17 @@ html.dark .rn-trip-txt {
     border-radius: 0;
     border: 0;
     box-shadow: none;
+    background-color: var(--bg);
   }
   .rn-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .rn-hd {
     padding: calc(var(--safe-top-ui) + 6px) max(16px, calc(12px + var(--safe-right))) 12px max(16px, calc(12px + var(--safe-left)));
-    background-color: var(--surface-raised);
+    background-color: var(--bg);
+  }
+  .rn-tabs {
+    background-color: var(--bg);
   }
   .rn-tabs,
   .rn-body {
