@@ -198,6 +198,20 @@ export function TripsView() {
   const agentBy = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
 
   useEffect(() => {
+    const onBack = (e: Event) => {
+      if (finderOpen) {
+        e.preventDefault();
+        setFinderOpen(false);
+      } else if (subTab !== "overview") {
+        e.preventDefault();
+        setSubTab("overview");
+      }
+    };
+    window.addEventListener("orbit:navigate-back", onBack);
+    return () => window.removeEventListener("orbit:navigate-back", onBack);
+  }, [finderOpen, subTab]);
+
+  useEffect(() => {
     if (!trip) return;
     let alive = true;
     const cacheKey = `orbit.trip_pack.${state.user.id}.${trip.id}`;

@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.7.1";
+export const CURRENT_VERSION = "v0.7.2";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "web_search_ios_kbd"
   | "mobile_fold_island"
   | "pwa_push_ingest"
   | "clean_companion_triage"
@@ -46,6 +47,49 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.7.2",
+    date: "2026-12-09",
+    headline: {
+      zh: "交流舱原生实时联网搜索 · 全站右滑返回上一级 · iOS 独立 PWA 退出栏与键盘防穿帮精修",
+      en: "Copilot Live Web Search, Universal Swipe-Right Back, and iOS PWA Header / Keyboard Viewport Fix",
+    },
+    intro: {
+      zh: "为交流舱接入 OpenAI Responses 原生实时联网搜索（支持查询天气预报、航班动态与实时资讯并附可点击来源链接）；全面支持 iOS 原生手感右滑退出与左边缘右滑返回上一级；彻底修复 iOS 独立 PWA 顶栏被灵动岛遮挡、Safari 键盘弹出后顶栏顶飞/底部穿帮以及暗色启动白屏闪烁。",
+      en: "Adds native live Web Search with clickable citations in Copilot, introduces interactive swipe-right-to-dismiss and left-edge swipe-back across cabins and overlays, and fixes iOS standalone PWA header occlusion, Safari virtual-keyboard viewport bleed, and dark-mode startup flash.",
+    },
+    features: [
+      {
+        id: "web-search-ios-kbd",
+        tag: { zh: "联网搜索 & iOS 精修", en: "Live Web & iOS UX" },
+        title: {
+          zh: "Copilot 实时联网查证 · 全站右滑返回 · iOS 键盘与加载体验修复",
+          en: "Live Web Search in Copilot, Swipe-Right Back & iOS Safari/PWA Viewport Polish",
+        },
+        summary: {
+          zh: "输入框新增「联网」开关，遇到实时天气、航班延误或新闻时自动调用原生联网检索并展示可点击来源；交流舱顶栏常驻「返回」与高对比「×」按钮；所有弹窗/抽屉与页面支持跟手右滑返回；弹出键盘时交流舱紧贴可视视口不再穿帮，深色模式冷启动零白闪。",
+          en: "A new Web toggle in Copilot grounds real-time weather, flight status, and news with clickable source pills; Copilot always shows a safe-area Back + Close header; swipe-right dismisses overlays and navigates back across tabs/cabins; VisualViewport sync locks mobile chat flush to the iOS keyboard with zero bleed and zero dark-mode boot flash.",
+        },
+        points: {
+          zh: [
+            "原生实时联网搜索：后端接入 OpenAI Responses `web_search` 流式检索，自动识别天气、航班状态、政策汇率等实时问题，前端流式展示「正在联网检索」状态并在回复下方附带可点击来源链接（自动清理追踪参数）",
+            "iOS 独立 PWA 退出栏永不丢失：为独立主屏模式设置顶部安全区保底（>= 54px），交流舱顶栏新增左侧「返回」按钮与右侧高对比「×」关闭键，不再被灵动岛或系统状态栏压住",
+            "全站右滑返回上一级：交流舱、任务抽屉、指令面板、更新日志及所有弹窗支持跟手右滑关闭；主页面左边缘右滑依次回退子标签（动线地图/账本/周月视图）与上一个舱位，并展示「返回」指示胶囊",
+            "Safari 键盘视口与暗色首屏修复：监听 `visualViewport` 实时贴合键盘高度并锁定底层滚动、底部加装不透明防穿帮裙边，彻底消除输入框下方露出背景页的问题；HTML 同步预涂深色主题与 `theme-color`，消除加载白闪",
+          ],
+          en: [
+            "Native live Web Search: streams OpenAI Responses `web_search` results for real-time weather, flight status, and news, surfacing a live searching indicator and clickable cleaned source citation links",
+            "Always-visible iOS PWA exit controls: enforces a >= 54px standalone safe-area floor and adds a dedicated Back pill + high-contrast Close button in the Copilot header",
+            "Universal swipe-right back: interactive right-swipe dismisses Copilot, Task Drawer, Command Palette, Release Notes, and modals; left-edge swipe steps back through sub-tabs and cabin history with a visual Back pill",
+            "Safari keyboard & startup polish: syncs Copilot to `window.visualViewport` with mobile body scroll-lock and an opaque anti-bleed skirt so background cabins never peek under the keyboard, plus pre-paint dark theme boot to eliminate white flash",
+          ],
+        },
+        visual: "web_search_ios_kbd",
+        animated: true,
+        jumpCabin: "trips",
+      },
+    ],
+  },
   {
     version: "v0.7.1",
     date: "2026-12-09",

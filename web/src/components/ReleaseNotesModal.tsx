@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Check, Sparkles } from "lucide-react";
 import { CURRENT_VERSION, RELEASES, type ReleaseVisualId } from "../releases";
+import { useSwipeDismiss } from "../swipeBack";
 import type { Cabin, Locale } from "../types";
 import { CloseIcon } from "./Icons";
 import { MascotAvatar } from "./MascotAvatar";
@@ -18,6 +19,51 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "web_search_ios_kbd":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          {/* Left: Copilot Live Web Search card */}
+          <rect x="12" y="12" width="166" height="132" rx="12" className="rn-panel" />
+          <text x="24" y="30" className="rn-label">{zh ? "实时联网检索 · 附来源" : "LIVE WEB SEARCH"}</text>
+          <rect x="22" y="38" width="146" height="22" rx="7" className="rn-pill-accent" />
+          <circle cx="34" cy="49" r="4" className="rn-accent-fill" />
+          <text x="44" y="53" className="rn-pill-txt">{zh ? "联网已开启 · 实时查证" : "Web ON · Live grounding"}</text>
+          <g className="rn-slide-a">
+            <rect x="22" y="68" width="146" height="32" rx="7" className="rn-card-surface" />
+            <text x="30" y="81" className="rn-txt-bold">{zh ? "新千岁降雪预报 & MM578" : "CTS Snow & MM578 Status"}</text>
+            <text x="30" y="94" className="rn-mono-accent">{zh ? "引用来源：jma.go.jp · flypeach" : "Sources: jma.go.jp · flypeach"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="22" y="108" width="68" height="22" rx="11" className="rn-card-tint" />
+            <text x="56" y="122" textAnchor="middle" className="rn-mono-sm">jma.go.jp</text>
+            <rect x="96" y="108" width="72" height="22" rx="11" className="rn-card-tint" />
+            <text x="132" y="122" textAnchor="middle" className="rn-mono-sm">flypeach.com</text>
+          </g>
+
+          {/* Right: iOS PWA Safe Header + Keyboard Lock + Swipe-Right Back */}
+          <rect x="190" y="12" width="158" height="132" rx="16" className="rn-panel" />
+          <rect x="246" y="18" width="46" height="9" rx="4.5" fill="var(--text)" opacity="0.86" />
+          <rect x="200" y="33" width="138" height="22" rx="6" className="rn-card-surface" />
+          <rect x="205" y="37" width="38" height="14" rx="7" className="rn-pill-accent" />
+          <text x="224" y="47" textAnchor="middle" className="rn-pill-txt">{zh ? "返回" : "Back"}</text>
+          <text x="269" y="47" textAnchor="middle" className="rn-txt-bold">Roam</text>
+          <circle cx="326" cy="44" r="7" className="rn-card-tint" />
+          <path d="M 323 41 L 329 47 M 329 41 L 323 47" stroke="var(--text)" strokeWidth="1.4" strokeLinecap="round" />
+
+          <g className="rn-slide-a">
+            <rect x="200" y="62" width="138" height="22" rx="6" className="rn-card-tint" />
+            <path d="M 210 73 L 236 73" className="rn-flow-line" />
+            <polygon points="236,70 242,73 236,76" className="rn-accent-fill" />
+            <text x="250" y="76" className="rn-mono-accent">{zh ? "右滑返回上一级" : "Swipe-right back"}</text>
+          </g>
+
+          <rect x="200" y="90" width="138" height="20" rx="6" className="rn-card-surface" />
+          <text x="208" y="103" className="rn-mono-sm">{zh ? "输入框贴合键盘 · 零穿帮" : "Pinned to keyboard · 0 bleed"}</text>
+          <rect x="200" y="114" width="138" height="22" rx="5" className="rn-card-tint" />
+          <text x="269" y="128" textAnchor="middle" className="rn-mono-sm">Q W E R T Y · iOS KBD</text>
+        </svg>
+      );
+
     case "mobile_fold_island":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
@@ -613,6 +659,8 @@ function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; local
 
 export function ReleaseNotesModal({ open, onClose, locale, t, buildRev, onJumpCabin }: Props) {
   const [selected, setSelected] = useState(CURRENT_VERSION);
+  const modalRef = useRef<HTMLDivElement>(null);
+  useSwipeDismiss(modalRef, { enabled: open, interactive: true, onDismiss: onClose });
 
   useEffect(() => {
     if (!open) return;
@@ -635,6 +683,7 @@ export function ReleaseNotesModal({ open, onClose, locale, t, buildRev, onJumpCa
   return (
     <div className="scrim" onMouseDown={onClose}>
       <div
+        ref={modalRef}
         className="modal rn-modal"
         role="dialog"
         aria-modal="true"

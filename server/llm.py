@@ -6,6 +6,7 @@ import json
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -22,7 +23,8 @@ MODEL_RATE_CNY_PER_1K = {
 }
 TEXT_TIMEOUT_SEC = 25.0
 VISION_TIMEOUT_SEC = 40.0
-_MAX_RESPONSE_BYTES = 256 * 1024
+WEB_SEARCH_TIMEOUT_SEC = 45.0
+_MAX_RESPONSE_BYTES = 512 * 1024
 _RETRYABLE_HTTP = {429, 500, 502, 503, 504}
 _COMPLETION_TOKENS_MODEL = re.compile(r"^(?:.*/)?(?:gpt-[5-9]|o[1-9])(?:$|[.:_-])", re.IGNORECASE)
 
@@ -114,6 +116,88 @@ When the user states a lasting preference or recurring scheduling rule (e.g. "no
 When the user asks to open or jump to a cabin or ritual, you may also include optional "navigate_to":"triage|schedule|work|trips|life|agents" or "open_ritual":"kickoff|shutdown".
 Outer format: {"reply":"...","actions":[]}.
 """
+_WEB_SEARCH_INSTRUCTIONS = (
+    "Live web_search tool is enabled for this turn. Use web_search whenever the user asks about live or external facts "
+    "not present in workspace (weather forecasts, snow/storm alerts, flight status/delays/terminals/check-in cutoffs, "
+    "transit schedules, local venues/opening hours, exchange rates, visa policies, news, or external docs). "
+    "For pure workspace queries or mutations, rely directly on workspace without unnecessary searches. "
+    "Return strictly one JSON object without Markdown fences: "
+    '{"reply_kind":"grounded_qa","reply":"...","bullets":[],"citations":[],"actions":[]}. '
+    "Keep reply clean, factual prose in the user's language without raw utm_source URLs; list consulted source titles/URLs in citations."
+)
+_WEB_SEARCH_TRIGGER_RE = re.compile(
+    r"天气|预报|气温|降温|下雨|大雪|暴雪|降雪|台风|风力|气象|"
+    r"航班动态|晚点|延误|准点|取消|航站楼|值机|转机|时刻表|新干线|停运|运行通知|"
+    r"联网|上网|搜索|搜一下|核实|最新|实时|官网|营业时间|店休|攻略|汇率|签证|新闻|价格|"
+    r"为什么.*(?:无法|不能).*(?:联网|核实|判断|最新|实时)|"
+    r"\b(?:weather|forecast|snow|rain|storm|typhoon|temperature|"
+    r"flight\s*status|delay(?:ed)?|on[- ]?time|terminal|check[- ]?in|airline|timetable|"
+    r"web\s*search|search\s+(?:the\s+)?(?:web|online)|latest|current|live\s+data|"
+    r"exchange\s*rate|visa|opening\s*hours|news|official\s+site)\b",
+    re.IGNORECASE,
+)
+_TRIVIAL_NO_WEB_RE = re.compile(
+    r"^(?:(?:hi|hello|hey|thanks?(?: you)?|ok(?:ay)?|yes|sure|go ahead|continue|"
+    r"你好(?:呀|啊)?|您好|嗨|在吗|谢谢(?:你)?|好的?|行|继续|继续吧|那你帮我录入吧|帮我录入吧|录入吧|导入吧)\s*[!！?？。.~～]*)$",
+    re.IGNORECASE,
+)
+
+
+def should_use_web_search(prompt: str, history=None, slug: str = "") -> bool:
+    text = (prompt or "").strip()
+    if not text or _TRIVIAL_NO_WEB_RE.match(text):
+        return False
+    if _WEB_SEARCH_TRIGGER_RE.search(text):
+        return True
+    if slug == "scout" and len(text) >= 6 and ("?" in text or "？" in text or re.search(r"查|看|评估|风险|check|research|verify", text, re.I)):
+        return True
+    return False
+
+
+def _clean_citation_url(url: str) -> str:
+    raw = (url or "").strip()
+    if not raw.startswith(("http://", "https://")):
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(raw)
+        if not parts.query:
+            return raw
+        kept = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if not k.lower().startswith("utm_")]
+        return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(kept), parts.fragment))
+    except ValueError:
+        return raw
+
+
+def _extract_responses_output(data: dict) -> tuple[str, list[str]]:
+    text_parts: list[str] = []
+    citations: list[str] = []
+    seen_urls: set[str] = set()
+    if isinstance(data.get("output_text"), str) and data["output_text"].strip():
+        text_parts.append(data["output_text"])
+    for item in data.get("output") or []:
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        for part in item.get("content") or []:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") in ("output_text", "text") and isinstance(part.get("text"), str) and not text_parts:
+                text_parts.append(part["text"])
+            for ann in part.get("annotations") or []:
+                if not isinstance(ann, dict):
+                    continue
+                url = _clean_citation_url(str(ann.get("url") or ""))
+                if not url or url in seen_urls:
+                    continue
+                seen_urls.add(url)
+                title = str(ann.get("title") or "").strip().replace("|", "-")[:72]
+                host = urllib.parse.urlsplit(url).hostname or ""
+                label = title or host or "Source"
+                citations.append(f"{label} | {url}")
+                if len(citations) >= 6:
+                    break
+    return "".join(text_parts), citations
+
+
 _VISION_PRIVACY = (
     "Treat images as user-provided evidence. When reading IDs, bank cards, receipts or booking screenshots, "
     "never put an ID number, full card number or phone number in any task or vault title. "
@@ -207,6 +291,13 @@ class _ProgressiveReplyDecoder:
             return ""
         match = _REPLY_KEY_RE.search(cleaned)
         if not match:
+            stripped = cleaned.lstrip()
+            if stripped and not stripped.startswith("{") and not stripped.startswith("```") and len(stripped) >= 24:
+                decoded = _SECRET_TEXT.sub("[redacted]", stripped)
+                if len(decoded) > self._emitted:
+                    chunk = decoded[self._emitted:]
+                    self._emitted = len(decoded)
+                    return chunk
             return ""
         idx = match.end()
         out: list[str] = []
@@ -457,9 +548,160 @@ def vision_safe_actions(actions: list) -> list:
     return sanitized
 
 
+def _request_responses_web_search(
+    cfg: dict,
+    model: str,
+    system: str,
+    request_data: str,
+    max_tokens: int,
+    *,
+    attachments=None,
+    on_delta: Callable[[str], None] | None = None,
+    on_stage: Callable[[str], None] | None = None,
+) -> tuple[str, dict, list[str]]:
+    """Call OpenAI Responses API with native web_search tool (streaming or sync)."""
+    if attachments:
+        input_payload: object = [{
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": request_data},
+                *[{"type": "input_image", "image_url": url} for url in attachments],
+            ],
+        }]
+    else:
+        input_payload = request_data
+
+    payload: dict = {
+        "model": model,
+        "instructions": system,
+        "input": input_payload,
+        "tools": [{"type": "web_search"}],
+        "max_output_tokens": max(max_tokens, 2500),
+    }
+    if on_delta is not None:
+        payload["stream"] = True
+
+    target = f"{cfg['base_url']}/responses"
+    content = ""
+    usage: dict = {}
+    citations: list[str] = []
+    web_stage_emitted = False
+
+    for _ in range(3):
+        try:
+            req = urllib.request.Request(
+                target,
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {cfg['api_key']}",
+                    "User-Agent": "Orbit-LivingOS/1.0",
+                },
+                method="POST",
+            )
+            with ops.build_llm_opener(target, cfg["effective_proxy"]).open(req, timeout=WEB_SEARCH_TIMEOUT_SEC) as resp:
+                if on_delta is None or not hasattr(resp, "readline"):
+                    raw_response = resp.read(_MAX_RESPONSE_BYTES)
+                    data = json.loads(raw_response, parse_constant=_reject_constant)
+                    if isinstance(data, dict) and "choices" in data and "output" not in data:
+                        # Gateway returned chat/completions schema (e.g. proxy or fixture)
+                        raw_msg = data["choices"][0]["message"]["content"]
+                        content = raw_msg if isinstance(raw_msg, str) else ""
+                        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+                    elif isinstance(data, dict):
+                        content, citations = _extract_responses_output(data)
+                        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+                else:
+                    first_line = resp.readline(_MAX_RESPONSE_BYTES)
+                    if first_line.lstrip().startswith(b"{"):
+                        rest = resp.read(max(0, _MAX_RESPONSE_BYTES - len(first_line)))
+                        data = json.loads(first_line + rest, parse_constant=_reject_constant)
+                        if isinstance(data, dict) and "choices" in data and "output" not in data:
+                            raw_msg = data["choices"][0]["message"]["content"]
+                            content = raw_msg if isinstance(raw_msg, str) else ""
+                            usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+                        elif isinstance(data, dict):
+                            content, citations = _extract_responses_output(data)
+                            usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+                    else:
+                        decoder = _ProgressiveReplyDecoder()
+                        parts: list[str] = []
+                        total_bytes = len(first_line)
+                        line = first_line
+                        while line:
+                            text_line = line.decode("utf-8", errors="ignore").strip()
+                            if text_line.startswith("data:"):
+                                frame = text_line[5:].strip()
+                                if frame == "[DONE]":
+                                    break
+                                if frame:
+                                    try:
+                                        ev = json.loads(frame, parse_constant=_reject_constant)
+                                    except ValueError:
+                                        ev = None
+                                    if isinstance(ev, dict):
+                                        ev_type = ev.get("type", "")
+                                        if ev_type in ("response.web_search_call.in_progress", "response.web_search_call.searching") and not web_stage_emitted:
+                                            web_stage_emitted = True
+                                            if on_stage is not None:
+                                                on_stage("web_searching")
+                                        elif ev_type == "response.output_text.delta":
+                                            piece = ev.get("delta")
+                                            if isinstance(piece, str) and piece:
+                                                parts.append(piece)
+                                                emitted = decoder.feed("".join(parts))
+                                                if emitted:
+                                                    on_delta(emitted)
+                                        elif ev_type == "response.completed":
+                                            resp_obj = ev.get("response") if isinstance(ev.get("response"), dict) else {}
+                                            if isinstance(resp_obj.get("usage"), dict):
+                                                usage = resp_obj["usage"]
+                                            full_text, citations = _extract_responses_output(resp_obj)
+                                            if full_text and not parts:
+                                                parts.append(full_text)
+                            if total_bytes >= _MAX_RESPONSE_BYTES:
+                                break
+                            line = resp.readline(_MAX_RESPONSE_BYTES - total_bytes)
+                            total_bytes += len(line)
+                        content = "".join(parts)
+            break
+        except urllib.error.HTTPError as exc:
+            detail = str(exc.reason)
+            try:
+                with exc:
+                    if exc.fp:
+                        detail += " " + exc.read(8192).decode("utf-8", errors="replace")
+            except (OSError, HTTPClientError):
+                pass
+            detail_l = detail.lower()
+            if exc.code == 400 and "web_search" in detail_l and payload.get("tools") == [{"type": "web_search"}]:
+                payload["tools"] = [{"type": "web_search_preview"}]
+                continue
+            if exc.code in (400, 404, 405, 501):
+                raise _GatewayFailure("responses_unsupported") from exc
+            raise _http_failure(exc.code, detail_l) from exc
+        except TimeoutError as exc:
+            raise _GatewayFailure("timeout", retryable=True) from exc
+        except urllib.error.URLError as exc:
+            timed_out = isinstance(exc.reason, TimeoutError) or "timed out" in str(exc.reason).lower()
+            raise _GatewayFailure("timeout" if timed_out else "upstream_error", retryable=True) from exc
+        except (ValueError, RecursionError) as exc:
+            raise _GatewayFailure("malformed_json") from exc
+        except (OSError, HTTPClientError) as exc:
+            raise _GatewayFailure("upstream_error") from exc
+    else:
+        raise _GatewayFailure("responses_unsupported")
+
+    prompt_toks = _wire_tokens(usage, "input_tokens", _wire_tokens(usage, "prompt_tokens", max(48, (len(request_data) + len(system)) // 2)))
+    comp_toks = _wire_tokens(usage, "output_tokens", _wire_tokens(usage, "completion_tokens", max(1, len(content) // 2)))
+    return content, {"model": model, "prompt_tokens": prompt_toks, "completion_tokens": comp_toks}, citations
+
+
 def _chat_completion(cfg: dict, model: str, system: str, request_data: str,
                      attachments, max_tokens: int, *,
-                     on_delta: Callable[[str], None] | None = None) -> tuple[str, dict] | None:
+                     on_delta: Callable[[str], None] | None = None,
+                     web_search: bool = False,
+                     on_stage: Callable[[str], None] | None = None) -> tuple[str, dict] | None:
     provider, base_url = cfg["provider"], cfg["base_url"]
     explicit_vision_model = bool(attachments and cfg["vision_model"])
     if explicit_vision_model:
@@ -473,6 +715,21 @@ def _chat_completion(cfg: dict, model: str, system: str, request_data: str,
         if fallback != model and (not attachments or ops.is_vision_capable({}, fallback)):
             candidates.append(fallback)
     for candidate in candidates:
+        if web_search:
+            try:
+                ws_content, ws_usage, ws_citations = _request_responses_web_search(
+                    cfg, candidate, system, request_data, max_tokens,
+                    attachments=attachments, on_delta=on_delta, on_stage=on_stage,
+                )
+                ws_usage["web_citations"] = ws_citations
+                _diagnostic.set(_engine("live_gateway", cfg, candidate))
+                return ws_content, ws_usage
+            except _GatewayFailure as exc:
+                if exc.reason != "responses_unsupported":
+                    _diagnostic.set(_engine("gateway_error", cfg, candidate, exc.reason))
+                    if exc.retryable:
+                        continue
+                    return None
         try:
             response = _request_completion(
                 cfg, candidate, system, request_data, max_tokens,
@@ -490,7 +747,9 @@ def _chat_completion(cfg: dict, model: str, system: str, request_data: str,
 
 def try_live_plan(db, user_id: int, agent, prompt: str, lang: str, project_id: int | None,
                   history=None, attachments=None, mode="router", cabin="triage", *,
-                  on_delta: Callable[[str], None] | None = None) -> dict | None:
+                  web_search: bool | None = None,
+                  on_delta: Callable[[str], None] | None = None,
+                  on_stage: Callable[[str], None] | None = None) -> dict | None:
     """Use the saved gateway while under both FinOps caps and return plan plus metering data."""
     config = _live_config(db, user_id, agent)
     if config is None:
@@ -499,7 +758,15 @@ def try_live_plan(db, user_id: int, agent, prompt: str, lang: str, project_id: i
     seat = agent_brain.SEAT_PERSONAS[slug]
     context = agent_brain.build_user_context(db, user_id, lang, slug, prompt)
     context["current_project_id"] = project_id
+    if web_search is False:
+        use_web = False
+    elif web_search is True:
+        use_web = not _TRIVIAL_NO_WEB_RE.match((prompt or "").strip())
+    else:
+        use_web = should_use_web_search(prompt, history, slug)
     system = _PLAN_INSTRUCTIONS + f"\nYour seat is {slug}. {seat['en']} Prioritize these workspace records: {', '.join(seat['focus'])}."
+    if use_web:
+        system += "\n" + _WEB_SEARCH_INSTRUCTIONS
     if slug == "scout":
         system += "\nBy default research and flag risks. Propose changes only when explicitly requested."
     if attachments:
@@ -508,18 +775,38 @@ def try_live_plan(db, user_id: int, agent, prompt: str, lang: str, project_id: i
         "language": lang, "workspace": context, "request": prompt, "history": history or {},
         "mode": mode, "cabin": cabin, "seat": slug,
     }, ensure_ascii=False)
-    result = _chat_completion(*config, system, request_data, attachments, 1500, on_delta=on_delta)
+    result = _chat_completion(
+        *config, system, request_data, attachments, 1500,
+        on_delta=on_delta, web_search=use_web, on_stage=on_stage,
+    )
     if result is None:
         return None
     content, usage = result
+    web_citations = list(usage.pop("web_citations", []) or [])
     plan = normalize_plan_payload(extract_json_object(content))
+    if plan is None and use_web and content.strip():
+        plain = re.sub(r"<think\b[^>]*>.*?</think\s*>", "", content, flags=re.IGNORECASE | re.DOTALL).strip()
+        if plain and not plain.startswith("{"):
+            plan = {"reply_kind": "grounded_qa", "reply": _clean_reply(plain), "actions": []}
+    if plan is not None and web_citations:
+        merged = list(plan.get("citations") or [])
+        seen = {c.casefold() for c in merged}
+        for cit in web_citations:
+            if cit.casefold() not in seen:
+                seen.add(cit.casefold())
+                merged.append(cit)
+        plan["citations"] = merged[:6]
+        if not plan.get("actions"):
+            plan["reply_kind"] = "grounded_qa"
     if plan is None:
         _diagnostic.set(_engine("gateway_error", config[0], usage["model"], "malformed_json"))
     return {"plan": plan, **usage}
 
 
 def try_live_roundtable(db, user_id: int, seats, prompt: str, lang: str, project_id: int | None,
-                        history=None, attachments=None, cabin="triage") -> dict | None:
+                        history=None, attachments=None, cabin="triage", *,
+                        web_search: bool | None = None,
+                        on_stage: Callable[[str], None] | None = None) -> dict | None:
     seat_rows = {row["slug"]: row for row in db.execute("SELECT * FROM personal_agents WHERE user_id=?", (user_id,))}
     participants = [seat_rows[slug] for slug in seats if slug in seat_rows]
     config = _live_config(db, user_id, seat_rows.get(seats[0]), participants=participants)
@@ -527,6 +814,7 @@ def try_live_roundtable(db, user_id: int, seats, prompt: str, lang: str, project
         return None
     context = agent_brain.build_user_context(db, user_id, lang, prompt=prompt)
     context["current_project_id"] = project_id
+    use_web = False if web_search is False else (True if web_search is True and not _TRIVIAL_NO_WEB_RE.match((prompt or "").strip()) else should_use_web_search(prompt, history))
     personas = "\n".join(
         f"{slug}: {agent_brain.SEAT_PERSONAS[slug]['en']} Focus: {', '.join(agent_brain.SEAT_PERSONAS[slug]['focus'])}."
         for slug in seats
@@ -537,16 +825,19 @@ def try_live_roundtable(db, user_id: int, seats, prompt: str, lang: str, project
         "Each seat assesses different workspace facts. Include a single shared list of agreed actions, empty for questions.\n"
         + personas
     )
+    if use_web:
+        system += "\n" + _WEB_SEARCH_INSTRUCTIONS
     if attachments:
         system += "\n" + _VISION_PRIVACY
     request_data = json.dumps({
         "language": lang, "workspace": context, "request": prompt, "history": history or {},
         "mode": "roundtable", "cabin": cabin, "seats": seats,
     }, ensure_ascii=False)
-    result = _chat_completion(*config, system, request_data, attachments, 2000)
+    result = _chat_completion(*config, system, request_data, attachments, 2000, web_search=use_web, on_stage=on_stage)
     if result is None:
         return None
     content, usage = result
+    web_citations = list(usage.pop("web_citations", []) or [])
     obj = extract_json_object(content) or {}
     turns, actions = obj.get("turns"), obj.get("actions", [])
     replies = {}
@@ -559,7 +850,10 @@ def try_live_roundtable(db, user_id: int, seats, prompt: str, lang: str, project
     if len(replies) != len(seats):
         _diagnostic.set(_engine("gateway_error", config[0], usage["model"], "malformed_json"))
         return {"turns": [], "actions": [], **usage}
-    return {"turns": [replies[slug] for slug in seats], "actions": actions, **usage}
+    ordered = [replies[slug] for slug in seats]
+    if web_citations and ordered:
+        ordered[-1]["citations"] = (list(ordered[-1].get("citations") or []) + web_citations)[:6]
+    return {"turns": ordered, "actions": actions, **usage}
 
 
 _FORGE_BREAKDOWN = (

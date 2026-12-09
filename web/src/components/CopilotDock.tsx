@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, Check, ImagePlus, MousePointer2, Play, SendHorizontal, Square, TriangleAlert, Zap } from "lucide-react";
+import { ArrowUpRight, Check, ChevronLeft, Globe, ImagePlus, MousePointer2, Play, SendHorizontal, Square, TriangleAlert, Zap } from "lucide-react";
 import { ApiError, api, apiStream } from "../api";
 import { useApp } from "../ctx";
+import { useSwipeDismiss } from "../swipeBack";
 import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, ChatStreamPacket, ManifestStep, Message, OrbitUiIntent } from "../types";
 import { Seg, Select } from "../ui";
 import { MascotAvatar } from "./MascotAvatar";
@@ -74,13 +75,47 @@ function AttachmentThumb({ image, onOpen }: { image: ChatAttachment; onOpen: () 
   );
 }
 
-const INLINE_TOKEN_RE = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\b(?:[A-Z]{2}\d{2,4}|[GD]\d{2,4})\b|\b\d{1,2}:\d{2}(?:\s*[–—~-]\s*\d{1,2}:\d{2})?\b)/g;
+const INLINE_TOKEN_RE = /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*\n]+\*\*|`[^`\n]+`|\b(?:[A-Z]{2}\d{2,4}|[GD]\d{2,4})\b|\b\d{1,2}:\d{2}(?:\s*[–—~-]\s*\d{1,2}:\d{2})?\b)/g;
+
+function cleanExternalUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    u.searchParams.delete("utm_source");
+    return u.toString();
+  } catch {
+    return raw;
+  }
+}
+
+function parseCitationSource(raw: string): { label: string; url: string } | null {
+  const m = raw.match(/^(.*?)\s*\|\s*(https?:\/\/\S+)$/);
+  if (m) {
+    const url = cleanExternalUrl(m[2]);
+    const label = m[1].trim() || (() => { try { return new URL(url).hostname; } catch { return url; } })();
+    return { label, url };
+  }
+  const bare = raw.trim().match(/^(https?:\/\/\S+)$/);
+  if (bare) {
+    const url = cleanExternalUrl(bare[1]);
+    const label = (() => { try { return new URL(url).hostname; } catch { return url; } })();
+    return { label, url };
+  }
+  return null;
+}
 
 function renderInlineRich(line: string, keyPrefix: string): ReactNode[] {
   const parts = line.split(INLINE_TOKEN_RE);
   return parts.map((part, idx) => {
     if (!part) return null;
     const key = `${keyPrefix}-${idx}`;
+    const linkMatch = part.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (linkMatch) {
+      return (
+        <a key={key} className="msg-ext-link" href={cleanExternalUrl(linkMatch[2])} target="_blank" rel="noopener noreferrer">
+          {linkMatch[1]}
+        </a>
+      );
+    }
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return <strong key={key} className="msg-strong">{part.slice(2, -2)}</strong>;
     }
@@ -230,6 +265,10 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
   const [seatMessages, setSeatMessages] = useState<Message[]>([]);
   const [deciding, setDeciding] = useState<number | null>(null);
   const [flash, setFlash] = useState<{ id: number; state: string } | null>(null);
+  const [kbdOpen, setKbdOpen] = useState(false);
+  const [webSearch, setWebSearch] = useState<boolean>(() => {
+    try { return localStorage.getItem("orbit.chat_web_search") !== "0"; } catch { return true; }
+  });
   const sending = useRef(false);
   const uploadActive = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -311,6 +350,67 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     return () => previous?.focus({ preventScroll: true });
   }, [open]);
 
+  // Sync iOS Safari / standalone PWA VisualViewport & lock background body scroll on full-screen mobile
+  useEffect(() => {
+    const el = dockRef.current;
+    if (!open || !el || window.innerWidth > 1080) {
+      setKbdOpen(false);
+      if (el) {
+        el.style.removeProperty("--vv-height");
+        el.style.removeProperty("--vv-top");
+      }
+      return;
+    }
+    const isFullMobile = window.innerWidth < 600;
+    const savedScrollY = window.scrollY;
+    if (isFullMobile) {
+      document.body.style.position = "fixed";
+      document.body.style.top = `-${savedScrollY}px`;
+      document.body.style.left = "0";
+      document.body.style.right = "0";
+      document.body.style.width = "100%";
+    }
+    const syncViewport = () => {
+      const vv = window.visualViewport;
+      const vh = Math.round(vv ? vv.height : window.innerHeight);
+      const vt = Math.round(vv ? vv.offsetTop : 0);
+      el.style.setProperty("--vv-height", `${vh}px`);
+      el.style.setProperty("--vv-top", `${vt}px`);
+      const nextKbd = window.innerHeight - vh > 110;
+      setKbdOpen((prev) => {
+        if (nextKbd && !prev) window.requestAnimationFrame(() => scrollToEnd(true));
+        return nextKbd;
+      });
+    };
+    syncViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", syncViewport);
+    vv?.addEventListener("scroll", syncViewport);
+    window.addEventListener("resize", syncViewport);
+    return () => {
+      vv?.removeEventListener("resize", syncViewport);
+      vv?.removeEventListener("scroll", syncViewport);
+      window.removeEventListener("resize", syncViewport);
+      el.style.removeProperty("--vv-height");
+      el.style.removeProperty("--vv-top");
+      setKbdOpen(false);
+      if (isFullMobile) {
+        document.body.style.position = "";
+        document.body.style.top = "";
+        document.body.style.left = "";
+        document.body.style.right = "";
+        document.body.style.width = "";
+        window.scrollTo(0, savedScrollY);
+      }
+    };
+  }, [open]);
+
+  useSwipeDismiss(dockRef, {
+    enabled: open && typeof window !== "undefined" && window.innerWidth <= 1080,
+    interactive: true,
+    onDismiss: onClose,
+  });
+
   useEffect(() => {
     const dialog = previewRef.current;
     if (open && preview && dialog && !dialog.open) dialog.showModal();
@@ -385,7 +485,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     startTypewriter();
     try {
       const result = await apiStream("/api/chat/stream", {
-        message: body, mode, cabin, target, attachment_ids: draftAttachments.map((image) => image.id),
+        message: body, mode, cabin, target, attachment_ids: draftAttachments.map((image) => image.id), web_search: webSearch,
       }, onPacket, controller.signal);
       stopTypewriter();
       setLastEngine(result.engine);
@@ -437,6 +537,10 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
       case "seat_thinking":
         setThinkingSeats(packet.seats);
         setStage(packet.type);
+        break;
+      case "web_searching":
+        setRoutedSeat(packet.seat);
+        setStage("web_searching");
         break;
       case "delta":
         setRoutedSeat(packet.seat);
@@ -525,7 +629,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
 
   return (
     <aside ref={dockRef} className="copilot-shell" data-state={open ? "open" : "closed"}
-      data-dragging={dragging} aria-label={t("agentDock")} aria-hidden={!open}
+      data-dragging={dragging} data-kbd={kbdOpen || undefined} aria-label={t("agentDock")} aria-hidden={!open}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
@@ -542,6 +646,10 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         void addImages(Array.from(event.dataTransfer.files));
       }}>
       <header className="dock-hd">
+        <button type="button" className="dock-back-btn" onClick={onClose} aria-label={t("close")}>
+          <ChevronLeft size={16} strokeWidth={2.1} aria-hidden="true" />
+          <span>{t("backShort")}</span>
+        </button>
         {lead && (
           <MascotAvatar
             url={lead.avatar_url}
@@ -566,7 +674,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
             <span className="engine-text">{engineText}</span>
           </span>
         </div>
-        <button ref={closeRef} type="button" className="icon-btn" onClick={onClose} aria-label={t("close")}><CloseIcon size={18} /></button>
+        <button ref={closeRef} type="button" className="icon-btn dock-close-btn" onClick={onClose} aria-label={t("close")}><CloseIcon size={18} /></button>
       </header>
       <div className="dock-stream-bar" data-active={busy} aria-hidden="true" />
       <div className="dock-modes">
@@ -650,9 +758,22 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                 {!!m.meta?.bullets?.length && (
                   <ul className="msg-list">{m.meta.bullets.map((bullet, index) => <li key={index}>{renderInlineRich(bullet, `b-${m.id}-${index}`)}</li>)}</ul>
                 )}
-                {m.meta?.reply_kind === "grounded_qa" && !!m.meta.citations?.length && (
+                {!!m.meta?.citations?.length && (
                   <ul className="chat-citations" aria-label={t("chatSources")}>
-                    {m.meta.citations.map((source, index) => <li key={index}>{source}</li>)}
+                    {m.meta.citations.map((source, index) => {
+                      const parsed = parseCitationSource(source);
+                      return parsed ? (
+                        <li key={index} className="has-link">
+                          <a className="chat-citation-link" href={parsed.url} target="_blank" rel="noopener noreferrer">
+                            <Globe size={11} strokeWidth={1.8} aria-hidden="true" />
+                            <span>{parsed.label}</span>
+                            <ArrowUpRight size={10} strokeWidth={1.8} aria-hidden="true" />
+                          </a>
+                        </li>
+                      ) : (
+                        <li key={index}>{source}</li>
+                      );
+                    })}
                   </ul>
                 )}
                 {m.meta?.engine?.mode === "gateway_error" && (
@@ -887,6 +1008,23 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
             <button type="button" className="icon-btn dock-attach-btn" aria-label={t("chatAddImages")} title={t("chatAddImages")}
               onClick={() => fileRef.current?.click()} disabled={disabled || attachments.length >= MAX_IMAGES}>
               <ImagePlus size={18} strokeWidth={1.65} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="dock-web-btn"
+              data-on={webSearch}
+              aria-pressed={webSearch}
+              title={webSearch ? t("chatWebSearchOnHint") : t("chatWebSearchOffHint")}
+              onClick={() => {
+                setWebSearch((cur) => {
+                  const next = !cur;
+                  try { localStorage.setItem("orbit.chat_web_search", next ? "1" : "0"); } catch { /* ignore */ }
+                  return next;
+                });
+              }}
+            >
+              <Globe size={13} strokeWidth={1.8} aria-hidden="true" />
+              <span>{t("chatWebSearch")}</span>
             </button>
             {uploading && <span className="muted small" role="status">{t("chatUploading")}</span>}
             {dragging && <span className="muted small">{t("chatDropImages")}</span>}

@@ -87,7 +87,7 @@ def run_suite() -> dict:
             # Sign in via Demo account
             page.evaluate("""async () => {
                 await fetch('/api/auth/demo', { method: 'POST' });
-                localStorage.setItem('orbit.seen_release', 'v0.7.1');
+                localStorage.setItem('orbit.seen_release', 'v0.7.2');
             }""")
             page.reload(wait_until="networkidle")
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
@@ -115,23 +115,75 @@ def run_suite() -> dict:
                 errors.append(f"[DI shell] perch not compact/in-bounds: {shell_metrics}")
             passed.append("dynamic_island_shell_393x852")
 
-            # Copilot dock safe-area check
+            # Copilot dock safe-area, iOS standalone floor, web toggle, keyboard lock & swipe-right dismiss
+            page.evaluate("() => { document.documentElement.dataset.iosStandalone = 'true'; }")
             page.locator(".perch-stage").click()
             page.wait_for_timeout(200)
             dock_m = page.evaluate("""() => {
-                const hdBtn = document.querySelector('.copilot-shell .dock-hd .icon-btn:last-child')?.getBoundingClientRect();
+                const backBtn = document.querySelector('.copilot-shell .dock-back-btn')?.getBoundingClientRect();
+                const closeBtn = document.querySelector('.copilot-shell .dock-close-btn')?.getBoundingClientRect();
                 const cpBox = document.querySelector('.copilot-shell .dock-composer-box')?.getBoundingClientRect();
+                const webBtn = document.querySelector('.copilot-shell .dock-web-btn')?.getBoundingClientRect();
                 return {
-                    hdBtnTop: hdBtn ? Math.round(hdBtn.top) : -1,
+                    backTop: backBtn ? Math.round(backBtn.top) : -1,
+                    closeTop: closeBtn ? Math.round(closeBtn.top) : -1,
                     cpBottom: cpBox ? Math.round(cpBox.bottom) : 9999,
+                    hasWebBtn: Boolean(webBtn && webBtn.width > 20),
                 };
             }""")
-            if dock_m["hdBtnTop"] < 59:
-                errors.append(f"[DI copilot] header close button top {dock_m['hdBtnTop']} < 59")
+            if dock_m["backTop"] < 54 or dock_m["closeTop"] < 54:
+                errors.append(f"[DI copilot] header back/close top {dock_m} < 54")
             if dock_m["cpBottom"] > 818:
                 errors.append(f"[DI copilot] composer box bottom {dock_m['cpBottom']} > 818")
-            page.locator(".copilot-shell .dock-hd .icon-btn").last.click()
-            page.wait_for_timeout(180)
+            if not dock_m["hasWebBtn"]:
+                errors.append("[DI copilot] missing live web-search toggle button (.dock-web-btn)")
+
+            # Simulate iOS virtual keyboard open (visualViewport shrinks to 480px)
+            kbd_m = page.evaluate("""() => {
+                const shell = document.querySelector('.copilot-shell');
+                if (!shell) return { ok: false };
+                shell.style.setProperty('--vv-height', '480px');
+                shell.style.setProperty('--vv-top', '0px');
+                shell.dataset.kbd = 'true';
+                const hd = shell.querySelector('.dock-hd')?.getBoundingClientRect();
+                const cp = shell.querySelector('.dock-composer')?.getBoundingClientRect();
+                return {
+                    ok: true,
+                    hdTop: hd ? Math.round(hd.top) : -1,
+                    cpBottom: cp ? Math.round(cp.bottom) : 9999,
+                };
+            }""")
+            if not kbd_m.get("ok") or kbd_m["hdTop"] < 0 or kbd_m["cpBottom"] > 482:
+                errors.append(f"[DI copilot keyboard] unexpected bounds {kbd_m}")
+
+            # Reset kbd attrs and test touch swipe-right dismiss on CopilotDock
+            page.evaluate("""() => {
+                const shell = document.querySelector('.copilot-shell');
+                if (shell) {
+                    shell.style.removeProperty('--vv-height');
+                    shell.style.removeProperty('--vv-top');
+                    delete shell.dataset.kbd;
+                }
+                const target = document.querySelector('.copilot-shell .dock-body') || shell;
+                if (target) {
+                    const mk = (type, x, y) => {
+                        const touch = new Touch({ identifier: 1, target, clientX: x, clientY: y, pageX: x, pageY: y });
+                        return new TouchEvent(type, {
+                            bubbles: true,
+                            cancelable: true,
+                            touches: type === 'touchend' ? [] : [touch],
+                            changedTouches: [touch],
+                        });
+                    };
+                    target.dispatchEvent(mk('touchstart', 24, 320));
+                    target.dispatchEvent(mk('touchmove', 160, 326));
+                    target.dispatchEvent(mk('touchend', 160, 326));
+                }
+            }""")
+            page.wait_for_timeout(260)
+            if page.locator(".copilot-shell").get_attribute("data-state") != "closed":
+                errors.append("[DI copilot swipe] swipe-right gesture did not dismiss CopilotDock")
+            page.evaluate("() => { delete document.documentElement.dataset.iosStandalone; }")
             passed.append("dynamic_island_copilot_393x852")
 
             # Command Palette contrast, safe-area & mobile close button

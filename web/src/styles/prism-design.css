@@ -29,6 +29,10 @@
   --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
   color-scheme: light;
 }
+html[data-ios-standalone="true"] {
+  --safe-top: max(env(safe-area-inset-top, 0px), 54px);
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), 28px);
+}
 html.dark {
   --bg: #131917; --bg2: #18201d; --bg3: #212b27; --surface: #1b2420;
   --border: rgba(255, 255, 255, 0.085); --border2: rgba(138, 198, 166, 0.28);
@@ -402,6 +406,8 @@ html:not(.dark) .memory-duty { --memory-paper: #faf9f6; --memory-row: #f3f1ec; }
 }
 .app[data-dock="split"] .copilot-shell { display: flex; }
 .dock-hd { display: flex; align-items: center; gap: 10px; min-height: 60px; flex: none; padding: 0 14px; border-bottom: 1px solid var(--border); }
+.dock-back-btn { display: none; align-items: center; gap: 2px; height: 32px; padding: 0 9px 0 6px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg2); color: var(--text); font-size: 12.5px; font-weight: 600; white-space: nowrap; flex: none; }
+.dock-back-btn:hover { border-color: var(--accent); color: var(--accent); }
 .dock-identity { display: grid; justify-items: start; gap: 4px; line-height: 1.2; }
 .dock-identity > strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .engine-pill {
@@ -485,10 +491,34 @@ html:not(.dark) .memory-duty { --memory-paper: #faf9f6; --memory-row: #f3f1ec; }
 .chat-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .chat-thumb > span { padding: 2px; font-size: 9px; line-height: 1.1; white-space: normal; overflow-wrap: anywhere; }
 .chat-bullets { padding-inline-start: 17px; margin: 6px 0 0; font-size: 12.5px; }
-.chat-citations { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; padding: 0; margin: 7px 0 0; }
+.chat-citations { display: flex; flex-wrap: wrap; gap: 5px; list-style: none; padding: 0; margin: 7px 0 0; }
 .chat-citations li {
   max-width: 100%; padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border);
   background: var(--bg2); color: var(--text2); font-size: 10.5px; overflow-wrap: anywhere;
+}
+.chat-citations li.has-link { padding: 0; border: 0; background: none; }
+.chat-citation-link {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 3px 8px;
+  border-radius: 999px; border: 1px solid var(--border2); background: var(--bg2);
+  color: var(--accent); font-size: 11px; font-weight: 560; text-decoration: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.chat-citation-link:hover { background: var(--accent-bg); border-color: var(--accent); }
+.chat-citation-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px; }
+.msg-ext-link { color: var(--accent); font-weight: 580; text-decoration: underline; text-underline-offset: 2px; }
+.dock-web-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 9px;
+  border-radius: 999px; border: 1px solid var(--border); background: var(--bg2);
+  color: var(--text2); font-size: 11.5px; font-weight: 600; white-space: nowrap;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.dock-web-btn[data-on="true"] { border-color: var(--accent); background: var(--accent-bg); color: var(--accent); }
+.edge-back-pill {
+  position: fixed; left: 8px; top: 50%; z-index: 200;
+  display: inline-flex; align-items: center; gap: 3px; height: 36px; padding: 0 11px 0 7px;
+  border-radius: 999px; border: 1px solid var(--border2); background: var(--surface-raised);
+  color: var(--accent); font-size: 12.5px; font-weight: 650;
+  box-shadow: 0 8px 24px rgba(18, 32, 24, 0.2); pointer-events: none;
 }
 .msg.agent .chat-fallback { display: flex; gap: 5px; align-items: flex-start; margin-top: 7px; color: var(--amber); font-size: 11px; }
 .chat-fallback svg { flex: none; margin-top: 1px; }
@@ -746,9 +776,18 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
 @media (max-width: 1220px) { :root { --rail-w: 164px; } }
 @media (max-width: 1080px) {
   .app[data-dock="split"] { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
-  .copilot-shell, .app[data-dock="split"] .copilot-shell { position: fixed; top: 0; right: 0; bottom: 0; left: auto; z-index: 80; height: 100dvh; width: min(392px, 100vw); display: flex; transform: translateX(104%); visibility: hidden; }
+  .copilot-shell, .app[data-dock="split"] .copilot-shell {
+    position: fixed; top: var(--vv-top, 0px); right: 0; bottom: auto; left: auto; z-index: 80;
+    height: var(--vv-height, 100dvh); width: min(392px, 100vw); display: flex;
+    transform: translateX(104%); visibility: hidden; overscroll-behavior: contain;
+  }
   .copilot-shell[data-state="open"] { transform: none; visibility: visible; }
-  .copilot-shell .dock-hd { padding-top: var(--safe-top); min-height: calc(58px + var(--safe-top)); padding-right: max(14px, calc(10px + var(--safe-right))); }
+  .copilot-shell .dock-hd { padding-top: var(--safe-top); min-height: calc(58px + var(--safe-top)); padding-right: max(14px, calc(10px + var(--safe-right))); padding-left: max(12px, calc(8px + var(--safe-left))); }
+  .dock-back-btn { display: inline-flex; }
+  .dock-close-btn { width: 34px; height: 34px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg2); color: var(--text); }
+  .copilot-shell[data-kbd="true"] .dock-hd { min-height: calc(48px + var(--safe-top)); }
+  .copilot-shell[data-kbd="true"] .dock-modes { padding: 5px 12px 4px; gap: 5px; }
+  .copilot-shell[data-kbd="true"] .dock-composer { padding-bottom: 8px; }
 }
 @media (max-width: 900px) {
   .app, .app[data-dock="split"] { grid-template-columns: minmax(0, 1fr); }
@@ -762,7 +801,14 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
   .dock-composer textarea { font-size: 16px; }
 }
 @media (max-width: 599px) {
-  .copilot-shell, .app[data-dock="split"] .copilot-shell { left: 0; width: 100%; border-left: 0; box-shadow: none; }
+  .copilot-shell, .app[data-dock="split"] .copilot-shell {
+    left: 0; width: 100%; border-left: 0; box-shadow: none;
+    background: var(--surface-raised); -webkit-backdrop-filter: none; backdrop-filter: none;
+  }
+  .copilot-shell::after {
+    content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 180px;
+    background: var(--surface-raised); pointer-events: none;
+  }
 }
 @media (max-height: 480px) and (max-width: 960px) {
   .topbar { height: calc(46px + var(--safe-top)); }

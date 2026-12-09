@@ -960,6 +960,11 @@ const D: Record<string, Entry> = {
   pwaClipboardEmpty: { zh: "剪贴板中没有可识别的文本或图片", en: "No text or image found in clipboard" },
   pwaClipboardDenied: { zh: "未获剪贴板权限，请直接在文本框内长按粘贴", en: "Clipboard access denied — paste directly in the box" },
   pwaIngestSuccess: { zh: "已导入：{summary}", en: "Imported: {summary}" },
+  backShort: { zh: "返回", en: "Back" },
+  chatStage_web_searching: { zh: "{name} 正在联网检索实时信息…", en: "{name} is searching the live web…" },
+  chatWebSearch: { zh: "联网", en: "Web" },
+  chatWebSearchOnHint: { zh: "实时联网搜索已开启（可查天气、航班动态、网页资讯）", en: "Live Web Search enabled (weather, flights, live web)" },
+  chatWebSearchOffHint: { zh: "联网搜索已关闭（仅使用舱内本地数据）", en: "Live Web Search off (workspace data only)" },
 };
 
 export function makeT(locale: Locale) {

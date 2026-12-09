@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { CheckIcon, ChevronDownIcon, CloseIcon } from "./components/Icons";
+import { useSwipeDismiss } from "./swipeBack";
 
 export interface SelectOption {
   value: string;
@@ -247,6 +248,7 @@ export function useModalFocus(onClose: () => void) {
 
 export function Modal({ title, onClose, children, closeLabel }: { title: string; onClose: () => void; children: ReactNode; closeLabel: string }) {
   const modal = useModalFocus(onClose);
+  useSwipeDismiss(modal, { enabled: true, interactive: true, onDismiss: onClose });
   return createPortal(
     <div className="scrim" onMouseDown={onClose}>
       <div ref={modal} className="modal" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(e) => e.stopPropagation()}>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Sparkles } from "lucide-react";
+import { ChevronLeft, Sparkles } from "lucide-react";
 import { api, ApiError, setCsrf } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { CompanionPerch } from "./components/CompanionPerch";
@@ -24,6 +24,7 @@ import { AgentsView } from "./components/AgentsView";
 import { AppContext, type Ctx } from "./ctx";
 import { makeT } from "./i18n/dictionary";
 import { CURRENT_VERSION, SEEN_RELEASE_KEY } from "./releases";
+import { isInsideHorizontalScroller } from "./swipeBack";
 import { tzCity } from "./time";
 import type { AppState, Bi, BookingDraft, Cabin, Locale, Theme, UserInfo } from "./types";
 import { Modal, TzDot } from "./ui";
@@ -74,6 +75,8 @@ export default function App() {
   const userId = useRef<number | null>(null);
   const stateRequest = useRef(0);
   const schedDateRef = useRef("");
+  const cabinHistoryRef = useRef<Cabin[]>([]);
+  const [edgeDragPx, setEdgeDragPx] = useState(0);
 
   const t = useMemo(() => makeT(locale), [locale]);
   const b = useCallback((v: Bi) => v[locale], [locale]);
@@ -324,8 +327,13 @@ export default function App() {
     void savePrefs({ theme: next });
   }, [theme, savePrefs]);
   const go = useCallback((c: Cabin) => {
+    setCabin((prev) => {
+      if (prev !== c) {
+        cabinHistoryRef.current = [...cabinHistoryRef.current.slice(-11), prev];
+      }
+      return c;
+    });
     window.location.hash = c;
-    setCabin(c);
   }, []);
   const openDock = useCallback((mode?: "router" | "direct" | "roundtable", target?: string) => {
     if (mode) setDockMode(mode);
@@ -352,6 +360,86 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [toggleLang]);
+
+  useEffect(() => {
+    const anyOverlay = dockOpen || palette || releasesOpen || Boolean(ritual) || quickImportOpen || Boolean(pasteDraft);
+    if (boot !== "ready" || anyOverlay) {
+      setEdgeDragPx(0);
+      return;
+    }
+    let tracking = false;
+    let locked = false;
+    let startX = 0;
+    let startY = 0;
+    let lastDx = 0;
+
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      if (touch.clientX > 42) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".scrim, .copilot-shell, .drawer")) return;
+      if (isInsideHorizontalScroller(e.target)) return;
+      tracking = true;
+      locked = false;
+      startX = touch.clientX;
+      startY = touch.clientY;
+      lastDx = 0;
+    };
+
+    const onMove = (e: TouchEvent) => {
+      if (!tracking || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+      if (!locked) {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        if (dx > 0 && Math.abs(dy) <= dx * 0.85) {
+          locked = true;
+        } else {
+          tracking = false;
+          return;
+        }
+      }
+      if (dx <= 0) {
+        lastDx = 0;
+        setEdgeDragPx(0);
+        return;
+      }
+      lastDx = dx;
+      setEdgeDragPx(Math.min(120, dx));
+    };
+
+    const onEnd = () => {
+      if (!tracking) return;
+      const shouldGoBack = locked && lastDx >= 66;
+      tracking = false;
+      locked = false;
+      lastDx = 0;
+      setEdgeDragPx(0);
+      if (!shouldGoBack) return;
+      const ev = new CustomEvent("orbit:navigate-back", { cancelable: true });
+      window.dispatchEvent(ev);
+      if (!ev.defaultPrevented) {
+        const prev = cabinHistoryRef.current.pop();
+        if (prev) {
+          window.location.hash = prev;
+          setCabin(prev);
+        }
+      }
+    };
+
+    window.addEventListener("touchstart", onStart, { passive: true });
+    window.addEventListener("touchmove", onMove, { passive: true });
+    window.addEventListener("touchend", onEnd, { passive: true });
+    window.addEventListener("touchcancel", onEnd, { passive: true });
+    return () => {
+      window.removeEventListener("touchstart", onStart);
+      window.removeEventListener("touchmove", onMove);
+      window.removeEventListener("touchend", onEnd);
+      window.removeEventListener("touchcancel", onEnd);
+    };
+  }, [boot, dockOpen, palette, releasesOpen, ritual, quickImportOpen, pasteDraft]);
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -542,6 +630,19 @@ export default function App() {
               </div>
             </div>
           </Modal>
+        )}
+        {edgeDragPx > 14 && (
+          <div
+            className="edge-back-pill"
+            style={{
+              transform: `translate3d(${Math.min(44, edgeDragPx * 0.55) - 10}px, -50%, 0)`,
+              opacity: Math.min(1, edgeDragPx / 66),
+            }}
+            aria-hidden="true"
+          >
+            <ChevronLeft size={16} strokeWidth={2.2} />
+            <span>{t("backShort")}</span>
+          </div>
         )}
         {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
       </OrbitActionBusProvider>

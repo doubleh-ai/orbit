@@ -380,6 +380,23 @@ export function ScheduleView() {
   const sharedPeerCount = state.delegation?.shared_with_me.length ?? 0;
   const toggleDrawer = (next: "pool" | "scrubber" | "ics" | "access" | "peers") => setDrawer((cur) => (cur === next ? "none" : next));
 
+  useEffect(() => {
+    const onBack = (e: Event) => {
+      if (adding) {
+        e.preventDefault();
+        setAdding(false);
+      } else if (drawer !== "none") {
+        e.preventDefault();
+        setDrawer("none");
+      } else if (view !== "day") {
+        e.preventDefault();
+        setView("day");
+      }
+    };
+    window.addEventListener("orbit:navigate-back", onBack);
+    return () => window.removeEventListener("orbit:navigate-back", onBack);
+  }, [adding, drawer, view]);
+
   function switchView(next: typeof view) {
     if (next === "week" && view !== "week") setWeekStart(mondayOf(viewDate));
     if (next === "month" && view !== "month") setMonthCursor(viewDate.slice(0, 7));

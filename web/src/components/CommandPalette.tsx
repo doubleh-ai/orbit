@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import { CURRENT_VERSION } from "../releases";
+import { useSwipeDismiss } from "../swipeBack";
 import { clockIn, tzCity } from "../time";
 import type { Cabin } from "../types";
 import { CloseIcon, SearchIcon } from "./Icons";
@@ -11,7 +12,9 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
   const [q, setQ] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const ref = useRef<HTMLInputElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   useEffect(() => ref.current?.focus(), []);
+  useSwipeDismiss(cardRef, { enabled: true, interactive: true, onDismiss: onClose });
 
   type PaletteRow = { id: string; label: string; sub?: string; badge?: string; keywords: string; run: () => void };
 
@@ -271,7 +274,7 @@ export function CommandPalette({ onClose, onReflow, onOpenReleases }: { onClose:
 
   return (
     <div className="scrim top" onMouseDown={onClose}>
-      <div className="palette" role="dialog" aria-modal="true" aria-label={t("cmdk")} onMouseDown={(e) => e.stopPropagation()}>
+      <div ref={cardRef} className="palette" role="dialog" aria-modal="true" aria-label={t("cmdk")} onMouseDown={(e) => e.stopPropagation()}>
         <div className="palette-in"><SearchIcon size={18} />
           <input ref={ref} value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("cmdPh")} aria-label={t("cmdk")}
             onKeyDown={(e) => {

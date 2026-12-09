@@ -533,6 +533,7 @@ class ChatSend(Body):
     project_id: int | None = None
     target: str = Field(default="scout", pattern=f"^({'|'.join(sorted(agent_brain.AGENT_KEYS))})$")
     attachment_ids: list[str] = Field(default_factory=list, max_length=agent_brain.MAX_ATTACHMENTS_PER_MESSAGE)
+    web_search: bool | None = None
 
 
 class AttachmentUpload(Body):
@@ -3951,9 +3952,9 @@ def _capability_reply(lead: str, engine: llm.EngineMeta) -> _ChatReply:
     if engine["mode"] == "live_gateway":
         model = engine["model"] or engine["provider"]
         if engine["vision_capable"]:
-            status_zh, status_en = f"当前网关 {model} 支持看图。", f"The current gateway ({model}) can read images."
+            status_zh, status_en = f"当前网关 {model} 支持看图与实时联网检索。", f"The current gateway ({model}) supports vision and live web search."
         else:
-            status_zh, status_en = f"当前模型 {model} 只能处理文字。", f"The current model ({model}) handles text only."
+            status_zh, status_en = f"当前模型 {model} 仅处理文字，支持实时联网检索。", f"The current model ({model}) handles text and live web search."
     elif engine["mode"] == "circuit_open":
         status_zh, status_en = "当前预算已达上限，由本地引擎处理文字。", "The budget cap is active. The local planner handles text."
     elif engine["mode"] == "gateway_error":
@@ -4055,7 +4056,7 @@ def _gateway_replies(live, body, turn, intent) -> tuple[list[_ChatReply], list]:
     return replies, candidates
 
 
-def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None) -> tuple[dict, int]:
+def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, on_stage=None) -> tuple[dict, int]:
     uid, lang = user["id"], user["locale"]
     pid, lead, text = turn.project_id, turn.lead, turn.text
     explicit = agent_brain.explicit_chat_action(text, lead)
@@ -4075,13 +4076,27 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None) 
         llm.reset_call_diagnostic()
         # Gateway and domain tools can both wait on external services. SQLite writes begin after they return.
         if body.mode == "roundtable":
-            live = llm.try_live_roundtable(db, uid, turn.seats, text, lang, pid, turn.history, image_urls, body.cabin)
-        elif on_delta is not None:
-            live = llm.try_live_plan(
-                db, uid, agent, text, lang, pid, turn.history, image_urls, body.mode, body.cabin, on_delta=on_delta,
+            rt_kwargs: dict = {}
+            if body.web_search is not None:
+                rt_kwargs["web_search"] = body.web_search
+            if on_stage is not None:
+                rt_kwargs["on_stage"] = on_stage
+            live = llm.try_live_roundtable(
+                db, uid, turn.seats, text, lang, pid, turn.history, image_urls, body.cabin,
+                **rt_kwargs,
             )
         else:
-            live = llm.try_live_plan(db, uid, agent, text, lang, pid, turn.history, image_urls, body.mode, body.cabin)
+            plan_kwargs: dict = {}
+            if body.web_search is not None:
+                plan_kwargs["web_search"] = body.web_search
+            if on_delta is not None:
+                plan_kwargs["on_delta"] = on_delta
+            if on_stage is not None:
+                plan_kwargs["on_stage"] = on_stage
+            live = llm.try_live_plan(
+                db, uid, agent, text, lang, pid, turn.history, image_urls, body.mode, body.cabin,
+                **plan_kwargs,
+            )
         engine = llm.last_call_diagnostic()
         replies, candidates = _gateway_replies(live, body, turn, intent)
         if intent == "capability" and not turn.attachments:
@@ -4180,10 +4195,14 @@ def chat_stream(body: ChatSend, ctx: Annotated[dict, Depends(auth)]):
                 emitted_parts.append(chunk)
                 events_q.put(("delta", chunk))
 
+        def push_stage(stage_name: str) -> None:
+            if stage_name:
+                events_q.put(("stage", stage_name))
+
         def worker() -> None:
             try:
                 cb = None if body.mode == "roundtable" else push_delta
-                res = _finish_chat(body, user, turn, on_delta=cb)
+                res = _finish_chat(body, user, turn, on_delta=cb, on_stage=push_stage)
                 events_q.put(("ok", res))
             except HTTPException as exc:
                 events_q.put(("http_err", exc))
@@ -4201,7 +4220,10 @@ def chat_stream(body: ChatSend, ctx: Annotated[dict, Depends(auth)]):
             except queue.Empty:
                 yield ": keepalive\n\n"
                 continue
-            if kind == "delta":
+            if kind == "stage":
+                if payload == "web_searching":
+                    yield _chat_event("web_searching", seat=turn.lead)
+            elif kind == "delta":
                 yield _chat_event("delta", seat=turn.lead, text=str(payload))
             elif kind == "ok":
                 response, user_message_id = payload  # type: ignore[misc]

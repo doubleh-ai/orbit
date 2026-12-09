@@ -189,6 +189,7 @@ export type ChatStreamPacket =
   | { type: "routed"; seat: string; seats: string[] }
   | { type: "grounded"; history_turns: number }
   | { type: "seat_thinking"; seats: string[] }
+  | { type: "web_searching"; seat: string }
   | { type: "delta"; seat: string; text: string }
   | { type: "seat_message"; seat: string; message: Message }
   | { type: "error"; status: number; detail: string }

@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
 import { useApp } from "../ctx";
+import { useSwipeDismiss } from "../swipeBack";
 import type { Project, Task, TaskComment, TaskDetails, TaskSubtask } from "../types";
 import { Seg, Select, useModalFocus } from "../ui";
 import { FocusTimerModal } from "./FocusTimerModal";
@@ -122,6 +123,7 @@ export function TaskDrawer({ task, canWrite, projects, onClose }: {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [focusOpen, setFocusOpen] = useState(false);
   const drawerRef = useModalFocus(onClose);
+  useSwipeDismiss(drawerRef, { enabled: true, interactive: true, onDismiss: onClose });
   const path = `/api/tasks/${task.id}`;
 
   useEffect(() => {
