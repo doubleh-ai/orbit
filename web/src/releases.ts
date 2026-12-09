@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.10.0";
+export const CURRENT_VERSION = "v0.10.1";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "live_wallclock_sync"
   | "work_linear_portal"
   | "universal_trash_30d"
   | "minimal_precision_skin"
@@ -58,6 +59,47 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.10.1",
+    date: "2026-12-09",
+    headline: {
+      zh: "全端实时走时引擎 · 修复日程与时区时钟滞后 · 锁屏唤醒秒级校准与跨日自动切换",
+      en: "Live Minute-Aligned Wall-Clock Sync Across Schedule, Topbar & Portals with Instant Wakeup",
+    },
+    intro: {
+      zh: "根治页面停留或后台唤醒后「日程与时区」与顶栏时间停留在上次刷新时刻（如实际 15:06 仍显示 15:02）的问题：全站接入整分对齐的实时走时引擎，确保双时区卡片、时间轴红色当前时刻线、顶栏时钟与协作者当地时钟始终分秒不差。",
+      en: "Fixes stale timezone clocks that remained frozen at the last `/api/state` fetch (e.g., showing 15:02 at 15:06). Adds a minute-boundary live clock engine with instant foreground wakeup and midnight rollover across the entire app.",
+    },
+    features: [
+      {
+        id: "live-wallclock-sync",
+        tag: { zh: "实时走时", en: "Live Clock" },
+        title: {
+          zh: "整分零漂移走时 · 顶栏 / 日程双时区 / 红线当前时刻 / 协作者时钟全量实时同步",
+          en: "Minute-Boundary Live Ticker for Schedule, Topbar, Timeline Marker & Collaborators",
+        },
+        summary: {
+          zh: "由客户端基于 IANA 时区实时计算各地时间、UTC 偏移与昼夜状态（工作/晚间/静默），精准对齐每分钟 `:00` 秒边界刷新，并在 iOS PWA 亮屏唤醒或切换标签页时零延迟校准。",
+          en: "Computes live local time, UTC offset, and work/evening/quiet states per IANA timezone right on every `:00` minute boundary, with zero-delay recalibration on iOS PWA resume or tab focus.",
+        },
+        points: {
+          zh: [
+            "日程与时区实时校准：家乡时区、副时区卡片以及日视图时间轴上的红色当前时刻线（`.now`）每分钟整点自动推进，不再停留在上次打开页面的时刻",
+            "全舱时钟统一同步：顶栏双时区胶囊、工作舱/出行舱协作者当地时钟、他人共享行程与对外门户时钟全面接入同一实时走时引擎",
+            "锁屏唤醒与跨日自愈：监听 `visibilitychange` / `pageshow` / `focus`，iPhone 锁屏切回桌面应用瞬间校准时钟并在后台挂起超 45 秒或跨过午夜时自动刷新日程状态",
+          ],
+          en: [
+            "Schedule & Timezones live accuracy: Home/Secondary timezone cards and the red current-time marker (`.now`) advance automatically on every minute boundary",
+            "Unified live clocks everywhere: Topbar dual clocks, Work/Trips collaborator local times, and Shared/Guest portals stay 100% synced",
+            "Instant foreground wakeup & midnight rollover: Recalibrates immediately on `visibilitychange` / `pageshow` / `focus` and refreshes state across midnight or after >45s background sleep",
+          ],
+        },
+        visual: "live_wallclock_sync",
+        animated: true,
+        jumpCabin: "schedule",
+      },
+    ],
+  },
   {
     version: "v0.10.0",
     date: "2026-12-09",

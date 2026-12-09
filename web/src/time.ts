@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react";
+import type { TzSnap, TzState } from "./types";
+
 /** IANA-timezone helpers built on Intl (DST-correct, no tz database shipped). */
 
 const parts = (ms: number, tz: string) => {
@@ -86,4 +89,59 @@ const CODE_RE = /\b(SHA|HKG|TYO|SEL|ICN|SIN|LON|PAR|BER|NYC|LAX|SYD|AKL|TPE|BKK|
 export function localizeTzHint(hint: string, locale: "zh" | "en"): string {
   if (!hint || locale !== "zh") return hint;
   return hint.replace(CODE_RE, (code) => CITY_ZH[code] || code);
+}
+
+/** Recompute a TzSnap's wall-clock local_time, date, offset, and work/evening/quiet state at `nowMs`. */
+export function liveTzSnap(snap: TzSnap, nowMs: number = Date.now()): TzSnap {
+  try {
+    const local_time = clockIn(nowMs, snap.tz);
+    const date = dateIn(nowMs, snap.tz);
+    const offset = offsetLabel(nowMs, snap.tz);
+    const minute = toMinutes(local_time);
+    const state: TzState =
+      minute >= 510 && minute < 1170
+        ? "work"
+        : (minute >= 420 && minute < 510) || (minute >= 1170 && minute < 1380)
+          ? "evening"
+          : "quiet";
+    if (snap.local_time === local_time && snap.date === date && snap.offset === offset && snap.state === state) {
+      return snap;
+    }
+    return { ...snap, local_time, date, offset, state };
+  } catch {
+    return snap;
+  }
+}
+
+/** Minute-boundary aligned live epoch ms hook with instant foreground wakeup (iOS PWA / tab resume). */
+export function useNowTick(): number {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    let timer: number | null = null;
+    const arm = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      const now = Date.now();
+      const delay = 60_000 - (now % 60_000) + 50;
+      timer = window.setTimeout(() => {
+        setNowMs(Date.now());
+        arm();
+      }, delay);
+    };
+    const onWake = () => {
+      if (document.visibilityState === "hidden") return;
+      setNowMs(Date.now());
+      arm();
+    };
+    arm();
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("focus", onWake);
+    window.addEventListener("pageshow", onWake);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("focus", onWake);
+      window.removeEventListener("pageshow", onWake);
+    };
+  }, []);
+  return nowMs;
 }

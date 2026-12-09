@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight, Lock, MapPin, Send, ShieldCheck } from "lucide-react";
 import { api, ApiError } from "../api";
+import { liveTzSnap, tzCity, useNowTick } from "../time";
 import type { Bi, Locale, SharedScheduleData, Theme } from "../types";
 import { Empty, Seg, Select, TzDot } from "../ui";
 import { CheckIcon, GlobeIcon, MoonIcon, OrbitMark, SunIcon } from "./Icons";
@@ -59,6 +60,8 @@ export function GuestPortalView({
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const [submitErr, setSubmitErr] = useState("");
+  const nowMs = useNowTick();
+  const hostTz = data ? liveTzSnap(data.host.timezone, nowMs) : null;
 
   const bi = (v: Bi) => v[locale] || v[locale === "zh" ? "en" : "zh"];
 
@@ -196,9 +199,11 @@ export function GuestPortalView({
                   <p className="muted small">{t("portalSubtitle")}</p>
                 </div>
                 <div className="row-gap wrap">
-                  <span className="badge tnum">
-                    <TzDot state={data.host.timezone.state} /> {data.host.timezone.city} · {data.host.timezone.local_time} · {data.host.timezone.offset}
-                  </span>
+                  {hostTz && (
+                    <span className="badge tnum">
+                      <TzDot state={hostTz.state} /> {tzCity(hostTz, locale)} · {hostTz.local_time} · {hostTz.offset}
+                    </span>
+                  )}
                   {data.permissions.allow_view_schedule && (
                     <span className="badge shield">
                       <ShieldCheck size={13} strokeWidth={1.65} /> {data.permissions.schedule_detail_tier === "full" ? t("delegationTierFull") : t("delegationTierBusy")}

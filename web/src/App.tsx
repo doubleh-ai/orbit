@@ -30,7 +30,7 @@ import { makeT } from "./i18n/dictionary";
 import { CURRENT_VERSION, SEEN_RELEASE_KEY } from "./releases";
 import { applySkinDom, getDeviceSkinPin, themeColorFor, useDeviceSkinPin, useMinimalTone, useSkin, writeDeviceSkinPin } from "./skin";
 import { isInsideHorizontalScroller } from "./swipeBack";
-import { tzCity } from "./time";
+import { dateIn, liveTzSnap, tzCity, useNowTick } from "./time";
 import type { AppState, Bi, BookingDraft, Cabin, Locale, MinimalTone, Skin, Theme, UserInfo } from "./types";
 import { Modal, TzDot } from "./ui";
 import { useUiState } from "./uiCache";
@@ -99,7 +99,10 @@ export default function App() {
   const pendingSkinRef = useRef<Skin | null>(null);
   const schedDateRef = useRef("");
   const cabinHistoryRef = useRef<Cabin[]>([]);
+  const lastReloadAtRef = useRef<number>(Date.now());
+  const midnightReloadRef = useRef<string>("");
   const [edgeDragPx, setEdgeDragPx] = useState(0);
+  const nowMs = useNowTick();
 
   const t = useMemo(() => makeT(locale), [locale]);
   const b = useCallback((v: Bi) => v[locale], [locale]);
@@ -246,6 +249,7 @@ export default function App() {
         return;
       }
       rev.current = next.revision;
+      lastReloadAtRef.current = Date.now();
       setOffline(false);
       setState(next);
       if (next.user.skin && !getDeviceSkinPin() && pendingSkinRef.current === null) {
@@ -334,6 +338,55 @@ export default function App() {
       }
     };
     return () => es.close();
+  }, [boot, reload]);
+
+  const liveState = useMemo<AppState | null>(() => {
+    if (!state) return null;
+    const home = liveTzSnap(state.timezones.home, nowMs);
+    const secondary = liveTzSnap(state.timezones.secondary, nowMs);
+    const team = state.timezones.team.map((m) => ({ ...m, timezone: liveTzSnap(m.timezone, nowMs) }));
+    const projects = state.projects.map((p) => ({
+      ...p,
+      members: p.members.map((m) => ({ ...m, timezone: liveTzSnap(m.timezone, nowMs) })),
+    }));
+    const delegation = state.delegation
+      ? {
+          ...state.delegation,
+          shared_with_me: state.delegation.shared_with_me.map((p) => ({
+            ...p,
+            timezone: liveTzSnap(p.timezone, nowMs),
+          })),
+        }
+      : state.delegation;
+    return {
+      ...state,
+      timezones: { ...state.timezones, home, secondary, team },
+      projects,
+      delegation,
+    };
+  }, [state, nowMs]);
+
+  useEffect(() => {
+    if (boot !== "ready" || !state) return;
+    const realToday = dateIn(nowMs, state.timezones.home.tz);
+    if (realToday !== state.today && midnightReloadRef.current !== realToday) {
+      midnightReloadRef.current = realToday;
+      void reload();
+    }
+  }, [boot, state, nowMs, reload]);
+
+  useEffect(() => {
+    if (boot !== "ready") return;
+    const onResume = () => {
+      if (document.visibilityState === "hidden") return;
+      if (Date.now() - lastReloadAtRef.current > 45_000) void reload();
+    };
+    document.addEventListener("visibilitychange", onResume);
+    window.addEventListener("pageshow", onResume);
+    return () => {
+      document.removeEventListener("visibilitychange", onResume);
+      window.removeEventListener("pageshow", onResume);
+    };
   }, [boot, reload]);
 
   useEffect(() => {
@@ -574,21 +627,21 @@ export default function App() {
     return <GuestMeetView token={meetToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
   }
   if (boot === "loading") return <div className="boot"><OrbitMark size={34} /></div>;
-  if (boot === "login" || !state) {
+  if (boot === "login" || !liveState) {
     return <LoginView t={t} locale={locale} theme={theme} skin={skin} toggleLang={toggleLang} toggleTheme={toggleTheme} toggleSkin={toggleSkin} onAuthed={enter} />;
   }
 
-  const ctx: Ctx = { locale, t, b, state, reload, run, go, cabin, scheduleDate: scheduleDate || state.schedule_date || state.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, openTrash, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin, dockMode, offline };
-  const trashTotal = state.trash_summary?.total ?? 0;
-  const lead = state.agents.find((a) => a.slug === LEAD[cabin]) ?? state.agents[0];
-  const perchAgent = dockMode === "direct" ? (state.agents.find((a) => a.slug === dockTarget) ?? lead) : lead;
-  const pending = state.triage.filter((i) => i.tier === "action").length;
+  const ctx: Ctx = { locale, t, b, state: liveState, reload, run, go, cabin, scheduleDate: scheduleDate || liveState.schedule_date || liveState.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, openTrash, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin, dockMode, offline };
+  const trashTotal = liveState.trash_summary?.total ?? 0;
+  const lead = liveState.agents.find((a) => a.slug === LEAD[cabin]) ?? liveState.agents[0];
+  const perchAgent = dockMode === "direct" ? (liveState.agents.find((a) => a.slug === dockTarget) ?? lead) : lead;
+  const pending = liveState.triage.filter((i) => i.tier === "action").length;
   const unreadChat = dockOpen || seenMsgId < 0
     ? 0
-    : state.messages.filter((m) => m.sender === "agent" && m.id > seenMsgId).length;
+    : liveState.messages.filter((m) => m.sender === "agent" && m.id > seenMsgId).length;
   const group = NAV.find((n) => n.id === cabin)!.group;
-  const tz = state.timezones;
-  const shield = state.travel_shield;
+  const tz = liveState.timezones;
+  const shield = liveState.travel_shield;
   const View = { triage: TriageView, schedule: ScheduleView, work: WorkView, trips: TripsView, ledger: LedgerView, life: LifeView, agents: AgentsView }[cabin];
 
   return (
@@ -639,9 +692,9 @@ export default function App() {
               {hasUnreadRelease && <span className="rail-version-new">{t("whatsNewNew")}</span>}
             </button>
             <div className="rail-foot">
-              <Monogram name={state.user.display_name} size={28} />
+              <Monogram name={liveState.user.display_name} size={28} />
               <div className="rail-user">
-                <strong>{state.user.display_name}</strong>
+                <strong>{liveState.user.display_name}</strong>
                 <small className="tnum">{tzCity(tz.home, locale)} · {tz.home.offset}</small>
               </div>
               <button type="button" className="icon-btn" onClick={logout} aria-label={t("signOut")} title={t("signOut")}><LogoutIcon size={16} /></button>
@@ -700,7 +753,7 @@ export default function App() {
               >
                 <AgentsIcon size={16} />
               </button>
-              <button type="button" className="icon-btn mobile-signout" onClick={logout} aria-label={t("signOut")} title={`${state.user.display_name} · ${t("signOut")}`}><LogoutIcon size={16} /></button>
+              <button type="button" className="icon-btn mobile-signout" onClick={logout} aria-label={t("signOut")} title={`${liveState.user.display_name} · ${t("signOut")}`}><LogoutIcon size={16} /></button>
             </header>
             <OrbitFollowBar />
             <OrbitMainStage cabin={cabin} View={View} />
@@ -744,7 +797,7 @@ export default function App() {
           onClose={closeReleases}
           locale={locale}
           t={t}
-          buildRev={state.version}
+          buildRev={liveState.version}
           onJumpCabin={go}
         />
         {ritual && <DailyRitualModal initialMode={ritual} onClose={() => setRitual(null)} />}

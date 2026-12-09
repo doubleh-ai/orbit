@@ -19,6 +19,34 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "live_wallclock_sync":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="160" height="136" rx="14" className="rn-panel" />
+          <text x="26" y="30" className="rn-label">{zh ? "整分对齐实时走时" : "MINUTE-BOUNDARY TICK"}</text>
+          <g className="rn-slide-a">
+            <rect x="24" y="38" width="140" height="36" rx="8" className="rn-card-surface" />
+            <text x="34" y="54" className="rn-txt-bold">{zh ? "上海 15:06 · 东京 16:06" : "SHA 15:06 · TYO 16:06"}</text>
+            <text x="34" y="67" className="rn-mono-accent">{zh ? "整分 :00 自动推进 · 零滞后" : ":00 Boundary · Zero Drift"}</text>
+          </g>
+          <rect x="24" y="82" width="140" height="24" rx="7" className="rn-card-tint" />
+          <text x="94" y="98" textAnchor="middle" className="rn-mono-sm">{zh ? "时间轴红线 .now 实时下移" : "Timeline .now Live Marker"}</text>
+          <rect x="24" y="114" width="140" height="22" rx="7" className="rn-pill-accent" />
+          <text x="94" y="129" textAnchor="middle" className="rn-pill-txt">{zh ? "顶栏 / 日程 / 协作者全同步" : "Topbar · Schedule · Peers"}</text>
+
+          <rect x="184" y="10" width="162" height="136" rx="14" className="rn-panel" />
+          <text x="196" y="30" className="rn-label">{zh ? "亮屏唤醒 · 跨日自愈" : "WAKEUP & ROLLOVER"}</text>
+          <g className="rn-slide-b">
+            <rect x="194" y="40" width="142" height="44" rx="8" className="rn-card-surface" />
+            <text x="204" y="57" className="rn-txt-bold">{zh ? "iOS PWA 切回秒级校准" : "Instant Foreground Sync"}</text>
+            <text x="204" y="72" className="rn-mono-accent">visibilitychange · focus</text>
+          </g>
+          <rect x="194" y="92" width="142" height="42" rx="8" className="rn-card-tint" />
+          <text x="265" y="110" textAnchor="middle" className="rn-txt-bold">{zh ? "跨午夜自动重载今日日程" : "Auto Midnight Rollover"}</text>
+          <text x="265" y="125" textAnchor="middle" className="rn-mono-sm">{zh ? "离线不卡死 · IANA 实时算" : "Client IANA Live Engine"}</text>
+        </svg>
+      );
+
     case "work_linear_portal":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

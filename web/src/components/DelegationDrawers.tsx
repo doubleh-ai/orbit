@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight, Lock, MapPin, RefreshCw, Send, ShieldCheck, Trash2, Users } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
+import { liveTzSnap, tzCity, useNowTick } from "../time";
 import type { SharedScheduleData } from "../types";
 import { Empty, Seg, Select, TzDot } from "../ui";
 import { CopyIcon, ExternalIcon } from "./Icons";
@@ -342,6 +343,8 @@ export function PeerSchedulesDrawer() {
     }
   }
 
+  const nowMs = useNowTick();
+  const hostTz = data ? liveTzSnap(data.host.timezone, nowMs) : null;
   const weekdayFmt = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
   const dateFmt = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone: "UTC" });
 
@@ -357,7 +360,7 @@ export function PeerSchedulesDrawer() {
             ariaLabel={t("peerSelectHost")}
             value={selected}
             onChange={(next) => { setSelected(next); setWeekStart(""); }}
-            options={peers.map((p) => ({ value: p.username, label: `${p.display_name} · ${p.timezone.city} ${p.timezone.local_time}` }))}
+            options={peers.map((p) => ({ value: p.username, label: `${p.display_name} · ${tzCity(p.timezone, locale)} ${p.timezone.local_time}` }))}
           />
         )}
       </div>
@@ -369,9 +372,11 @@ export function PeerSchedulesDrawer() {
       {data && (
         <div className="stack-lg">
           <div className="row-gap wrap">
-            <span className="badge tnum">
-              <TzDot state={data.host.timezone.state} /> {data.host.display_name} · {data.host.timezone.city} {data.host.timezone.local_time} ({data.host.timezone.offset})
-            </span>
+            {hostTz && (
+              <span className="badge tnum">
+                <TzDot state={hostTz.state} /> {data.host.display_name} · {tzCity(hostTz, locale)} {hostTz.local_time} ({hostTz.offset})
+              </span>
+            )}
             {data.permissions.allow_view_schedule && (
               <span className="badge shield">
                 {data.permissions.schedule_detail_tier === "full" ? t("delegationTierFull") : t("delegationTierBusy")}

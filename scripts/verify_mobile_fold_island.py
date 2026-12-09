@@ -87,7 +87,7 @@ def run_suite() -> dict:
             # Sign in via Demo account
             page.evaluate("""async () => {
                 await fetch('/api/auth/demo', { method: 'POST' });
-                localStorage.setItem('orbit.seen_release', 'v0.10.0');
+                localStorage.setItem('orbit.seen_release', 'v0.10.1');
             }""")
             page.reload(wait_until="networkidle")
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
@@ -476,6 +476,37 @@ def run_suite() -> dict:
             }""")
             if work_check["cachedVal"] != '"all"' or not work_check["hasEst"] or work_check["hasLegacyBudget"]:
                 errors.append(f"[Work filter cache & estimate wording] unexpected state: {work_check}")
+
+            # Verify live wall-clock sync (+4m jump without reload updates Topbar + Schedule tz-card)
+            page.goto(f"{base_url}/#schedule", wait_until="networkidle")
+            page.locator(".schedule-toolbar .tz-card").first.wait_for(state="visible", timeout=10000)
+            page.wait_for_timeout(120)
+            clock_sync = page.evaluate("""async () => {
+                const readClocks = () => ({
+                    top: document.querySelector('.topbar .clock-capsule .clock-seg .tnum')?.textContent?.trim() || '',
+                    sched: document.querySelector('.schedule-toolbar .tz-card .tnum')?.textContent?.trim() || '',
+                });
+                const before = readClocks();
+                const origNow = Date.now;
+                const base = origNow();
+                Date.now = () => base + 4 * 60000;
+                try {
+                    window.dispatchEvent(new Event('focus'));
+                    await new Promise(r => setTimeout(r, 140));
+                    const after = readClocks();
+                    return { before, after };
+                } finally {
+                    Date.now = origNow;
+                    window.dispatchEvent(new Event('focus'));
+                }
+            }""")
+            if (
+                not clock_sync["before"]["sched"]
+                or clock_sync["before"]["sched"] == clock_sync["after"]["sched"]
+                or clock_sync["after"]["top"] != clock_sync["after"]["sched"]
+            ):
+                errors.append(f"[Live wall-clock sync +4m] clock did not advance in lockstep: {clock_sync}")
+
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
 
             page.set_viewport_size({"width": 393, "height": 852})
@@ -506,7 +537,7 @@ def run_suite() -> dict:
                 wpage.goto(base_url, wait_until="networkidle")
                 wpage.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.10.0');
+                    localStorage.setItem('orbit.seen_release', 'v0.10.1');
                     localStorage.setItem('orbit.theme', 'dark');
                 }""")
                 wpage.reload(wait_until="networkidle")
