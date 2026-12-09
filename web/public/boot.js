@@ -10,7 +10,7 @@
     document.documentElement.dataset.minimalTone = savedTone;
     document.documentElement.classList.toggle("dark", isDark);
     var bg = isMinimal
-      ? (savedTone === "stone" ? (isDark ? "#131312" : "#faf8f5") : (isDark ? "#0b0c0f" : "#f9f9fb"))
+      ? (savedTone === "stone" ? (isDark ? "#131312" : "#faf8f5") : (isDark ? "#101114" : "#fafafa"))
       : (isDark ? "#131917" : "#faf8f3");
     document.documentElement.style.backgroundColor = bg;
     var m = document.querySelector('meta[name="theme-color"]');

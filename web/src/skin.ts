@@ -59,7 +59,7 @@ export function getEffectiveMinimalTone(): MinimalTone {
 export function themeColorFor(theme: Theme, skin: Skin, minimalTone: MinimalTone = getEffectiveMinimalTone()): string {
   if (skin === "minimal") {
     if (minimalTone === "stone") return theme === "dark" ? "#131312" : "#faf8f5";
-    return theme === "dark" ? "#0b0c0f" : "#f9f9fb";
+    return theme === "dark" ? "#101114" : "#fafafa";
   }
   return theme === "dark" ? "#131917" : "#faf8f3";
 }

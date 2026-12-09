@@ -3,10 +3,10 @@ import {
   AlertTriangle,
   CalendarDays,
   CheckCircle2,
-  Clock,
   Copy,
   Diamond,
   Flag,
+  Layers,
   Lock,
   Moon,
   Orbit,
@@ -15,17 +15,18 @@ import {
   XCircle,
 } from "lucide-react";
 import { ApiError } from "../api";
-import { shortDate } from "../time";
+import { formatIanaTz, shortDate } from "../time";
 import type { Bi, Locale, ProjectHealth, PublicProjectPortalData, PublicProjectTask, Theme } from "../types";
 import { Empty } from "../ui";
 import { copyTripPassLink } from "./GuestTripView";
-import "../styles/trip-pass.css";
+import { Monogram } from "./MascotAvatar";
 import "../styles/work-inspector.css";
+import "../styles/project-portal.css";
 
 function HealthIcon({ health }: { health: ProjectHealth }) {
-  if (health === "on_track") return <CheckCircle2 size={15} strokeWidth={1.85} />;
-  if (health === "at_risk") return <AlertTriangle size={15} strokeWidth={1.85} />;
-  return <XCircle size={15} strokeWidth={1.85} />;
+  if (health === "on_track") return <CheckCircle2 size={14} strokeWidth={1.9} />;
+  if (health === "at_risk") return <AlertTriangle size={14} strokeWidth={1.9} />;
+  return <XCircle size={14} strokeWidth={1.9} />;
 }
 
 export function GuestProjectView({
@@ -76,8 +77,15 @@ export function GuestProjectView({
   }, [load]);
 
   const bi = (v?: Bi | null) => (!v ? "" : v[locale] || v[locale === "zh" ? "en" : "zh"]);
+  const cleanPublicDesc = (s: string) => s.replace(/[（(]\s*(?:仅自己可见|Private(?:\s+only)?)\s*[）)]/gi, "").trim();
   const project = data?.project;
+  const projectDesc = cleanPublicDesc(bi(project?.description));
   const metrics = data?.metrics;
+  const milestones = data?.milestones ?? [];
+  const updates = data?.updates ?? [];
+  const latestUpdate = updates[0];
+  const olderUpdates = updates.slice(1);
+  const doneMilestones = milestones.filter((m) => (m.pct ?? 0) >= 100 && (m.total_tasks ?? 0) > 0).length;
 
   const groupedTasks = (list: PublicProjectTask[]) => ({
     active: list.filter((x) => x.status === "in_progress" || x.status === "review"),
@@ -86,33 +94,68 @@ export function GuestProjectView({
   });
 
   const groups = groupedTasks(data?.tasks ?? []);
+  const hasAnyTasks = groups.active.length > 0 || groups.done.length > 0 || groups.backlog.length > 0;
 
   return (
-    <div className="guest-trip-screen guest-project-screen">
-      <header className="guest-trip-header">
-        <a href="/" className="guest-trip-brand" aria-label={t("backToOrbit")}>
-          <Orbit size={22} strokeWidth={1.65} /> Orbit
-        </a>
-        <div className="row-gap wrap guest-trip-controls">
-          <button type="button" className="top-pill" onClick={toggleLang} aria-label={t("language")}>
-            {t("tripPassLanguage")}
-          </button>
-          <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>
-            {theme === "dark" ? <Sun size={16} strokeWidth={1.65} /> : <Moon size={16} strokeWidth={1.65} />}
-          </button>
+    <div className="pp-screen">
+      <header className="pp-topbar">
+        <div className="pp-topbar-in">
+          <div className="pp-brand-group">
+            <a href="/" className="pp-brand" aria-label={t("backToOrbit")}>
+              <Orbit size={19} strokeWidth={1.75} />
+              <span>Orbit</span>
+            </a>
+            <span className="pp-brand-sep" aria-hidden="true">/</span>
+            <span className="pp-brand-title">{t("workPortalTitle")}</span>
+            <span className="pp-readonly-tag">
+              <i className="pp-live-dot" aria-hidden="true" />
+              {t("workPortalSharedBadge")}
+            </span>
+          </div>
+          <div className="pp-topbar-actions">
+            {data && !data.locked && !unavailable && (
+              <>
+                <button
+                  type="button"
+                  className="pp-ghost-btn"
+                  onClick={async () => {
+                    const ok = await copyTripPassLink(`${window.location.origin}/?project=${encodeURIComponent(token)}`);
+                    setCopyFeedback(ok ? t("tripPassCopied") : t("actionFailed"));
+                    window.setTimeout(() => setCopyFeedback(""), 2600);
+                  }}
+                >
+                  <Copy size={14} strokeWidth={1.7} /> {t("tripPassCopy")}
+                </button>
+                <button type="button" className="pp-ghost-btn pp-print-btn" onClick={() => window.print()}>
+                  <Printer size={14} strokeWidth={1.7} /> {t("tripPassPrint")}
+                </button>
+                {copyFeedback && <span className="pp-copy-ok" aria-live="polite">{copyFeedback}</span>}
+              </>
+            )}
+            <button type="button" className="pp-ghost-btn" onClick={toggleLang} aria-label={t("language")}>
+              {t("tripPassLanguage")}
+            </button>
+            <button type="button" className="pp-ghost-btn icon-only" onClick={toggleTheme} aria-label={t("theme")}>
+              {theme === "dark" ? <Sun size={15} strokeWidth={1.7} /> : <Moon size={15} strokeWidth={1.7} />}
+            </button>
+          </div>
         </div>
       </header>
 
-      <main className="card guest-trip-card guest-project-card" aria-busy={!data && !unavailable}>
+      <main className="pp-main" aria-busy={!data && !unavailable}>
         {unavailable ? (
-          <Empty>{t("workPortalUnavailable")}</Empty>
+          <div className="pp-state-card">
+            <Empty>{t("workPortalUnavailable")}</Empty>
+          </div>
         ) : !data ? (
-          <p className="muted">{t("workPortalLoading")}</p>
+          <div className="pp-state-card">
+            <p className="muted">{t("workPortalLoading")}</p>
+          </div>
         ) : data.locked ? (
-          <div className="stack guest-project-lock">
-            <div className="guest-trip-kicker"><Lock size={15} strokeWidth={1.75} /> {t("workPortalTitle")}</div>
-            <h1>{bi(data.project_name || project?.name) || t("workPortalTitle")}</h1>
-            <p className="muted">{t("workPortalLocked")}</p>
+          <div className="pp-state-card">
+            <div className="pp-state-kicker"><Lock size={15} strokeWidth={1.75} /> {t("workPortalTitle")}</div>
+            <h1 className="pp-title">{bi(data.project_name || project?.name) || t("workPortalTitle")}</h1>
+            <p className="muted small">{t("workPortalLocked")}</p>
             <form
               className="row-gap wrap"
               onSubmit={(e) => {
@@ -133,160 +176,239 @@ export function GuestProjectView({
             {codeError && <p className="muted small" role="alert">{t("portalInvalidCode")}</p>}
           </div>
         ) : (
-          <div className="stack-lg">
-            <div className="guest-trip-hero">
-              <div className="row-gap wrap">
-                <span className="guest-trip-kicker">{t("workPortalTitle")}</span>
+          <>
+            <section className="pp-hero">
+              <div className="pp-hero-eyebrow">
                 {project && (
                   <span className="health-pill" data-health={project.health}>
                     <HealthIcon health={project.health} />
                     <span>{t(`workHealth_${project.health}`)}</span>
                   </span>
                 )}
-              </div>
-              <h1>{bi(project?.name)}</h1>
-              {bi(project?.description) && <p>{bi(project?.description)}</p>}
-              <div className="guest-trip-facts">
-                {project?.cycle && <span>{t("cycle")} {project.cycle}</span>}
+                {project?.cycle && <span className="pp-meta-chip">{t("cycle")} {project.cycle}</span>}
                 {project?.target_date && (
-                  <span>
-                    <CalendarDays size={15} strokeWidth={1.65} /> {t("workProjectTarget")} {shortDate(project.target_date, locale)}
+                  <span className="pp-meta-chip">
+                    <CalendarDays size={13} strokeWidth={1.7} /> {t("workProjectTarget")} {shortDate(project.target_date, locale)}
                   </span>
                 )}
-                {project?.timezone && <span>{project.timezone}</span>}
               </div>
-              <div className="row-gap wrap guest-trip-controls">
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={async () => {
-                    const ok = await copyTripPassLink(`${window.location.origin}/?project=${encodeURIComponent(token)}`);
-                    setCopyFeedback(ok ? t("tripPassCopied") : t("actionFailed"));
-                  }}
-                >
-                  <Copy size={15} strokeWidth={1.65} /> {t("tripPassCopy")}
-                </button>
-                <button type="button" className="btn" onClick={() => window.print()}>
-                  <Printer size={15} strokeWidth={1.65} /> {t("tripPassPrint")}
-                </button>
-                {copyFeedback && <span className="muted small" aria-live="polite">{copyFeedback}</span>}
-              </div>
-            </div>
-
-            {metrics && (
-              <section className="stack">
-                <div className="work-bento-grid">
-                  <div className="work-bento-cell">
-                    <span className="work-bento-lbl">{t("workCompletion")}</span>
-                    <strong className="work-bento-val tnum">{metrics.completion_pct}%</strong>
-                    <small className="muted tnum">{metrics.done_tasks}/{metrics.total_tasks}</small>
-                  </div>
-                  <div className="work-bento-cell">
-                    <span className="work-bento-lbl">{t("colDoing")}</span>
-                    <strong className="work-bento-val tnum">{metrics.in_progress_tasks + metrics.review_tasks}</strong>
-                    <small className="muted tnum">{t("colReview")} {metrics.review_tasks}</small>
-                  </div>
-                  <div className="work-bento-cell">
-                    <span className="work-bento-lbl">{t("workOverdue")}</span>
-                    <strong className="work-bento-val tnum" data-warn={metrics.overdue_tasks > 0 || undefined}>{metrics.overdue_tasks}</strong>
-                    <small className="muted tnum">P0/P1 {metrics.high_priority_open}</small>
-                  </div>
-                  <div className="work-bento-cell">
-                    <span className="work-bento-lbl">{t("workFocusEffort")}</span>
-                    <strong className="work-bento-val tnum">{metrics.focus_min}m</strong>
-                    <small className="muted tnum">{t("workPortalReadOnly")}</small>
-                  </div>
-                </div>
-                {metrics.total_tasks > 0 && (
-                  <div className="work-seg-bar" aria-label={t("workCompletion")}>
-                    <span className="seg-done" style={{ width: `${(metrics.done_tasks / metrics.total_tasks) * 100}%` }} />
-                    <span className="seg-review" style={{ width: `${(metrics.review_tasks / metrics.total_tasks) * 100}%` }} />
-                    <span className="seg-doing" style={{ width: `${(metrics.in_progress_tasks / metrics.total_tasks) * 100}%` }} />
-                    <span className="seg-backlog" style={{ width: `${(metrics.backlog_tasks / metrics.total_tasks) * 100}%` }} />
-                  </div>
-                )}
-              </section>
-            )}
-
-            {(data.milestones?.length ?? 0) > 0 && (
-              <section className="stack">
-                <h2 className="work-portal-h2"><Diamond size={15} strokeWidth={1.8} /> {t("workMilestones")}</h2>
-                <div className="milestone-grid">
-                  {data.milestones!.map((ms) => (
-                    <div key={ms.id} className="milestone-card" data-current={ms.is_current || undefined}>
-                      <div className="milestone-top">
-                        <strong>{bi(ms.title)}</strong>
-                        <span className="badge tnum">{ms.pct ?? 0}%</span>
-                      </div>
-                      <div className="milestone-bar"><span style={{ width: `${ms.pct ?? 0}%` }} /></div>
-                      {ms.description && bi(ms.description) && <p className="muted small">{bi(ms.description)}</p>}
-                      <div className="milestone-foot tnum">
-                        <span>{ms.done_tasks ?? 0}/{ms.total_tasks ?? 0}</span>
-                        {ms.target_date && <span>{shortDate(ms.target_date, locale)}</span>}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {(data.updates?.length ?? 0) > 0 && (
-              <section className="stack">
-                <h2 className="work-portal-h2">{t("workHealthUpdates")}</h2>
-                <div className="health-update-list">
-                  {data.updates!.map((u) => (
-                    <article key={u.id} className="health-update-item">
-                      <div className="row-gap wrap">
-                        <span className="health-pill sm" data-health={u.health}>
-                          <HealthIcon health={u.health} />
-                          <span>{t(`workHealth_${u.health}`)}</span>
-                        </span>
-                        <strong>{u.author_name}</strong>
-                        <span className="muted small tnum">{new Date(u.created_at * 1000).toISOString().slice(0, 10)}</span>
-                      </div>
-                      <p>{u.body}</p>
-                    </article>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            <section className="stack">
-              <h2 className="work-portal-h2">{t("workPortalDeliverables")}</h2>
-              {groups.active.length === 0 && groups.done.length === 0 && groups.backlog.length === 0 ? (
-                <Empty>{t("workNoTasksMatch")}</Empty>
-              ) : (
-                <div className="stack">
-                  {[
-                    { key: "workPortalActive", items: groups.active },
-                    { key: "workPortalCompleted", items: groups.done },
-                    { key: "colBacklog", items: groups.backlog },
-                  ].filter((g) => g.items.length > 0).map((grp) => (
-                    <div key={grp.key} className="work-list-group">
-                      <header className="work-list-group-hd">
-                        <strong>{t(grp.key)}</strong>
-                        <span className="badge tnum">{grp.items.length}</span>
-                      </header>
-                      <ul className="work-list-rows">
-                        {grp.items.map((tk) => (
-                          <li key={tk.id} className="work-list-row static">
-                            <span className="badge tnum" data-prio={tk.priority}>{tk.priority}</span>
-                            {tk.is_milestone && <span className="badge pin"><Flag size={11} /></span>}
-                            <span className="work-list-title">{bi(tk.title)}</span>
-                            <span className="work-list-meta tnum">
-                              {tk.subtasks_total > 0 && <span>{tk.subtasks_done}/{tk.subtasks_total}</span>}
-                              {tk.actual_focus_min > 0 && <span><Clock size={11} /> {tk.actual_focus_min}m</span>}
-                              {tk.due_date && <span>{shortDate(tk.due_date, locale)}</span>}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <h1 className="pp-title">{bi(project?.name)}</h1>
+              {projectDesc && <p className="pp-desc">{projectDesc}</p>}
             </section>
-          </div>
+
+            {latestUpdate && (
+              <section className="pp-latest-update" data-health={latestUpdate.health} aria-label={t("workPortalLatestUpdate")}>
+                <div className="pp-update-hd">
+                  <span className="pp-update-kicker">{t("workPortalLatestUpdate")}</span>
+                  <span className="health-pill sm" data-health={latestUpdate.health}>
+                    <HealthIcon health={latestUpdate.health} />
+                    <span>{t(`workHealth_${latestUpdate.health}`)}</span>
+                  </span>
+                  <span className="pp-update-author">
+                    <Monogram name={latestUpdate.author_name || "O"} size={20} />
+                    <span>{latestUpdate.author_name}</span>
+                  </span>
+                  <span className="pp-update-date tnum">{new Date(latestUpdate.created_at * 1000).toISOString().slice(0, 10)}</span>
+                </div>
+                <p className="pp-update-body">{latestUpdate.body}</p>
+              </section>
+            )}
+
+            <div className="pp-grid">
+              <div className="pp-primary">
+                {milestones.length > 0 && (
+                  <section className="pp-card">
+                    <header className="pp-card-hd">
+                      <h2><Diamond size={14} strokeWidth={1.9} /> {t("workMilestones")}</h2>
+                      <span className="badge tnum">{milestones.length}</span>
+                    </header>
+                    <ol className="pp-roadmap">
+                      {milestones.map((ms) => {
+                        const pct = ms.pct ?? 0;
+                        const isDone = pct >= 100 && (ms.total_tasks ?? 0) > 0;
+                        return (
+                          <li
+                            key={ms.id}
+                            className="pp-ms-node"
+                            data-complete={isDone || undefined}
+                            data-current={ms.is_current || undefined}
+                          >
+                            <span className="pp-ms-marker" aria-hidden="true" />
+                            <div className="pp-ms-top">
+                              <span className="pp-ms-title">{bi(ms.title)}</span>
+                              <span className="pp-ms-stats tnum">
+                                <span>{ms.done_tasks ?? 0}/{ms.total_tasks ?? 0}</span>
+                                {ms.target_date && <span>{shortDate(ms.target_date, locale)}</span>}
+                                <strong>{pct}%</strong>
+                              </span>
+                            </div>
+                            {ms.description && bi(ms.description) && (
+                              <p className="pp-ms-desc">{bi(ms.description)}</p>
+                            )}
+                            <div className="pp-ms-bar"><span style={{ width: `${pct}%` }} /></div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </section>
+                )}
+
+                <section className="pp-card">
+                  <header className="pp-card-hd">
+                    <h2><Layers size={14} strokeWidth={1.85} /> {t("workPortalDeliverables")}</h2>
+                    <span className="badge tnum">{data.tasks?.length ?? 0}</span>
+                  </header>
+                  {!hasAnyTasks ? (
+                    <div className="pp-card-body">
+                      <Empty>{t("workNoTasksMatch")}</Empty>
+                    </div>
+                  ) : (
+                    <div>
+                      {[
+                        { key: "workPortalActive", items: groups.active },
+                        { key: "workPortalCompleted", items: groups.done },
+                        { key: "colBacklog", items: groups.backlog },
+                      ].filter((g) => g.items.length > 0).map((grp) => (
+                        <div key={grp.key} className="pp-ledger-group">
+                          <div className="pp-ledger-hd">
+                            <span>{t(grp.key)}</span>
+                            <span className="tnum">{grp.items.length}</span>
+                          </div>
+                          <ul className="pp-ledger-list">
+                            {grp.items.map((tk) => (
+                              <li key={tk.id} className="pp-ledger-row">
+                                <span className="badge tnum" data-prio={tk.priority}>{tk.priority}</span>
+                                {tk.is_milestone && <span className="badge pin"><Flag size={11} /></span>}
+                                <span className="pp-ledger-title">{bi(tk.title)}</span>
+                                <span className="pp-ledger-meta tnum">
+                                  {tk.subtasks_total > 0 && <span>{tk.subtasks_done}/{tk.subtasks_total}</span>}
+                                  {tk.due_date && <span>{shortDate(tk.due_date, locale)}</span>}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </div>
+
+              <aside className="pp-rail">
+                {metrics && (
+                  <section className="pp-card">
+                    <header className="pp-card-hd">
+                      <h2>{t("workPortalOverview")}</h2>
+                    </header>
+                    <div className="pp-card-body">
+                      <div className="pp-overview-hero">
+                        <strong className="pp-overview-pct tnum">{metrics.completion_pct}%</strong>
+                        <span className="pp-overview-frac tnum">{metrics.done_tasks}/{metrics.total_tasks} {t("workTasksDone")}</span>
+                      </div>
+                      {metrics.total_tasks > 0 && (
+                        <>
+                          <div className="pp-seg-bar" aria-label={t("workCompletion")}>
+                            <span className="seg-done" style={{ width: `${(metrics.done_tasks / metrics.total_tasks) * 100}%` }} />
+                            <span className="seg-review" style={{ width: `${(metrics.review_tasks / metrics.total_tasks) * 100}%` }} />
+                            <span className="seg-doing" style={{ width: `${(metrics.in_progress_tasks / metrics.total_tasks) * 100}%` }} />
+                            <span className="seg-backlog" style={{ width: `${(metrics.backlog_tasks / metrics.total_tasks) * 100}%` }} />
+                          </div>
+                          <div className="pp-seg-legend tnum">
+                            <span><i style={{ background: "var(--pp-ok)" }} /> {t("colDone")} {metrics.done_tasks}</span>
+                            <span><i style={{ background: "var(--pp-warn)" }} /> {t("colReview")} {metrics.review_tasks}</span>
+                            <span><i style={{ background: "var(--pp-accent)" }} /> {t("colDoing")} {metrics.in_progress_tasks}</span>
+                            <span><i style={{ background: "var(--pp-border-strong)" }} /> {t("colBacklog")} {metrics.backlog_tasks}</span>
+                          </div>
+                        </>
+                      )}
+                      <div className="pp-stat-grid">
+                        <div className="pp-stat-box">
+                          <span className="pp-stat-lbl">{t("workPortalActive")}</span>
+                          <strong className="pp-stat-val tnum">{metrics.in_progress_tasks + metrics.review_tasks}</strong>
+                        </div>
+                        <div className="pp-stat-box">
+                          <span className="pp-stat-lbl">{t("workPortalHighPrio")}</span>
+                          <strong className="pp-stat-val tnum">{metrics.high_priority_open}</strong>
+                        </div>
+                        <div className="pp-stat-box">
+                          <span className="pp-stat-lbl">{t("workOverdue")}</span>
+                          <strong className="pp-stat-val tnum" data-warn={metrics.overdue_tasks > 0 || undefined}>{metrics.overdue_tasks}</strong>
+                        </div>
+                        <div className="pp-stat-box">
+                          <span className="pp-stat-lbl">{metrics.focus_min > 0 ? t("workFocusEffort") : t("workPortalBacklogReserve")}</span>
+                          <strong className="pp-stat-val tnum">{metrics.focus_min > 0 ? `${metrics.focus_min}m` : metrics.backlog_tasks}</strong>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                )}
+
+                {project && (
+                  <section className="pp-card">
+                    <header className="pp-card-hd">
+                      <h2>{t("workPortalProperties")}</h2>
+                    </header>
+                    <dl className="pp-props">
+                      <div className="pp-prop-row">
+                        <dt>{t("workProjectHealth")}</dt>
+                        <dd>{t(`workHealth_${project.health}`)}</dd>
+                      </div>
+                      {project.cycle && (
+                        <div className="pp-prop-row">
+                          <dt>{t("cycle")}</dt>
+                          <dd className="tnum">{project.cycle}</dd>
+                        </div>
+                      )}
+                      {project.target_date && (
+                        <div className="pp-prop-row">
+                          <dt>{t("workProjectTarget")}</dt>
+                          <dd className="tnum">{shortDate(project.target_date, locale)}</dd>
+                        </div>
+                      )}
+                      {milestones.length > 0 && (
+                        <div className="pp-prop-row">
+                          <dt>{t("workMilestones")}</dt>
+                          <dd className="tnum">{doneMilestones}/{milestones.length}</dd>
+                        </div>
+                      )}
+                      {project.timezone && (
+                        <div className="pp-prop-row">
+                          <dt>{t("workPortalTimezone")}</dt>
+                          <dd>{formatIanaTz(project.timezone, locale)}</dd>
+                        </div>
+                      )}
+                    </dl>
+                  </section>
+                )}
+
+                {olderUpdates.length > 0 && (
+                  <section className="pp-card">
+                    <header className="pp-card-hd">
+                      <h2>{t("workPortalHistory")}</h2>
+                      <span className="badge tnum">{olderUpdates.length}</span>
+                    </header>
+                    <div className="pp-card-body">
+                      <div className="pp-history-list">
+                        {olderUpdates.map((u) => (
+                          <article key={u.id} className="pp-history-item">
+                            <div className="row-gap wrap">
+                              <span className="health-pill sm" data-health={u.health}>
+                                <HealthIcon health={u.health} />
+                                <span>{t(`workHealth_${u.health}`)}</span>
+                              </span>
+                              <strong className="small">{u.author_name}</strong>
+                              <span className="muted small tnum">{new Date(u.created_at * 1000).toISOString().slice(0, 10)}</span>
+                            </div>
+                            <p>{u.body}</p>
+                          </article>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+                )}
+              </aside>
+            </div>
+          </>
         )}
       </main>
     </div>

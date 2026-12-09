@@ -91,6 +91,39 @@ export function localizeTzHint(hint: string, locale: "zh" | "en"): string {
   return hint.replace(CODE_RE, (code) => CITY_ZH[code] || code);
 }
 
+const IANA_CITY: Record<string, { zh: string; en: string }> = {
+  "Asia/Shanghai": { zh: "上海", en: "Shanghai" },
+  "Asia/Hong_Kong": { zh: "香港", en: "Hong Kong" },
+  "Asia/Tokyo": { zh: "东京", en: "Tokyo" },
+  "Asia/Seoul": { zh: "首尔", en: "Seoul" },
+  "Asia/Singapore": { zh: "新加坡", en: "Singapore" },
+  "Asia/Taipei": { zh: "台北", en: "Taipei" },
+  "Asia/Bangkok": { zh: "曼谷", en: "Bangkok" },
+  "Asia/Dubai": { zh: "迪拜", en: "Dubai" },
+  "Europe/London": { zh: "伦敦", en: "London" },
+  "Europe/Paris": { zh: "巴黎", en: "Paris" },
+  "Europe/Berlin": { zh: "柏林", en: "Berlin" },
+  "America/New_York": { zh: "纽约", en: "New York" },
+  "America/Los_Angeles": { zh: "洛杉矶", en: "Los Angeles" },
+  "Australia/Sydney": { zh: "悉尼", en: "Sydney" },
+  "Pacific/Auckland": { zh: "奥克兰", en: "Auckland" },
+  UTC: { zh: "UTC", en: "UTC" },
+};
+
+/** Format an IANA timezone ID (e.g. "Asia/Shanghai") into a human-friendly localized label ("上海 · UTC+8"). */
+export function formatIanaTz(tz: string, locale: "zh" | "en", nowMs: number = Date.now()): string {
+  if (!tz) return "";
+  const mapped = IANA_CITY[tz];
+  const fallbackCity = tz.includes("/") ? tz.split("/").pop()!.replace(/_/g, " ") : tz;
+  const city = mapped ? mapped[locale] : fallbackCity;
+  try {
+    const off = offsetLabel(nowMs, tz);
+    return city === "UTC" ? "UTC" : `${city} · ${off}`;
+  } catch {
+    return city;
+  }
+}
+
 /** Recompute a TzSnap's wall-clock local_time, date, offset, and work/evening/quiet state at `nowMs`. */
 export function liveTzSnap(snap: TzSnap, nowMs: number = Date.now()): TzSnap {
   try {

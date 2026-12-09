@@ -19,6 +19,83 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "minimal_geist_skin":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="160" height="136" rx="10" className="rn-panel" />
+          <text x="26" y="30" className="rn-label">{zh ? "LINEAR / GEIST 简约精工" : "LINEAR / GEIST MINIMAL"}</text>
+          <g className="rn-slide-a">
+            <rect x="24" y="38" width="140" height="36" rx="6" className="rn-card-surface" />
+            <text x="34" y="54" className="rn-txt-bold">{zh ? "1px 纯平表面 · 无重阴影" : "Flat 1px · Zero Bevel"}</text>
+            <text x="34" y="67" className="rn-mono-accent">{zh ? "#fafafa / #101114 清晰层级" : "#fafafa / #101114 Steps"}</text>
+          </g>
+          <rect x="24" y="82" width="140" height="24" rx="6" className="rn-card-tint" />
+          <text x="94" y="98" textAnchor="middle" className="rn-mono-sm">{zh ? "幽灵顶栏 · 静音侧边栏" : "Quiet Topbar & Rail"}</text>
+          <rect x="24" y="114" width="140" height="22" rx="6" className="rn-pill-accent" />
+          <text x="94" y="129" textAnchor="middle" className="rn-pill-txt">{zh ? "单色几何徽章 · 零暖米色" : "Monochrome · Zero Beige"}</text>
+
+          <rect x="184" y="10" width="162" height="136" rx="10" className="rn-panel" />
+          <text x="196" y="30" className="rn-label">{zh ? "双色调办公美学" : "DUAL OFFICE PALETTES"}</text>
+          <g className="rn-slide-b">
+            <rect x="194" y="40" width="142" height="44" rx="6" className="rn-card-surface" />
+            <text x="204" y="57" className="rn-txt-bold">{zh ? "曜石精工 · 温润纸感" : "Graphite · Warm Stone"}</text>
+            <text x="204" y="72" className="rn-mono-accent">{zh ? "8px/6px 统一几何圆角" : "Unified 8px / 6px Radii"}</text>
+          </g>
+          <rect x="194" y="92" width="142" height="42" rx="6" className="rn-card-tint" />
+          <text x="265" y="110" textAnchor="middle" className="rn-txt-bold">{zh ? "去六色糖果霓虹" : "Zero Neon Candy Badges"}</text>
+          <text x="265" y="125" textAnchor="middle" className="rn-mono-sm">{zh ? "公司大屏专业演示" : "Office & Exec Ready"}</text>
+        </svg>
+      );
+
+    case "work_linear_workspace":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="10" className="rn-panel" />
+          <text x="26" y="28" className="rn-label">{zh ? "单屏高密度工作区 · 80%+ 视口直达任务" : "SINGLE-SCREEN WORKSPACE · 80%+ VIEWPORT FOR TASKS"}</text>
+          <rect x="24" y="36" width="312" height="20" rx="5" className="rn-card-tint" />
+          <text x="32" y="49" className="rn-mono-sm">{zh ? "所有项目  [Orbit]  + 新建项目          [分享进展] [周报] [设置]" : "All  [Orbit]  + New Project              [Share] [Report] [Settings]"}</text>
+          <rect x="24" y="60" width="312" height="18" rx="5" className="rn-card-surface" />
+          <text x="32" y="72" className="rn-mono-accent">{zh ? "进展正常  ◆ M1 公开版 60%  ◆ M2 回归 100%  + 新建里程碑" : "On Track  ◆ M1 Launch 60%  ◆ M2 QA 100%  + Milestone"}</text>
+          <g className="rn-slide-a">
+            <rect x="24" y="84" width="73" height="54" rx="6" className="rn-card-tint" />
+            <rect x="29" y="94" width="63" height="18" rx="4" className="rn-card-surface" />
+            <rect x="29" y="116" width="63" height="16" rx="4" className="rn-card-surface" />
+            <rect x="103" y="84" width="73" height="54" rx="6" className="rn-card-tint" />
+            <rect x="108" y="94" width="63" height="18" rx="4" className="rn-card-surface" />
+            <rect x="108" y="116" width="63" height="16" rx="4" className="rn-card-surface" />
+            <rect x="182" y="84" width="73" height="54" rx="6" className="rn-card-tint" />
+            <rect x="187" y="94" width="63" height="20" rx="4" className="rn-card-surface" />
+            <rect x="261" y="84" width="75" height="54" rx="6" className="rn-card-tint" />
+            <rect x="266" y="94" width="65" height="20" rx="4" className="rn-card-surface" />
+          </g>
+        </svg>
+      );
+
+    case "project_exec_portal":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="10" className="rn-panel" />
+          <text x="26" y="28" className="rn-label">{zh ? "1080PX 高管/客户级对外进展门户 ?project=" : "1080PX EXECUTIVE STATUS PORTAL ?project="}</text>
+          <rect x="24" y="36" width="312" height="26" rx="6" className="rn-card-surface" />
+          <rect x="24" y="36" width="4" height="26" rx="2" fill="var(--ok, #16a34a)" />
+          <text x="36" y="52" className="rn-txt-bold">{zh ? "置顶最新进展播报 · 进展正常" : "Pinned Latest Status Update · On Track"}</text>
+          <g className="rn-slide-b">
+            <rect x="24" y="68" width="204" height="70" rx="6" className="rn-card-surface" />
+            <text x="34" y="84" className="rn-txt-bold">{zh ? "连通式里程碑路线图 + 交付清单" : "Connected Roadmap & Deliverables"}</text>
+            <rect x="34" y="94" width="184" height="6" rx="3" className="rn-card-tint" />
+            <rect x="34" y="94" width="128" height="6" rx="3" fill="var(--accent)" />
+            <text x="34" y="116" className="rn-mono-sm">{zh ? "P0 核心交互重构 · 进行与评审中" : "P0 Core Overhaul · Active & Review"}</text>
+            <text x="34" y="130" className="rn-mono-sm">{zh ? "P1 客户门户发布 · 已完成交付" : "P1 Client Portal · Completed"}</text>
+          </g>
+          <rect x="234" y="68" width="102" height="70" rx="6" className="rn-card-tint" />
+          <text x="244" y="85" className="rn-mono-accent">{zh ? "交付总览 68%" : "Overview 68%"}</text>
+          <rect x="244" y="93" width="54" height="5" rx="2.5" fill="var(--ok, #16a34a)" />
+          <rect x="300" y="93" width="26" height="5" rx="2.5" fill="var(--accent)" />
+          <text x="244" y="114" className="rn-mono-sm">{zh ? "上海 · UTC+8" : "Shanghai · UTC+8"}</text>
+          <text x="244" y="128" className="rn-mono-sm">{zh ? "支持打印 / 暗色" : "Print & Dark Ready"}</text>
+        </svg>
+      );
+
     case "e2e_hygiene_single_version":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

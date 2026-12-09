@@ -179,7 +179,7 @@
   text-align: start;
 }
 
-html:not(.dark) .week-block { background: #f3f1ec; }
+html:not(.dark):not([data-skin="minimal"]) .week-block { background: #f3f1ec; }
 .week-day .week-block:hover { background: var(--accent-bg); border-color: var(--accent); }
 .week-block[data-kind="focus"] { border-left-color: var(--accent); }
 .week-block[data-kind="meeting"] { border-left-color: var(--amber); }

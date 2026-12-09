@@ -1,9 +1,12 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.10.2";
+export const CURRENT_VERSION = "v0.11.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "minimal_geist_skin"
+  | "work_linear_workspace"
+  | "project_exec_portal"
   | "e2e_hygiene_single_version"
   | "live_wallclock_sync"
   | "work_linear_portal"
@@ -60,6 +63,107 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.11.0",
+    date: "2026-12-09",
+    headline: {
+      zh: "真·简约办公皮肤重构（Linear / Geist 级）· 工作舱单屏高密度升级 · 客户级项目进展对外门户",
+      en: "Linear / Geist Minimal Office Overhaul, Single-Screen Work Cabin & Executive Project Status Portal",
+    },
+    intro: {
+      zh: "围绕简约办公皮肤、工作舱主页与对外项目进展分享页完成全面视觉与信息架构重塑：彻底告别套娃边框与霓虹彩标，采用 Linear / Vercel Geist 极简精工体系；工作舱压缩冗余巨型卡片使 80%+ 视口直达任务；对外进展门户独立重构为 1080px 高管/客户级双栏简报。",
+      en: "A ground-up design and frontend overhaul across Minimal Office skin, Work Cabin, and the public Project Status Portal: removes nested borders, heavy shadows, and neon badges in favor of a true Linear / Geist system; reclaims 80%+ of Work Cabin viewport for tasks; and rebuilds ?project= into a standalone 1080px executive status report.",
+    },
+    features: [
+      {
+        id: "minimal-geist-skin",
+        tag: { zh: "简约精工", en: "Minimal Skin" },
+        title: {
+          zh: "真·Linear / Geist 简约办公皮肤：去套娃阴影、单色几何徽章、顶栏与左栏静音化",
+          en: "True Linear / Geist Minimal Skin: Flat Surfaces, Monochrome Badges & Quiet Chrome",
+        },
+        summary: {
+          zh: "不再只是替换配色变量，而是从结构层级重构简约皮肤：卡片去高光与重阴影、顶栏控件与左栏底部按钮扁平静音化、六席伙伴徽章统一为高级单色几何方块、暗色模式拉开清晰层级对比，并彻底清除浅色简约模式下的暖米色残留。",
+          en: "Rebuilds Minimal Office structurally: flat crisp 1px cards without bevels or heavy shadows, quiet ghost topbar and sidebar utilities, monochrome geometric companion badges, clear dark-mode luminance steps, and zero warm-beige bleed.",
+        },
+        points: {
+          zh: [
+            "全域去套娃与统一圆角（8px / 6px）：普通卡片取消内高光与重投影，仅浮层弹窗与下拉菜单保留轻盈景深",
+            "顶栏与左侧栏静音降噪：时钟胶囊、命令面板、中英切换与左侧「垃圾站 / 更新日志」改为无边框幽灵态，悬停轻显",
+            "六席伙伴徽章去糖果霓虹：统一为克制的单色几何微标，彻底适配公司办公与高管演示场景",
+            "暗色层级重校（#101114 画布 -> #15171c 边栏 -> #16181e 卡片）并清除工作舱、记忆与周视图的暖米色硬编码残留",
+          ],
+          en: [
+            "Flat 1px surfaces & unified 8px/6px geometry: removes bevel glares and card shadows, reserving elevation for modals and popovers",
+            "Quiet topbar & sidebar chrome: ghost clock capsule, utility pills, and flat Trash / What's New rows",
+            "Monochrome geometric companion badges replacing all 6 neon rainbow tints for authentic enterprise office polish",
+            "Recalibrated dark luminance steps (#101114 canvas -> #15171c rail -> #16181e cards) with zero warm-beige leaks",
+          ],
+        },
+        visual: "minimal_geist_skin",
+        animated: true,
+        jumpCabin: "agents",
+      },
+      {
+        id: "work-linear-workspace",
+        tag: { zh: "工作舱重构", en: "Work Cabin" },
+        title: {
+          zh: "工作舱单屏高密度工作区：80%+ 视口直达任务、去重控件与行内里程碑胶囊",
+          en: "Single-Screen Linear Work Cabin: 80%+ Viewport for Tasks, Deduplicated Controls & Inline Milestones",
+        },
+        summary: {
+          zh: "将原本占去 70%+ 屏幕高度的双层巨型卡片合并为 3 行紧凑工作区头，消除重复的项目下拉与桌面端重复垃圾站按钮，将里程碑升级为可点击筛选的紧凑行内胶囊，任务卡片标题置顶更易扫读。",
+          en: "Replaces the stacked ~600px double mega-cards with a crisp 3-row workspace header, eliminates duplicate project dropdowns and desktop trash buttons, converts milestones into clickable inline pills, and puts task titles first.",
+        },
+        points: {
+          zh: [
+            "3 行极简工作区头：第 1 行统一项目切换与成员头像栈/操作，第 2 行内联健康度、进度条与里程碑胶囊，第 3 行整合三视图、快速新建任务与优先级搜索",
+            "彻底去重：移除与顶部项目标签重复的项目下拉框，桌面端隐藏冗余的垃圾站按钮（统一使用左侧栏入口）",
+            "行内里程碑胶囊：单行展示里程碑名称、交付摘要、目标日与完成百分比，点击即刻按里程碑筛选看板/列表/时间线",
+            "高密度任务卡：任务标题置顶对齐优先级徽标，简约模式下看板采用无边框平铺泳道，单屏可同时浏览更多交付项",
+          ],
+          en: [
+            "3-row compact workspace header: unified project switcher & avatar stack, inline telemetry & milestone pills, and merged view/quick-add/filter bar",
+            "Zero duplicate controls: removes the redundant project dropdown and desktop trash button",
+            "Inline clickable milestone pills showing title, deliverable summary, target date, and completion % in a single row",
+            "Title-first Kanban cards with flat Minimal lanes so 80%+ of the viewport stays focused on execution",
+          ],
+        },
+        visual: "work_linear_workspace",
+        animated: true,
+        jumpCabin: "work",
+      },
+      {
+        id: "project-exec-portal",
+        tag: { zh: "对外简报", en: "Status Portal" },
+        title: {
+          zh: "独立 1080px 高管/客户级项目进展门户：置顶进展播报、路线图与右侧吸附总览",
+          en: "Standalone 1080px Executive Status Report Portal: Pinned Updates, Roadmap & Sticky Overview",
+        },
+        summary: {
+          zh: "彻底脱离旧版行程卡片样式并修复边距碰撞问题，打造面向老板与外部客户的独立只读进展简报页：首屏置顶最新健康播报，主栏呈现连通式里程碑路线图与交付清单，右侧吸附展示交付总览与本地化项目档案。",
+          en: "Completely detached from Trip Pass CSS to eliminate border collisions and cramped width: features a sticky topbar, Executive Hero with pinned latest status update, connected milestone roadmap, clean deliverables ledger, and sticky delivery overview rail.",
+        },
+        points: {
+          zh: [
+            "独立 1080px 简报排版：修复旧版卡片 0px 边距贴边碰撞，自带优雅明暗主题切换与可打印（@media print）样式",
+            "首屏置顶「最新进展播报」：带红黄绿健康度色条与作者时间戳，老板打开链接 3 秒即可掌握项目最新结论",
+            "左主右辅双栏（68% / 32%）：左侧展示连通式里程碑路线图与分组交付清单，右侧吸附展示完成率、四段式进度条与核心指标",
+            "零内部噪声泄露：自动将原始时区 ID 本地化为「上海 · UTC+8」格式，并隐藏无意义的 0m 番茄专注占位",
+          ],
+          en: [
+            "Standalone 1080px executive layout with crisp Light/Dark themes and clean @media print support, fixing all border collisions",
+            "Pinned Latest Status Update callout right below the hero with health accent bar, author monogram, and date",
+            "Asymmetric 68% / 32% layout: connected milestone roadmap and deliverables ledger on the left, sticky delivery overview and project brief on the right",
+            "Zero internal noise: formats timezones cleanly (e.g. Shanghai · UTC+8) and omits meaningless 0m focus timers",
+          ],
+        },
+        visual: "project_exec_portal",
+        animated: true,
+        jumpCabin: "work",
+      },
+    ],
+  },
   {
     version: "v0.10.2",
     date: "2026-12-09",

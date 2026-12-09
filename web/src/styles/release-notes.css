@@ -21,6 +21,23 @@
   color: var(--accent);
 }
 
+html[data-skin="minimal"] .rail-version-btn {
+  border-color: transparent;
+  background: transparent;
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+html[data-skin="minimal"] .rail-version-btn:hover {
+  border-color: transparent;
+  background: var(--bg3);
+  color: var(--text);
+}
+
+html[data-skin="minimal"] .rail-version-btn svg {
+  color: var(--text3);
+}
+
 .rail-version-btn svg {
   color: var(--accent);
   flex: none;

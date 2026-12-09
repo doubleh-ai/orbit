@@ -932,3 +932,54 @@ html[data-skin="minimal"] .login-topbar-badge {
   border-color: var(--border);
   color: var(--text2);
 }
+html[data-skin="minimal"] .login-pill-seg {
+  background: var(--bg2);
+  border-color: var(--border);
+  box-shadow: none;
+  border-radius: 8px;
+}
+html[data-skin="minimal"] .login-pill-seg button {
+  border-radius: 6px;
+}
+html[data-skin="minimal"] .login-pill-seg button.is-active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+html.dark[data-skin="minimal"] .login-pill-seg button.is-active {
+  background: var(--bg3);
+  color: var(--text);
+  box-shadow: none;
+}
+html[data-skin="minimal"] .login-mark {
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  box-shadow: none;
+  border-radius: 10px;
+  color: var(--text);
+}
+html[data-skin="minimal"] .login-form-pane input {
+  border-radius: 8px;
+  border-width: 1px;
+}
+html[data-skin="minimal"] .login-form-pane input:focus {
+  box-shadow: 0 0 0 3px var(--accent-bg);
+}
+html[data-skin="minimal"] .login-submit {
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+  box-shadow: none;
+  border-radius: 8px;
+}
+html[data-skin="minimal"] .login-submit:hover:not(:disabled) {
+  background: var(--cta-hover);
+  transform: none;
+  filter: none;
+  box-shadow: none;
+}
+html[data-skin="minimal"] .login-demo-btn {
+  border-radius: 8px;
+  border-color: var(--border);
+  background: var(--bg2);
+  color: var(--text);
+}

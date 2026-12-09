@@ -1150,6 +1150,14 @@ const D: Record<string, Entry> = {
   workPortalDeliverables: { zh: "任务交付清单", en: "Deliverables" },
   workPortalActive: { zh: "进行与评审中", en: "Active & Review" },
   workPortalCompleted: { zh: "已完成交付", en: "Completed" },
+  workPortalLatestUpdate: { zh: "最新进展播报", en: "Latest Status Update" },
+  workPortalOverview: { zh: "交付总览", en: "Delivery Overview" },
+  workPortalProperties: { zh: "项目档案", en: "Project Brief" },
+  workPortalHistory: { zh: "历史进展记录", en: "Update History" },
+  workPortalSharedBadge: { zh: "对外只读看板", en: "Read-only status report" },
+  workPortalHighPrio: { zh: "高优待办 P0/P1", en: "High Priority P0/P1" },
+  workPortalBacklogReserve: { zh: "待办储备", en: "Backlog" },
+  workPortalTimezone: { zh: "协同基准时区", en: "Base Timezone" },
 };
 
 export function makeT(locale: Locale) {
