@@ -19,6 +19,59 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "coop_ai_flights_merge_track":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <g className="rn-slide-a">
+            <rect x="22" y="20" width="154" height="116" rx="10" className="rn-card-surface" />
+            <rect x="30" y="28" width="138" height="26" rx="7" className="rn-card-tint" />
+            <text x="99" y="45" textAnchor="middle" className="rn-mono-sm">{zh ? "帮我添加 B 的机票" : "Add B's flights"}</text>
+            <rect x="30" y="60" width="138" height="38" rx="7" fill="var(--accent)" fillOpacity="0.14" stroke="var(--accent)" strokeOpacity="0.4" />
+            <text x="99" y="76" textAnchor="middle" className="rn-txt-bold">{zh ? "待确认 · 2 段航班" : "Confirm · 2 flights"}</text>
+            <text x="99" y="90" textAnchor="middle" className="rn-mono-sm">{zh ? "归属 B 个人支线" : "Assigned to B"}</text>
+            <rect x="30" y="104" width="138" height="24" rx="6" className="rn-card-tint" />
+            <text x="99" y="120" textAnchor="middle" className="rn-mono-sm">{zh ? "联网时也能出确认卡" : "Works with web search"}</text>
+          </g>
+          <g className="rn-slide-b">
+            <rect x="184" y="20" width="154" height="116" rx="10" className="rn-card-surface" />
+            <rect x="192" y="28" width="62" height="40" rx="7" className="rn-card-tint" />
+            <text x="223" y="46" textAnchor="middle" className="rn-mono-sm">{zh ? "个人行程" : "Personal"}</text>
+            <text x="223" y="59" textAnchor="middle" className="rn-mono-sm">{zh ? "7 项" : "7 items"}</text>
+            <path d="M 256 48 L 270 48" stroke="var(--accent)" strokeWidth="2" />
+            <polygon points="276,48 268,44 268,52" fill="var(--accent)" />
+            <rect x="278" y="28" width="52" height="40" rx="7" fill="var(--accent)" fillOpacity="0.14" stroke="var(--accent)" strokeOpacity="0.4" />
+            <text x="304" y="46" textAnchor="middle" className="rn-mono-sm">{zh ? "共享" : "Shared"}</text>
+            <text x="304" y="59" textAnchor="middle" className="rn-mono-sm">{zh ? "行程" : "trip"}</text>
+            <rect x="192" y="78" width="138" height="22" rx="6" className="rn-card-tint" />
+            <text x="261" y="93" textAnchor="middle" className="rn-mono-sm">{zh ? "按日期对齐 · 跳过重复" : "Date-aligned · dedup"}</text>
+            <rect x="192" y="106" width="138" height="22" rx="6" className="rn-card-tint" />
+            <text x="261" y="121" textAnchor="middle" className="rn-mono-sm">{zh ? "原行程进垃圾站可恢复" : "Original kept in Trash"}</text>
+          </g>
+        </svg>
+      );
+
+    case "vault_visibility_toggle":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <rect x="22" y="20" width="154" height="116" rx="10" className="rn-card-surface" />
+          <rect x="30" y="30" width="26" height="22" rx="5" fill="#c44536" fillOpacity="0.18" />
+          <text x="43" y="45" textAnchor="middle" className="rn-mono-sm">PDF</text>
+          <text x="112" y="45" textAnchor="middle" className="rn-txt-bold">{zh ? "机票行程单" : "Flight ticket"}</text>
+          <rect x="30" y="62" width="74" height="20" rx="10" fill="var(--accent)" fillOpacity="0.14" />
+          <text x="67" y="76" textAnchor="middle" className="rn-mono-sm">{zh ? "同行共享" : "Shared"}</text>
+          <text x="99" y="112" textAnchor="middle" className="rn-mono-sm">{zh ? "全部同行人可查阅" : "Visible to all"}</text>
+          <rect x="184" y="20" width="154" height="116" rx="10" className="rn-card-surface" />
+          <rect x="192" y="30" width="26" height="22" rx="5" className="rn-card-tint" />
+          <text x="205" y="45" textAnchor="middle" className="rn-mono-sm">IMG</text>
+          <text x="274" y="45" textAnchor="middle" className="rn-txt-bold">{zh ? "护照照片" : "Passport"}</text>
+          <rect x="192" y="62" width="86" height="20" rx="10" className="rn-card-tint" />
+          <text x="235" y="76" textAnchor="middle" className="rn-mono-sm">{zh ? "仅自己可见" : "Only me"}</text>
+          <text x="261" y="112" textAnchor="middle" className="rn-mono-sm">{zh ? "上传者一键切换" : "Uploader toggles"}</text>
+        </svg>
+      );
+
     case "trip_shared_spine_split_tracks":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

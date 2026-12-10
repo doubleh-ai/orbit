@@ -97,6 +97,8 @@ export interface TripDocument {
   id: string;
   project_id: number;
   trip_item_id: number | null;
+  uploader_user_id?: number | null;
+  visibility?: "shared" | "private";
   uploader_name: string;
   title: string;
   doc_kind: TripDocKind;

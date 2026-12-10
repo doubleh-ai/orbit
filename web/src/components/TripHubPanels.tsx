@@ -291,6 +291,10 @@ export function TripVaultPanel({
 }) {
   const [filter, setFilter] = useState<"all" | TripDocKind>("all");
   const [autoExtract, setAutoExtract] = useState(true);
+  const [uploadPrivate, setUploadPrivate] = useState(false);
+  const [togglingVisId, setTogglingVisId] = useState<string | null>(null);
+  const { state: appState } = useApp();
+  const myUid = appState.user.id;
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [gdriveOpen, setGdriveOpen] = useState(false);
@@ -349,6 +353,7 @@ export function TripVaultPanel({
             data_url: dataUrl,
             auto_parse: autoExtract,
             auto_commit: autoExtract,
+            visibility: uploadPrivate ? "private" : "shared",
           },
         );
         if (res.document?.file_url) {
@@ -369,6 +374,20 @@ export function TripVaultPanel({
       toast(t("actionFailed"));
     } finally {
       setUploading(false);
+    }
+  }
+
+  async function toggleVisibility(doc: TripDocument) {
+    const next = doc.visibility === "private" ? "shared" : "private";
+    setTogglingVisId(doc.id);
+    try {
+      await api(`/api/trips/${trip.id}/documents/${doc.id}`, "PATCH", { visibility: next });
+      await Promise.all([onRefreshHub(), onReloadState()]);
+      toast(next === "private" ? t("tripDocNowPrivateToast") : t("tripDocNowSharedToast"));
+    } catch {
+      toast(t("actionFailed"));
+    } finally {
+      setTogglingVisId(null);
     }
   }
 
@@ -549,12 +568,19 @@ export function TripVaultPanel({
             <p className="muted small">{t("tripVaultSubtitle")}</p>
           </div>
           {canWrite && (
-            <label className="row-gap small">
-              <span>{t("tripVaultAutoExtract")}</span>
-              <Switch checked={autoExtract} onChange={setAutoExtract} label={t("tripVaultAutoExtract")} />
-            </label>
+            <div className="stack" style={{ gap: 6, alignItems: "flex-end" }}>
+              <label className="row-gap small">
+                <span>{t("tripVaultAutoExtract")}</span>
+                <Switch checked={autoExtract} onChange={setAutoExtract} label={t("tripVaultAutoExtract")} />
+              </label>
+              <label className="row-gap small">
+                <span><Lock size={12} strokeWidth={1.8} /> {t("tripVaultUploadPrivate")}</span>
+                <Switch checked={uploadPrivate} onChange={setUploadPrivate} label={t("tripVaultUploadPrivate")} />
+              </label>
+            </div>
           )}
         </div>
+        {trip.members.length > 1 && <p className="muted small">{t("tripVaultSharedHint")}</p>}
 
         {canWrite && (
           <label
@@ -626,6 +652,11 @@ export function TripVaultPanel({
                     )}
                     <div className="trip-doc-badges">
                       <span className="badge">{t(`tripDocKind_${doc.doc_kind}`)}</span>
+                      {doc.visibility === "private" ? (
+                        <span className="badge"><Lock size={11} strokeWidth={2} /> {t("tripDocPrivateBadge")}</span>
+                      ) : trip.members.length > 1 ? (
+                        <span className="badge pin"><Users size={11} strokeWidth={2} /> {t("tripDocSharedBadge")}</span>
+                      ) : null}
                       {isDocCached(doc) && (
                         <span className="badge shield">
                           <Check size={11} strokeWidth={2.2} /> {t("offlineReadyBadge")}
@@ -662,6 +693,18 @@ export function TripVaultPanel({
                       )}
                     </div>
                     <div className="row-gap">
+                      {canWrite && doc.uploader_user_id === myUid && (
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          disabled={togglingVisId === doc.id}
+                          onClick={() => void toggleVisibility(doc)}
+                          title={doc.visibility === "private" ? t("tripDocMakeShared") : t("tripDocMakePrivate")}
+                        >
+                          {doc.visibility === "private" ? <Users size={13} strokeWidth={1.75} /> : <Lock size={13} strokeWidth={1.75} />}
+                          <span>{doc.visibility === "private" ? t("tripDocMakeShared") : t("tripDocMakePrivate")}</span>
+                        </button>
+                      )}
                       {gd.configured && !doc.gdrive_file_id && canWrite && (
                         <button
                           type="button"

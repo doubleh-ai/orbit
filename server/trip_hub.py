@@ -414,7 +414,9 @@ def save_vault_document(
     uploader_name: str = "",
     extracted_text: str = "",
     parsed_summary: str = "",
+    visibility: str = "shared",
 ) -> dict[str, Any]:
+    visibility = visibility if visibility in ("shared", "private") else "shared"
     sha = hashlib.sha256(raw).hexdigest()
     existing = db.execute(
         "SELECT * FROM trip_documents WHERE project_id=? AND sha256=? LIMIT 1",
@@ -443,8 +445,8 @@ def save_vault_document(
     db.execute(
         "INSERT INTO trip_documents("
         "id,project_id,trip_item_id,uploader_user_id,uploader_name,title,doc_kind,mime_type,ext,original_name,"
-        "byte_size,sha256,extracted_text,parsed_summary,storage_backend,local_rel_path,created_at"
-        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "byte_size,sha256,extracted_text,parsed_summary,storage_backend,local_rel_path,created_at,visibility"
+        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             doc_id,
             int(project_id),
@@ -463,6 +465,7 @@ def save_vault_document(
             "local",
             rel_path,
             now,
+            visibility,
         ),
     )
     row = db.execute("SELECT * FROM trip_documents WHERE id=?", (doc_id,)).fetchone()
@@ -495,10 +498,13 @@ def serialize_document(row, *, public_token: str = "") -> dict[str, Any]:
         download_url = f"/api/public/trip-coop/{public_token}/documents/{doc_id}/file"
     else:
         download_url = f"/api/trips/{pid}/documents/{doc_id}/file"
+    keys = row.keys()
     return {
         "id": doc_id,
         "project_id": pid,
         "trip_item_id": row["trip_item_id"],
+        "uploader_user_id": row["uploader_user_id"],
+        "visibility": (row["visibility"] if "visibility" in keys else "shared") or "shared",
         "uploader_name": row["uploader_name"] or "Orbit",
         "title": row["title"],
         "doc_kind": row["doc_kind"] if row["doc_kind"] in DOC_KINDS else "other",
@@ -782,7 +788,7 @@ def coop_settings_dict(project_row) -> dict[str, Any]:
     }
 
 
-def build_trip_hub_state(db, project_row, *, viewer_is_owner: bool = False) -> dict[str, Any]:
+def build_trip_hub_state(db, project_row, *, viewer_is_owner: bool = False, viewer_uid: int | None = None) -> dict[str, Any]:
     pid = int(project_row["id"])
     owner_uid = int(project_row["owner_id"])
     ensure_coop_token(db, pid)
@@ -790,8 +796,10 @@ def build_trip_hub_state(db, project_row, *, viewer_is_owner: bool = False) -> d
     docs = [
         serialize_document(r)
         for r in db.execute(
-            "SELECT * FROM trip_documents WHERE project_id=? ORDER BY created_at DESC, id DESC",
-            (pid,),
+            "SELECT * FROM trip_documents WHERE project_id=? "
+            "AND (COALESCE(visibility,'shared')='shared' OR uploader_user_id=?) "
+            "ORDER BY created_at DESC, id DESC",
+            (pid, viewer_uid if viewer_uid is not None else -1),
         ).fetchall()
     ]
     todos = [
@@ -923,7 +931,8 @@ def build_public_trip_coop_payload(db, project_row, token: str) -> dict[str, Any
         [
             serialize_document(r, public_token=token)
             for r in db.execute(
-                "SELECT * FROM trip_documents WHERE project_id=? ORDER BY created_at DESC, id DESC",
+                "SELECT * FROM trip_documents WHERE project_id=? AND COALESCE(visibility,'shared')='shared' "
+                "ORDER BY created_at DESC, id DESC",
                 (pid,),
             ).fetchall()
         ]

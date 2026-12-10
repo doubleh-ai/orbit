@@ -1520,6 +1520,25 @@ const D: Record<string, Entry> = {
   packingAddAsPersonal: { zh: "个人", en: "Personal" },
   packingPersonalEmptyHint: { zh: "你的个人行李清单还是空的，点击右上角「智能生成清单」即可按目的地天气生成专属行李。", en: "Your personal luggage list is empty — click Smart Packing above to generate items tailored to you." },
   mapTrackLegendShared: { zh: "全员共行", en: "Shared Spine" },
+  // v0.17.1 Shared vault visibility + merge personal trip into shared trip
+  tripDocPrivateBadge: { zh: "仅自己可见", en: "Only me" },
+  tripDocSharedBadge: { zh: "同行共享", en: "Shared" },
+  tripDocMakePrivate: { zh: "设为仅自己可见", en: "Make private" },
+  tripDocMakeShared: { zh: "共享给同行人", en: "Share with travelers" },
+  tripDocNowPrivateToast: { zh: "已设为仅自己可见，同行人将看不到这份凭证", en: "Now private — companions can no longer see this file" },
+  tripDocNowSharedToast: { zh: "已共享给全部同行人", en: "Shared with all travelers" },
+  tripVaultUploadPrivate: { zh: "上传后仅自己可见", en: "Upload as private" },
+  tripVaultSharedHint: { zh: "上传的凭证默认对全部同行人可见，可随时单独设为仅自己可见。", en: "Uploads are visible to all travelers by default; you can make any file private." },
+  tripMergeBannerTitle: { zh: "发现可合并的个人行程", en: "Personal trip ready to merge" },
+  tripMergeBannerIntoHere: { zh: "你的独立行程「{name}」（{n} 项）与本共享行程日期重叠。合并后你的航班会成为你的个人支线，同行人也能看到。", en: "Your separate trip \"{name}\" ({n} items) overlaps this shared trip. Merge it so your flights become your personal track, visible to companions." },
+  tripMergeBannerFromHere: { zh: "这个行程与共享行程「{name}」日期重叠，但同行人看不到这里的内容。建议合并过去。", en: "This trip overlaps the shared trip \"{name}\" but companions can't see it. Merge it into the shared trip." },
+  tripMergeBtn: { zh: "合并到共享行程", en: "Merge into shared trip" },
+  tripMergeModalTitle: { zh: "合并为个人支线", en: "Merge as personal track" },
+  tripMergeModalHint: { zh: "「{src}」中的航班、酒店、活动、凭证、待办与备忘会移入「{dst}」，按日期自动对齐天数，重复的航班会自动跳过。原行程会移入垃圾站，可随时恢复。", en: "Flights, stays, activities, vouchers, todos and memo from \"{src}\" move into \"{dst}\", aligned by date; duplicate flights are skipped. The original trip goes to Trash and can be restored." },
+  tripMergeStaysShared: { zh: "酒店与活动设为全员同行（同住同玩）", en: "Mark stays & activities as shared by everyone" },
+  tripMergeFlightsNote: { zh: "航班与车次会归属到你本人的支线。", en: "Flights and trains are assigned to your own track." },
+  tripMergeConfirm: { zh: "确认合并", en: "Merge now" },
+  tripMergedToast: { zh: "已合并 {n} 项行程与 {d} 份凭证（跳过重复 {s} 项）", en: "Merged {n} items and {d} files ({s} duplicates skipped)" },
 };
 
 export function makeT(locale: Locale) {

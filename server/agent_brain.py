@@ -444,17 +444,18 @@ def build_user_context(db, user_id: int, lang: str, seat: str = "", prompt: str 
             "WHERE (m.user_id IS NOT NULL OR (t.project_id IS NULL AND t.owner_id=?)) AND t.status!='done' "
             "ORDER BY t.priority,t.due_date='',t.due_date,t.id LIMIT 8", (user_id, user_id),
         ),
-        "trips": rows(
+        "trips": _trips_with_travelers(db, rows(
             f"SELECT p.id,substr(p.name_{suffix},1,70) AS title,p.start_date,p.end_date,m.role "
             "FROM projects p JOIN project_members m ON m.project_id=p.id WHERE m.user_id=? AND p.domain='trip' "
             "AND (p.end_date='' OR p.end_date>=?) ORDER BY p.start_date='',p.start_date,p.id LIMIT 4", (user_id, query_date),
-        ),
+        )),
         "trip_items": rows(
-            f"SELECT ti.id,ti.project_id,ti.kind,substr(ti.title_{suffix},1,60) AS title,ti.day_index,ti.start_time,ti.end_time,ti.code_badge AS badge "
+            f"SELECT ti.id,ti.project_id,ti.kind,substr(ti.title_{suffix},1,60) AS title,ti.day_index,ti.start_time,ti.end_time,ti.code_badge AS badge,"
+            "ti.travelers_json AS travelers "
             "FROM trip_items ti JOIN projects p ON p.id=ti.project_id "
             "JOIN project_members m ON m.project_id=p.id AND m.user_id=? "
-            "WHERE p.domain='trip' AND (p.end_date='' OR p.end_date>=?) "
-            "ORDER BY p.start_date='',p.start_date,ti.day_index,ti.start_time,ti.id LIMIT 10", (user_id, query_date),
+            "WHERE p.domain='trip' AND ti.kind!='checklist' AND (p.end_date='' OR p.end_date>=?) "
+            "ORDER BY p.start_date='',p.start_date,ti.day_index,ti.start_time,ti.id LIMIT 14", (user_id, query_date),
         ),
         "vault": rows(
             f"SELECT id,substr(title_{suffix},1,70) AS title,kind,expiry_date,amount,currency,billing_cycle FROM life_vault "
@@ -548,6 +549,15 @@ _NAV_CREATE_BLOCKER_RE = re.compile(
     r"(?:新建|创建|添加|加入|安排|约|提醒|拆解|起草|记住|\b(?:create|add|new|schedule|book|remind|remember)\b)",
     re.IGNORECASE,
 )
+_WRITE_VERB_RE = re.compile(
+    r"添加|加入|加上|录入|导入|记录|记下|新建|创建|写入|存入|安排|改成|改为|修改|更新|删除|移除|归到|合并|确认写入|确认添加|"
+    r"\b(?:add|import|record|create|save|update|delete|remove|assign|merge)\b",
+    re.IGNORECASE,
+)
+
+
+def has_write_verb(text: str) -> bool:
+    return bool(_WRITE_VERB_RE.search(chat_instruction(text or "")))
 
 
 def make_cabin_intent(cabin: str, *, ritual: str = "") -> dict:
@@ -1021,6 +1031,27 @@ def _valid_tz(value: str, fallback: str = "") -> str:
     return fallback
 
 
+def trip_roster_keys(db, trip_id: int) -> set[str]:
+    members = [dict(r) for r in db.execute(
+        "SELECT u.username, u.display_name, m.role FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=?",
+        (trip_id,),
+    ).fetchall()]
+    row = db.execute("SELECT companions_json FROM projects WHERE id=?", (trip_id,)).fetchone()
+    return {tv["username"] for tv in travel.merge_trip_travelers(members, row["companions_json"] if row else "[]")}
+
+
+def _trips_with_travelers(db, trips: list[dict]) -> list[dict]:
+    for trip in trips:
+        members = [dict(r) for r in db.execute(
+            "SELECT u.username, u.display_name, m.role FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=?",
+            (trip["id"],),
+        ).fetchall()]
+        row = db.execute("SELECT companions_json FROM projects WHERE id=?", (trip["id"],)).fetchone()
+        roster = travel.merge_trip_travelers(members, row["companions_json"] if row else "[]")
+        trip["travelers"] = ", ".join(f"{tv['username']}({tv['display_name']})" for tv in roster)[:160]
+    return trips
+
+
 def plan_actions(actions: list) -> list:
     """Flatten a one-level manifest into individually guarded actions."""
     flat = []
@@ -1200,6 +1231,11 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
             updates["end_time"] = et
         if isinstance(action.get("meta"), str) and len(action["meta"].strip()) <= 160:
             updates["meta"] = action["meta"].strip()
+        if isinstance(action.get("travelers"), list):
+            pid_row = db.execute("SELECT project_id FROM trip_items WHERE id=?", (item_id,)).fetchone()
+            roster = trip_roster_keys(db, int(pid_row["project_id"])) if pid_row else set()
+            picked = [u for u in travel.normalize_travelers_list(action["travelers"]) if u in roster]
+            updates["travelers"] = [] if len(picked) >= len(roster) else picked
         if updates:
             return {**clean, "item_id": item_id, **updates, "title": updates.get("new_title", item["title_zh"]), "title_en": updates.get("new_title", item["title_en"])}
         return None
@@ -1372,10 +1408,22 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         raw_off = action.get("day_offset")
         day_offset = raw_off if type(raw_off) is int and -1 <= raw_off <= 3 else 0
         meta = _text(action, "meta", 120)
+        travelers: list[str] = []
+        if trip_id is not None:
+            roster = trip_roster_keys(db, trip_id)
+            if isinstance(action.get("travelers"), list):
+                travelers = [u for u in travel.normalize_travelers_list(action["travelers"]) if u in roster]
+                if len(travelers) >= len(roster):
+                    travelers = []
+            elif _TRIP_KINDS[item_kind] == "transit" and len(roster) >= 2:
+                me = db.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()
+                me_key = travel.normalize_traveler_id(me["username"]) if me else ""
+                travelers = [me_key] if me_key in roster else []
         return {
             **clean, "trip_id": trip_id, "kind": item_kind, "title": title,
             "date": item_date, "day_index": day_index, "start_time": start_time, "end_time": end_time,
             "badge": badge, "origin_tz": origin_tz, "dest_tz": dest_tz, "day_offset": day_offset, "meta": meta,
+            "travelers": travelers,
         }
 
     project = db.execute(
@@ -1583,7 +1631,7 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
     if kind == "update_trip_item":
         ref = action["item_id"]
         prev = dict(db.execute(
-            "SELECT day_index,start_time,end_time,title_zh,title_en,meta_zh,meta_en,code_badge FROM trip_items WHERE id=?",
+            "SELECT day_index,start_time,end_time,title_zh,title_en,meta_zh,meta_en,code_badge,travelers_json FROM trip_items WHERE id=?",
             (ref,),
         ).fetchone())
         day_idx = action.get("day_index", prev["day_index"])
@@ -1597,6 +1645,9 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             "UPDATE trip_items SET day_index=?,start_time=?,end_time=?,title_zh=?,title_en=?,meta_zh=?,meta_en=? WHERE id=?",
             (day_idx, st, et, tz_title, te_title, mz, me, ref),
         )
+        if "travelers" in action:
+            db.execute("UPDATE trip_items SET travelers_json=? WHERE id=?",
+                       (json.dumps(action["travelers"] or [], ensure_ascii=False), ref))
         return ref, {"kind": "restore_trip_item", "item_id": ref, "prev": prev}
     if kind == "delete_trip_item":
         ref = action["item_id"]
@@ -1697,12 +1748,14 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
         if not 1 <= day_idx <= 90:
             day_idx = 1
         note = action.get("meta", "")
+        actor = db.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()
         ref = seed.add_trip_item(
             db, target_trip_id, _TRIP_KINDS[action["kind"]], title, title,
             day=day_idx, start=action.get("start_time", ""), end=action.get("end_time", ""),
             origin_tz=action.get("origin_tz", ""), dest_tz=action.get("dest_tz", ""),
             offset=int(action.get("day_offset") or 0), badge=action.get("badge", ""),
-            mz=note, me=note, who=agent_key,
+            mz=note, me=note, who=actor["username"] if actor else agent_key,
+            travelers_json=json.dumps(action.get("travelers") or [], ensure_ascii=False),
         )
         return ref, {"kind": "delete_trip_item", "item_id": ref}
     if kind == "create_vault_item":

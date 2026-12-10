@@ -103,8 +103,8 @@ Available action formats (use one actual value wherever options are shown):
 {"type":"move_block","block_id":123,"date":"YYYY-MM-DD","start_time":"HH:MM","end_time":"HH:MM"}
 {"type":"delete_block","block_id":123}
 {"type":"create_trip","title":"...","destination":"...","start_date":"YYYY-MM-DD","end_date":"YYYY-MM-DD","timezone":"IANA/Zone"}
-{"type":"create_trip_item","trip_id":"123 or new","kind":"flight|train|hotel|activity","title":"...","badge":"CA725 or empty","date":"YYYY-MM-DD or empty","day_index":1,"start_time":"HH:MM or empty","end_time":"HH:MM or empty","origin_tz":"IANA/Zone or empty","dest_tz":"IANA/Zone or empty","day_offset":0,"meta":"terminals or note"}
-{"type":"update_trip_item","item_id":123,"title":"... (optional)","day_index":1,"start_time":"HH:MM","end_time":"HH:MM","meta":"..."}
+{"type":"create_trip_item","trip_id":"123 or new","kind":"flight|train|hotel|activity","title":"...","badge":"CA725 or empty","date":"YYYY-MM-DD or empty","day_index":1,"start_time":"HH:MM or empty","end_time":"HH:MM or empty","origin_tz":"IANA/Zone or empty","dest_tz":"IANA/Zone or empty","day_offset":0,"meta":"terminals or note","travelers":["username"]}
+{"type":"update_trip_item","item_id":123,"title":"... (optional)","day_index":1,"start_time":"HH:MM","end_time":"HH:MM","meta":"...","travelers":["username"] (optional)}
 {"type":"delete_trip_item","item_id":123}
 {"type":"add_trip_expense","trip_id":123,"title":"...","amount":120,"currency":"CNY|JPY|USD|EUR|GBP|HKD|SGD|TWD|KRW|THB|AUD|CAD|CHF|MYR|NZD","category":"dining|transit|stay|tickets|shopping|other","beneficiaries":["user1","user2"]}
 {"type":"create_trip_todo","trip_id":"123 or new","title":"...","stage":"pre_trip|booking|on_trip|return","assignee":"...","due_date":"YYYY-MM-DD or empty"}
@@ -117,6 +117,8 @@ Available action formats (use one actual value wherever options are shown):
 {"type":"save_memory","agent_key":"navi|tempo|forge|roam|iggy|scout|orbit|atlas|voyager|hearth","category":"preference|schedule_rule|fact|style","content":"..."}
 {"type":"manifest","cards":[...allowed actions...]}
 When the user states a lasting preference or recurring scheduling rule (e.g. "no meetings on Friday", "prefer morning deep work"), you may emit save_memory alongside your reply.
+Shared trips list their travelers in workspace.trips[].travelers as username(display name). Flights and trains belong to specific people: set travelers to the usernames of whoever the ticket is for (the requester by default, or the named companion such as "Briedgy's flights"). Hotels and activities shared by the whole group use travelers []. Prefer an existing shared trip the user is a member of over creating a new trip.
+Whenever actions are returned, set reply_kind to "proposal" (even on web-search turns) so the confirmation card is shown; never say a card is waiting for confirmation when actions is empty.
 When the user asks to open or jump to a cabin or ritual, you may also include optional "navigate_to":"triage|schedule|work|trips|ledger|life|connections|agents" or "open_ritual":"kickoff|shutdown".
 Outer format: {"reply":"...","actions":[]}.
 """
@@ -126,7 +128,8 @@ _WEB_SEARCH_INSTRUCTIONS = (
     "transit schedules, local venues/opening hours, exchange rates, visa policies, news, or external docs). "
     "For pure workspace queries or mutations, rely directly on workspace without unnecessary searches. "
     "Return strictly one JSON object without Markdown fences: "
-    '{"reply_kind":"grounded_qa","reply":"...","bullets":[],"citations":[],"actions":[]}. '
+    '{"reply_kind":"grounded_qa","reply":"...","bullets":[],"citations":[],"actions":[]} '
+    '(use "reply_kind":"proposal" and fill actions when the user asks to add, import, or change workspace records). '
     "Keep reply clean, factual prose in the user's language without raw utm_source URLs; list consulted source titles/URLs in citations."
 )
 _WEB_SEARCH_TRIGGER_RE = re.compile(

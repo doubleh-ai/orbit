@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from server import app as app_mod, db as db_mod
+from server import app as app_mod, db as db_mod, security
 
 
 class _Actor:
@@ -35,6 +35,7 @@ def test_split_flights_shared_hotel_convergence_radar_and_calendar_isolation(tmp
     monkeypatch.setenv("ORBIT_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("ORBIT_DEMO", "1")
     db_mod.init_db()
+    security.reset_throttle()
     simon = _Actor(app_mod.app, "simon", "Simon")
     briedgy = _Actor(app_mod.app, "briedgy", "Briedgy")
 
@@ -200,6 +201,7 @@ def test_dual_layer_shared_vs_personal_packing_and_external_companion_track(tmp_
     monkeypatch.setenv("ORBIT_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("ORBIT_DEMO", "1")
     db_mod.init_db()
+    security.reset_throttle()
     simon = _Actor(app_mod.app, "simon2", "Simon")
     friend = _Actor(app_mod.app, "lin2", "Lin")
 

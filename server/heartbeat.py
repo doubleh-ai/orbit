@@ -416,6 +416,8 @@ def reverse_run_action(db, user_id: int, payload: dict) -> None:
              prev["meta_zh"], prev["meta_en"], prev.get("code_badge", ""), item_id, user_id),
         ).rowcount != 1:
             raise ValueError("trip item is no longer available to undo")
+        if "travelers_json" in prev:
+            db.execute("UPDATE trip_items SET travelers_json=? WHERE id=?", (prev["travelers_json"] or "[]", item_id))
     elif kind == "restore_deleted_trip_item":
         snap = payload.get("snapshot") or {}
         pid = snap.get("project_id")

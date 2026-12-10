@@ -917,6 +917,18 @@
 }
 
 /* Map Multi-Track Legend */
+.trip-merge-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 12px 15px;
+  border-radius: 14px;
+}
+.trip-merge-banner p {
+  margin: 3px 0 0;
+  line-height: 1.45;
+}
 .map-track-legend {
   display: flex;
   flex-wrap: wrap;

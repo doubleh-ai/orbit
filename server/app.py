@@ -370,12 +370,20 @@ class TripDocUploadReq(Body):
     auto_commit: bool = False
     guest_name: str = Field(default="", max_length=60)
     travelers: list[str] | None = Field(default=None, max_length=16)
+    visibility: Literal["shared", "private"] = "shared"
 
 
 class TripDocPatchReq(Body):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     doc_kind: str | None = Field(default=None, pattern="^(flight|train|hotel|ticket|visa|insurance|receipt|other)$")
     trip_item_id: int | None = None
+    visibility: Literal["shared", "private"] | None = None
+
+
+class TripMergeReq(Body):
+    source_trip_id: int = Field(ge=1)
+    stays_shared: bool = True
+    delete_source: bool = True
 
 
 class TripTodoCreateReq(Body):
@@ -1294,8 +1302,9 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                 doc_by_item: dict[int, dict] = {}
                 for dr in db.execute(
                     f"SELECT id, project_id, trip_item_id, title, ext, mime_type FROM trip_documents "
-                    f"WHERE project_id IN ({marks}) AND trip_item_id IS NOT NULL ORDER BY created_at DESC",
-                    tuple(trip_ids),
+                    f"WHERE project_id IN ({marks}) AND trip_item_id IS NOT NULL "
+                    f"AND (COALESCE(visibility,'shared')='shared' OR uploader_user_id=?) ORDER BY created_at DESC",
+                    (*trip_ids, uid),
                 ).fetchall():
                     ti_id = int(dr["trip_item_id"])
                     if ti_id not in doc_by_item:
@@ -2018,6 +2027,110 @@ def remove_trip_companion(project_id: int, companion_key: str, ctx=Depends(auth)
     return {"ok": True, "companions": next_comps, "travelers": travelers}
 
 
+def _shift_day(day: int, offset: int) -> int:
+    return max(1, min(90, int(day or 1) + offset)) if int(day or 0) >= 1 else int(day or 0)
+
+
+@app.post("/api/trips/{project_id}/merge")
+def merge_trip_into(project_id: int, body: TripMergeReq, ctx=Depends(auth)):
+    """Fold the caller's own trip into a shared trip as their personal track (flights tagged to them)."""
+    uid = ctx["user"]["id"]
+    uname = ctx["user"]["username"]
+    if body.source_trip_id == project_id:
+        raise HTTPException(422, "cannot merge a trip into itself")
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        target = _need_trip(db, project_id, uid, write=True)
+        source = _need_trip(db, body.source_trip_id, uid, write=True)
+        if int(source["owner_id"]) != int(uid):
+            raise HTTPException(403, "only the owner of the source trip can merge it")
+        roster = _trip_traveler_roster(db, project_id, target)
+        roster_keys = {tv["username"] for tv in roster}
+        me_key = travel.normalize_traveler_id(uname)
+        personal = [me_key] if me_key in roster_keys and len(roster_keys) >= 2 else []
+        offset = 0
+        try:
+            if source["start_date"] and target["start_date"]:
+                offset = (date.fromisoformat(source["start_date"]) - date.fromisoformat(target["start_date"])).days
+        except ValueError:
+            offset = 0
+
+        existing_keys: set[tuple] = set()
+        for r in db.execute("SELECT kind, code_badge, title_zh, day_index FROM trip_items WHERE project_id=? AND kind!='checklist'",
+                            (project_id,)).fetchall():
+            badge = (r["code_badge"] or "").strip().upper()
+            existing_keys.add((r["kind"], badge or r["title_zh"].strip(), int(r["day_index"] or 0)))
+
+        moved_items = skipped_dupes = 0
+        for r in db.execute("SELECT * FROM trip_items WHERE project_id=?", (source["id"],)).fetchall():
+            if r["kind"] == "checklist":
+                db.execute(
+                    "UPDATE trip_items SET project_id=?, packing_user_id=COALESCE(packing_user_id, ?) WHERE id=?",
+                    (project_id, uid, r["id"]),
+                )
+                moved_items += 1
+                continue
+            new_day = _shift_day(r["day_index"], offset)
+            badge = (r["code_badge"] or "").strip().upper()
+            key = (r["kind"], badge or r["title_zh"].strip(), new_day)
+            if key in existing_keys:
+                db.execute("DELETE FROM trip_items WHERE id=?", (r["id"],))
+                skipped_dupes += 1
+                continue
+            existing_keys.add(key)
+            cur_trav = travel.parse_travelers_json(r["travelers_json"] if "travelers_json" in r.keys() else "[]")
+            cur_trav = [u for u in cur_trav if u in roster_keys]
+            if not cur_trav:
+                cur_trav = personal if (r["kind"] == "transit" or not body.stays_shared) else []
+            end_day = int(r["end_day"] or 0) if "end_day" in r.keys() else 0
+            db.execute(
+                "UPDATE trip_items SET project_id=?, day_index=?, end_day=?, travelers_json=? WHERE id=?",
+                (project_id, new_day, _shift_day(end_day, offset) if end_day else 0,
+                 json.dumps(cur_trav, ensure_ascii=False), r["id"]),
+            )
+            moved_items += 1
+
+        target_shas = {r["sha256"] for r in db.execute("SELECT sha256 FROM trip_documents WHERE project_id=?", (project_id,))}
+        moved_docs = 0
+        for d in db.execute("SELECT id, sha256 FROM trip_documents WHERE project_id=?", (source["id"],)).fetchall():
+            if d["sha256"] in target_shas:
+                db.execute("DELETE FROM trip_documents WHERE id=?", (d["id"],))
+                continue
+            db.execute("UPDATE trip_documents SET project_id=? WHERE id=?", (project_id, d["id"]))
+            moved_docs += 1
+        moved_todos = db.execute("UPDATE trip_todos SET project_id=? WHERE project_id=?", (project_id, source["id"])).rowcount
+        exp_ids = [r["id"] for r in db.execute("SELECT id FROM trip_expenses WHERE project_id=?", (source["id"],))]
+        if exp_ids:
+            marks = ",".join("?" * len(exp_ids))
+            db.execute(f"DELETE FROM ledger_entries WHERE source_trip_expense_id IN ({marks})", tuple(exp_ids))
+            db.execute(f"UPDATE trip_expenses SET project_id=? WHERE id IN ({marks})", (project_id, *exp_ids))
+            ledger.ensure_trip_ledger(db, project_id, uid)
+        src_memo = (source["trip_memo_md"] or "").strip() if "trip_memo_md" in source.keys() else ""
+        if src_memo:
+            tgt_memo = (target["trip_memo_md"] or "").strip()
+            label = ctx["user"]["display_name"] or uname
+            merged_memo = f"{tgt_memo}\n\n### {label} · {source['name_zh']}\n{src_memo}".strip()[:16000]
+            db.execute("UPDATE projects SET trip_memo_md=?, trip_memo_updated_by=?, trip_memo_updated_at=? WHERE id=?",
+                       (merged_memo, label, int(time.time()), project_id))
+
+        trash_id = None
+        if body.delete_source:
+            members = [dict(r) for r in db.execute("SELECT * FROM project_members WHERE project_id=?", (source["id"],)).fetchall()]
+            trash_id = trash.archive_item(
+                db, user_id=uid, cabin="trips", entity_kind="trip", original_id=source["id"],
+                title_zh=source["name_zh"], title_en=source["name_en"],
+                subtitle_zh=f"已合并至「{target['name_zh']}」", subtitle_en=f"Merged into {target['name_en']}",
+                payload={"project": dict(source), "members": members, "trip_items": [], "trip_expenses": []},
+            )
+            db.execute("DELETE FROM projects WHERE id=?", (source["id"],))
+        db.execute("UPDATE projects SET updated_at=? WHERE id=?", (int(time.time()), project_id))
+    bump()
+    return {
+        "ok": True, "moved_items": moved_items, "skipped_duplicates": skipped_dupes,
+        "moved_documents": moved_docs, "moved_todos": moved_todos, "trash_id": trash_id,
+    }
+
+
 def _trip_packing(db, project, uid: int):
     return db.execute(
         "SELECT * FROM trip_items WHERE project_id=? AND kind='checklist' "
@@ -2328,7 +2441,7 @@ def get_trip_hub(project_id: int, ctx=Depends(auth)):
     with get_db() as db:
         project = _need_trip(db, project_id, uid)
         is_owner = int(project["owner_id"]) == int(uid)
-        return trip_hub.build_trip_hub_state(db, project, viewer_is_owner=is_owner)
+        return trip_hub.build_trip_hub_state(db, project, viewer_is_owner=is_owner, viewer_uid=int(uid))
 
 
 @app.post("/api/trips/{project_id}/documents", status_code=201)
@@ -2401,6 +2514,7 @@ def upload_trip_document(project_id: int, body: TripDocUploadReq, ctx=Depends(au
             uploader_name=ctx["user"]["display_name"] or ctx["user"]["username"],
             extracted_text=extracted_text,
             parsed_summary=summary_str,
+            visibility=body.visibility,
         )
         gd_cfg = trip_hub.get_gdrive_config_public(db, owner_uid)
         if gd_cfg["configured"] and gd_cfg["auto_sync"]:
@@ -2413,13 +2527,18 @@ def upload_trip_document(project_id: int, body: TripDocUploadReq, ctx=Depends(au
     return {"document": doc, "drafts": drafts, "committed_ids": committed_ids, "engine": engine_meta}
 
 
+def _doc_visible_to(row, uid: int) -> bool:
+    vis = (row["visibility"] if "visibility" in row.keys() else "shared") or "shared"
+    return vis != "private" or (row["uploader_user_id"] is not None and int(row["uploader_user_id"]) == int(uid))
+
+
 @app.get("/api/trips/{project_id}/documents/{doc_id}/file")
 def get_trip_document_file(project_id: int, doc_id: str, download: int = 0, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     with get_db() as db:
         _need_trip(db, project_id, uid)
         row = db.execute("SELECT * FROM trip_documents WHERE id=? AND project_id=?", (doc_id, project_id)).fetchone()
-        if not row:
+        if not row or not _doc_visible_to(row, uid):
             raise HTTPException(404, "document not found")
     return _serve_trip_document_response(row, download=bool(download))
 
@@ -2431,8 +2550,12 @@ def patch_trip_document(project_id: int, doc_id: str, body: TripDocPatchReq, ctx
         db.execute("BEGIN IMMEDIATE")
         _need_trip(db, project_id, uid, write=True)
         row = db.execute("SELECT * FROM trip_documents WHERE id=? AND project_id=?", (doc_id, project_id)).fetchone()
-        if not row:
+        if not row or not _doc_visible_to(row, uid):
             raise HTTPException(404, "document not found")
+        if body.visibility is not None:
+            if row["uploader_user_id"] is None or int(row["uploader_user_id"]) != int(uid):
+                raise HTTPException(403, "only the uploader can change visibility")
+            db.execute("UPDATE trip_documents SET visibility=? WHERE id=?", (body.visibility, doc_id))
         if body.title is not None:
             db.execute("UPDATE trip_documents SET title=? WHERE id=?", (body.title.strip()[:120], doc_id))
         if body.doc_kind is not None:
@@ -2455,7 +2578,7 @@ def delete_trip_document(project_id: int, doc_id: str, ctx=Depends(auth)):
         db.execute("BEGIN IMMEDIATE")
         _need_trip(db, project_id, uid, write=True)
         row = db.execute("SELECT * FROM trip_documents WHERE id=? AND project_id=?", (doc_id, project_id)).fetchone()
-        if not row:
+        if not row or not _doc_visible_to(row, uid):
             raise HTTPException(404, "document not found")
         trash_id = trash.archive_item(
             db,
@@ -5369,9 +5492,13 @@ def _gateway_replies(live, body, turn, intent) -> tuple[list[_ChatReply], list]:
     if not drafts:
         return [], []
     actions = live.get("actions", []) if body.mode == "roundtable" else drafts[0]["actions"]
-    if intent in ("greeting", "capability", "grounded_qa", "navigate") or agent_brain.is_read_only_question(turn.text):
+    if intent in ("greeting", "capability", "navigate") or agent_brain.is_read_only_question(turn.text):
         actions = []
-    if len(drafts) == 1 and drafts[0].get("reply_kind") in ("chat", "grounded_qa"):
+    if len(drafts) == 1 and drafts[0].get("reply_kind") == "chat":
+        actions = []
+    # Web-search turns are templated as grounded_qa; keep concrete write actions the model returned
+    # unless the user only asked a read-only question (otherwise the reply promises a card that never shows).
+    if intent == "grounded_qa" and not (actions and agent_brain.has_write_verb(turn.text)):
         actions = []
     if turn.lead == "scout" and intent not in ("explicit", "proposal", "tool"):
         actions = []

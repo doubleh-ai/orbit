@@ -7,7 +7,7 @@ import { clockIn, fmtDuration, offsetLabel, shortDate, tzCity, zonedInstant } fr
 import { buildExternalMapLinks } from "../geo/worldLand";
 import { RouteMapCanvas, type MapStyleMode } from "./RouteMapCanvas";
 import type { BookingDraft, BookingParseResponse, ChatEngineMeta, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripDocument, TripExpenseItem, TripHubState, TripItem, TripLinkedDoc, TripTraveler } from "../types";
-import { Empty, Modal, Seg, Select, TzDot } from "../ui";
+import { Empty, Modal, Seg, Select, Switch, TzDot } from "../ui";
 import { useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { TrashButton } from "./TrashModal";
@@ -285,6 +285,9 @@ export function TripsView() {
   const [companionName, setCompanionName] = useState("");
   const [addingCompanion, setAddingCompanion] = useState(false);
   const [packingFilter, setPackingFilter] = useState<"all" | "shared" | "personal">("all");
+  const [mergePair, setMergePair] = useState<{ srcId: number; dstId: number } | null>(null);
+  const [mergeStaysShared, setMergeStaysShared] = useState(true);
+  const [merging, setMerging] = useState(false);
   const [newPackingScope, setNewPackingScope] = useState<"shared" | "personal">("shared");
   const offlineVault = useOfflineVaultStats();
 
@@ -1149,6 +1152,43 @@ export function TripsView() {
           )}
         </section>
       )}
+
+      {(() => {
+        const overlaps = (a: typeof trip, c: typeof trip) => {
+          if (!a.start_date || !c.start_date) return true;
+          const aEnd = a.end_date || a.start_date;
+          const cEnd = c.end_date || c.start_date;
+          return a.start_date <= cEnd && c.start_date <= aEnd;
+        };
+        const isMergeSource = (p: typeof trip) => p.role === "owner" && p.members.length <= 1;
+        const isMergeTarget = (p: typeof trip) => p.role !== "viewer" && p.members.length >= 2;
+        const pairs: { src: typeof trip; dst: typeof trip }[] = [];
+        if (isMergeTarget(trip)) {
+          for (const p of trips) if (p.id !== trip.id && isMergeSource(p) && overlaps(p, trip)) pairs.push({ src: p, dst: trip });
+        } else if (isMergeSource(trip)) {
+          for (const p of trips) if (p.id !== trip.id && isMergeTarget(p) && overlaps(p, trip)) pairs.push({ src: trip, dst: p });
+        }
+        if (!pairs.length) return null;
+        return pairs.slice(0, 2).map(({ src, dst }) => {
+          const srcCount = state.trip_items.filter((i) => i.project_id === src.id && i.kind !== "checklist").length;
+          const intoHere = dst.id === trip.id;
+          return (
+            <section key={`merge-${src.id}-${dst.id}`} className="notice warn trip-merge-banner">
+              <div className="grow">
+                <strong>{t("tripMergeBannerTitle")}</strong>
+                <p className="small">
+                  {intoHere
+                    ? t("tripMergeBannerIntoHere", { name: b(src.name), n: srcCount })
+                    : t("tripMergeBannerFromHere", { name: b(dst.name) })}
+                </p>
+              </div>
+              <button type="button" className="btn sm primary" onClick={() => { setMergeStaysShared(true); setMergePair({ srcId: src.id, dstId: dst.id }); }}>
+                <GitMerge size={13} strokeWidth={1.8} /> {t("tripMergeBtn")}
+              </button>
+            </section>
+          );
+        });
+      })()}
 
       <Seg
         value={subTab}
@@ -2072,6 +2112,49 @@ export function TripsView() {
           </div>
         </Modal>
       )}
+      {mergePair && (() => {
+        const src = trips.find((p) => p.id === mergePair.srcId);
+        const dst = trips.find((p) => p.id === mergePair.dstId);
+        if (!src || !dst) return null;
+        return (
+          <Modal title={t("tripMergeModalTitle")} closeLabel={t("close")} onClose={() => { if (!merging) setMergePair(null); }}>
+            <div className="stack">
+              <p className="muted small">{t("tripMergeModalHint", { src: b(src.name), dst: b(dst.name) })}</p>
+              <p className="small">{t("tripMergeFlightsNote")}</p>
+              <label className="trip-coop-switch-row">
+                <span>{t("tripMergeStaysShared")}</span>
+                <Switch checked={mergeStaysShared} onChange={setMergeStaysShared} label={t("tripMergeStaysShared")} />
+              </label>
+              <div className="row-gap wrap end">
+                <button type="button" className="btn" disabled={merging} onClick={() => setMergePair(null)}>{t("cancel")}</button>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={merging}
+                  onClick={async () => {
+                    setMerging(true);
+                    try {
+                      const res = await run(() => api<{ moved_items: number; moved_documents: number; skipped_duplicates: number }>(
+                        `/api/trips/${dst.id}/merge`, "POST",
+                        { source_trip_id: src.id, stays_shared: mergeStaysShared, delete_source: true },
+                      ));
+                      if (res) {
+                        setMergePair(null);
+                        setPid(dst.id);
+                        toast(t("tripMergedToast", { n: res.moved_items, d: res.moved_documents, s: res.skipped_duplicates }));
+                      }
+                    } finally {
+                      setMerging(false);
+                    }
+                  }}
+                >
+                  <GitMerge size={14} strokeWidth={1.8} /> {t("tripMergeConfirm")}
+                </button>
+              </div>
+            </div>
+          </Modal>
+        );
+      })()}
       {modal}
       {importModal}
     </div>

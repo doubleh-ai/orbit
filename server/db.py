@@ -819,6 +819,8 @@ def init_db() -> None:
         _ensure_column(db, "projects", "trip_memo_updated_by", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "projects", "trip_memo_updated_at", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "projects", "companions_json", "TEXT NOT NULL DEFAULT '[]'")
+        if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='trip_documents'").fetchone():
+            _ensure_column(db, "trip_documents", "visibility", "TEXT NOT NULL DEFAULT 'shared'")
         _ensure_column(db, "trip_items", "packing_category", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "trip_items", "packing_user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL")
         _ensure_column(db, "trip_items", "travelers_json", "TEXT NOT NULL DEFAULT '[]'")

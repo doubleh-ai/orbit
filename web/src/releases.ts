@@ -1,9 +1,11 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.17.0";
+export const CURRENT_VERSION = "v0.17.1";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "coop_ai_flights_merge_track"
+  | "vault_visibility_toggle"
   | "trip_shared_spine_split_tracks"
   | "convergence_dual_corridor_map"
   | "pwa_offline_vault_pack"
@@ -78,6 +80,74 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.17.1",
+    date: "2026-12-10",
+    headline: {
+      zh: "同行协作修复 · 对话录入同伴航班不再丢失 · 个人行程一键合并为支线 · 凭证可选共享或仅自己可见",
+      en: "Co-op Fixes · Companion Flights From Chat Now Land · 1-Tap Merge of a Personal Trip Into the Shared Trip · Shared or Private Vouchers",
+    },
+    intro: {
+      zh: "修复同行人用 Roam 录入自己航班时「提示确认却没有确认卡、实际未写入」的问题；新增把加入共享行程前已单独建好的个人行程一键合并为个人支线；行程凭证默认对全部同行人共享，并支持单份设为仅自己可见。",
+      en: "Fixes companions' chat-imported flights that promised a confirmation card but never wrote anything, adds a 1-tap merge of a personal trip into the shared trip as a personal track, and makes trip vouchers shared by default with a per-file private option.",
+    },
+    features: [
+      {
+        id: "coop-ai-flights-merge",
+        tag: { zh: "对话录入 · 行程合并", en: "Chat Import · Trip Merge" },
+        title: {
+          zh: "同伴航班对话录入正常出确认卡并自动归属本人 · 个人行程一键合并进共享行程",
+          en: "Companion Flights From Chat Show a Confirm Card & Land on Their Own Track · 1-Tap Merge of Personal Trips",
+        },
+        summary: {
+          zh: "开启联网时对话录入也会生成确认卡，确认后航班自动标记为录入者（或指定同伴）的个人支线；独立创建的个人行程可直接合并进共享行程。",
+          en: "Chat imports now produce a confirmation card even with web search on; approved flights are tagged to the requester or named companion, and separate personal trips can be merged into the shared trip.",
+        },
+        points: {
+          zh: [
+            "修复确认卡丢失：此前开启「联网」后 Roam 的回复会被当作只读问答，导致航班草稿被丢弃；现在只要指令包含添加、录入、导入等意图，确认卡都会正常出现。",
+            "航班自动归属同行人：多人行程中用对话录入的航班默认归属录入者本人，也可说「帮我添加 B 的机票」自动归到对应同伴，不会占用其他人的个人日程。",
+            "个人行程一键合并：若你在加入共享行程前已经自己建了一份日期重叠的行程，出行舱会弹出提示，一键把航班、酒店、活动、凭证、待办与备忘合并过去，按日期自动对齐天数，重复航班自动跳过，原行程进入垃圾站可恢复。",
+          ],
+          en: [
+            "Confirm card no longer dropped: web-search turns were treated as read-only answers so flight drafts were discarded; any add/import/record request now shows the confirmation card.",
+            "Flights auto-assigned to the right traveler: chat-imported flights default to the requester in multi-traveler trips, or to a named companion, without polluting others' personal calendars.",
+            "1-tap personal trip merge: if you created an overlapping trip before joining the shared one, a banner lets you merge flights, stays, activities, vouchers, todos and memo, aligned by date with duplicates skipped; the original goes to Trash.",
+          ],
+        },
+        visual: "coop_ai_flights_merge_track",
+        animated: true,
+        jumpCabin: "trips",
+      },
+      {
+        id: "vault-visibility-toggle",
+        tag: { zh: "凭证共享 · 隐私开关", en: "Shared Vault · Privacy" },
+        title: {
+          zh: "行程凭证默认全员共享 · 单份一键设为仅自己可见",
+          en: "Trip Vouchers Shared by Default · Per-File Private Toggle",
+        },
+        summary: {
+          zh: "同行人上传的机票、酒店单等凭证默认全员可查阅；护照、保单等敏感文件可在上传时或事后由上传者设为仅自己可见。",
+          en: "Vouchers uploaded by any traveler are visible to everyone by default; sensitive files like passports can be made private by the uploader, at upload time or later.",
+        },
+        points: {
+          zh: [
+            "每份凭证标注「同行共享」或「仅自己可见」，上传者可随时切换。",
+            "上传区新增「上传后仅自己可见」开关。",
+            "仅自己可见的文件对其他成员、免注册同行链接与行程卡片关联均不可见，直接访问文件地址也会被拒绝。",
+          ],
+          en: [
+            "Every voucher shows a Shared or Only-me badge, switchable by its uploader.",
+            "The upload area adds an Upload as private switch.",
+            "Private files are hidden from other members, the zero-signup co-op link, and itinerary stub chips; direct file URLs are refused too.",
+          ],
+        },
+        visual: "vault_visibility_toggle",
+        animated: false,
+        jumpCabin: "trips",
+      },
+    ],
+  },
   {
     version: "v0.17.0",
     date: "2026-12-09",
