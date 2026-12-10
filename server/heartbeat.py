@@ -230,6 +230,35 @@ def duty_slot_available(db, user, day: str, start: str, end: str, *, local_now: 
             and schedule.is_slot_free(db, uid, day, start, end))
 
 
+def expire_pending_duties(db, user_id: int, day: str) -> None:
+    """Retire superseded focus and lodging cards without recording a user decision."""
+    db.execute(
+        """
+        UPDATE triage_items
+        SET status='dismissed', payload_json=json_remove(payload_json, '$.duty_key')
+        WHERE id IN (
+            SELECT id FROM (
+                SELECT id, CASE WHEN json_valid(payload_json)
+                    THEN json_extract(payload_json, '$.duty_key') END AS duty_key
+                FROM triage_items
+                WHERE user_id=? AND status='pending' AND kind IN ('schedule_proposal','duty_reminder')
+            ) AS pending
+            WHERE (duty_key GLOB 'task:*:????-??-??' AND substr(duty_key, -10) != ?)
+               OR (duty_key GLOB 'trip_stay:*:????-??-??' AND NOT EXISTS (
+                   SELECT 1 FROM projects p JOIN project_members m ON m.project_id=p.id
+                   WHERE m.user_id=? AND p.domain='trip'
+                     AND 'trip_stay:' || p.id || ':' || p.start_date = pending.duty_key
+                     AND p.end_date > p.start_date AND p.end_date >= ?
+                     AND NOT EXISTS (
+                         SELECT 1 FROM trip_items i WHERE i.project_id=p.id AND i.kind='stay'
+                     )
+               ))
+        )
+        """,
+        (user_id, day, user_id, day),
+    )
+
+
 def _has_current_proposal(db, user: Row, local_now: datetime, signal: DutySignal) -> bool:
     uid = user["id"]
     item = db.execute(
@@ -327,6 +356,7 @@ def run_user_duties(db, user_id: int, lang: str = "zh", agent_key: str | None = 
         agents = [agent]
     local_now = datetime.now(ZoneInfo(user["home_timezone"]))
     day = local_now.date().isoformat()
+    expire_pending_duties(db, user_id, day)
     runs = []
     for agent in agents:
         slug = AGENT_ALIASES.get(agent["slug"], agent["slug"])

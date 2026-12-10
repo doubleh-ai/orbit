@@ -268,6 +268,7 @@ export function TripVaultPanel({
   trip,
   hub,
   items,
+  transitTraveler,
   canWrite,
   retentionDays,
   t,
@@ -280,6 +281,7 @@ export function TripVaultPanel({
   trip: Project;
   hub: TripHubState | null;
   items: TripItem[];
+  transitTraveler?: string;
   canWrite: boolean;
   retentionDays: number;
   t: (k: string, vars?: Record<string, string | number>) => string;
@@ -353,6 +355,7 @@ export function TripVaultPanel({
             data_url: dataUrl,
             auto_parse: autoExtract,
             auto_commit: autoExtract,
+            transit_traveler: transitTraveler,
             visibility: uploadPrivate ? "private" : "shared",
           },
         );
