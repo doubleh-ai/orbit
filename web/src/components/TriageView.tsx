@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 import { useApp } from "../ctx";
-import { longDate, tzCity } from "../time";
+import { tripStatusLabel, longDate, tzCity } from "../time";
 import { useUiState } from "../uiCache";
 import { Empty, useCountUp } from "../ui";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
@@ -69,7 +69,7 @@ export function TriageView() {
         </div>
         <button type="button" className="metric-cell metric-btn" onClick={() => go("trips")}>
           <div className="metric-lbl"><ShieldIcon size={14} /><span>{shield ? b(shield.destination) : t("kpiShield")}</span></div>
-          <div className="metric-val">{shield ? (shield.active ? t("shieldActive") : t("shieldIn", { n: shield.days_until })) : t("shieldNone")}</div>
+          <div className="metric-val">{shield ? (t(tripStatusLabel(shield), { n: shield.days_until })) : t("shieldNone")}</div>
         </button>
       </section>
 

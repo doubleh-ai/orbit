@@ -20,7 +20,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { ApiError, api } from "../api";
-import { useApp } from "../ctx";
+import { useAgentPage, useApp } from "../ctx";
 import { tzCity } from "../time";
 import type {
   ConnectionCircle,
@@ -103,6 +103,7 @@ export function ConnectionsView() {
 
   const [viewMode, setViewMode] = useUiState<"directory" | "orbit">(uid, "connections.view", "directory");
   const [kindFilter, setKindFilter] = useUiState<"all" | "friends" | "external">(uid, "connections.kind", "all");
+  useAgentPage({ tab: viewMode, scope: kindFilter });
   const [circleFilter, setCircleFilter] = useUiState<"all" | ConnectionCircle>(uid, "connections.circle", "all");
   const [query, setQuery] = useState("");
   const [selectedOrbitKey, setSelectedOrbitKey] = useState<string>("");

@@ -9,7 +9,7 @@ import time
 import urllib.request
 from datetime import datetime, timezone
 
-from . import seed, travel
+from . import debt, seed, travel
 
 SUPPORTED_CURRENCIES: tuple[str, ...] = (
     "CNY", "JPY", "USD", "EUR", "GBP", "HKD", "SGD",
@@ -132,6 +132,26 @@ def _ensure_participant(
     )
 
 
+# Project-linked ledgers follow live project membership. Retained payer records
+# preserve historical names and splits and must never grant access.
+MEMBER_ROLE_SQL = """CASE WHEN l.project_id IS NOT NULL THEN
+    (SELECT pm.role FROM project_members pm WHERE pm.project_id=l.project_id AND pm.user_id=:uid)
+    WHEN l.owner_id=:uid THEN 'owner' ELSE
+    (SELECT lp.role FROM ledger_participants lp WHERE lp.ledger_id=l.id AND lp.user_id=:uid) END"""
+
+
+def member_book(db, ledger_id, uid):
+    book = db.execute(
+        f"SELECT l.*, {MEMBER_ROLE_SQL} AS access_role FROM ledgers l WHERE l.id=:lid",
+        {"lid": ledger_id, "uid": uid},
+    ).fetchone()
+    return book if book is not None and book["access_role"] is not None else None
+
+
+def can_write(book):
+    return book is not None and book["access_role"] in ("owner", "editor")
+
+
 def ensure_trip_ledger(db, project_id: int, fallback_uid: int) -> int | None:
     proj = db.execute("SELECT * FROM projects WHERE id=? AND domain='trip'", (project_id,)).fetchone()
     if not proj:
@@ -167,6 +187,8 @@ def ensure_trip_ledger(db, project_id: int, fallback_uid: int) -> int | None:
             role=m["role"] if m["role"] in ("owner", "editor", "viewer") else "editor",
             is_virtual=0,
         )
+        db.execute("UPDATE ledger_participants SET role=? WHERE ledger_id=? AND user_id=? AND role!=?",
+                   (m["role"], lid, m["user_id"], m["role"]))
     if "companions_json" in proj.keys():
         for comp in travel.parse_companions_json(proj["companions_json"]):
             _ensure_participant(
@@ -429,29 +451,39 @@ def summarize_ledger(
         p["owed_base"] = round(p["owed_base"], 2)
         p["net_base"] = round(p["paid_base"] - p["owed_base"], 2)
 
-    debtors = [[k, -p["net_base"]] for k, p in p_map.items() if p["net_base"] < -0.5]
-    creditors = [[k, p["net_base"]] for k, p in p_map.items() if p["net_base"] > 0.5]
-    debtors.sort(key=lambda x: -x[1])
-    creditors.sort(key=lambda x: -x[1])
-    settlements: list[dict] = []
-    i = j = 0
-    while i < len(debtors) and j < len(creditors):
-        amt = round(min(debtors[i][1], creditors[j][1]), 2)
-        if amt >= 0.5:
-            fk, tk = debtors[i][0], creditors[j][0]
-            settlements.append({
-                "from_key": fk,
-                "from_name": p_map[fk]["display_name"],
-                "to_key": tk,
-                "to_name": p_map[tk]["display_name"],
-                "amount_base": amt,
-            })
-        debtors[i][1] -= amt
-        creditors[j][1] -= amt
-        if debtors[i][1] < 0.5:
-            i += 1
-        if creditors[j][1] < 0.5:
-            j += 1
+    debt_summary = debt.summary(entries) if debt.is_debt(ledger_row) else None
+    if debt_summary is not None:
+        settlements = []
+        for pair in debt_summary["pairs"]:
+            if pair["outstanding_base"] > 0:
+                fk, tk = pair["debtor_key"], pair["creditor_key"]
+                settlements.append({"from_key": fk, "from_name": p_map.get(fk, {}).get("display_name", fk),
+                                    "to_key": tk, "to_name": p_map.get(tk, {}).get("display_name", tk),
+                                    "amount_base": pair["outstanding_base"]})
+    else:
+        debtors = [[k, -p["net_base"]] for k, p in p_map.items() if p["net_base"] < -0.5]
+        creditors = [[k, p["net_base"]] for k, p in p_map.items() if p["net_base"] > 0.5]
+        debtors.sort(key=lambda x: -x[1])
+        creditors.sort(key=lambda x: -x[1])
+        settlements: list[dict] = []
+        i = j = 0
+        while i < len(debtors) and j < len(creditors):
+            amt = round(min(debtors[i][1], creditors[j][1]), 2)
+            if amt >= 0.5:
+                fk, tk = debtors[i][0], creditors[j][0]
+                settlements.append({
+                    "from_key": fk,
+                    "from_name": p_map[fk]["display_name"],
+                    "to_key": tk,
+                    "to_name": p_map[tk]["display_name"],
+                    "amount_base": amt,
+                })
+            debtors[i][1] -= amt
+            creditors[j][1] -= amt
+            if debtors[i][1] < 0.5:
+                i += 1
+            if creditors[j][1] < 0.5:
+                j += 1
 
     budget = float(ledger_row["monthly_budget"] or 0.0)
     budget_pct = round((month_total_base / budget) * 100.0, 1) if budget > 0 else 0.0
@@ -460,7 +492,8 @@ def summarize_ledger(
         "owner_id": ledger_row["owner_id"],
         "project_id": ledger_row["project_id"],
         "name": {"zh": ledger_row["name_zh"], "en": ledger_row["name_en"]},
-        "kind": ledger_row["kind"],
+        "kind": "debt" if debt.is_debt(ledger_row) else ledger_row["kind"],
+        **({"debt_summary": debt_summary} if debt_summary is not None else {}),
         "base_currency": base_currency,
         "monthly_budget": budget,
         "month_total_base": round(month_total_base, 2),
@@ -472,7 +505,7 @@ def summarize_ledger(
         "settlements": settlements,
         "entries": enriched_entries,
         "share_enabled": bool(ledger_row["share_enabled"]),
-        "share_allow_write": bool(ledger_row["share_allow_write"]),
+        "share_allow_write": debt.guest_can_write(ledger_row),
         "share_has_passcode": bool(ledger_row["share_passcode_hash"]),
         "share_token": ledger_row["share_token"] if (viewer_uid is not None and int(ledger_row["owner_id"]) == int(viewer_uid)) else "",
         "is_owner": viewer_uid is not None and int(ledger_row["owner_id"]) == int(viewer_uid),

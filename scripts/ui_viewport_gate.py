@@ -170,6 +170,23 @@ GEOMETRIC_AUDIT_JS = r"""() => {
     }
   }
 
+  const stayActionLayout = [];
+  for (const card of document.querySelectorAll('article.stay')) {
+    const removeButton = card.querySelector('button.trip-del-btn');
+    if (!removeButton || !isVisible(card)) continue;
+    const edit = removeButton.previousElementSibling?.getBoundingClientRect();
+    const remove = removeButton.getBoundingClientRect();
+    const box = card.getBoundingClientRect();
+    const style = getComputedStyle(card);
+    const right = box.right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth);
+    const bottom = box.bottom - parseFloat(style.paddingBottom) - parseFloat(style.borderBottomWidth);
+    if (!edit || [edit, remove].some((b) => b.width < 44 || b.height < 44)
+        || Math.abs(remove.right - right) > 2 || Math.abs(remove.bottom - bottom) > 2
+        || Math.abs(edit.bottom - remove.bottom) > 2 || remove.left - edit.right < 7) {
+      stayActionLayout.push({ item: describe(card) });
+    }
+  }
+
   return {
     title: document.title,
     url: location.href,
@@ -181,6 +198,7 @@ GEOMETRIC_AUDIT_JS = r"""() => {
     crushedText,
     wrappedPills,
     misalignedSelects,
+    stayActionLayout,
   };
 }"""
 
@@ -359,7 +377,7 @@ def _audit_plan_on_context(
                 gate_issues: dict[str, Any] = {}
                 if audit.get("docOverflowPx", 0) > 2:
                     gate_issues["docOverflowPx"] = audit["docOverflowPx"]
-                for k in ("viewportClip", "cardClip", "crushedText", "wrappedPills", "misalignedSelects"):
+                for k in ("viewportClip", "cardClip", "crushedText", "wrappedPills", "misalignedSelects", "stayActionLayout"):
                     if audit.get(k):
                         gate_issues[k] = audit[k]
                 if filtered_console:

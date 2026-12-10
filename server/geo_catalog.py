@@ -9,6 +9,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+import unicodedata
 
 from . import db as db_mod
 
@@ -277,12 +278,12 @@ def clean_place_query(raw: str) -> str:
     return cleaned[:64]
 
 
-def _db_geo_get(query_key: str) -> dict | None:
+def _db_geo_get(query_key: str, *, since: int = 0) -> dict | None:
     try:
         with db_mod.get_db() as conn:
             row = conn.execute(
-                "SELECT lat, lon, name_zh, name_en, address, tz, source FROM geo_cache WHERE query_key = ?",
-                (query_key,),
+                "SELECT lat, lon, name_zh, name_en, address, tz, source FROM geo_cache WHERE query_key=? AND updated_at>=?",
+                (query_key, since),
             ).fetchone()
         if not row:
             return None
@@ -321,28 +322,33 @@ def _db_geo_put(query_key: str, data: dict) -> None:
         pass
 
 
+def _venue_key(text):
+    return re.sub(r"[^\w]", "", unicodedata.normalize("NFKC", text).casefold())
+
+
 def geocode_place(
     query: str,
     *,
     hint_lat: float | None = None,
     hint_lon: float | None = None,
     allow_network: bool | None = None,
+    exact_venue: bool = False,
 ) -> dict | None:
     """Resolve an arbitrary city, station, or place name to coordinates with SQLite caching."""
-    cleaned = clean_place_query(query)
+    cleaned = query.strip()[:160] if exact_venue else clean_place_query(query)
     if len(cleaned) < 2:
         return None
     hint_key = f"@{round(hint_lat, 1)},{round(hint_lon, 1)}" if hint_lat is not None and hint_lon is not None else ""
-    cache_key = f"{cleaned.lower()}{hint_key}"
+    cache_key = f"venue-v2:{cleaned.casefold()}" if exact_venue else f"{cleaned.lower()}{hint_key}"
 
     now = time.time()
     mem = _MEM_GEO_CACHE.get(cache_key)
     if mem is not None:
         ts, val = mem
-        if val is not None or now - ts < 600:
+        if (val is not None and (not exact_venue or now - ts < 30 * 86400)) or (val is None and now - ts < 600):
             return val
 
-    db_hit = _db_geo_get(cache_key)
+    db_hit = _db_geo_get(cache_key, since=int(now) - 30 * 86400 if exact_venue else 0)
     if db_hit is not None:
         _MEM_GEO_CACHE[cache_key] = (now, db_hit)
         return db_hit
@@ -361,6 +367,12 @@ def geocode_place(
         with urllib.request.urlopen(req, timeout=1.8) as resp:
             payload = json.loads(resp.read(65536).decode("utf-8"))
         results = payload.get("results") or []
+        if exact_venue:
+            # A locality returned for a hotel, street or landmark cannot establish the venue's position.
+            results = [r for r in results if _venue_key(str(r.get("name") or "")) == _venue_key(cleaned)
+                       and r.get("feature_code") and not str(r["feature_code"]).startswith(("PPL", "ADM", "PCL"))]
+            if len({(r.get("latitude"), r.get("longitude")) for r in results}) != 1:
+                results = []
         if not results:
             _MEM_GEO_CACHE[cache_key] = (now, None)
             return None

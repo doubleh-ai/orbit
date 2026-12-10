@@ -1,9 +1,11 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.17.2";
+export const CURRENT_VERSION = "v0.18.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "companion_record_lookup"
+  | "debt_repayments"
   | "triage_current_duties"
   | "coop_ai_flights_merge_track"
   | "vault_visibility_toggle"
@@ -81,6 +83,74 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.18.0",
+    date: "2026-12-10",
+    headline: {"zh": "伙伴查证、多人行程与还款记账", "en": "Workspace lookups, shared trips and repayments"},
+    intro: {"zh": "伙伴可结合当前页面核对记录；多人行程按乘客管理凭证与日期，账本可单独记录还款。", "en": "Companions can check records from the current page. Group trips track vouchers and dates by traveler, and debt ledgers track repayments."},
+    features: [
+      {
+        id: "grounded-companions",
+        tag: {"zh": "伙伴", "en": "Companions"},
+        title: {"zh": "伙伴可以先查记录再行动", "en": "Companions can look up records before acting"},
+        summary: {"zh": "单聊与圆桌可结合当前页面、选中对象和账号权限，查询工作区记录。", "en": "Direct and roundtable chats can look up records for the current page and selection with your account permissions."},
+        points: {"zh": ["查询任务、日程或账本时可查看结果来源。", "移动任务前可以核对目标项目，完成后可以撤销。"], "en": ["Inspect the sources returned for tasks, schedules and ledgers.", "Review the destination before moving a task and undo the move afterwards."]},
+        visual: "companion_record_lookup",
+        animated: false,
+        jumpCabin: "agents",
+      },
+      {
+        id: "originals-and-flights",
+        tag: {"zh": "出行舱", "en": "Trips"},
+        title: {"zh": "一份机票原件可关联多段航班", "en": "One original can cover several flight legs"},
+        summary: {"zh": "Roam 可查阅你有权访问的凭证，按乘客和当地日期列出对应航段。", "en": "Roam reads vouchers you can access and identifies flight legs by traveler and local date."},
+        points: {"zh": ["在航班卡或按天行程打开同一份原件。", "团期调整保留各自的出发日，顶栏按个人航班当地时间显示出行状态。"], "en": ["Open the same original from a flight card or the day itinerary.", "Group date changes preserve individual departures. The travel status follows your own local flight times."]},
+        visual: "multi_flight_import",
+        animated: true,
+        jumpCabin: "trips",
+      },
+      {
+        id: "voucher-recovery",
+        tag: {"zh": "凭证网盘", "en": "Trip vault"},
+        title: {"zh": "找回聊天中的原件，逐个文件设置共享", "en": "Recover chat originals and choose who can see each file"},
+        summary: {"zh": "可以从自己的历史聊天找回凭证，归档时确认所属行程。", "en": "Recover vouchers from your own chat history and confirm their destination trip."},
+        points: {"zh": ["上传时沿用个人默认可见性，每个文件都可以单独选择。", "上传者可以在归档后更新文件的共享状态。"], "en": ["Use your upload default or choose visibility for each file.", "Uploaders can change sharing after a document has been filed."]},
+        visual: "vault_visibility_toggle",
+        animated: false,
+        jumpCabin: "trips",
+      },
+      {
+        id: "stay-address",
+        tag: {"zh": "动线地图", "en": "Route map"},
+        title: {"zh": "按住宿和活动的实际地址定位", "en": "Locate stays and activities by their address"},
+        summary: {"zh": "修改地址后，地图、导航链接和出示卡同步更新。", "en": "Address edits update the route map, navigation links and driver card."},
+        points: {"zh": ["支持同一行程中的跨城市地点；遇到同名酒店可指定日期。", "无法确认坐标时保留原址，并提供地图搜索。"], "en": ["Locate stops across cities and identify same-name hotels by date.", "Stops without verified coordinates retain the address for map search."]},
+        visual: "hybrid_arrow_map",
+        animated: true,
+        jumpCabin: "trips",
+      },
+      {
+        id: "stay-controls",
+        tag: {"zh": "手机", "en": "Mobile"},
+        title: {"zh": "住宿卡右下角可直接编辑和删除", "en": "Edit or delete a stay from its lower-right corner"},
+        summary: {"zh": "长地址、同行人标签和多份凭证可以换行，两个操作键始终在同一组。", "en": "Addresses, traveler labels and vouchers can wrap while the two controls stay together."},
+        points: {"zh": ["每个按钮的触控区域为 44 × 44 像素。", "伙伴与操作键重叠时会让开。"], "en": ["Each control has a 44 × 44 pixel touch target.", "The companion moves aside when it would cover the controls."]},
+        visual: "booking_editor",
+        animated: false,
+        jumpCabin: "trips",
+      },
+      {
+        id: "repayments",
+        tag: {"zh": "账本舱", "en": "Ledgers"},
+        title: {"zh": "分别记垫付和还款", "en": "Track advances and repayments separately"},
+        summary: {"zh": "欠款账本按双方显示垫付金额、已还金额和未还余额。", "en": "Debt ledgers show advances, repayments and the balance for each pair of participants."},
+        points: {"zh": ["可以分次还款，也可以一次结清。", "已有独立共享账本可由所有者逐笔核对并确认转换。"], "en": ["Record a partial repayment or settle the full balance.", "Owners can review entries before converting an existing standalone shared ledger."]},
+        visual: "debt_repayments",
+        animated: false,
+        jumpCabin: "ledger",
+      },
+    ],
+  },
   {
     version: "v0.17.2",
     date: "2026-12-10",

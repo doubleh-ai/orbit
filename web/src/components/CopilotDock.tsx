@@ -8,6 +8,7 @@ import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, ChatStreamPacket, Manif
 import { Seg, Select } from "../ui";
 import { readUiCache, writeUiCache } from "../uiCache";
 import { MascotAvatar } from "./MascotAvatar";
+import { TripFileReview, type TripUploadFile } from "./TripFileVisibility";
 import { useActionBus } from "./OrbitActionBus";
 import { VoiceMicButton } from "./VoiceMicButton";
 import { AgentsIcon, ArrowRightIcon, CloseIcon, ConnectionsIcon, LedgerIcon, LifeIcon, ScheduleIcon, TripIcon, UndoIcon, WorkIcon } from "./Icons";
@@ -41,7 +42,7 @@ const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
     { title: { zh: "整理证照效期", en: "Review document expiry" }, body: { zh: "提前提醒续期", en: "Renewal reminders ahead" }, prompt: { zh: "检查护照与签证的有效期", en: "Check passport and visa expiry" } },
   ],
   connections: [
-    { title: { zh: "添加一位外部关系网成员", en: "Add an external network contact" }, body: { zh: "记录时区、角色与出行偏好", en: "Save timezone, role & preferences" }, prompt: { zh: "帮我在联络舱添加外部伙伴 Briedgy，常驻新加坡，偏好早班机", en: "Add external contact Briedgy in Connections, based in Singapore, prefers morning flights" } },
+    { title: { zh: "添加一位外部关系网成员", en: "Add an external network contact" }, body: { zh: "记录时区、角色与出行偏好", en: "Save timezone, role & preferences" }, prompt: { zh: "帮我在联络舱添加外部伙伴 Avery，常驻新加坡，偏好早班机", en: "Add external contact Avery in Connections, based in Singapore, prefers morning flights" } },
     { title: { zh: "梳理同行旅伴与时区重叠", en: "Review travel circle & timezones" }, body: { zh: "看看谁和我的工作时段重叠", en: "Check overlap across friends" }, prompt: { zh: "帮我看看联络舱里的好友和旅伴分别在什么时区", en: "Summarize my Connections friends and travel contacts by timezone" } },
   ],
   agents: [
@@ -173,6 +174,40 @@ function parseCitationSource(raw: string): { label: string; url: string } | null
   return null;
 }
 
+function ChatSources({ meta }: { meta?: Message["meta"] }) {
+  const { t } = useApp();
+  const records = new Set((meta?.evidence ?? []).flatMap((source) => typeof source?.label === "string" && source.label.trim() ? [source.label.trim()] : []));
+  const citations = [...new Set(meta?.citations)].filter((source) => !records.has(source.trim()));
+  return (
+    <>
+      {records.size > 0 && (
+        <div className="chat-workspace-sources">
+          <small>{t("chatWorkspaceSources")}</small>
+          <ul className="chat-citations" aria-label={t("chatWorkspaceSources")}>
+            {[...records].map((label) => <li key={label}>{label}</li>)}
+          </ul>
+        </div>
+      )}
+      {citations.length > 0 && (
+        <ul className="chat-citations" aria-label={t("chatSources")}>
+          {citations.map((source) => {
+            const parsed = parseCitationSource(source);
+            return parsed ? (
+              <li key={source} className="has-link">
+                <a className="chat-citation-link" href={parsed.url} target="_blank" rel="noopener noreferrer">
+                  <Globe size={11} strokeWidth={1.8} aria-hidden="true" />
+                  <span>{parsed.label}</span>
+                  <ArrowUpRight size={10} strokeWidth={1.8} aria-hidden="true" />
+                </a>
+              </li>
+            ) : <li key={source}>{source}</li>;
+          })}
+        </ul>
+      )}
+    </>
+  );
+}
+
 function renderInlineRich(line: string, keyPrefix: string): ReactNode[] {
   const parts = line.split(INLINE_TOKEN_RE);
   return parts.map((part, idx) => {
@@ -281,6 +316,7 @@ function StepIcon({ kind }: { kind: string }) {
       return <ScheduleIcon size={13} />;
     case "create_task":
     case "update_task":
+    case "move_task":
       return <WorkIcon size={13} />;
     case "create_vault_item":
     case "update_vault_item":
@@ -335,12 +371,13 @@ function flushIosTopChromeRepaint() {
 }
 
 export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }: Props) {
-  const { state, t, b, locale, cabin, go, run, reload, toast } = useApp();
+  const { agentPage, state, t, b, locale, cabin, go, run, reload, toast } = useApp();
   const actionBus = useActionBus();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [reviewFiles, setReviewFiles] = useState<File[]>([]);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<ChatAttachment | null>(null);
@@ -559,24 +596,32 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
   useEffect(() => {
     if (!open) return;
     function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape" && !event.defaultPrevented && !previewRef.current?.open) {
+      if (event.key === "Escape" && !event.defaultPrevented && !reviewFiles.length && !previewRef.current?.open) {
         event.preventDefault();
         onClose();
       }
     }
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [open, onClose]);
+  }, [open, onClose, reviewFiles.length]);
 
-  async function addImages(files: File[]) {
+  function pickChatFiles(files: File[]) {
     if (sending.current || uploadActive.current || !files.length) return;
+    const places = MAX_IMAGES - attachments.length;
+    if (files.length > places) setError("chatImageCount");
+    setReviewFiles(files.slice(0, places));
+  }
+
+  async function addImages(files: TripUploadFile[]) {
+    setReviewFiles([]);
+    if (sending.current || uploadActive.current) return;
     uploadActive.current = true;
     setUploading(true);
     setError("");
     let count = attachments.length;
     let total = attachments.reduce((sum, image) => sum + image.byte_size, 0);
     try {
-      for (const rawFile of files) {
+      for (const { file: rawFile, visibility } of files) {
         if (count >= MAX_IMAGES) { setError("chatImageCount"); break; }
         const pdf = isPdfFile(rawFile);
         const file = pdf ? rawFile : await normalizeChatImage(rawFile);
@@ -587,10 +632,10 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         if (total + file.size > TOTAL_ATTACHMENT_LIMIT) { setError("chatFileTotal"); continue; }
         try {
           const image = await api<ChatAttachment>("/api/chat/attachments", "POST", {
-            filename: file.name, mime_type: effMime, data_base64: await fileData(file),
+            filename: file.name, mime_type: effMime, data_base64: await fileData(file), visibility,
           });
           void cacheBlobDirect(image.url, file, effMime);
-          setAttachments((current) => [...current, image]);
+          setAttachments((current) => [...current, { ...image, visibility }]);
           count++;
           total += image.byte_size;
         } catch (issue) {
@@ -628,18 +673,17 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     abortRef.current = controller;
     startTypewriter();
     try {
-      const writableTrips = state.projects.filter((p) => p.domain === "trip" && p.role !== "viewer");
-      const cachedTripId = readUiCache<number | null>(state.user.id, "trips.pid", null);
-      const activeTripId = cabin === "trips"
-        ? (writableTrips.find((p) => p.id === cachedTripId)?.id ?? writableTrips[0]?.id)
-        : undefined;
+      const page = agentPage.current;
+      const selection = page?.userId === state.user.id && page.cabin === cabin ? page.selection : {};
       const result = await apiStream("/api/chat/stream", {
         message: body,
         mode,
         cabin,
         target,
-        project_id: activeTripId,
+        project_id: selection.project_id,
+        page_context: selection,
         attachment_ids: draftAttachments.map((image) => image.id),
+        attachment_visibility: Object.fromEntries(draftAttachments.filter((file) => file.visibility).map((file) => [file.id, file.visibility])),
         web_search: webSearch,
       }, onPacket, controller.signal);
       stopTypewriter();
@@ -693,9 +737,11 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         setThinkingSeats(packet.seats);
         setStage(packet.type);
         break;
+      case "workspace_read":
       case "web_searching":
         setRoutedSeat(packet.seat);
-        setStage("web_searching");
+        setThinkingSeats([packet.seat]);
+        setStage(packet.type);
         break;
       case "delta":
         setRoutedSeat(packet.seat);
@@ -745,7 +791,9 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
       case "update_trip_item":
       case "delete_trip_item":
       case "create_booking": {
-        const when = [day, start && end ? `${start}–${end}` : start].filter(Boolean).join(" · ");
+        const travelers = Array.isArray(step.travelers) ? step.travelers.filter((name) => typeof name === "string").join(", ") : "";
+        const address = typeof step.address === "string" ? (step.address.trim() ? t("stepAddress", { address: step.address }) : t("stepClearAddress")) : "";
+        const when = [!title.startsWith(day) && day, start && end ? `${start}–${end}` : start, travelers && t("stepTravelers", { names: travelers }), address].filter(Boolean).join(" · ");
         return {
           kindLabel: step.kind === "create_booking" ? t("stepKindBooking") : t("stepKindTripItem"),
           code: badge,
@@ -765,6 +813,8 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
       }
       case "create_task":
         return { kindLabel: t("stepKindTask"), code: String(step.priority ?? "").trim(), title, meta: String(step.due_date ?? "").trim() };
+      case "move_task":
+        return { kindLabel: t("stepKindMoveTask"), code: "", title, meta: "" };
       case "update_task": {
         const st = step.status ? t(`chatTaskStatus_${String(step.status)}`) : "";
         const pr = step.priority ? String(step.priority).toUpperCase() : "";
@@ -804,7 +854,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         if (!event.dataTransfer.files.length) return;
         event.preventDefault();
         setDragging(false);
-        void addImages(Array.from(event.dataTransfer.files));
+        pickChatFiles(Array.from(event.dataTransfer.files));
       }}>
       <header className="dock-hd">
         <button type="button" className="dock-back-btn" onClick={onClose} aria-label={t("close")}>
@@ -923,24 +973,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                 {!!m.meta?.bullets?.length && (
                   <ul className="msg-list">{m.meta.bullets.map((bullet, index) => <li key={index}>{renderInlineRich(bullet, `b-${m.id}-${index}`)}</li>)}</ul>
                 )}
-                {!!m.meta?.citations?.length && (
-                  <ul className="chat-citations" aria-label={t("chatSources")}>
-                    {m.meta.citations.map((source, index) => {
-                      const parsed = parseCitationSource(source);
-                      return parsed ? (
-                        <li key={index} className="has-link">
-                          <a className="chat-citation-link" href={parsed.url} target="_blank" rel="noopener noreferrer">
-                            <Globe size={11} strokeWidth={1.8} aria-hidden="true" />
-                            <span>{parsed.label}</span>
-                            <ArrowUpRight size={10} strokeWidth={1.8} aria-hidden="true" />
-                          </a>
-                        </li>
-                      ) : (
-                        <li key={index}>{source}</li>
-                      );
-                    })}
-                  </ul>
-                )}
+                <ChatSources meta={m.meta} />
                 {m.meta?.engine?.mode === "gateway_error" && (
                   <p className="chat-fallback">
                     <TriangleAlert size={13} strokeWidth={1.65} aria-hidden="true" />
@@ -969,7 +1002,11 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                   </div>
                 )}
                 {(() => {
-                  const receipts = m.meta?.ui_intents?.length ? m.meta.ui_intents : appliedIntents[m.id];
+                  const originalReceipts = m.meta?.ui_intents?.length ? m.meta.ui_intents : appliedIntents[m.id];
+                  const addressIds = new Set((m.action?.steps ?? (m.action ? [m.action] : []))
+                    .filter((step) => typeof step.address === "string" && step.item_id != null).map((step) => String(step.item_id)));
+                  const receipts = originalReceipts?.map((intent) => intent.target_kind === "trip_item" && addressIds.has(String(intent.target_id))
+                    ? { ...intent, action_id: "trips.focus_address" } : intent);
                   const speakerLabel = agent?.name || b(m.speaker_name);
                   if (m.action) {
                     const steps: ManifestStep[] = m.action.kind === "manifest" && Array.isArray(m.action.steps)
@@ -999,7 +1036,8 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                             <button
                               type="button"
                               className="orbit-receipt-replay"
-                              onClick={() => actionBus.enqueue(receipts, { speaker: speakerLabel, force: true, mode: "guided" })}
+                              data-address={receipts.some((intent) => intent.action_id === "trips.focus_address")}
+                              onClick={() => actionBus.enqueue(receipts, { speaker: speakerLabel, force: true, mode: "guided", onBeforeMobileJump: onClose })}
                             >
                               <Play size={11} strokeWidth={1.8} aria-hidden="true" />
                               <span>{t("receiptReplayShort")}</span>
@@ -1083,7 +1121,8 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                           <button
                             type="button"
                             className="orbit-receipt-replay orbit-inline-replay"
-                            onClick={() => actionBus.enqueue(receipts, { speaker: speakerLabel, force: true, mode: "guided" })}
+                            data-address={receipts.some((intent) => intent.action_id === "trips.focus_address")}
+                            onClick={() => actionBus.enqueue(receipts, { speaker: speakerLabel, force: true, mode: "guided", onBeforeMobileJump: onClose })}
                           >
                             <Play size={11} strokeWidth={1.8} aria-hidden="true" />
                             <span>{t("receiptReplayShort")}</span>
@@ -1154,7 +1193,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/") || isPdfFile(file));
           if (!files.length) return;
           if (!event.clipboardData.getData("text/plain")) event.preventDefault();
-          void addImages(files);
+          pickChatFiles(files);
         }}>
         <div className="dock-composer-box">
           {!!attachments.length && (
@@ -1162,6 +1201,12 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
               {attachments.map((image) => (
                 <li key={image.id}>
                   <AttachmentThumb image={image} onOpen={() => setPreview(image)} />
+                  <button type="button" className="chat-attachment-visibility" disabled={disabled}
+                    aria-pressed={image.visibility === "shared"} aria-label={t("tripShareFile", { name: image.filename })}
+                    onClick={() => setAttachments((current) => current.map((file) => file.id === image.id
+                      ? { ...file, visibility: file.visibility === "shared" ? "private" : "shared" } : file))}>
+                    {t(image.visibility === "shared" ? "tripDocSharedBadge" : "tripDocPrivateBadge")}
+                  </button>
                   <button type="button" className="chat-remove icon-btn" disabled={disabled}
                     aria-label={t("chatRemoveImage", { name: image.filename || t("chatImage") })}
                     onClick={() => { setAttachments((current) => current.filter((item) => item.id !== image.id)); setError(""); }}>
@@ -1206,7 +1251,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                 onChange={(event) => {
                   const files = Array.from(event.currentTarget.files ?? []);
                   event.currentTarget.value = "";
-                  void addImages(files);
+                  pickChatFiles(files);
                 }}
               />
             </label>
@@ -1226,7 +1271,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                 onChange={(event) => {
                   const files = Array.from(event.currentTarget.files ?? []);
                   event.currentTarget.value = "";
-                  void addImages(files);
+                  pickChatFiles(files);
                 }}
               />
             </label>
@@ -1287,13 +1332,22 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           </div>
         </div>
       </form>
+      {open && reviewFiles.length > 0 && (
+        <TripFileReview files={reviewFiles} initial={state.user.trip_document_visibility || "private"}
+          hint={t("chatFileScopeHint")} acceptLabel={t("tripAttachConfirmed")}
+          onClose={() => setReviewFiles([])} onAccept={(entries) => void addImages(entries)} />
+      )}
       <dialog ref={previewRef} className="chat-preview" aria-label={t("chatImagePreview")} onClose={() => setPreview(null)}
         onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
         {preview && (() => {
           const isPdfPreview = preview.mime_type === PDF_TYPE || /\.pdf$/i.test(preview.filename || "");
           const writableTrips = state.projects.filter((p) => p.domain === "trip" && p.role !== "viewer");
-          const cachedTripId = readUiCache<number | null>(state.user.id, "trips.pid", null);
-          const archiveTargetTrip = writableTrips.find((p) => p.id === cachedTripId) ?? writableTrips[0];
+          const page = agentPage.current;
+          const cachedTripId = page?.userId === state.user.id && page.cabin === "trips"
+            ? page.selection.project_id : readUiCache<number | null>(state.user.id, "trips.pid", null);
+          const currentTrip = writableTrips.find((p) => p.id === cachedTripId);
+          const archiveTargetTrip = page?.cabin === "trips" ? currentTrip : currentTrip ?? writableTrips[0];
+          const archiveVisibility = preview.visibility ?? state.user.trip_document_visibility ?? "private";
           return (
             <div className={`chat-preview-frame${isPdfPreview ? " is-pdf" : ""}`}>
               <div className="chat-preview-heading">
@@ -1303,9 +1357,10 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                     <button
                       type="button"
                       className="btn sm"
+                      title={`${b(archiveTargetTrip.name)} · ${t(archiveVisibility === "private" ? "tripDocPrivateBadge" : "tripDocSharedBadge")}`}
                       onClick={async () => {
                         try {
-                          await api(`/api/chat/attachments/${preview.id}/archive-to-trip`, "POST", { project_id: archiveTargetTrip.id });
+                          await api(`/api/chat/attachments/${preview.id}/archive-to-trip`, "POST", { project_id: archiveTargetTrip.id, visibility: archiveVisibility });
                           toast(t("chatSavedToVaultToast"));
                           window.dispatchEvent(new CustomEvent("orbit:trip-hub-refresh", { detail: { projectId: archiveTargetTrip.id } }));
                         } catch {

@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from . import config, timezones
+from . import config, timezones, trip_status
 
 
 _HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
@@ -56,6 +56,8 @@ def trip_day_banners(db, user_id: int, start_iso: str, end_iso: str) -> dict[str
         (user_id,),
     ).fetchall()
     banners: dict[str, dict] = {}
+    username = _user_username(db, user_id)
+    home_tz = _user_home_tz(db, user_id)
     for p in rows:
         try:
             trip_start = date.fromisoformat(p["start_date"])
@@ -65,6 +67,10 @@ def trip_day_banners(db, user_id: int, start_iso: str, end_iso: str) -> dict[str
         trip_end = max(trip_start, parsed_end)
         if trip_end < req_start or trip_start > req_end:
             continue
+        window = trip_status.personal_window(db, p, username, home_tz)
+        if window is None:
+            continue
+        trip_start, trip_end = window.departure.date(), window.last_date
         total_days = (trip_end - trip_start).days + 1
         tz = p["timezone"] if timezones.valid_tz(p["timezone"]) else ""
         city = timezones.city_code(tz) if tz else ""
@@ -604,7 +610,6 @@ def shared_schedule_view(
     host_uid = host_user["id"]
     host_tz = host_user["home_timezone"]
     vtz = viewer_tz if timezones.valid_tz(viewer_tz) else host_tz
-    host_today = timezones.today_in(host_tz, now)
     days: list[dict] = []
     trips: list[dict] = []
 
@@ -703,11 +708,14 @@ def shared_schedule_view(
             trip_rows = db.execute(
                 "SELECT DISTINCT p.* FROM projects p "
                 "LEFT JOIN project_members m ON m.project_id=p.id "
-                "WHERE p.domain='trip' AND (p.owner_id=? OR m.user_id=?) AND p.end_date>=? "
-                "ORDER BY p.start_date, p.id LIMIT 3",
-                (host_uid, host_uid, host_today),
+                "WHERE p.domain='trip' AND (p.owner_id=? OR m.user_id=?) AND p.end_date!='' "
+                "ORDER BY p.start_date, p.id",
+                (host_uid, host_uid),
             ).fetchall()
             for tr in trip_rows:
+                window = trip_status.personal_window(db, tr, host_user["username"], host_tz)
+                if not window or window.until <= now:
+                    continue
                 t_tz = tr["timezone"] if timezones.valid_tz(tr["timezone"]) else host_tz
                 entry = {
                     "id": tr["id"],
@@ -715,9 +723,9 @@ def shared_schedule_view(
                     "timezone": t_tz,
                     "city": timezones.city_code(t_tz),
                     "offset": timezones.offset_label(t_tz, now),
-                    "start_date": tr["start_date"],
-                    "end_date": tr["end_date"],
-                    "active": bool(tr["start_date"] and tr["start_date"] <= host_today <= tr["end_date"]),
+                    "start_date": window.departure.date().isoformat(),
+                    "end_date": window.last_date.isoformat(),
+                    "active": window.departure <= now,
                     "items": [],
                 }
                 if detail_tier == "full":
@@ -743,6 +751,8 @@ def shared_schedule_view(
                         if _row_applies_to_user(it, host_uname)
                     ][:12]
                 trips.append(entry)
+                if len(trips) == 3:
+                    break
 
     return {
         "host": {

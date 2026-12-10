@@ -1,4 +1,4 @@
-const CACHE = "orbit-shell-v45";
+const CACHE = "orbit-shell-v46";
 const DATA_CACHE = "orbit-offline-data-v1";
 const FILES_CACHE = "orbit-offline-files-v1";
 const KEEP_CACHES = new Set([CACHE, DATA_CACHE, FILES_CACHE]);
@@ -45,7 +45,7 @@ self.addEventListener("message", (event) => {
   const data = event.data || {};
   if (data && data.type === "ORBIT_CLEAR_OFFLINE") {
     event.waitUntil(
-      Promise.all([caches.delete(DATA_CACHE), caches.delete(FILES_CACHE)]).catch(() => undefined),
+      clearPrivateCaches().catch(() => undefined),
     );
   }
 });
@@ -121,23 +121,72 @@ async function handleShareTarget(request) {
   return Response.redirect("/?shared=1", 303);
 }
 
-async function handleBinaryVaultFetch(req, url) {
-  const key = canonicalFileUrl(url);
-  const wantDownload = url.searchParams.get("download") === "1";
-  const cache = await caches.open(FILES_CACHE);
-  const cached = await cache.match(key);
-  if (cached) {
-    if (!wantDownload) return cached;
-    const headers = new Headers(cached.headers);
-    if (!headers.has("Content-Disposition")) {
-      headers.set("Content-Disposition", "attachment");
-    }
-    return new Response(cached.body, { status: cached.status, headers });
+const accessDenied = (status) => [401, 403, 404].includes(status);
+let accountEpoch = 0;
+
+async function clearPrivateCaches() {
+  accountEpoch += 1;
+  await Promise.all([caches.delete(DATA_CACHE), caches.delete(FILES_CACHE),
+    caches.open(CACHE).then((shell) => shell.delete(SHARE_INBOX_KEY))]);
+}
+
+async function purgeTripCache(prefix, visibleUrls = null) {
+  const files = await caches.open(FILES_CACHE);
+  const keys = await files.keys();
+  await Promise.all(keys.filter((req) => {
+    const url = new URL(req.url);
+    return url.pathname.startsWith(prefix + "/documents/") && (!visibleUrls || !visibleUrls.has(url.pathname));
+  }).map((req) => files.delete(req)));
+  if (visibleUrls) return;
+  const data = await caches.open(DATA_CACHE);
+  await Promise.all((await data.keys()).filter((req) => {
+    const path = new URL(req.url).pathname;
+    return path === prefix || path.startsWith(prefix + "/") || (prefix.startsWith("/api/trips/") && path === "/api/state");
+  }).map((req) => data.delete(req)));
+}
+
+async function handleDenied(url, status) {
+  if (!accessDenied(status)) return;
+  if (status === 401 && !url.pathname.startsWith("/api/public/")) {
+    await clearPrivateCaches();
+    return;
   }
-  const res = await fetch(req);
-  if (res.ok) {
-    const clone = res.clone();
-    const blob = await clone.blob();
+  const trip = url.pathname.match(/^((?:\/api\/trips\/\d+|\/api\/public\/trip-coop\/[^/]+))(?:\/|$)/);
+  if (isBinaryVaultPath(url.pathname)) {
+    const files = await caches.open(FILES_CACHE);
+    await files.delete(canonicalFileUrl(url), {ignoreSearch: true});
+    if (trip) {
+      const cache = await caches.open(DATA_CACHE);
+      const hub = trip[1] + (trip[1].startsWith("/api/trips/") ? "/hub" : "");
+      await cache.delete(url.origin + hub);
+    }
+  } else if (trip) {
+    await purgeTripCache(trip[1]);
+  } else {
+    const cache = await caches.open(DATA_CACHE);
+    await cache.delete(url.toString());
+  }
+}
+
+async function handleBinaryVaultFetch(req, url) {
+  const epoch = accountEpoch;
+  const key = canonicalFileUrl(url);
+  const cache = await caches.open(FILES_CACHE);
+  let res;
+  try {
+    res = await fetch(req, { cache: "no-store" });
+  } catch (error) {
+    const cached = epoch === accountEpoch && await cache.match(key);
+    if (!cached) throw error;
+    const headers = new Headers(cached.headers);
+    headers.set("X-Orbit-Offline", "1");
+    if (url.searchParams.get("download") === "1") headers.set("Content-Disposition", "attachment");
+    return new Response(cached.body, { status: 200, headers });
+  }
+  if (!res.ok) {
+    if (epoch === accountEpoch) await handleDenied(url, res.status);
+  } else if (epoch === accountEpoch && res.status === 200) {
+    const blob = await res.clone().blob();
     const headers = new Headers(res.headers);
     headers.delete("Cache-Control");
     headers.set("X-Orbit-Bytes", String(blob.size));
@@ -148,33 +197,57 @@ async function handleBinaryVaultFetch(req, url) {
 }
 
 async function handleApiDataFetch(req, url) {
-  const cache = await caches.open(DATA_CACHE);
-  const cleanKey = new URL(url.toString());
+  const epoch = accountEpoch;
+  let cache = await caches.open(DATA_CACHE);
+  const cleanKey = new URL(url);
   cleanKey.hash = "";
   const keyStr = cleanKey.toString();
+  let res;
   try {
-    const res = await fetch(req);
-    if (res.ok) {
-      const bodyText = await res.clone().text();
-      const headers = {
-        "Content-Type": res.headers.get("Content-Type") || "application/json",
-        "X-Orbit-Cached-At": String(Date.now()),
-        "X-Orbit-Offline": "1",
-      };
-      await cache.put(keyStr, new Response(bodyText, { status: 200, headers })).catch(() => undefined);
-      if (url.pathname === "/api/state" && url.search) {
-        await cache.put(`${url.origin}/api/state`, new Response(bodyText, { status: 200, headers })).catch(() => undefined);
+    res = await fetch(req, {cache: "no-store"});
+  } catch (err) {
+    if (epoch !== accountEpoch) throw err;
+    let hit = await cache.match(keyStr);
+    if (!hit && url.pathname === "/api/state" && url.search) hit = await cache.match(url.origin + "/api/state");
+    if (!hit) throw err;
+    const headers = new Headers(hit.headers);
+    headers.set("X-Orbit-Offline", "1");
+    return new Response(hit.body, {status: 200, headers});
+  }
+  if (!res.ok) {
+    if (epoch === accountEpoch) await handleDenied(url, res.status);
+    return res;
+  }
+  if (epoch !== accountEpoch) return res;
+  try {
+    let body = await res.clone().text();
+    const trip = url.pathname.match(/^(\/api\/trips\/\d+)\/hub$|^(\/api\/public\/trip-coop\/[^/]+)$/);
+    if (trip) {
+      const hub = JSON.parse(body);
+      delete hub.recoverable_attachments;
+      body = JSON.stringify(hub);
+      if (Array.isArray(hub.documents) || hub.locked === true) {
+        const visible = new Set((hub.documents || []).map((doc) => new URL(doc.file_url, url.origin).pathname));
+        await purgeTripCache(trip[1] || trip[2], visible);
       }
     }
-    return res;
-  } catch (err) {
-    let hit = await cache.match(keyStr);
-    if (!hit && url.pathname === "/api/state" && url.search) {
-      hit = await cache.match(`${url.origin}/api/state`);
+    if (url.pathname === "/api/me" || url.pathname === "/api/state") {
+      const current = JSON.parse(body).user?.id;
+      const prev = await cache.match(url.origin + "/api/me");
+      if (prev && current && (await prev.json()).user?.id !== current) {
+        await clearPrivateCaches();
+        cache = await caches.open(DATA_CACHE);
+      }
     }
-    if (hit) return hit;
-    throw err;
+    const headers = {"Content-Type": "application/json", "X-Orbit-Cached-At": String(Date.now()), "X-Orbit-Offline": "1"};
+    await cache.put(keyStr, new Response(body, { status: 200, headers }));
+    if (url.pathname === "/api/state" && url.search) {
+      await cache.put(url.origin + "/api/state", new Response(body, {status: 200, headers}));
+    }
+  } catch {
+    /* Cache/quota errors must not change an authoritative network response. */
   }
+  return res;
 }
 
 self.addEventListener("fetch", (event) => {
@@ -189,12 +262,19 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // A new authenticated session replaces every previous account's private offline state.
+  if (req.method === "POST" && /^\/api\/auth\/(login|register|demo)$/.test(url.pathname)) {
+    event.respondWith(fetch(req).then(async (res) => {
+      if (res.ok) await clearPrivateCaches();
+      return res;
+    }));
+    return;
+  }
+
   // Clear private offline caches automatically on sign-out
   if (req.method === "POST" && url.pathname === "/api/auth/logout") {
     event.respondWith(
-      fetch(req).finally(() =>
-        Promise.all([caches.delete(DATA_CACHE), caches.delete(FILES_CACHE)]).catch(() => undefined),
-      ),
+      fetch(req).finally(() => clearPrivateCaches().catch(() => undefined)),
     );
     return;
   }
@@ -214,8 +294,12 @@ self.addEventListener("fetch", (event) => {
 
   if (req.method !== "GET") return;
 
-  // 1. Binary PDFs, photos, and chat attachments (cache-first for instant offline open)
+  // 1. Binary PDFs, photos, and chat attachments (check access online; fall back only when disconnected)
   if (isBinaryVaultPath(url.pathname)) {
+    if (url.pathname.startsWith("/api/chat/attachments/") && url.searchParams.get("recovery") === "1") {
+      event.respondWith(fetch(req, {cache: "no-store"}));
+      return;
+    }
     event.respondWith(handleBinaryVaultFetch(req, url));
     return;
   }

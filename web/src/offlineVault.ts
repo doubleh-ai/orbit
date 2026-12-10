@@ -17,6 +17,12 @@ export const OFFLINE_FILES_CACHE = "orbit-offline-files-v1";
 
 const VAULT_EVENT = "orbit:offline-vault-changed";
 let persistRequested = false;
+let snapshotEpoch = 0;
+const ACCOUNT_EPOCH = "orbit.offline.account-epoch";
+export function currentOfflineEpoch(): string {
+  try { return `${snapshotEpoch}/${localStorage.getItem(ACCOUNT_EPOCH) ?? ""}`; }
+  catch { return String(snapshotEpoch); }
+}
 
 function hasCacheApi(): boolean {
   return typeof window !== "undefined" && "caches" in window;
@@ -89,11 +95,71 @@ export function isCacheableApiGet(path: string): boolean {
   }
 }
 
+const denied = (status: number) => [401, 403, 404].includes(status);
+
+async function purgeTripFiles(prefix: string, allowed?: Set<string>): Promise<void> {
+  const cache = await caches.open(OFFLINE_FILES_CACHE);
+  const keys = await cache.keys();
+  const stale = keys.filter((key) => {
+    const path = new URL(key.url).pathname;
+    return path.startsWith(prefix + "/documents/") && !allowed?.has(path);
+  });
+  await Promise.all(stale.map((key) => cache.delete(key)));
+  if (stale.length) emitOfflineVaultChanged();
+}
+
+export async function forgetDeniedSnapshot(path: string, status: number): Promise<void> {
+  if (!hasCacheApi() || !denied(status)) return;
+  const url = new URL(path, window.location.origin);
+  if (status === 401 && !url.pathname.startsWith("/api/public/")) {
+    await clearAllOfflineCaches();
+    return;
+  }
+  const prefix = url.pathname.match(/^(\/api\/trips\/\d+|\/api\/public\/trip-coop\/[^/]+)(?:\/|$)/)?.[1];
+  const data = await caches.open(OFFLINE_DATA_CACHE);
+  if (!prefix) {
+    await data.delete(url.toString());
+    return;
+  }
+  if (/\/documents\/[^/]+\/file$/.test(url.pathname)) {
+    await evictCachedFile(path);
+    await data.delete(url.origin + prefix + (prefix.startsWith("/api/trips/") ? "/hub" : ""));
+    return;
+  }
+  await purgeTripFiles(prefix);
+  for (const key of await data.keys()) {
+    const pathname = new URL(key.url).pathname;
+    if (pathname === prefix || pathname.startsWith(prefix + "/") || (pathname === "/api/state" && prefix.startsWith("/api/trips/"))) {
+      await data.delete(key);
+    }
+  }
+}
+
 export async function saveApiJsonSnapshot(path: string, payload: unknown): Promise<void> {
   if (!hasCacheApi() || !isCacheableApiGet(path)) return;
   try {
-    const cache = await caches.open(OFFLINE_DATA_CACHE);
-    const body = JSON.stringify(payload);
+    let cache = await caches.open(OFFLINE_DATA_CACHE);
+    const url = new URL(path, window.location.origin);
+    if ((url.pathname === "/api/me" || url.pathname === "/api/state") && payload && typeof payload === "object") {
+      const currentId = (payload as { user?: { id?: number } }).user?.id;
+      const previous = await cache.match(url.origin + "/api/me");
+      if (currentId && previous && (await previous.json()).user?.id !== currentId) {
+        await clearAllOfflineCaches(false);
+        cache = await caches.open(OFFLINE_DATA_CACHE);
+      }
+    }
+    const trip = url.pathname.match(/^(\/api\/trips\/\d+)\/hub$|^(\/api\/public\/trip-coop\/[^/]+)$/);
+    if (trip && payload && typeof payload === "object") {
+      const hub = payload as { documents?: {file_url: string}[]; locked?: boolean };
+      if (Array.isArray(hub.documents) || hub.locked) {
+        const visible = new Set((hub.documents || []).map((doc) => new URL(doc.file_url, url.origin).pathname));
+        await purgeTripFiles(trip[1] || trip[2], visible);
+      }
+    }
+    // Recovery candidates belong to the viewer's chat and are only offered online.
+    const data = payload && typeof payload === "object" && "recoverable_attachments" in payload
+      ? { ...payload, recoverable_attachments: [] } : payload;
+    const body = JSON.stringify(data);
     const headers = {
       "Content-Type": "application/json",
       "X-Orbit-Cached-At": String(Date.now()),
@@ -192,7 +258,7 @@ export async function isFileCachedOffline(fileUrl: string): Promise<boolean> {
   }
 }
 
-export async function cacheBlobDirect(fileUrl: string, blob: Blob, mimeOverride?: string): Promise<void> {
+async function storeFile(fileUrl: string, blob: Blob, mimeOverride?: string): Promise<void> {
   if (!hasCacheApi() || !fileUrl || blob.size === 0) return;
   requestPersistentStorageOnce();
   try {
@@ -214,43 +280,57 @@ export async function cacheBlobDirect(fileUrl: string, blob: Blob, mimeOverride?
   }
 }
 
-export async function cacheFileUrl(fileUrl: string): Promise<Blob> {
+async function fetchAuthorizedFile(fileUrl: string): Promise<{ blob: Blob; fromCache: boolean }> {
   requestPersistentStorageOnce();
-  const res = await fetch(fileUrl, { credentials: "same-origin" });
+  const epoch = currentOfflineEpoch();
+  const url = new URL(fileUrl, window.location.origin);
+  const recoveryPreview = url.pathname.startsWith("/api/chat/attachments/") && url.searchParams.get("recovery") === "1";
+  let res: Response;
+  try {
+    res = await fetch(fileUrl, { credentials: "same-origin", cache: "no-store" });
+  } catch (networkError) {
+    if (!recoveryPreview && hasCacheApi() && epoch === currentOfflineEpoch()) {
+      const cache = await caches.open(OFFLINE_FILES_CACHE);
+      const hit = await cache.match(canonicalFileCacheUrl(fileUrl));
+      if (hit) return {blob: await hit.blob(), fromCache: true};
+    }
+    throw networkError;
+  }
   if (!res.ok) {
+    if (denied(res.status)) {
+      await evictCachedFile(fileUrl);
+      await forgetDeniedSnapshot(fileUrl, res.status).catch(() => undefined);
+    }
     throw new Error(`HTTP ${res.status}`);
   }
   const mime = (res.headers.get("Content-Type") || "").split(";")[0].trim() || "application/octet-stream";
-  const rawBlob = await res.blob();
-  const typedBlob = rawBlob.type === mime ? rawBlob : new Blob([rawBlob], { type: mime });
-  await cacheBlobDirect(fileUrl, typedBlob, mime);
-  return typedBlob;
+  const raw = await res.blob();
+  const blob = raw.type === mime ? raw : new Blob([raw], { type: mime });
+  const fromCache = res.headers.get("X-Orbit-Offline") === "1";
+  if (!recoveryPreview && epoch === currentOfflineEpoch() && !fromCache) await storeFile(fileUrl, blob, mime);
+  return { blob, fromCache };
 }
 
-export async function readOrFetchFileBlob(fileUrl: string): Promise<{ blob: Blob; fromCache: boolean }> {
-  if (hasCacheApi()) {
-    try {
-      const cache = await caches.open(OFFLINE_FILES_CACHE);
-      const hit = await cache.match(canonicalFileCacheUrl(fileUrl));
-      if (hit) {
-        const mime = (hit.headers.get("Content-Type") || "").split(";")[0].trim();
-        const raw = await hit.blob();
-        const blob = mime && raw.type !== mime ? new Blob([raw], { type: mime }) : raw;
-        return { blob, fromCache: true };
-      }
-    } catch {
-      /* fall through to network fetch */
-    }
+export async function cacheBlobDirect(fileUrl: string, blob: Blob, mimeOverride?: string): Promise<void> {
+  if (/^\/api\/chat\/attachments\//.test(fileUrl)) {
+    // A pending upload can resolve after another tab has switched accounts.
+    await fetchAuthorizedFile(fileUrl).catch(() => undefined);
+    return;
   }
-  const blob = await cacheFileUrl(fileUrl);
-  return { blob, fromCache: false };
+  await storeFile(fileUrl, blob, mimeOverride);
 }
+
+export async function cacheFileUrl(fileUrl: string): Promise<Blob> {
+  return (await fetchAuthorizedFile(fileUrl)).blob;
+}
+
+export const readOrFetchFileBlob = fetchAuthorizedFile;
 
 export async function evictCachedFile(fileUrl: string): Promise<void> {
   if (!hasCacheApi() || !fileUrl) return;
   try {
     const cache = await caches.open(OFFLINE_FILES_CACHE);
-    await cache.delete(canonicalFileCacheUrl(fileUrl));
+    await cache.delete(canonicalFileCacheUrl(fileUrl), {ignoreSearch: true});
     emitOfflineVaultChanged();
   } catch {
     /* ignore */
@@ -266,7 +346,7 @@ export async function cacheTripOfflinePack(
   const [hub] = await Promise.all([
     fetchJson<TripHubState>(`/api/trips/${tripId}/hub`),
     fetchJson(`/api/trips/${tripId}/radar`).catch(() => null),
-    fetchJson(`/api/trips/${tripId}/route-map`).catch(() => null),
+    fetchJson(`/api/trips/${tripId}/route-map?location_schema=2`).catch(() => null),
   ]);
   const docs = hub?.documents ?? [];
   let done = 0;
@@ -292,14 +372,16 @@ export async function clearOfflineFilesOnly(): Promise<void> {
   }
 }
 
-export async function clearAllOfflineCaches(): Promise<void> {
+export async function clearAllOfflineCaches(notifyWorker = true): Promise<void> {
+  snapshotEpoch += 1;
+  try { localStorage.setItem(ACCOUNT_EPOCH, crypto.randomUUID()); } catch { /* private-mode storage */ }
   if (!hasCacheApi()) return;
   try {
     await Promise.all([
       caches.delete(OFFLINE_FILES_CACHE),
       caches.delete(OFFLINE_DATA_CACHE),
     ]);
-    if ("serviceWorker" in navigator && navigator.serviceWorker.controller) {
+    if (notifyWorker && "serviceWorker" in navigator && navigator.serviceWorker.controller) {
       navigator.serviceWorker.controller.postMessage({ type: "ORBIT_CLEAR_OFFLINE" });
     }
     emitOfflineVaultChanged();

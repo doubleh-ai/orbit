@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from . import config, timezones, travel
+from . import config, ledger as ledger_mod, timezones, travel
 
 AGENT_ALIASES = {
     "orbit": "navi", "atlas": "tempo", "forge": "forge",
@@ -451,7 +451,8 @@ def build_user_context(db, user_id: int, lang: str, seat: str = "", prompt: str 
         )),
         "trip_items": rows(
             f"SELECT ti.id,ti.project_id,ti.kind,substr(ti.title_{suffix},1,60) AS title,ti.day_index,ti.start_time,ti.end_time,ti.code_badge AS badge,"
-            "ti.travelers_json AS travelers "
+            "ti.travelers_json AS travelers, "
+            "date(p.start_date,printf('%+d days',ti.day_index-1)) AS date "
             "FROM trip_items ti JOIN projects p ON p.id=ti.project_id "
             "JOIN project_members m ON m.project_id=p.id AND m.user_id=? "
             "WHERE p.domain='trip' AND ti.kind!='checklist' AND (p.end_date='' OR p.end_date>=?) "
@@ -684,6 +685,7 @@ def intents_for_results(results: list[dict]) -> list[dict]:
         "create_trip": ("trips", "trip", "trips.focus_trip", "创建并打开行程", "Open trip"),
         "create_task": ("work", "task", "work.focus_task", "定位至任务", "Focus task"),
         "update_task": ("work", "task", "work.focus_task", "定位至任务", "Focus task"),
+        "move_task": ("work", "task", "work.focus_task", "定位至任务", "Focus task"),
         "create_block": ("schedule", "block", "schedule.focus_block", "定位至日程", "Focus block"),
         "move_block": ("schedule", "block", "schedule.focus_block", "定位至日程", "Focus block"),
         "delete_block": ("schedule", "block", "schedule.focus_block", "已移除日程", "Removed block"),
@@ -704,9 +706,17 @@ def intents_for_results(results: list[dict]) -> list[dict]:
     for item in results:
         if item.get("status") != "applied":
             continue
-        if has_created_trip and item.get("type") in ("create_trip_item", "create_booking"):
+        kind = item.get("type")
+        address_change = kind in ("update_trip_item", "create_trip_item") and "address" in item
+        target_id = _ref(item, "id") if address_change else item.get("id")
+        if address_change:
+            if target_id is None:
+                continue
+            spec = ("trips", "trip_item", "trips.focus_address", "查看地图地址", "View address on map")
+        elif has_created_trip and kind in ("create_trip_item", "create_booking"):
             continue
-        spec = mapping.get(item.get("type", ""))
+        else:
+            spec = mapping.get(kind)
         if not spec:
             continue
         cabin, target_kind, action_id, zh_prefix, en_prefix = spec
@@ -717,7 +727,7 @@ def intents_for_results(results: list[dict]) -> list[dict]:
             "change_kind": "write",
             "cabin": cabin,
             "target_kind": target_kind,
-            "target_id": item.get("id"),
+            "target_id": target_id,
             "label": {
                 "zh": f"{zh_prefix}「{title}」" if title else zh_prefix,
                 "en": f"{en_prefix} “{title}”" if title else en_prefix,
@@ -1008,7 +1018,7 @@ def explicit_chat_action(text: str, agent_key: str) -> dict | None:
 
 
 _ACTION_TYPES = frozenset((
-    "create_trip", "create_task", "update_task", "create_block", "move_block", "delete_block",
+    "create_trip", "create_task", "update_task", "move_task", "create_block", "move_block", "delete_block",
     "create_trip_item", "update_trip_item", "delete_trip_item", "add_trip_expense", "add_ledger_expense",
     "create_trip_todo", "update_trip_memo", "create_contact",
     "toggle_habit", "create_vault_item", "update_vault_item", "save_memory",
@@ -1088,6 +1098,101 @@ def _ref(action, field: str) -> int | None:
     if isinstance(value, str) and re.fullmatch(r"[0-9]{1,19}", value):
         value = int(value)
     return value if type(value) is int and 0 < value < 2**63 else None
+
+
+_ADDRESS_WRITE = re.compile(r"修改|更改|改成|改为|更新|补充|补上|设为|设置|填写|填上|录入|写入|清空|"
+                            r"\b(?:change|update|set|clear|replace|save)\b", re.I)
+_ADDRESS_FIELD = re.compile(r"地址|\baddress\b", re.I)
+_ADDRESS_VALUE = re.compile(r"(?:地址(?:信息)?|\baddress)\s*(?:(?:修改|更改|更新|补充|设置|设|改|填|记|写|录)\s*)?"
+                            r"(?:为|成|是|到|[：:]|\bto\b|\bis\b)\s*(.+)$", re.I | re.S)
+_ADDRESS_CLEAR = re.compile(r"清空.{0,32}地址|地址.{0,4}清空|\bclear\b.{0,70}\baddress\b", re.I)
+_NO_ADDRESS_WRITE = re.compile(r"不要|不用|请勿|先别|如何|怎么|只查看|了吗|过吗|了没|是否已|有没有|"
+                               r"\b(?:don't|do not|without changing|how to|did you|have you|has .+ been)\b", re.I)
+
+
+def address_change_requested(text):
+    return bool(_ADDRESS_FIELD.search(text) and _ADDRESS_WRITE.search(text) and not _NO_ADDRESS_WRITE.search(text))
+
+
+def address_followup(db, uid, trip_id, mode, text):
+    """A date-only reply can disambiguate only the immediately preceding address question in this trip."""
+    if not re.fullmatch(r"(?:就|是|就选|选)?\s*(?:(?:\d{4}[-/年])?\d{1,2}[-/月])?\d{1,2}(?:日|号)?(?:的|那天|那家|那个|那一项)?[。.!！]?", text.strip()):
+        return text
+    last = db.execute("SELECT sender_kind,meta_json FROM agent_messages WHERE user_id=? AND project_id=? AND mode=? "
+                      "ORDER BY id DESC LIMIT 1", (uid, trip_id, mode)).fetchone()
+    if last and last["sender_kind"] == "agent":
+        source_id = json.loads(last["meta_json"] or "{}").get("address_clarification_source")
+        if source_id:
+            request = db.execute("SELECT content_zh FROM agent_messages WHERE id=? AND user_id=? AND project_id=? AND mode=? "
+                                 "AND sender_kind='user'", (source_id, uid, trip_id, mode)).fetchone()
+            if request:
+                return text + " " + request["content_zh"]
+    return text
+
+
+def explicit_trip_address(db, uid, trip_id, text, page, lang):
+    """Resolve an explicitly supplied address against the caller's trip, including duplicate hotel names."""
+    verify = bool(_ADDRESS_FIELD.search(text) and _ADDRESS_WRITE.search(text) and _NO_ADDRESS_WRITE.search(text))
+    if not verify and not address_change_requested(text):
+        return None
+    clear = bool(_ADDRESS_CLEAR.search(text))
+    value = _ADDRESS_VALUE.search(text)
+    if not (verify or clear or value):
+        return None
+    address = "" if clear or verify else value[1].strip().rstrip("。").strip("「」『』“”\"").strip()
+    if re.search(r"(?:[；;。]|[，,]\s*(?:再|顺便|然后|同时|另外|并且|并把)).+", address):
+        # Multiple instructions need the normal planner and an individual receipt for each change.
+        return None
+    en = lang == "en"
+    def answer(zh, english, action=None):
+        return {"reply": english if en else zh, "actions": [action] if action else []}
+    if (not verify and not clear and not address) or len(address) > 400:
+        return answer("请提供 1 到 400 个字符的完整地址。", "Please provide the full address in 1 to 400 characters.")
+    source = text[:value.start()] if value and not clear else text
+    month_day = re.search(r"(?:(\d{4})[-/年])?(\d{1,2})[-/月](\d{1,2})(?:日|号)?", source)
+    day_only = re.search(r"(?<![0-9月])(\d{1,2})[日号]", source) if not month_day else None
+    scoped = db.execute(
+        "SELECT t.id,t.kind,t.title_zh,t.title_en,t.address,t.travelers_json,t.start_time,m.role,"
+        "date(p.start_date,printf('%+d days',t.day_index-1)) AS local_date "
+        "FROM trip_items t JOIN projects p ON p.id=t.project_id JOIN project_members m ON m.project_id=p.id "
+        "WHERE t.project_id=? AND p.domain='trip' AND m.user_id=? AND t.kind IN ('stay','activity') "
+        "AND (instr(lower(?),lower(NULLIF(t.title_zh,'')))>0 OR instr(lower(?),lower(NULLIF(t.title_en,'')))>0) "
+        "ORDER BY t.day_index,t.start_time,t.id", (trip_id, uid, source, source),
+    )
+    candidates = []
+    for row in scoped:
+        if month_day:
+            yyyy, month, day = month_day.groups()
+            if not row["local_date"] or not row["local_date"].endswith(f"-{int(month):02d}-{int(day):02d}"):
+                continue
+            if yyyy and not row["local_date"].startswith(yyyy):
+                continue
+        if day_only and (not row["local_date"] or not row["local_date"].endswith(f"-{int(day_only[1]):02d}")):
+            continue
+        if page.get("traveler") not in (None, "all") and not travel.item_applies_to_traveler(dict(row), page["traveler"]):
+            continue
+        candidates.append(row)
+    if not candidates:
+        return answer("请给出当前行程中的地点名称和日期，以便核对要改哪一项。", "Please give the itinerary item's name and date so I can identify it.")
+    if len(candidates) > 1:
+        labels = [f"{r['local_date'] or ''} {r['start_time'] or ''} {r['title_en' if en else 'title_zh']}".strip() for r in candidates[:6]]
+        reply = answer("匹配到多项，请指定日期、地点或同行人：" + "；".join(labels),
+                       "Several items match. Please specify the date, place or traveler: " + "; ".join(labels))
+        reply["needs_date"] = True
+        return reply
+    row = candidates[0]
+    if verify:
+        return answer(f"{row['local_date']} {row['title_zh']} 当前保存的地址是 {row['address'] or '（空）'}。",
+                      f"{row['local_date']} {row['title_en']} currently has this address: {row['address'] or '(empty)'}.")
+    if row["role"] not in {"editor","owner"}:
+        return answer("你可以查看这项行程，地址需要由所有者或编辑者修改。",
+                      "You have read access. An owner or editor can change this address.")
+    if row["address"] == address:
+        return answer("此行程已保存该地址。" if address else "此行程的地址已为空。",
+                      "This address is already saved." if address else "The address is already empty.")
+    action = {"type": "update_trip_item", "trip_id": trip_id, "item_id": row["id"], "address": address,
+              "_expected_address": row["address"], "_target_date": row["local_date"], "_target_title": row["title_zh"]}
+    return answer("已找到对应行程，地址变更将在下方列出。", "I found the item. Its address change is listed below.", action)
 
 
 def guard_action(db, user_id: int, action, project_id: int | None, *, pending_trip: bool = False) -> dict | None:
@@ -1173,6 +1278,23 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
             **clean, "trip_id": trip_id, "title": todo_title, "stage": stage,
             "assignee": assignee, "due_date": due_date,
         }
+    if kind == "move_task":
+        task_id, dest = _ref(action, "task_id"), _ref(action, "destination_project_id")
+        task = db.execute(
+            "SELECT t.project_id,t.title_zh,t.title_en,p.name_zh,p.name_en FROM tasks t "
+            "JOIN projects p ON p.id=? AND p.domain='work' JOIN project_members dst "
+            "ON dst.project_id=p.id AND dst.user_id=? AND dst.role IN ('owner','editor') "
+            "LEFT JOIN project_members src ON src.project_id=t.project_id AND src.user_id=dst.user_id "
+            "WHERE t.id=? AND t.owner_id=? AND (t.project_id IS NULL OR src.role IN ('owner','editor'))",
+            (dest, user_id, task_id, user_id),
+        ).fetchone()
+        if not task or task["project_id"] == dest:
+            return None
+        if "source_project_id" in action and action["source_project_id"] != task["project_id"]:
+            return None
+        return {**clean, "task_id": task_id, "source_project_id": task["project_id"],
+                "destination_project_id": dest, "title": f"{task['title_zh']} → {task['name_zh']}",
+                "title_en": f"{task['title_en']} → {task['name_en']}"}
     if kind == "update_task":
         task_id = _ref(action, "task_id")
         status = _text(action, "status")
@@ -1211,19 +1333,47 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
     if kind == "update_trip_item":
         item_id = _ref(action, "item_id")
         item = db.execute(
-            "SELECT ti.title_zh,ti.title_en FROM trip_items ti "
+            "SELECT ti.*,date(p.start_date,printf('%+d days',ti.day_index-1)) AS local_date FROM trip_items ti "
             "JOIN project_members m ON m.project_id=ti.project_id AND m.user_id=? AND m.role IN ('owner','editor') "
-            "WHERE ti.id=?",
-            (user_id, item_id),
+            "JOIN projects p ON p.id=ti.project_id WHERE ti.id=? AND p.domain='trip' "
+            "AND (ti.kind!='checklist' OR ti.packing_scope='shared' OR COALESCE(ti.packing_user_id,p.owner_id)=?)",
+            (user_id, item_id, user_id),
         ).fetchone()
         if not item:
             return None
         updates = {}
-        if new_title := _text(action, "title", 120):
+        is_review = "_expected_address" in action
+        if "address" in action:
+            value = action["address"]
+            if (not isinstance(value, str) or len(value.strip()) > 400 or item["kind"] not in {"activity", "stay"}
+                    or (project_id is not None and project_id != item["project_id"])
+                    or ("trip_id" in action and _ref(action, "trip_id") != item["project_id"])):
+                return None
+            if is_review and (value.strip() == item["address"] or action["_expected_address"] != item["address"]
+                    or action.get("_target_title") != item["title_zh"] or action.get("_target_date") != item["local_date"]):
+                return None
+            if "match_date" in action and action["match_date"] != item["local_date"]:
+                return None
+            if not is_review and db.execute(
+                "SELECT 1 FROM trip_items t JOIN projects p ON p.id=t.project_id WHERE t.project_id=? "
+                "AND t.id!=? AND t.kind IN ('activity','stay') AND (t.title_zh=? OR t.title_en=?) "
+                "AND (? IS NULL OR date(p.start_date,printf('%+d days',t.day_index-1))=?) LIMIT 1",
+                (item["project_id"], item_id, item["title_zh"], item["title_en"], action.get("match_date"), action.get("match_date")),
+            ).fetchone():
+                return None
+            updates.update(address=value.strip(), _expected_address=item["address"], _target_title=item["title_zh"],
+                           _target_date=item["local_date"], trip_id=item["project_id"])
+        # Queued actions carry display titles separately from an explicitly requested rename.
+        new_title = _text(action, "new_title" if is_review else "title", 120)
+        if new_title and ("address" not in updates or new_title not in (item["title_zh"], item["title_en"])):
             updates["new_title"] = new_title
         raw_day = action.get("day_index")
         if type(raw_day) is int and 1 <= raw_day <= 90:
             updates["day_index"] = raw_day
+        if "date" in action:
+            if not (new_date := _iso_day(_text(action, "date"))):
+                return None
+            updates["date"] = new_date
         time_re = r"(?:[01]\d|2[0-3]):[0-5]\d"
         if (st := _text(action, "start_time", 10)) and re.fullmatch(time_re, st):
             updates["start_time"] = st
@@ -1232,10 +1382,12 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         if isinstance(action.get("meta"), str) and len(action["meta"].strip()) <= 160:
             updates["meta"] = action["meta"].strip()
         if isinstance(action.get("travelers"), list):
-            pid_row = db.execute("SELECT project_id FROM trip_items WHERE id=?", (item_id,)).fetchone()
-            roster = trip_roster_keys(db, int(pid_row["project_id"])) if pid_row else set()
+            roster = trip_roster_keys(db, int(item["project_id"]))
             picked = [u for u in travel.normalize_travelers_list(action["travelers"]) if u in roster]
             updates["travelers"] = [] if len(picked) >= len(roster) else picked
+        if "address" in updates:
+            if updates["address"] == item["address"] and not (set(updates) & {"new_title", "day_index", "date", "start_time", "end_time", "meta", "travelers"}):
+                return None
         if updates:
             return {**clean, "item_id": item_id, **updates, "title": updates.get("new_title", item["title_zh"]), "title_en": updates.get("new_title", item["title_en"])}
         return None
@@ -1244,8 +1396,9 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         item = db.execute(
             "SELECT ti.title_zh,ti.title_en FROM trip_items ti "
             "JOIN project_members m ON m.project_id=ti.project_id AND m.user_id=? AND m.role IN ('owner','editor') "
-            "WHERE ti.id=?",
-            (user_id, item_id),
+            "JOIN projects p ON p.id=ti.project_id WHERE ti.id=? AND (ti.kind!='checklist' OR ti.packing_scope='shared' "
+            "OR COALESCE(ti.packing_user_id,p.owner_id)=?)",
+            (user_id, item_id, user_id),
         ).fetchone()
         if item:
             return {**clean, "item_id": item_id, "title": item["title_zh"], "title_en": item["title_en"]}
@@ -1278,28 +1431,43 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         ledger_id = _ref(action, "ledger_id")
         title = _text(action, "title", 100)
         try:
-            amount = round(float(action.get("amount") or 0), 2)
-        except (TypeError, ValueError):
-            amount = 0.0
-        currency = _text(action, "currency", 8).upper() or "CNY"
-        if currency not in travel.FX_TO_CNY:
-            currency = "CNY"
+            raw_amount = float(action.get("amount") or 0)
+            amount = round(raw_amount, 2)
+        except (TypeError, ValueError, OverflowError):
+            raw_amount = amount = 0.0
+        raw_currency = _text(action, "currency", 8).upper()
+        currency = raw_currency if raw_currency in travel.FX_TO_CNY else "CNY"
         category = _text(action, "category", 20).lower() or "other"
         if category not in ("dining", "transit", "stay", "tickets", "shopping", "groceries", "utilities", "other"):
             category = "other"
         split_mode = _text(action, "split_mode", 16).lower() or "equal"
         if split_mode not in ("equal", "shares", "exact", "reimburse"):
             split_mode = "equal"
-        lrow = db.execute(
-            "SELECT l.id FROM ledgers l LEFT JOIN ledger_participants lp ON lp.ledger_id=l.id AND lp.user_id=? "
-            "WHERE l.id=? AND (l.owner_id=? OR lp.role IN ('owner','editor'))",
-            (user_id, ledger_id, user_id),
-        ).fetchone() if ledger_id else db.execute(
-            "SELECT id FROM ledgers WHERE owner_id=? ORDER BY project_id IS NOT NULL, id LIMIT 1",
-            (user_id,),
-        ).fetchone()
+        if not ledger_id:
+            default = db.execute(
+                f"SELECT l.id FROM ledgers l WHERE l.owner_id=:uid AND ({ledger_mod.MEMBER_ROLE_SQL})='owner' "
+                "ORDER BY l.project_id IS NOT NULL,l.id LIMIT 1", {"uid": user_id},
+            ).fetchone()
+            ledger_id = default[0] if default else None
+        lrow = ledger_mod.member_book(db, ledger_id, user_id)
+        if not ledger_mod.can_write(lrow):
+            return None
         raw_ben = action.get("beneficiaries")
         beneficiaries = [str(b).strip()[:40] for b in raw_ben if isinstance(b, str) and b.strip()][:12] if isinstance(raw_ben, list) else []
+        if lrow and lrow["purpose"] == "debt":
+            payer = _text(action, "payer_key", 48)
+            entry_type = _text(action, "entry_type")
+            members = {r[0] for r in db.execute("SELECT member_key FROM ledger_participants WHERE ledger_id=?", (lrow["id"],))}
+            if (not _ref(action, "ledger_id") or not title or not 0 < amount <= 10_000_000 or raw_amount != amount
+                    or isinstance(action.get("amount"), bool) or entry_type not in {"expense", "settlement"}
+                    or raw_currency != lrow["base_currency"] or payer not in members or len(beneficiaries) != 1
+                    or not isinstance(raw_ben, list) or len(raw_ben) != 1 or beneficiaries[0] not in members or beneficiaries[0] == payer):
+                return None
+            return {**clean, "ledger_id": ledger_id, "title": title, "amount": amount, "currency": currency,
+                    "payer_key": payer, "split_mode": "reimburse", "beneficiaries": beneficiaries,
+                    "entry_type": entry_type, "_debt_entry": True, "category": "other" if entry_type == "settlement" else category}
+        if action.get("_debt_entry") or action.get("entry_type") == "settlement":
+            return None
         if lrow and title and 0 < amount <= 10_000_000:
             return {**clean, "ledger_id": int(lrow["id"]), "title": title, "amount": amount,
                     "currency": currency, "category": category, "split_mode": split_mode, "beneficiaries": beneficiaries}
@@ -1419,6 +1587,13 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
                 me = db.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()
                 me_key = travel.normalize_traveler_id(me["username"]) if me else ""
                 travelers = [me_key] if me_key in roster else []
+        if "address" in action:
+            if not isinstance(action["address"], str) or len(action["address"].strip()) > 400:
+                return None
+            if location := action["address"].strip():
+                if item_kind not in {"hotel", "activity"}:
+                    return None
+                clean["address"] = location
         return {
             **clean, "trip_id": trip_id, "kind": item_kind, "title": title,
             "date": item_date, "day_index": day_index, "start_time": start_time, "end_time": end_time,
@@ -1463,26 +1638,6 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             dest_zh=action.get("destination") or title, dest_en=action.get("destination") or title,
         )
         return ref, {"kind": "delete_trip_project", "project_id": ref}
-    if kind == "create_contact":
-        c_name = _text(action, "display_name", 80) or _text(action, "title", 80)
-        if not c_name:
-            return None
-        c_circle = _text(action, "circle", 20).lower()
-        if c_circle not in ("inner", "friend", "travel", "work", "external"):
-            c_circle = "friend"
-        c_tz = _valid_tz(_text(action, "timezone", 40), "Asia/Shanghai")
-        return {
-            "type": "create_contact",
-            "title": c_name,
-            "title_en": c_name,
-            "display_name": c_name,
-            "handle": _text(action, "handle", 48),
-            "circle": c_circle,
-            "role_title": _text(action, "role_title", 80),
-            "timezone": c_tz,
-            "preferences": _text(action, "preferences", 240),
-            "notes": _text(action, "notes", 500),
-        }
     if kind == "create_trip_todo":
         target_trip_id = action["trip_id"] if action.get("trip_id") is not None else created_trip_id
         if target_trip_id is None:
@@ -1535,79 +1690,13 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             )
         ref = seed.add_task(db, target_pid, title, title, prio=_PRIORITIES[action["priority"]], due=action["due_date"])
         return ref, {"kind": "delete_task", "task_id": ref}
-    if kind == "update_trip_memo":
-        trip_id = _ref(action, "trip_id")
-        memo_text = _text(action, "content", 2000) or _text(action, "append", 2000)
-        mode = "replace" if _text(action, "mode", 16).lower() == "replace" else "append"
-        trip_row = db.execute(
-            "SELECT p.id, p.name_zh, p.name_en FROM projects p JOIN project_members m ON p.id=m.project_id "
-            "WHERE p.id=? AND p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor')",
-            (trip_id, user_id),
-        ).fetchone() if trip_id else db.execute(
-            "SELECT p.id, p.name_zh, p.name_en FROM projects p JOIN project_members m ON p.id=m.project_id "
-            "WHERE p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor') ORDER BY p.id LIMIT 1",
-            (user_id,),
-        ).fetchone()
-        if trip_row and memo_text:
-            return {
-                **clean, "trip_id": int(trip_row["id"]), "content": memo_text, "mode": mode,
-                "title": f"{trip_row['name_zh']} · 备忘录", "title_en": f"{trip_row['name_en']} · Memo",
-            }
-        return None
-    if kind == "create_contact":
-        c_name = _text(action, "display_name", 80) or _text(action, "title", 80)
-        if not c_name:
-            return None
-        c_circle = _text(action, "circle", 20).lower()
-        if c_circle not in ("inner", "friend", "travel", "work", "external"):
-            c_circle = "friend"
-        c_tz = _valid_tz(_text(action, "timezone", 40), "Asia/Shanghai")
-        return {
-            "type": "create_contact",
-            "title": c_name,
-            "title_en": c_name,
-            "display_name": c_name,
-            "handle": _text(action, "handle", 48),
-            "circle": c_circle,
-            "role_title": _text(action, "role_title", 80),
-            "timezone": c_tz,
-            "preferences": _text(action, "preferences", 240),
-            "notes": _text(action, "notes", 500),
-        }
-    if kind == "create_trip_todo":
-        trip_id = _ref(action, "trip_id")
-        raw_trip = action.get("trip_id")
-        todo_title = _text(action, "title", 120)
-        if not todo_title:
-            return None
-        stage = _text(action, "stage", 20).lower()
-        if stage not in ("pre_trip", "booking", "on_trip", "return"):
-            stage = "pre_trip"
-        assignee = _text(action, "assignee", 40)
-        due_date = _iso_day(_text(action, "due_date"))
-        if trip_id is not None:
-            ok_trip = db.execute(
-                "SELECT 1 FROM projects p JOIN project_members m ON p.id=m.project_id "
-                "WHERE p.id=? AND p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor')",
-                (trip_id, user_id),
-            ).fetchone()
-            if not ok_trip:
-                return None
-        elif pending_trip and raw_trip in (None, "", "new", "NEW", 0, "0"):
-            trip_id = None
-        else:
-            fallback_trip = db.execute(
-                "SELECT p.id FROM projects p JOIN project_members m ON p.id=m.project_id "
-                "WHERE p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor') ORDER BY p.id LIMIT 1",
-                (user_id,),
-            ).fetchone()
-            if not fallback_trip:
-                return None
-            trip_id = int(fallback_trip["id"])
-        return {
-            **clean, "trip_id": trip_id, "title": todo_title, "stage": stage,
-            "assignee": assignee, "due_date": due_date,
-        }
+    if kind == "move_task":
+        ref, dest = action["task_id"], action["destination_project_id"]
+        prev = db.execute("SELECT project_id,milestone_id FROM tasks WHERE id=?", (ref,)).fetchone()
+        db.execute("UPDATE tasks SET project_id=?, owner_id=(SELECT owner_id FROM projects WHERE id=?), "
+                   "milestone_id=NULL, updated_at=? WHERE id=?", (dest, dest, int(time.time()), ref))
+        return ref, {"kind": "restore_task_project", "task_id": ref, "from_project": prev["project_id"],
+                     "from_milestone": prev["milestone_id"], "to_project": dest}
     if kind == "update_task":
         ref = action["task_id"]
         prev_row = dict(db.execute("SELECT status,priority,due_date,estimate_min FROM tasks WHERE id=?", (ref,)).fetchone())
@@ -1630,11 +1719,27 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
         return ref, {"kind": "restore_deleted_block", "snapshot": snap}
     if kind == "update_trip_item":
         ref = action["item_id"]
+        if "address" in action:
+            updated = db.execute(
+                "UPDATE trip_items SET address=? WHERE id=? AND project_id=? AND address=? AND kind IN ('stay','activity') "
+                "AND EXISTS(SELECT 1 FROM project_members m WHERE m.project_id=trip_items.project_id AND m.user_id=? "
+                "AND m.role IN ('editor','owner'))", (action["address"], ref, action["trip_id"], action["_expected_address"], user_id),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("address or trip access changed")
+            if not (action.keys() & {"new_title", "day_index", "date", "start_time", "end_time", "meta", "travelers"}):
+                return ref, {"kind": "restore_trip_address", "item_id": ref, "project_id": action["trip_id"],
+                             "address": action["_expected_address"], "applied_address": action["address"]}
         prev = dict(db.execute(
-            "SELECT day_index,start_time,end_time,title_zh,title_en,meta_zh,meta_en,code_badge,travelers_json FROM trip_items WHERE id=?",
-            (ref,),
+            "SELECT t.project_id,t.kind,t.day_index,t.end_day,t.day_offset,t.start_time,t.end_time,t.title_zh,t.title_en,"
+            "t.meta_zh,t.meta_en,t.code_badge,t.travelers_json,date(p.start_date,'+'||(t.day_index-1)||' days') AS date "
+            "FROM trip_items t JOIN projects p ON p.id=t.project_id WHERE t.id=?", (ref,),
         ).fetchone())
+        stay_nights = max(0, prev["end_day"] - prev["day_index"]) if prev["kind"] == "stay" else 0
         day_idx = action.get("day_index", prev["day_index"])
+        if action.get("date"):
+            duration = stay_nights if prev["kind"] == "stay" else prev["day_offset"]
+            day_idx = travel.ensure_trip_date(db, prev["project_id"], action["date"], duration_days=duration)
         st = action.get("start_time", prev["start_time"])
         et = action.get("end_time", prev["end_time"])
         tz_title = action.get("new_title", prev["title_zh"])
@@ -1645,15 +1750,24 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             "UPDATE trip_items SET day_index=?,start_time=?,end_time=?,title_zh=?,title_en=?,meta_zh=?,meta_en=? WHERE id=?",
             (day_idx, st, et, tz_title, te_title, mz, me, ref),
         )
+        if stay_nights:
+            db.execute("UPDATE trip_items SET end_day=? WHERE id=?", (day_idx + stay_nights, ref))
         if "travelers" in action:
             db.execute("UPDATE trip_items SET travelers_json=? WHERE id=?",
                        (json.dumps(action["travelers"] or [], ensure_ascii=False), ref))
-        return ref, {"kind": "restore_trip_item", "item_id": ref, "prev": prev}
+        reversal = {"kind": "restore_trip_item", "item_id": ref, "prev": prev}
+        if "address" in action:
+            reversal.update(address=action["_expected_address"], applied_address=action["address"], project_id=action["trip_id"])
+        return ref, reversal
     if kind == "delete_trip_item":
+        from . import trash
+
         ref = action["item_id"]
-        snap = dict(db.execute("SELECT * FROM trip_items WHERE id=?", (ref,)).fetchone())
+        item = db.execute("SELECT * FROM trip_items WHERE id=?", (ref,)).fetchone()
+        snapshot = trash.snapshot_trip_item(db, item)
         db.execute("DELETE FROM trip_items WHERE id=?", (ref,))
-        return ref, {"kind": "restore_deleted_trip_item", "snapshot": snap}
+        return ref, {"kind": "restore_deleted_trip_item", "snapshot": snapshot["trip_item"],
+                     "departure_date": snapshot["departure_date"], "_document_links": snapshot["_document_links"]}
     if kind == "add_trip_expense":
         user_row = db.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()
         payer = user_row["username"] if user_row else ""
@@ -1666,20 +1780,30 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             db.execute("UPDATE trip_expenses SET beneficiaries_json=? WHERE id=?", (ben_json, eid))
         return eid, {"kind": "delete_trip_expense", "expense_id": eid}
     if kind == "add_ledger_expense":
-        from . import ledger as ledger_mod
         user_row = db.execute("SELECT username, display_name, home_timezone FROM users WHERE id=?", (user_id,)).fetchone()
         payer_key = user_row["username"] if user_row else "me"
-        lrow = db.execute("SELECT * FROM ledgers WHERE id=?", (action["ledger_id"],)).fetchone()
-        fx, _, _ = ledger_mod.get_fx_to_cny(db)
-        rate = ledger_mod.compute_cross_rate(action["currency"], lrow["base_currency"], fx)
+        lrow = ledger_mod.member_book(db, action["ledger_id"], user_id)
+        if not ledger_mod.can_write(lrow):
+            raise ValueError("ledger is no longer writable")
+        if ledger_mod.debt.is_debt(lrow):
+            if not action.get("_debt_entry"):
+                raise ledger_mod.debt.DebtError("Review the converted ledger before recording a debt entry.")
+            payer_key = action["payer_key"]
+            rate = 1.0
+            if action["entry_type"] == "settlement":
+                ledger_mod.debt.check_change(db, lrow["id"], adding={"entry_type": "settlement", "payer_key": payer_key,
+                    "beneficiaries_json": json.dumps(action["beneficiaries"]), "amount_base": action["amount"]})
+        else:
+            fx, _, _ = ledger_mod.get_fx_to_cny(db)
+            rate = ledger_mod.compute_cross_rate(action["currency"], lrow["base_currency"], fx)
         amt_base = round(float(action["amount"]) * rate, 2)
         today = timezones.today_in(user_row["home_timezone"] if user_row else "UTC")
         cur = db.execute(
             "INSERT INTO ledger_entries(ledger_id,entry_type,payer_key,amount,currency,fx_rate_to_base,amount_base,"
             "category,split_mode,splits_json,beneficiaries_json,title_zh,title_en,note,spent_date,"
-            "created_by_user_id,created_by_label,created_at) VALUES(?, 'expense', ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, '', ?, ?, ?, ?)",
+            "created_by_user_id,created_by_label,created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, '', ?, ?, ?, ?)",
             (
-                action["ledger_id"], payer_key, action["amount"], action["currency"], rate, amt_base,
+                action["ledger_id"], action.get("entry_type", "expense"), payer_key, action["amount"], action["currency"], rate, amt_base,
                 action["category"], action.get("split_mode", "equal"),
                 json.dumps(action.get("beneficiaries") or [], ensure_ascii=False),
                 title, title, today, user_id, (user_row["display_name"] if user_row else payer_key), int(time.time()),
@@ -1756,6 +1880,7 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             offset=int(action.get("day_offset") or 0), badge=action.get("badge", ""),
             mz=note, me=note, who=actor["username"] if actor else agent_key,
             travelers_json=json.dumps(action.get("travelers") or [], ensure_ascii=False),
+            departure_date=action.get("date") or "", address=action.get("address", ""),
         )
         return ref, {"kind": "delete_trip_item", "item_id": ref}
     if kind == "create_vault_item":
@@ -1794,7 +1919,7 @@ def record_chat_observations(db, user_id: int, agent_key: str, lang: str, action
 
 
 def run_chat_plan(db, user_id: int, agent_key: str, gear: str, lang: str, project_id: int | None,
-                  candidates: list, explicit: dict | None) -> dict:
+                  candidates: list, explicit: dict | None, *, from_documents: bool = False, existing_trip_leg=None) -> dict:
     from .heartbeat import record_autopilot_run
 
     outcomes, queued, observed = [], [], []
@@ -1814,13 +1939,26 @@ def run_chat_plan(db, user_id: int, agent_key: str, gear: str, lang: str, projec
             kind = _text(raw, "type") if isinstance(raw, dict) else ""
             outcomes.append({"type": kind if kind in _ACTION_TYPES else "unknown", "status": "skipped"})
             continue
+        if from_documents:
+            action["_source_document_id"] = raw["_source_document_id"]
+            action["_source_traveler"] = raw["_source_traveler"]
+            if raw.get("_source_existing_item_id"):
+                action["_source_existing_item_id"] = raw["_source_existing_item_id"]
+            action["travelers"] = [raw["_source_traveler"]]
         if action["type"] == "create_trip":
             pending_trip = True
         result = {"type": action["type"], "title": action["title"]}
+        if "address" in action:
+            result.update(address=action["address"], target_date=action.get("_target_date") or action.get("date") or "")
         if gear == "shadow":
             result["status"] = "observed"
             observed.append(action)
-        elif gear == "autopilot" or (idx == 0 and explicit):
+        elif not from_documents and not action.get("_debt_entry") and action["type"] != "move_task" and (gear == "autopilot" or (idx == 0 and explicit)):
+            if existing_trip_leg and action["type"] == "create_trip_item":
+                existing_id = existing_trip_leg(action)
+                if existing_id is not None:
+                    outcomes.append({**result, "status": "applied", "id": existing_id, "effect": "already_linked"})
+                    continue
             ref, reverse = apply_action(db, user_id, agent_key, action, project_id, created_trip_id=created_trip_id)
             if action["type"] == "create_trip":
                 created_trip_id = int(ref)

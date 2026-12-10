@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { ApiError, api } from "../api";
 import { useApp } from "../ctx";
+import { linkedTripItemIds } from "../tripDocuments";
 import {
   cacheBlobDirect,
   cacheFileUrl,
@@ -16,8 +17,9 @@ import {
 } from "../offlineVault";
 import { copyTripPassLink } from "./GuestTripView";
 import { Monogram } from "./MascotAvatar";
+import { TripFileReview, TripVisibilityPreference, type TripUploadFile } from "./TripFileVisibility";
 import type {
-  Bi, Locale, Project, TripCoopSettings, TripDocKind, TripDocument, TripGDriveConfig, TripHubState, TripItem, TripTodo, TripTodoStage,
+  Bi, DocumentVisibility, Locale, Project, RecoverableTripAttachment, TripCoopSettings, TripDocKind, TripDocument, TripGDriveConfig, TripHubState, TripItem, TripLinkedDoc, TripTodo, TripTodoStage,
 } from "../types";
 import { Empty, Modal, Select, Switch } from "../ui";
 import "../styles/trip-hub.css";
@@ -50,6 +52,35 @@ export function formatBytes(bytes: number): string {
 export function formatFreeGb(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0";
   return (bytes / (1024 * 1024 * 1024)).toFixed(0);
+}
+
+export function TripDocumentSummary({ doc, itemById, b }: {
+  doc: TripDocument;
+  itemById: Map<number, Pick<TripItem, "id" | "badge" | "title">>;
+  b: (text: Bi) => string;
+}) {
+  const linked = linkedTripItemIds(doc).flatMap((id) => itemById.get(id) ?? []);
+  if (!linked.length) return doc.parsed_summary ? <div className="trip-doc-summary">{doc.parsed_summary}</div> : null;
+  return (
+    <ul className="trip-doc-summary trip-doc-links">
+      {linked.map((item) => <li key={item.id}>{[item.badge, b(item.title)].filter(Boolean).join(" · ")}</li>)}
+    </ul>
+  );
+}
+
+export function TripStubButtons<T extends TripLinkedDoc>({ docs, label, onOpen }: {
+  docs: T[]; label: string; onOpen: (doc: T) => void;
+}) {
+  if (!docs.length) return null;
+  return (
+    <span className="trip-stub-buttons">
+      {docs.map((doc) => (
+        <button key={doc.id} type="button" className="trip-stub-chip" title={doc.title} onClick={() => onOpen(doc)}>
+          <FileText size={12} strokeWidth={1.8} /> <span>{docs.length === 1 ? label : doc.title}</span>
+        </button>
+      ))}
+    </span>
+  );
 }
 
 export function readFileAsDataUrl(file: File): Promise<string> {
@@ -264,7 +295,60 @@ export function TripDocPreviewModal({
   );
 }
 
+function RecoverableTripDocuments({ tripId, attachments, onArchived }: {
+  tripId: number;
+  attachments: RecoverableTripAttachment[];
+  onArchived: () => Promise<void>;
+}) {
+  const { t, toast } = useApp();
+  const [saving, setSaving] = useState<string | null>(null);
+  const [preview, setPreview] = useState<RecoverableTripAttachment | null>(null);
+
+  async function archive(id: string, visibility: "private" | "shared") {
+    if (saving) return;
+    setSaving(id);
+    try {
+      await api(`/api/chat/attachments/${encodeURIComponent(id)}/archive-to-trip`, "POST", { project_id: tripId, visibility });
+      await onArchived();
+      toast(t("chatSavedToVaultToast"));
+    } catch {
+      toast(t("actionFailed"));
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  const doc = preview && attachments.some((att) => att.id === preview.id) ? {
+    title: preview.original_name.replace(/\.[^.]+$/, "") || t("chatImage"),
+    ext: preview.mime_type.split("/")[1],
+    original_name: preview.original_name,
+    mime_type: preview.mime_type,
+    file_url: `/api/chat/attachments/${encodeURIComponent(preview.id)}?recovery=1`,
+  } : null;
+  return (
+    <section className="card pad stack">
+      <h3>{t("tripRecoverHeading")}</h3>
+      <p className="muted small">{t("tripRecoverOwnerHelp")}</p>
+      {attachments.map((att) => (
+        <div key={att.id} className="list-row">
+          <span className="grow">
+            <strong>{att.original_name}</strong> <small>{formatBytes(att.byte_size)}</small>
+            {att.match === "suggested" && <small className="block muted">{t("tripRecoverPossible")}</small>}
+          </span>
+          <div className="row-gap wrap">
+            <button type="button" className="btn ghost sm" onClick={() => setPreview(att)}>{t("tripDocPreview")}</button>
+            <button type="button" className="btn sm" disabled={saving !== null} onClick={() => void archive(att.id, "private")}>{t("tripRecoverPrivate")}</button>
+            <button type="button" className="btn sm" disabled={saving !== null} onClick={() => void archive(att.id, "shared")}>{t("tripRecoverShared")}</button>
+          </div>
+        </div>
+      ))}
+      <TripDocPreviewModal doc={doc} t={t} onClose={() => setPreview(null)} />
+    </section>
+  );
+}
+
 export function TripVaultPanel({
+  loadFailed,
   trip,
   hub,
   items,
@@ -280,6 +364,7 @@ export function TripVaultPanel({
 }: {
   trip: Project;
   hub: TripHubState | null;
+  loadFailed: boolean;
   items: TripItem[];
   transitTraveler?: string;
   canWrite: boolean;
@@ -293,11 +378,13 @@ export function TripVaultPanel({
 }) {
   const [filter, setFilter] = useState<"all" | TripDocKind>("all");
   const [autoExtract, setAutoExtract] = useState(true);
-  const [uploadPrivate, setUploadPrivate] = useState(false);
+  const [uploadVisibility, setUploadVisibility] = useState<DocumentVisibility | null>(null);
+  const [reviewFiles, setReviewFiles] = useState<File[]>([]);
   const [togglingVisId, setTogglingVisId] = useState<string | null>(null);
   const { state: appState } = useApp();
   const myUid = appState.user.id;
   const [uploading, setUploading] = useState(false);
+  const [failedUploads, setFailedUploads] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
   const [gdriveOpen, setGdriveOpen] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
@@ -306,7 +393,7 @@ export function TripVaultPanel({
   const [cachingDocId, setCachingDocId] = useState<string | null>(null);
   const offlineStats = useOfflineVaultStats();
 
-  const gd: TripGDriveConfig = hub?.storage.gdrive ?? {
+  const gd: TripGDriveConfig = {
     configured: false,
     auth_mode: "oauth_refresh",
     folder_id: "",
@@ -314,6 +401,7 @@ export function TripVaultPanel({
     auto_sync: false,
     last_sync_at: 0,
     last_error: "",
+    ...hub?.storage.gdrive,
   };
 
   const [authMode, setAuthMode] = useState<"oauth_refresh" | "access_token">(gd.auth_mode || "oauth_refresh");
@@ -330,51 +418,65 @@ export function TripVaultPanel({
   const visibleDocs = filter === "all" ? docs : docs.filter((d) => d.doc_kind === filter);
   const itemById = new Map(items.map((it) => [it.id, it]));
 
-  async function handleFiles(fileList: FileList | File[] | null) {
-    if (!fileList || !canWrite || uploading) return;
+  const defaultVisibility = appState.user.trip_document_visibility || "private";
+  const nextVisibility = uploadVisibility ?? defaultVisibility;
+
+  function pickFiles(fileList: FileList | null) {
+    if (!fileList?.length || !canWrite || uploading) return;
     const files = Array.from(fileList);
-    if (!files.length) return;
+    if (files.length > 1) setReviewFiles(files);
+    else void handleFiles([{ file: files[0], visibility: nextVisibility }]);
+  }
+
+  async function handleFiles(files: TripUploadFile[]) {
+    setReviewFiles([]);
+    setUploadVisibility(null);
     setUploading(true);
+    setFailedUploads([]);
+    const failures: string[] = [];
     let totalAddedItems = 0;
     let uploadedCount = 0;
     try {
-      for (const file of files) {
+      for (const { file, visibility } of files) {
         const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
         const maxB = isPdf ? 15 * 1024 * 1024 : 8 * 1024 * 1024;
         if (file.size <= 0 || file.size > maxB) {
-          toast(isPdf ? t("chatPdfSize") : t("chatImageSize"));
+          failures.push(`${file.name} · ${t(isPdf ? "chatPdfSize" : "chatImageSize")}`);
           continue;
         }
-        const dataUrl = await readFileAsDataUrl(file);
-        const res = await api<{ document: TripDocument; committed_ids: number[] }>(
-          `/api/trips/${trip.id}/documents`,
-          "POST",
-          {
-            filename: file.name,
-            mime_type: isPdf ? "application/pdf" : file.type,
-            data_url: dataUrl,
-            auto_parse: autoExtract,
-            auto_commit: autoExtract,
-            transit_traveler: transitTraveler,
-            visibility: uploadPrivate ? "private" : "shared",
-          },
-        );
-        if (res.document?.file_url) {
-          void cacheBlobDirect(res.document.file_url, file, isPdf ? "application/pdf" : file.type);
+        try {
+          const dataUrl = await readFileAsDataUrl(file);
+          const res = await api<{ document: TripDocument; committed_ids: number[] }>(
+            `/api/trips/${trip.id}/documents`,
+            "POST",
+            {
+              filename: file.name,
+              mime_type: isPdf ? "application/pdf" : file.type,
+              data_url: dataUrl,
+              auto_parse: autoExtract,
+              auto_commit: autoExtract,
+              transit_traveler: transitTraveler,
+              visibility,
+            },
+          );
+          uploadedCount++;
+          totalAddedItems += res.committed_ids?.length ?? 0;
+          if (res.document?.file_url) {
+            void cacheBlobDirect(res.document.file_url, file, isPdf ? "application/pdf" : file.type).catch(() => undefined);
+          }
+          if (filter !== "all" && res.document.doc_kind !== filter) setFilter("all");
+        } catch {
+          failures.push(file.name);
         }
-        uploadedCount++;
-        totalAddedItems += res.committed_ids?.length ?? 0;
       }
+      setFailedUploads(failures);
       if (uploadedCount > 0) {
         await Promise.all([onRefreshHub(), onReloadState()]);
-        if (totalAddedItems > 0) {
-          toast(t("tripVaultParsedToast", { n: totalAddedItems }));
-        } else {
-          toast(t("tripVaultUploadedToast"));
+        if (!failures.length) {
+          toast(totalAddedItems > 0 ? t("tripVaultParsedToast", { n: totalAddedItems }) : t("tripVaultUploadedToast"));
         }
       }
-    } catch {
-      toast(t("actionFailed"));
+      if (failures.length) toast(t("tripVaultUploadResult", { ok: uploadedCount, failed: failures.length }));
     } finally {
       setUploading(false);
     }
@@ -578,12 +680,12 @@ export function TripVaultPanel({
               </label>
               <label className="row-gap small">
                 <span><Lock size={12} strokeWidth={1.8} /> {t("tripVaultUploadPrivate")}</span>
-                <Switch checked={uploadPrivate} onChange={setUploadPrivate} label={t("tripVaultUploadPrivate")} />
+                <Switch checked={nextVisibility === "private"} onChange={(next) => setUploadVisibility(next ? "private" : "shared")} label={t("tripVaultUploadPrivate")} />
               </label>
             </div>
           )}
         </div>
-        {trip.members.length > 1 && <p className="muted small">{t("tripVaultSharedHint")}</p>}
+        {canWrite && <TripVisibilityPreference />}
 
         {canWrite && (
           <label
@@ -594,7 +696,7 @@ export function TripVaultPanel({
             onDrop={(e) => {
               e.preventDefault();
               setDragging(false);
-              void handleFiles(e.dataTransfer.files);
+              pickFiles(e.dataTransfer.files);
             }}
           >
             <span className="trip-vault-drop-ic"><Upload size={18} strokeWidth={1.8} /></span>
@@ -606,13 +708,19 @@ export function TripVaultPanel({
               multiple
               disabled={uploading}
               onChange={(e) => {
-                void handleFiles(e.currentTarget.files);
+                pickFiles(e.currentTarget.files);
                 e.currentTarget.value = "";
               }}
             />
           </label>
         )}
 
+        {failedUploads.length > 0 && (
+          <div role="status" className="notice warn small">
+            <strong>{t("tripVaultFailedUploads")}</strong>
+            <ul>{failedUploads.map((filename, index) => <li key={index}>{filename}</li>)}</ul>
+          </div>
+        )}
         <div className="chips">
           {DOC_KIND_FILTERS.map((f) => (
             <button
@@ -627,12 +735,21 @@ export function TripVaultPanel({
           ))}
         </div>
 
-        {visibleDocs.length === 0 ? (
+        {!hub ? (
+          <div role="status">
+            <Empty>{t(loadFailed ? "tripVaultLoadFailed" : "tripVaultLoading")}</Empty>
+            {loadFailed && <button type="button" className="btn sm" onClick={() => void onRefreshHub()}>{t("weekRetry")}</button>}
+          </div>
+        ) : visibleDocs.length === 0 && docs.length > 0 ? (
+          <div role="status">
+            <Empty>{t("tripVaultFilterEmpty")}</Empty>
+            <button type="button" className="btn sm" onClick={() => setFilter("all")}>{t("tripVaultShowAll")}</button>
+          </div>
+        ) : !visibleDocs.length ? (
           <Empty>{t("tripVaultEmpty")}</Empty>
         ) : (
           <div className="trip-doc-grid">
             {visibleDocs.map((doc) => {
-              const linked = doc.trip_item_id ? itemById.get(doc.trip_item_id) : undefined;
               const isPdf = doc.ext === "pdf" || doc.mime_type === "application/pdf";
               return (
                 <article key={doc.id} className="trip-doc-card">
@@ -648,11 +765,7 @@ export function TripVaultPanel({
                         </div>
                       </div>
                     </div>
-                    {(doc.parsed_summary || linked) && (
-                      <div className="trip-doc-summary">
-                        {linked ? `${linked.badge ? `${linked.badge} · ` : ""}${b(linked.title)}` : doc.parsed_summary}
-                      </div>
-                    )}
+                    <TripDocumentSummary doc={doc} itemById={itemById} b={b} />
                     <div className="trip-doc-badges">
                       <span className="badge">{t(`tripDocKind_${doc.doc_kind}`)}</span>
                       {doc.visibility === "private" ? (
@@ -665,7 +778,7 @@ export function TripVaultPanel({
                           <Check size={11} strokeWidth={2.2} /> {t("offlineReadyBadge")}
                         </span>
                       )}
-                      {linked && <span className="badge pin"><Link2 size={11} /> {t("tripDocLinkedBadge")}</span>}
+                      {linkedTripItemIds(doc).length > 0 && <span className="badge pin"><Link2 size={11} /> {t("tripDocLinkedBadge")}</span>}
                       {doc.gdrive_file_id && (
                         <span className="badge shield"><Cloud size={11} /> {t("tripGdriveSyncedBadge")}</span>
                       )}
@@ -743,6 +856,14 @@ export function TripVaultPanel({
           </div>
         )}
       </section>
+
+      {reviewFiles.length > 0 && (
+        <TripFileReview files={reviewFiles} initial={nextVisibility} acceptLabel={t("tripUploadConfirmed")}
+          onAccept={(entries) => void handleFiles(entries)} onClose={() => setReviewFiles([])} />
+      )}
+      {canWrite && !!hub?.recoverable_attachments?.length && (
+        <RecoverableTripDocuments tripId={trip.id} attachments={hub.recoverable_attachments} onArchived={onRefreshHub} />
+      )}
 
       {gdriveOpen && (
         <Modal title={t("tripGdriveModalTitle")} closeLabel={t("close")} onClose={() => setGdriveOpen(false)}>

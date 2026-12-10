@@ -19,6 +19,27 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "companion_record_lookup":
+    case "debt_repayments": {
+      const debt = visual === "debt_repayments";
+      const rows = debt
+        ? (zh ? ["垫付", "已还", "未还"] : ["Advanced", "Repaid", "Outstanding"])
+        : (zh ? ["查找任务", "核对目标项目", "确认移动"] : ["Find task", "Check destination", "Confirm move"]);
+      const values = debt ? ["1,200.00", "300.00", "900.00"]
+        : (zh ? ["项目简报", "春季计划", "已完成"] : ["Project brief", "Spring plan", "Done"]);
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          {rows.map((label, index) => (
+            <g key={label} transform={`translate(26 ${22 + index * 39})`}>
+              <rect width="308" height="33" rx="6" className={index === 2 ? "rn-card-tint" : "rn-card-surface"} />
+              <text x="14" y="21" className="rn-txt-bold">{label}</text>
+              <text x="294" y="21" textAnchor="end" className="rn-mono-accent">{values[index]}</text>
+            </g>
+          ))}
+        </svg>
+      );
+    }
     case "triage_current_duties":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
@@ -256,7 +277,7 @@ function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; local
           <g className="rn-slide-b">
             <rect x="182" y="20" width="156" height="116" rx="10" className="rn-card-surface" />
             <rect x="190" y="28" width="140" height="24" rx="6" className="rn-card-tint" />
-            <text x="200" y="44" className="rn-mono-sm">@briedgy</text>
+            <text x="200" y="44" className="rn-mono-sm">@avery</text>
             <rect x="190" y="60" width="140" height="66" rx="8" fill="var(--accent)" fillOpacity="0.13" stroke="var(--accent)" strokeOpacity="0.4" />
             <text x="260" y="79" textAnchor="middle" className="rn-txt-bold">{zh ? "未注册账号智能引导" : "Smart External Fallback"}</text>
             <text x="260" y="96" textAnchor="middle" className="rn-mono-sm">{zh ? "一键存入联络舱关系网" : "Save to Connections"}</text>

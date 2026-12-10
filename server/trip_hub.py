@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import time
 import urllib.error
 import urllib.parse
@@ -18,7 +19,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-from . import agent_brain, config, ops, timezones, travel
+from . import agent_brain, config, ops, timezones, travel, trip_document_links as links
 from .security import hash_password, verify_password
 
 ALLOWED_VAULT_MIMES = {
@@ -108,6 +109,27 @@ _BT_ET_RE = re.compile(rb"BT\b(.*?)ET\b", re.DOTALL)
 _TJ_ARRAY_RE = re.compile(rb"\[(.*?)\]\s*TJ\b", re.DOTALL)
 _TJ_SINGLE_RE = re.compile(rb"(\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]+>)\s*(?:Tj|'|\"|\bT\*)")
 _TOKEN_IN_ARRAY_RE = re.compile(rb"\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]+>|-?\d+(?:\.\d+)?")
+
+_PDF_NUM = rb"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+_TEXT_MOVE = re.compile(rb"(?<!\S)((?:" + _PDF_NUM + rb"\s+){6})Tm\b|(?<!\S)(" + _PDF_NUM
+                        + rb")\s+(" + _PDF_NUM + rb")\s+T[dD]\b|(?<!\S)T\*(?!\S)")
+
+
+def _pdf_line_move(operations, y):
+    """Track PDF text-line positions between shown strings, leaving same-baseline fragments together."""
+    moved = False
+    for match in _TEXT_MOVE.finditer(operations):
+        if match[1]:
+            new_y = float(match[1].split()[-1])
+            moved |= y is not None and abs(y - new_y) > 0.01
+            y = new_y
+        elif match[3]:
+            dy = float(match[3])
+            moved |= abs(dy) > 0.01
+            y = None if y is None else y + dy
+        else:
+            moved, y = True, None
+    return moved, y
 
 
 def _decode_utf16be_hex(hex_bytes: bytes) -> str:
@@ -292,19 +314,23 @@ def extract_pdf_text(raw: bytes, max_chars: int = 8000) -> str:
             continue
         for block in _BT_ET_RE.findall(stream):
             pieces: list[str] = []
-            pos = 0
+            last_end, baseline = 0, 0.0
             # Walk TJ arrays and Tj singles in stream order
-            events: list[tuple[int, str, bytes]] = []
+            events: list[tuple[int, int, str, bytes]] = []
             for am in _TJ_ARRAY_RE.finditer(block):
-                events.append((am.start(), "arr", am.group(1)))
+                events.append((am.start(), am.end(), "arr", am.group(1)))
             for sm in _TJ_SINGLE_RE.finditer(block):
                 # Skip tokens inside an already matched TJ array
-                events.append((sm.start(), "tok", sm.group(1)))
+                events.append((sm.start(), sm.end(), "tok", sm.group(1)))
             events.sort(key=lambda x: x[0])
             arr_spans = [(am.start(), am.end()) for am in _TJ_ARRAY_RE.finditer(block)]
-            for start_pos, kind, payload in events:
+            for start_pos, end_pos, kind, payload in events:
                 if kind == "tok" and any(a <= start_pos < b for a, b in arr_spans):
                     continue
+                moved, baseline = _pdf_line_move(block[last_end:start_pos], baseline)
+                if pieces and (moved or block[end_pos - 1:end_pos] in (b"'", b'"')):
+                    pieces.append("\n")
+                last_end = end_pos
                 if kind == "tok":
                     s = _decode_pdf_token(payload, cmap)
                     if s:
@@ -328,7 +354,6 @@ def extract_pdf_text(raw: bytes, max_chars: int = 8000) -> str:
             joined = "".join(pieces).strip()
             if joined:
                 lines.append(joined)
-            pos += 1
 
     # Also inspect uncompressed literal strings (e.g. /Title or simple PDF generators without streams)
     if not lines:
@@ -399,6 +424,19 @@ def _vault_project_dir(project_id: int, *, create: bool = False) -> Path:
     return root
 
 
+def document_visibility(db, uid: int | None, override: str | None = None) -> str:
+    if uid is None:
+        return "shared"  # A public-link guest has no private account vault.
+    if override is not None:
+        if override not in ("shared", "private"):
+            raise ValueError("invalid document visibility")
+        return override
+    row = db.execute("SELECT trip_document_visibility FROM users WHERE id=?", (uid,)).fetchone()
+    if not row:
+        raise ValueError("uploader account is unavailable")
+    return row[0]
+
+
 def save_vault_document(
     db,
     *,
@@ -410,26 +448,28 @@ def save_vault_document(
     title: str = "",
     doc_kind: str = "",
     trip_item_id: int | None = None,
+    trip_item_ids=(),
     uploader_user_id: int | None = None,
     uploader_name: str = "",
     extracted_text: str = "",
     parsed_summary: str = "",
-    visibility: str = "shared",
+    visibility: str | None = None,
 ) -> dict[str, Any]:
-    visibility = visibility if visibility in ("shared", "private") else "shared"
+    ids = links.validate_items(db, project_id, ([trip_item_id] if trip_item_id is not None else []) + list(trip_item_ids))
+    visibility = document_visibility(db, uploader_user_id, visibility)
+    safe_orig = re.sub(r"[\x00-\x1f/\\]+", "_", (original_name or f"voucher.{ext}").strip())[:160]
     sha = hashlib.sha256(raw).hexdigest()
     existing = db.execute(
-        "SELECT * FROM trip_documents WHERE project_id=? AND sha256=? LIMIT 1",
-        (project_id, sha),
+        "SELECT * FROM trip_documents WHERE project_id=? AND sha256=? AND original_name=? "
+        "AND uploader_user_id IS ? AND COALESCE(visibility,'shared')=? "
+        "AND (uploader_user_id IS NOT NULL OR uploader_name=?) ORDER BY created_at,id LIMIT 1",
+        (project_id, sha, safe_orig, uploader_user_id, visibility, (uploader_name or "Orbit").strip()[:60]),
     ).fetchone()
     if existing:
-        if trip_item_id and not existing["trip_item_id"]:
-            db.execute("UPDATE trip_documents SET trip_item_id=? WHERE id=?", (trip_item_id, existing["id"]))
-            existing = db.execute("SELECT * FROM trip_documents WHERE id=?", (existing["id"],)).fetchone()
-        return serialize_document(existing)
+        ids = links.append_items(db, project_id, existing["id"], ids)
+        return serialize_document(existing, linked_ids=ids)
 
     doc_id = secrets.token_hex(16)
-    safe_orig = re.sub(r"[\x00-\x1f/\\]+", "_", (original_name or f"voucher.{ext}").strip())[:160]
     clean_title = (title or Path(safe_orig).stem or f"Trip Voucher").strip()[:120]
     kind = doc_kind if doc_kind in DOC_KINDS else infer_doc_kind(safe_orig, extracted_text)
     rel_path = f"trip_vault/{int(project_id)}/{doc_id}.{ext}"
@@ -450,7 +490,7 @@ def save_vault_document(
         (
             doc_id,
             int(project_id),
-            trip_item_id,
+            ids[0] if ids else None,
             uploader_user_id,
             (uploader_name or "Orbit").strip()[:60],
             clean_title,
@@ -469,7 +509,45 @@ def save_vault_document(
         ),
     )
     row = db.execute("SELECT * FROM trip_documents WHERE id=?", (doc_id,)).fetchone()
-    return serialize_document(row)
+    return serialize_document(row, linked_ids=links.append_items(db, project_id, doc_id, ids))
+
+
+def archive_chat_original(db, project_id, att, raw, extracted, uploader_name, *, visibility=None,
+                          trip_item_id=None, trip_item_ids=(), manual=False):
+    """One archive per chat attachment and trip, even after the owner changes sharing later."""
+    uid = att["user_id"]
+    link = db.execute("SELECT document_id FROM chat_trip_archives WHERE attachment_id=? AND project_id=?",
+                      (att["id"], project_id)).fetchone()
+    existing = None
+    if link:
+        existing = db.execute("SELECT * FROM trip_documents WHERE id=? AND project_id=? AND uploader_user_id=?",
+                              (link[0], project_id, uid)).fetchone()
+        if not existing and not manual:
+            # Confirming an old itinerary proposal must not recreate a deleted original.
+            return None
+    filename = att["original_name"] or f"chat-{att['id'][:8]}.{att['ext']}"
+    if not existing and att["visibility"] is None:
+        # Pre-preference attachments have no archive mapping. Preserve existing originals
+        # (including the uploader’s later visibility changes) before materializing a new one.
+        existing = db.execute(
+            "SELECT * FROM trip_documents WHERE project_id=? AND uploader_user_id=? AND sha256=? "
+            "AND original_name=? ORDER BY (visibility='private') DESC, created_at,id LIMIT 1",
+            (project_id, uid, att["sha256"], filename),
+        ).fetchone()
+    if existing:
+        ids = ([trip_item_id] if trip_item_id is not None else []) + list(trip_item_ids)
+        doc = serialize_document(existing, linked_ids=links.append_items(db, project_id, existing["id"], ids))
+    else:
+        doc = save_vault_document(
+            db, project_id=project_id, raw=raw, mime_type=att["mime_type"], ext=att["ext"],
+            original_name=filename, title=Path(filename).stem, doc_kind=infer_doc_kind(filename, extracted),
+            trip_item_id=trip_item_id, trip_item_ids=trip_item_ids, uploader_user_id=uid, uploader_name=uploader_name,
+            extracted_text=extracted, visibility=visibility or att["visibility"],
+        )
+    db.execute("INSERT INTO chat_trip_archives(attachment_id,project_id,document_id) VALUES(?,?,?) "
+               "ON CONFLICT(attachment_id,project_id) DO UPDATE SET document_id=excluded.document_id",
+               (att["id"], project_id, doc["id"]))
+    return doc
 
 
 def read_vault_document_bytes(doc_row) -> tuple[bytes, Path]:
@@ -491,9 +569,11 @@ def delete_vault_file_on_disk(local_rel_path: str) -> None:
         target.unlink(missing_ok=True)
 
 
-def serialize_document(row, *, public_token: str = "") -> dict[str, Any]:
+def serialize_document(row, *, db=None, linked_ids=None, public_token: str = "") -> dict[str, Any]:
     doc_id = row["id"]
     pid = int(row["project_id"])
+    if linked_ids is None:
+        linked_ids = links.item_ids(db, pid, doc_id) if db is not None else ([row["trip_item_id"]] if row["trip_item_id"] else [])
     if public_token:
         download_url = f"/api/public/trip-coop/{public_token}/documents/{doc_id}/file"
     else:
@@ -502,7 +582,8 @@ def serialize_document(row, *, public_token: str = "") -> dict[str, Any]:
     return {
         "id": doc_id,
         "project_id": pid,
-        "trip_item_id": row["trip_item_id"],
+        "trip_item_id": linked_ids[0] if linked_ids else None,
+        "trip_item_ids": linked_ids,
         "uploader_user_id": row["uploader_user_id"],
         "visibility": (row["visibility"] if "visibility" in keys else "shared") or "shared",
         "uploader_name": row["uploader_name"] or "Orbit",
@@ -523,29 +604,33 @@ def serialize_document(row, *, public_token: str = "") -> dict[str, Any]:
     }
 
 
-def vault_storage_stats(db, project_id: int, owner_uid: int) -> dict[str, Any]:
+def vault_storage_stats(db, project_id: int, owner_uid: int, viewer_uid: int | None) -> dict[str, Any]:
     try:
         usage = shutil.disk_usage(config.data_dir())
         total_b, free_b = int(usage.total), int(usage.free)
     except OSError:
         total_b, free_b = 0, 0
     trip_row = db.execute(
-        "SELECT COUNT(*) AS cnt, COALESCE(SUM(byte_size), 0) AS bytes FROM trip_documents WHERE project_id=?",
-        (project_id,),
+        "SELECT COUNT(*) AS cnt, COALESCE(SUM(byte_size), 0) AS bytes FROM trip_documents WHERE project_id=? "
+        "AND (COALESCE(visibility,'shared')='shared' OR uploader_user_id=?)",
+        (project_id, viewer_uid),
     ).fetchone()
-    acct_row = db.execute(
-        "SELECT COALESCE(SUM(d.byte_size), 0) AS bytes FROM trip_documents d "
-        "JOIN projects p ON p.id=d.project_id WHERE p.owner_id=?",
-        (owner_uid,),
-    ).fetchone()
-    return {
+    gdrive = get_gdrive_config_public(db, owner_uid)
+    stats = {
         "server_total_bytes": total_b,
         "server_free_bytes": free_b,
-        "trip_doc_count": int(trip_row["cnt"] or 0),
-        "trip_used_bytes": int(trip_row["bytes"] or 0),
-        "account_used_bytes": int(acct_row["bytes"] or 0),
-        "gdrive": get_gdrive_config_public(db, owner_uid),
+        "trip_doc_count": int(trip_row["cnt"]),
+        "trip_used_bytes": int(trip_row["bytes"]),
+        "gdrive": {"configured": gdrive["configured"]},
     }
+    if viewer_uid == owner_uid:
+        stats["gdrive"] = gdrive
+        stats["account_used_bytes"] = db.execute(
+            "SELECT COALESCE(SUM(d.byte_size),0) FROM trip_documents d JOIN projects p ON p.id=d.project_id "
+            "WHERE p.owner_id=? AND (COALESCE(d.visibility,'shared')='shared' OR d.uploader_user_id=?)",
+            (owner_uid, owner_uid),
+        ).fetchone()[0]
+    return stats
 
 
 # ---------- Optional Google Drive Backup Connector ----------
@@ -730,7 +815,7 @@ def sync_doc_to_gdrive(db, owner_uid: int, doc_row) -> dict[str, Any]:
             (now, owner_uid),
         )
         updated = db.execute("SELECT * FROM trip_documents WHERE id=?", (doc_row["id"],)).fetchone()
-        return serialize_document(updated)
+        return serialize_document(updated, db=db)
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, RuntimeError, OSError, ValueError) as exc:
         err_msg = str(exc)[:200]
         if isinstance(exc, urllib.error.HTTPError) and exc.fp:
@@ -788,13 +873,114 @@ def coop_settings_dict(project_row) -> dict[str, Any]:
     }
 
 
+_FLIGHT_NUMBER = re.compile(r"(?<![A-Z0-9])([A-Z]{2}|[0-9][A-Z]|[A-Z][0-9])[ -]?(\d{1,4}[A-Z]?)(?![A-Z0-9])", re.I | re.ASCII)
+_BOOKING_ORIGINAL = re.compile(r"机票|登机牌|电子客票|住宿确认|酒店订单|铁路车票|预订凭证|"
+                               r"boarding[ _-]?pass|flight[ _-]?(?:ticket|confirmation)|e[ _-]?ticket|booking[ _-]?confirmation", re.I)
+
+
+def _flight_numbers(text):
+    return {(airline + number).upper() for airline, number in _FLIGHT_NUMBER.findall(text)}
+
+
+def _applied_trip_reply(reply, pid, item_ids):
+    if reply["action_state"] == "undone":
+        return False
+    try:
+        action = json.loads(reply["action_json"] or "{}")
+        refs = json.loads(reply["applied_refs_json"] or "[]")
+    except (ValueError, TypeError):
+        return False
+    for result in action.get("results", []) if isinstance(action, dict) else ():
+        if not isinstance(result, dict) or result.get("status") != "applied":
+            continue
+        if ((result.get("type") == "create_trip" and result.get("id") == pid)
+                or (result.get("type") == "create_trip_item" and result.get("id") in item_ids)):
+            return True
+    return reply["action_state"] == "applied" and isinstance(refs, list) and any(
+        isinstance(ref, dict) and ref.get("table") == "trip_items" and ref.get("id") in item_ids for ref in refs
+    )
+
+
+def _attachment_still_present(row):
+    # A hub refresh only stats the file. Preview/archival revalidates its bytes, size and digest.
+    if not re.fullmatch(agent_brain.ATTACHMENT_ID_RE, row["id"]) or row["ext"] not in ALLOWED_VAULT_MIMES.values():
+        return False
+    try:
+        with agent_brain._attachment_directory(row["user_id"]) as directory:
+            info = os.stat(f"{row['id']}.{row['ext']}", dir_fd=directory, follow_symlinks=False)
+            return stat.S_ISREG(info.st_mode) and info.st_size == row["byte_size"]
+    except OSError:
+        return False
+
+
+def recoverable_trip_attachments(db, pid, uid):
+    """Suggest the signed-in editor's retained originals. Never open or share an attachment here."""
+    if uid is None or not db.execute(
+        "SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role IN ('owner','editor')", (pid, uid),
+    ).fetchone():
+        return []
+    rows = db.execute(
+        "SELECT a.*,m.project_id,m.content_zh,m.content_en, "
+        "(SELECT count(*) FROM chat_attachments b WHERE b.message_id=m.id AND b.user_id=a.user_id) AS attachment_count "
+        "FROM chat_attachments a JOIN agent_messages m ON m.id=a.message_id AND m.user_id=a.user_id "
+        "WHERE a.user_id=? AND a.purged_at IS NULL AND m.sender_kind='user' AND (m.project_id IS NULL OR EXISTS "
+        "(SELECT 1 FROM project_members pm WHERE pm.project_id=m.project_id AND pm.user_id=a.user_id)) "
+        "AND NOT EXISTS (SELECT 1 FROM trip_documents d WHERE d.project_id=? AND d.sha256=a.sha256 "
+        "AND d.uploader_user_id=a.user_id) "
+        "AND NOT EXISTS (SELECT 1 FROM chat_trip_archives ar WHERE ar.attachment_id=a.id AND ar.project_id=?) "
+        "ORDER BY a.created_at DESC,a.id LIMIT 200", (uid, pid, pid),
+    )
+    items = db.execute("SELECT id,kind,code_badge FROM trip_items WHERE project_id=?", (pid,)).fetchall()
+    item_ids = {r["id"] for r in items}
+    flight_numbers = set()
+    for item in items:
+        if item["kind"] == "transit":
+            flight_numbers.update(_flight_numbers(item["code_badge"]))
+    matches, replies = {}, {}
+    default_visibility = document_visibility(db, uid)
+    for row in rows:
+        mid = row["message_id"]
+        if mid not in replies:
+            replies[mid] = db.execute(
+                "SELECT substr(content_zh,1,3000) AS content_zh,substr(content_en,1,3000) AS content_en, "
+                "action_json,action_state,applied_refs_json FROM agent_messages WHERE user_id=? AND sender_kind='agent' "
+                "AND id>? AND id<coalesce((SELECT min(id) FROM agent_messages WHERE user_id=? AND sender_kind='user' "
+                "AND id>?),9223372036854775807) ORDER BY id LIMIT 4", (uid, mid, uid, mid),
+            ).fetchall()
+        turn = replies[mid]
+        filename = row["original_name"]
+        one = row["attachment_count"] == 1
+        file_hint = bool(_BOOKING_ORIGINAL.search(filename))
+        user_text = row["content_zh"] + " " + row["content_en"]
+        declared = bool(_BOOKING_ORIGINAL.search(user_text))
+        applied = any(_applied_trip_reply(reply, pid, item_ids) for reply in turn)
+        if (applied and (one or file_hint)) or (row["project_id"] == pid and (file_hint or (one and declared))):
+            match = "confirmed"
+        else:
+            text = " ".join([user_text, *(r["content_zh"] + " " + r["content_en"] for r in turn)])
+            if not (one or file_hint) or len(_flight_numbers(text) & flight_numbers) < 2:
+                continue
+            match = "suggested"
+        prior = matches.get(row["sha256"])
+        if prior and (prior["match"] == "confirmed" or match == "suggested"):
+            continue
+        if _attachment_still_present(row):
+            matches[row["sha256"]] = {
+                "id": row["id"], "original_name": filename, "mime_type": row["mime_type"], "byte_size": row["byte_size"],
+                "created_at": row["created_at"], "url": f"/api/chat/attachments/{row['id']}", "match": match,
+                "visibility": row["visibility"] or default_visibility,
+            }
+    return sorted(matches.values(), key=lambda item: (item["match"] != "confirmed", -item["created_at"]))[:12]
+
+
 def build_trip_hub_state(db, project_row, *, viewer_is_owner: bool = False, viewer_uid: int | None = None) -> dict[str, Any]:
     pid = int(project_row["id"])
     owner_uid = int(project_row["owner_id"])
     ensure_coop_token(db, pid)
     refreshed = db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
+    linked_ids = links.by_document(db, pid, viewer_uid)
     docs = [
-        serialize_document(r)
+        serialize_document(r, linked_ids=linked_ids[r["id"]])
         for r in db.execute(
             "SELECT * FROM trip_documents WHERE project_id=? "
             "AND (COALESCE(visibility,'shared')='shared' OR uploader_user_id=?) "
@@ -814,6 +1000,7 @@ def build_trip_hub_state(db, project_row, *, viewer_is_owner: bool = False, view
     return {
         "project_id": pid,
         "documents": docs,
+        "recoverable_attachments": recoverable_trip_attachments(db, pid, viewer_uid),
         "todos": todos,
         "memo": {
             "body_md": refreshed["trip_memo_md"] if "trip_memo_md" in keys else "",
@@ -821,7 +1008,7 @@ def build_trip_hub_state(db, project_row, *, viewer_is_owner: bool = False, view
             "updated_at": int(refreshed["trip_memo_updated_at"] or 0) if "trip_memo_updated_at" in keys else 0,
         },
         "coop": coop_settings_dict(refreshed),
-        "storage": vault_storage_stats(db, pid, owner_uid),
+        "storage": vault_storage_stats(db, pid, owner_uid, viewer_uid),
         "can_manage_coop": viewer_is_owner,
     }
 
@@ -927,9 +1114,10 @@ def build_public_trip_coop_payload(db, project_row, token: str) -> dict[str, Any
     convergences = travel.compute_trip_convergences(dict(project_row), [dict(r) for r in items_rows], travelers)
     inc_vault = bool(project_row["coop_include_vault"])
     inc_memo = bool(project_row["coop_include_memo"])
+    linked_ids = links.by_document(db, pid) if inc_vault else {}
     docs = (
         [
-            serialize_document(r, public_token=token)
+            serialize_document(r, public_token=token, linked_ids=linked_ids[r["id"]])
             for r in db.execute(
                 "SELECT * FROM trip_documents WHERE project_id=? AND COALESCE(visibility,'shared')='shared' "
                 "ORDER BY created_at DESC, id DESC",

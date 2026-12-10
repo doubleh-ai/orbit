@@ -1,0 +1,172 @@
+"""Per-account trip-original defaults and per-file overrides through every authenticated upload surface."""
+
+import base64
+
+import pytest
+from fastapi.testclient import TestClient
+
+from server import app as app_mod, db as db_mod, trip_hub
+from test_v0140_trip_hub import make_flate_pdf
+from test_v0171_coop_fixes import _setup
+
+
+@pytest.fixture()
+def travel_pair(tmp_path, monkeypatch):
+    return _setup(tmp_path, monkeypatch)
+
+
+def pdf(title):
+    return base64.b64encode(make_flate_pdf([title])).decode()
+
+
+def chat_file(actor, filename, **extra):
+    response = actor.post("/api/chat/attachments", {
+        "filename": filename, "mime_type": "application/pdf", "data_base64": pdf(filename), **extra,
+    })
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def visible(actor, trip):
+    return {d["original_name"]: d for d in actor.get(f"/api/trips/{trip}/hub").json()["documents"]}
+
+
+def set_default(actor, value):
+    res = actor.patch("/api/me/preferences", {"trip_document_visibility": value})
+    assert res.status_code == 200
+    assert res.json()["user"]["trip_document_visibility"] == value
+
+
+def test_default_persists_across_sessions_and_reclassifies_only_the_selected_file(travel_pair, monkeypatch):
+    maya, jo, trip = travel_pair
+    assert jo.get("/api/me").json()["user"]["trip_document_visibility"] == "shared"
+    set_default(jo, "private")
+    with TestClient(app_mod.app) as next_session:
+        login = next_session.post("/api/auth/login", json={"username": "jodemo", "password": "orbit-password-123"})
+        assert login.status_code == 200
+        assert next_session.get("/api/state").json()["user"]["trip_document_visibility"] == "private"
+    assert maya.get("/api/me").json()["user"]["trip_document_visibility"] == "shared"
+
+    def upload(name, **extra):
+        res = jo.post(f"/api/trips/{trip}/documents", {
+            "filename": name, "mime_type": "application/pdf", "auto_parse": False,
+            "data_url": "data:application/pdf;base64," + pdf(name), **extra,
+        })
+        assert res.status_code == 201, res.text
+        return res.json()["document"]
+
+    private = upload("my-ticket.pdf")
+    shared = upload("our-booking.pdf", visibility="shared")
+    assert private["visibility"] == "private" and shared["visibility"] == "shared"
+    assert set(visible(maya, trip)) == {"our-booking.pdf"}
+    assert maya.get(private["file_url"]).status_code == 404
+    assert maya.patch(f"/api/trips/{trip}/documents/{shared['id']}", {"visibility": "private"}).status_code == 403
+
+    # Trip-wide Drive backup must never receive J's private originals, even on the owner's account.
+    synced = []
+    monkeypatch.setattr(trip_hub, "sync_doc_to_gdrive", lambda db, owner, row: synced.append(row["id"]))
+    assert maya.post(f"/api/trips/{trip}/gdrive/sync-all", {}).status_code == 200
+    assert synced == [shared["id"]]
+    assert jo.post(f"/api/trips/{trip}/documents/{private['id']}/sync-gdrive", {}).status_code == 409
+    assert maya.post(f"/api/trips/{trip}/documents/{private['id']}/sync-gdrive", {}).status_code == 404
+
+    set_default(jo, "shared")
+    assert set(visible(maya, trip)) == {"our-booking.pdf"}
+    assert jo.patch(f"/api/trips/{trip}/documents/{shared['id']}", {"visibility": "private"}).status_code == 200
+    assert maya.get(shared["file_url"]).status_code == 404
+    assert jo.patch(f"/api/trips/{trip}/documents/{private['id']}", {"visibility": "shared"}).status_code == 200
+    assert set(visible(maya, trip)) == {"my-ticket.pdf"}
+
+
+def test_booking_parse_and_bearer_shortcut_honor_default_and_file_override(travel_pair):
+    maya, jo, trip = travel_pair
+    set_default(jo, "private")
+    parse = jo.post(f"/api/trips/{trip}/ingest/parse", {
+        "filename": "parser.pdf", "image_data_url": "data:application/pdf;base64," + pdf("2031-04-12 NH959 ITM 14:10 -> NKG 16:00"),
+    })
+    assert parse.status_code == 200, parse.text
+    assert parse.json()["vault_doc"]["visibility"] == "private"
+    token = jo.get("/api/pwa/status").json()["ingest_token"]
+    with TestClient(app_mod.app) as shortcut:
+        for name, extra in (("shortcut-default.pdf", {}), ("shortcut-shared.pdf", {"visibility": "shared"})):
+            result = shortcut.post("/api/pwa/quick-ingest", headers={"Authorization": f"Bearer {token}"}, json={
+                "trip_id": trip, "target": "booking", "filename": name,
+                "image_data_url": "data:application/pdf;base64," + pdf(name), **extra,
+            })
+            assert result.status_code == 201 and result.json()["document_id"]
+    assert set(visible(maya, trip)) == {"shortcut-shared.pdf"}
+    assert visible(jo, trip)["shortcut-default.pdf"]["visibility"] == "private"
+
+
+def test_chat_batch_freezes_defaults_and_confirmation_respects_later_privacy_change(travel_pair, monkeypatch):
+    maya, jo, trip = travel_pair
+    set_default(jo, "private")
+    first = chat_file(jo, "first.pdf")
+    second = chat_file(jo, "second.pdf", visibility="shared")
+    assert first["visibility"] == "private" and second["visibility"] == "shared"
+    set_default(jo, "shared")
+    # Simulate a final plan from the configured model; storage, permissions and approval use real code.
+    def plan(*args, **kwargs):
+        return {"model": "fixture", "prompt_tokens": 10, "completion_tokens": 10,
+                "plan": {"reply_kind": "proposal", "reply": "请确认航班", "actions": [{
+                    "type": "create_trip_item", "trip_id": trip, "kind": "flight", "title": "ITM → NKG",
+                    "badge": "NH123", "date": "2031-04-12", "start_time": "09:00", "travelers": ["jodemo"],
+                }]}}
+    monkeypatch.setattr(app_mod.llm, "try_live_plan", plan)
+    invalid = jo.post("/api/chat/send", {"message": "files", "attachment_ids": [first["id"]],
+                                          "attachment_visibility": {second["id"]: "private"}})
+    assert invalid.status_code == 422
+    send = jo.post("/api/chat/send", {
+        "message": "请添加J的航班", "cabin": "trips", "project_id": trip, "attachment_ids": [first["id"], second["id"]],
+        "attachment_visibility": {second["id"]: "shared"},
+    })
+    assert send.status_code == 200, send.text
+    bot = send.json()["messages"][-1]
+    assert set(visible(maya, trip)) == {"second.pdf"}
+    original = visible(jo, trip)["second.pdf"]
+    jo.patch(f"/api/trips/{trip}/documents/{original['id']}", {"visibility": "private"})
+    apply = jo.post(f"/api/chat/messages/{bot['id']}/action", {"action": "approve"})
+    assert apply.status_code == 200, apply.text
+    assert not visible(maya, trip)
+    assert len(visible(jo, trip)) == 2 and visible(jo, trip)["second.pdf"]["id"] == original["id"]
+    retry = jo.post(f"/api/chat/attachments/{second['id']}/archive-to-trip", {"project_id": trip})
+    assert retry.status_code == 201 and retry.json()["document"]["id"] == original["id"]
+    assert retry.json()["document"]["visibility"] == "private"
+
+
+def test_send_time_override_and_unstamped_legacy_original(travel_pair):
+    maya, jo, trip = travel_pair
+    first = chat_file(jo, "sent-as-private.pdf", visibility="shared")
+    other = chat_file(jo, "legacy.pdf")
+    pending = chat_file(jo, "manual-override.pdf", visibility="private")
+    shared = jo.post(f"/api/chat/attachments/{pending['id']}/archive-to-trip", {"project_id": trip, "visibility": "shared"})
+    assert shared.status_code == 201 and shared.json()["document"]["visibility"] == "shared"
+    send = jo.post("/api/chat/send", {"message": "请看看凭证", "cabin": "trips", "project_id": trip,
+                                       "attachment_ids": [first["id"]], "attachment_visibility": {first["id"]: "private"}})
+    assert send.status_code == 200 and visible(jo, trip)["sent-as-private.pdf"]["visibility"] == "private"
+    with db_mod.get_db() as db:
+        db.execute("UPDATE chat_attachments SET visibility=NULL WHERE id=?", (other["id"],))
+    set_default(jo, "private")
+    manual = jo.post(f"/api/chat/attachments/{other['id']}/archive-to-trip", {"project_id": trip})
+    assert manual.status_code == 201 and manual.json()["document"]["visibility"] == "private"
+    assert set(visible(maya, trip)) == {"manual-override.pdf"}
+
+
+def test_distinct_files_can_be_toggled_independently_and_guest_links_only_offer_shared(travel_pair):
+    maya, jo, trip = travel_pair
+    payload = {"filename": "first.pdf", "mime_type": "application/pdf", "auto_parse": False,
+               "data_url": "data:application/pdf;base64," + pdf("same contents")}
+    dest = f"/api/trips/{trip}/documents"
+    first = jo.post(dest, payload).json()["document"]
+    assert jo.post(dest, payload).json()["document"]["id"] == first["id"]
+    second = jo.post(dest, {**payload, "filename": "second.pdf"}).json()["document"]
+    assert first["id"] != second["id"]
+    assert jo.patch(f"{dest}/{second['id']}", {"visibility": "private"}).status_code == 200
+    assert set(visible(maya, trip)) == {"first.pdf"}
+
+    coop = maya.patch(f"/api/trips/{trip}/coop", {"enabled": True, "allow_write": True, "include_vault": True}).json()
+    path = f"/api/public/trip-coop/{coop['coop']['token']}/documents"
+    with TestClient(app_mod.app) as guest:
+        assert guest.post(path, json={**payload, "visibility": "private"}).status_code == 422
+        guest_doc = guest.post(path, json=payload).json()["document"]
+        assert guest_doc["visibility"] == "shared" and guest_doc["uploader_user_id"] is None

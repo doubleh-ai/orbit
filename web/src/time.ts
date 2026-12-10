@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { TzSnap, TzState } from "./types";
+import type { Shield, TzSnap, TzState } from "./types";
 
 /** IANA-timezone helpers built on Intl (DST-correct, no tz database shipped). */
 
@@ -177,4 +177,17 @@ export function useNowTick(): number {
     };
   }, []);
   return nowMs;
+}
+
+export function tripStatusLabel(shield: Shield) {
+  if (shield.active) return "shieldActive";
+  if (shield.days_until === 0) return "shieldToday";
+  return shield.days_until === 1 ? "shieldTomorrow" : "shieldIn";
+}
+
+export function liveTravelShield(shield: Shield | null, nowMs: number): Shield | null {
+  if (!shield?.starts_at || !shield.ends_at || !shield.departure_tz) return shield;
+  if (nowMs >= Date.parse(shield.ends_at)) return null;
+  const days = (Date.parse(shield.start_date) - Date.parse(dateIn(nowMs, shield.departure_tz))) / 86400000;
+  return { ...shield, active: nowMs >= Date.parse(shield.starts_at), days_until: Math.max(0, days) };
 }

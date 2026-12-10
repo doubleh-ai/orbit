@@ -94,7 +94,7 @@ export function RouteMapCanvas({
 }: Props) {
   const isTileMode = mapStyle === "real" || mapStyle === "amap";
   const stopsKey = useMemo(
-    () => `${useTransit ? "t" : "l"}:${mapDay}:${mapStyle}:${stops.map((s) => `${s.id}@${s.lat.toFixed(3)},${s.lon.toFixed(3)}`).join("|")}`,
+    () => `${useTransit ? "t" : "l"}:${mapDay}:${mapStyle}:${stops.map((s) => `${s.id}@${s.lat},${s.lon}`).join("|")}`,
     [stops, useTransit, mapDay, mapStyle],
   );
 
@@ -218,8 +218,8 @@ export function RouteMapCanvas({
         gx = mx;
         gy = my;
       }
-      const key = `${st.lat.toFixed(3)}:${st.lon.toFixed(3)}`;
-      if (mapDay === 0 && seen.has(key)) {
+      const key = st.kind === "transit" ? `${st.lat}:${st.lon}` : String(st.id);
+      if (mapDay === 0 && st.kind === "transit" && seen.has(key)) {
         byId.set(st.id, seen.get(key)!);
         continue;
       }
@@ -233,10 +233,10 @@ export function RouteMapCanvas({
     if (isTileMode) {
       const remapped = new Map<string, ProjectedPin>();
       for (const p of separated) {
-        remapped.set(`${p.stop.lat.toFixed(3)}:${p.stop.lon.toFixed(3)}`, p);
+        remapped.set(p.stop.kind === "transit" ? `${p.stop.lat}:${p.stop.lon}` : String(p.stop.id), p);
       }
       for (const st of stops) {
-        const hit = remapped.get(`${st.lat.toFixed(3)}:${st.lon.toFixed(3)}`);
+        const hit = remapped.get(st.kind === "transit" ? `${st.lat}:${st.lon}` : String(st.id));
         if (hit) byId.set(st.id, hit);
       }
     }
@@ -394,7 +394,7 @@ export function RouteMapCanvas({
       )}
 
       {/* Layer 3: Sequenced directional flight arcs, arrows, pins, and HUD */}
-      <svg className="map-layer-overlay" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t("tripTabMap")}>
+      <svg className="map-layer-overlay" viewBox={`0 0 ${W} ${H}`} role="group" aria-label={t("tripTabMap")}>
         {legs.map((lg, i) => {
           const seq = lg.seq ?? i + 1;
           const isFlight = useTransit || lg.kind === "transit";
@@ -629,6 +629,15 @@ export function RouteMapCanvas({
             <g
               key={st.id}
               className="map-pin"
+              data-stop-id={st.id}
+              data-lat={st.lat}
+              data-lon={st.lon}
+              role="button"
+              tabIndex={0}
+              aria-label={`${b(st.title)} · ${st.local_address}`}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelectStop(st); }
+              }}
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectStop(st);

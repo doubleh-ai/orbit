@@ -103,6 +103,7 @@ function pulseElement(el: HTMLElement | null) {
 
 function findTargetElement(intent: OrbitUiIntent): HTMLElement | null {
   const id = intent.target_id !== undefined && intent.target_id !== null ? String(intent.target_id) : "";
+  if (intent.action_id === "trips.focus_address") return document.querySelector<HTMLElement>(`[data-route-item-id="${CSS.escape(id)}"]`);
   const selectors: string[] = [];
   if (intent.target_kind === "ritual" && id) selectors.push(`[data-ritual="${CSS.escape(id)}"]`);
   if (intent.target_kind === "trip" && id) selectors.push(`[data-trip-id="${CSS.escape(id)}"]`, ".trip-head");
@@ -118,6 +119,27 @@ function findTargetElement(intent: OrbitUiIntent): HTMLElement | null {
     if (el && rectFor(el)) return el;
   }
   return document.querySelector<HTMLElement>(".cabin-stage");
+}
+
+async function prepareTarget(intent: OrbitUiIntent) {
+  if (intent.action_id !== "trips.focus_address") return findTargetElement(intent);
+  window.dispatchEvent(new CustomEvent("orbit:focus-trip-address", { detail: Number(intent.target_id) }));
+  await nextFrames(2);
+  const initial = findTargetElement(intent);
+  if (initial) return initial;
+  return new Promise<HTMLElement | null>((resolve) => {
+    const observer = new MutationObserver(() => {
+      const el = findTargetElement(intent);
+      if (el) finish(el);
+    });
+    function finish(el: HTMLElement | null) {
+      observer.disconnect();
+      window.clearTimeout(timer);
+      resolve(el);
+    }
+    const timer = window.setTimeout(() => finish(null), 12000);
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
 }
 
 function nextFrames(count = 2): Promise<void> {
@@ -261,7 +283,8 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const mode = compact ? "fast" : (overrideMode ?? (skinRef.current === "minimal" ? "fast" : execModeRef.current));
+    const guidedAddress = overrideMode === "guided" && intent.action_id === "trips.focus_address";
+    const mode = compact && !guidedAddress ? "fast" : (overrideMode ?? (skinRef.current === "minimal" ? "fast" : execModeRef.current));
     const run: ActiveRun = {
       stopped: false, controlling: false, fast: mode === "fast",
       wake: null, badgeFrame: null, highlight: null, intent, speaker,
@@ -293,7 +316,15 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
       await nextFrames(3);
       if (run.stopped) return;
       executeTarget();
-      pulseElement(findTargetElement(intent));
+      const target = await prepareTarget(intent);
+      if (run.stopped) return;
+      if (!target && intent.action_id === "trips.focus_address") {
+        showBanner(t("mapTargetMissing"));
+        activeRef.current = null;
+        return;
+      }
+      if (intent.action_id === "trips.focus_address") target?.scrollIntoView({ block: "center", behavior: "instant" });
+      pulseElement(target);
       showBanner(t("followCompleted", { label: b(intent.label) }));
       activeRef.current = null;
       return;
@@ -359,7 +390,13 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
       }
       if (run.stopped) return;
 
-      const targetEl = findTargetElement(intent);
+      const targetEl = await prepareTarget(intent);
+      if (run.stopped) return;
+      if (!targetEl && intent.action_id === "trips.focus_address") {
+        run.stopped = true;
+        showBanner(t("mapTargetMissing"));
+        return;
+      }
       const isInteractiveTarget = intent.target_kind === "ritual" || intent.target_kind === "trip" || intent.change_kind === "write";
       await animateClick(targetEl, b(intent.label), isInteractiveTarget);
       if (run.stopped) return;
@@ -460,7 +497,7 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
     <ActionBusContext.Provider value={{ execMode, setExecMode, followEnabled, setFollowEnabled, isControlling, enqueue }}>
       <BannerContext.Provider value={{ banner, jumpNow, toggleMode, toggleFollow }}>
         {children}
-        <div className="agent-cursor-stage" aria-hidden="true" hidden={!cursorVisible}>
+        <div className="agent-cursor-stage" data-address={activeRef.current?.intent.action_id === "trips.focus_address"} aria-hidden="true" hidden={!cursorVisible}>
           <div ref={cursorRef} className="agent-virtual-cursor">
             <svg className="agent-virtual-cursor__arrow" width="22" height="22" viewBox="0 0 24 24" fill="none">
               <path d="M4.2 3.2L19.6 10.6L12.1 13.1L9.4 20.4L4.2 3.2Z" fill="currentColor" stroke="#ffffff" strokeWidth="1.8" strokeLinejoin="round" />

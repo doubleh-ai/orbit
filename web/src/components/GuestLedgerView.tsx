@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import type { Locale, PublicLedgerData } from "../types";
 import { OrbitMark } from "./Icons";
+import { DebtGuest } from "./DebtLedger";
 import "../styles/ledger.css";
 
 const GUEST_CURRENCIES = ["CNY", "JPY", "USD", "EUR", "GBP", "HKD", "SGD", "TWD", "KRW", "THB"] as const;
@@ -144,11 +145,12 @@ export function GuestLedgerView({ token, locale, t }: GuestLedgerViewProps) {
               <div style={{ fontSize: 12, color: "var(--ink-3)" }}>{t("ledgerGuestBadge")} · {data.base_currency}</div>
             </div>
           </div>
-          <div className="tnum" style={{ fontSize: 18, fontWeight: 700 }}>
+          {data.kind !== "debt" && <div className="tnum" style={{ fontSize: 18, fontWeight: 700 }}>
             {data.base_currency} {data.total_base.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-          </div>
+          </div>}
         </header>
 
+        {data.kind === "debt" ? <DebtGuest book={data} locale={locale} t={t} /> : <>
         {data.share_allow_write && (
           <form className="ledger-panel" onSubmit={handleSubmit}>
             <h3 className="ledger-panel-title">{t("ledgerQuickAdd")}</h3>
@@ -244,6 +246,7 @@ export function GuestLedgerView({ token, locale, t }: GuestLedgerViewProps) {
             </div>
           </div>
         </div>
+        </>}
       </div>
     </div>
   );
