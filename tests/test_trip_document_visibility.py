@@ -101,8 +101,8 @@ def test_booking_parse_and_bearer_shortcut_honor_default_and_file_override(trave
 def test_chat_batch_freezes_defaults_and_confirmation_respects_later_privacy_change(travel_pair, monkeypatch):
     maya, jo, trip = travel_pair
     set_default(jo, "private")
-    first = chat_file(jo, "first.pdf")
-    second = chat_file(jo, "second.pdf", visibility="shared")
+    first = chat_file(jo, "first-flight-ticket.pdf")
+    second = chat_file(jo, "second-flight-ticket.pdf", visibility="shared")
     assert first["visibility"] == "private" and second["visibility"] == "shared"
     set_default(jo, "shared")
     # Simulate a final plan from the configured model; storage, permissions and approval use real code.
@@ -122,13 +122,13 @@ def test_chat_batch_freezes_defaults_and_confirmation_respects_later_privacy_cha
     })
     assert send.status_code == 200, send.text
     bot = send.json()["messages"][-1]
-    assert set(visible(maya, trip)) == {"second.pdf"}
-    original = visible(jo, trip)["second.pdf"]
+    assert set(visible(maya, trip)) == {"second-flight-ticket.pdf"}
+    original = visible(jo, trip)["second-flight-ticket.pdf"]
     jo.patch(f"/api/trips/{trip}/documents/{original['id']}", {"visibility": "private"})
     apply = jo.post(f"/api/chat/messages/{bot['id']}/action", {"action": "approve"})
     assert apply.status_code == 200, apply.text
     assert not visible(maya, trip)
-    assert len(visible(jo, trip)) == 2 and visible(jo, trip)["second.pdf"]["id"] == original["id"]
+    assert len(visible(jo, trip)) == 2 and visible(jo, trip)["second-flight-ticket.pdf"]["id"] == original["id"]
     retry = jo.post(f"/api/chat/attachments/{second['id']}/archive-to-trip", {"project_id": trip})
     assert retry.status_code == 201 and retry.json()["document"]["id"] == original["id"]
     assert retry.json()["document"]["visibility"] == "private"

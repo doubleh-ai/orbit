@@ -1,13 +1,13 @@
 /* v0.14.0 — Multi-person Trip Co-op Hub, PDF/Photo Stub Vault, Google Drive Backup, Todos & Shared Memo */
 
 @container main-area (max-width: 560px) {
-  .trips-stage > .seg .seg-label { display: none; }
-  .trips-stage > .seg .seg-label-short { display: inline; }
+  .trip-section-nav > .seg .seg-label { display: none; }
+  .trip-section-nav > .seg .seg-label-short { display: inline; }
 }
 @media (max-width: 600px) {
-  .trips-stage > .seg .seg-label,
+  .trip-section-nav > .seg .seg-label,
   .guest-coop-nav .seg-label { display: none; }
-  .trips-stage > .seg .seg-label-short,
+  .trip-section-nav > .seg .seg-label-short,
   .guest-coop-nav .seg-label-short { display: inline; }
 }
 
@@ -200,20 +200,21 @@
 /* Trip Vault Dropzone */
 .trip-vault-dropzone {
   position: relative;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 22px 16px;
-  border-radius: 14px;
-  border: 1.5px dashed var(--border2);
-  background: var(--bg2);
-  text-align: center;
+  column-gap: 10px;
+  row-gap: 2px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--border2);
+  background: var(--surface);
+  text-align: start;
   cursor: pointer;
   transition: border-color 0.16s, background 0.16s;
 }
 .trip-vault-dropzone:hover,
+.trip-vault-dropzone:focus-within,
 .trip-vault-dropzone[data-dragging="true"] {
   border-color: var(--accent);
   background: var(--accent-bg);
@@ -224,14 +225,15 @@
   opacity: 0;
   cursor: pointer;
 }
+.trip-vault-dropzone > :not(.trip-vault-drop-ic):not(input) { grid-column: 2; }
 .trip-vault-drop-ic {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
+  grid-row: 1 / 3;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: var(--accent-bg);
   color: var(--accent);
 }
 
@@ -964,3 +966,87 @@
 .trip-departure-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; font-size: 12px; }
 .trip-departure-summary > span:first-child { color: var(--text2); }
 .trip-departure-summary > span { overflow-wrap: anywhere; }
+
+/* Trip-specific navigation stacks with the global cabin bar so both respect the same safe area. */
+.orbit-bottom-bars:has(.trip-phone-nav) {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 50;
+  background: var(--surface-raised);
+}
+.orbit-bottom-bars:has(.trip-phone-nav) .bottom-dock { position: static; }
+.trip-section-nav:empty { display: none; }
+.trip-phone-nav {
+  display: flex;
+  align-items: stretch;
+  padding: 0 max(6px, var(--safe-right)) 0 max(6px, var(--safe-left));
+  border-top: 1px solid var(--border);
+  gap: 0;
+}
+.trip-phone-nav .seg {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+.trip-phone-nav .seg button, .trip-phone-travelers {
+  min-height: 44px;
+  padding: 2px;
+  min-width: 0;
+  font-size: 12px;
+}
+.trip-phone-nav .seg button {
+  position: relative;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+html:root .trip-phone-nav .seg button.is-on,
+html.dark:root .trip-phone-nav .seg button.is-on {
+  color: var(--accent);
+  font-weight: 650;
+  background: transparent;
+  box-shadow: none;
+}
+.trip-phone-nav .seg button[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  left: 30%;
+  right: 30%;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.trip-phone-nav .seg-label { display: none; }
+.trip-phone-nav .seg-ind { display: none; }
+.trip-phone-nav .seg-label-short { display: inline; }
+.trip-phone-travelers {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex: 0 0 max(64px, 17%);
+  color: var(--text2);
+  border: 0;
+  border-inline-start: 1px solid var(--border);
+  background: transparent;
+}
+.trip-phone-travelers span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.trip-phone-travelers svg { flex: none; }
+.trip-phone-travelers[data-filtered="true"] { color: var(--accent); font-weight: 650; }
+body:has(.trip-phone-nav) .trips-stage { padding-bottom: 54px; }
+body:has(.trip-phone-nav) :is(.companion-perch, .toast) { margin-bottom: 54px; }
+.scrim:has(.trip-track-bar) { align-items: end; padding-bottom: var(--safe-bottom); }
+.modal:has(.trip-track-bar) { max-width: 34rem; }
+.modal .trip-track-bar { padding: 0; border: 0; box-shadow: none; }
+.modal .trip-track-pills { width: 100%; }
+.modal .trip-track-label { display: none; }
+.modal .trip-track-tab, .modal .trip-track-bar-main > button { min-height: 44px; }
+@media (min-width: 640px) {
+  .orbit-bottom-bars:has(.trip-phone-nav) { padding-bottom: var(--safe-bottom); }
+}

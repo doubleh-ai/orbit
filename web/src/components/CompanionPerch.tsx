@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Maximize2, MessageSquare, Minimize2, Sparkles } from "lucide-react";
+import { MessageSquare, Sparkles } from "lucide-react";
 import { useSkin } from "../skin";
 import type { Agent, Cabin } from "../types";
 import type { ArtStyle } from "../vendor/dh-companion/types";
@@ -10,6 +10,7 @@ interface Props {
   agent: Agent;
   cabin: Cabin;
   pending: number;
+  compact: boolean;
   unreadChat?: number;
   isQuiet: boolean;
   dockOpen: boolean;
@@ -18,22 +19,10 @@ interface Props {
   t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
-const COMPACT_MQ = "(max-width: 767px)";
-
-export function CompanionPerch({ agent, cabin, pending, unreadChat = 0, isQuiet, dockOpen, overlayOpen = false, onOpenDock, t }: Props) {
+export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0, isQuiet, dockOpen, overlayOpen = false, onOpenDock, t }: Props) {
   const skin = useSkin();
   const [celebrating, setCelebrating] = useState(false);
   const [patted, setPatted] = useState(false);
-  const [compact, setCompact] = useState(() => {
-    try {
-      const saved = localStorage.getItem("orbit.perch.compact");
-      if (saved === "1") return true;
-      if (saved === "0") return false;
-    } catch {
-      /* ignore storage error */
-    }
-    return typeof window !== "undefined" && window.matchMedia(COMPACT_MQ).matches;
-  });
   const prevPending = useRef(pending);
   const celebrateTimer = useRef<number>(0);
   const patTimer = useRef<number>(0);
@@ -48,19 +37,7 @@ export function CompanionPerch({ agent, cabin, pending, unreadChat = 0, isQuiet,
   }, [pending]);
 
   useEffect(() => {
-    const mq = window.matchMedia(COMPACT_MQ);
-    const onMqChange = () => {
-      try {
-        const saved = localStorage.getItem("orbit.perch.compact");
-        if (saved === "1" || saved === "0") return;
-      } catch {
-        /* ignore */
-      }
-      setCompact(mq.matches);
-    };
-    mq.addEventListener("change", onMqChange);
     return () => {
-      mq.removeEventListener("change", onMqChange);
       window.clearTimeout(celebrateTimer.current);
       window.clearTimeout(patTimer.current);
     };
@@ -73,18 +50,6 @@ export function CompanionPerch({ agent, cabin, pending, unreadChat = 0, isQuiet,
     setPatted(true);
     celebrateTimer.current = window.setTimeout(() => setCelebrating(false), 1550);
     patTimer.current = window.setTimeout(() => setPatted(false), 2600);
-  }
-
-  function toggleCompact() {
-    setCompact((cur) => {
-      const next = !cur;
-      try {
-        localStorage.setItem("orbit.perch.compact", next ? "1" : "0");
-      } catch {
-        /* ignore storage error */
-      }
-      return next;
-    });
   }
 
   const whisper = patted
@@ -145,40 +110,21 @@ export function CompanionPerch({ agent, cabin, pending, unreadChat = 0, isQuiet,
                 type="button"
                 className="perch-mini-btn is-pat"
                 onClick={triggerPat}
+                tabIndex={isHidden ? -1 : 0}
                 title={t("perchPat")}
                 aria-label={t("perchPat")}
               >
                 <Sparkles size={13} strokeWidth={1.65} aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                className="perch-mini-btn"
-                onClick={toggleCompact}
-                title={t("perchMinimize")}
-                aria-label={t("perchMinimize")}
-              >
-                <Minimize2 size={12} strokeWidth={1.65} aria-hidden="true" />
-              </button>
             </div>
           </div>
-          <button type="button" className="perch-whisper" onClick={onOpenDock}>
+          <button type="button" className="perch-whisper" onClick={onOpenDock} tabIndex={isHidden ? -1 : 0}>
             {whisper}
           </button>
         </div>
       )}
 
       <div className="perch-figure-wrap">
-        {compact && (
-          <button
-            type="button"
-            className="perch-expand-btn"
-            onClick={toggleCompact}
-            title={t("perchExpand")}
-            aria-label={t("perchExpand")}
-          >
-            <Maximize2 size={12} strokeWidth={1.65} aria-hidden="true" />
-          </button>
-        )}
         <button
           type="button"
           className="perch-stage"

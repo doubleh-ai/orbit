@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BedDouble, CalendarDays, Check, Copy, Download, Eye, FileText, FolderArchive,
-  GitBranch, GitMerge, Image as ImageIcon, Lock, MapPin, Moon, Orbit, Pencil, Plane, Plus, Sun, Upload, Users, Wallet,
+  GitBranch, GitMerge, Image as ImageIcon, Lock, MapPin, Moon, Orbit, Pencil, Plane, Plus, RefreshCw, Sun, Upload, Users, Wallet,
 } from "lucide-react";
 import { ApiError } from "../api";
-import { readApiJsonSnapshot, saveApiJsonSnapshot } from "../offlineVault";
+import { forgetDeniedSnapshot, readApiJsonSnapshot, saveApiJsonSnapshot } from "../offlineVault";
 import { shortDate } from "../time";
 import { tripDocumentsByItem } from "../tripDocuments";
 import type { Bi, Locale, PublicTripCoopData, PublicTripCoopItem, Theme, TripDocKind, TripDocument, TripTodo, TripTodoStage } from "../types";
 import { Empty, Seg, Select, Switch } from "../ui";
 import { copyTripPassLink } from "./GuestTripView";
 import { Monogram } from "./MascotAvatar";
-import { DOC_KIND_FILTERS, formatBytes, readFileAsDataUrl, TODO_STAGE_FILTERS, TripDocPreviewModal, TripDocumentSummary, TripMemoMarkdown, TripStubButtons } from "./TripHubPanels";
+import { TripVaultFilters, formatBytes, readFileAsDataUrl, TODO_STAGE_FILTERS, TripDocPreviewModal, TripDocumentSummary, TripMemoMarkdown, TripStubButtons } from "./TripHubPanels";
 import "../styles/trip-hub.css";
 
 async function coopFetch<T>(path: string, code: string, method = "GET", body?: unknown): Promise<T> {
@@ -33,6 +33,7 @@ async function coopFetch<T>(path: string, code: string, method = "GET", body?: u
     throw err;
   }
   if (!resp.ok) {
+    if (method === "GET") await forgetDeniedSnapshot(path, resp.status).catch(() => undefined);
     let detail = resp.statusText;
     try {
       const err = (await resp.json()) as { detail?: string };
@@ -71,6 +72,7 @@ export function GuestTripCoopView({
     try { return localStorage.getItem("orbit.coop_guest_name") || ""; } catch { return ""; }
   });
   const [data, setData] = useState<PublicTripCoopData | null>(null);
+  const latestRead = useRef(0);
   const [unavailable, setUnavailable] = useState(false);
   const [tab, setTab] = useState<"overview" | "vault" | "memo">("overview");
   const [activeTrack, setActiveTrack] = useState<string>("all");
@@ -88,6 +90,7 @@ export function GuestTripCoopView({
   const [docFilter, setDocFilter] = useState<"all" | TripDocKind>("all");
   const [autoExtract, setAutoExtract] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [failedUploads, setFailedUploads] = useState<string[]>([]);
 
   // Todos & Memo state
   const [stageFilter, setStageFilter] = useState<"all" | TripTodoStage>("all");
@@ -110,18 +113,24 @@ export function GuestTripCoopView({
       setUnavailable(true);
       return;
     }
+    const request = ++latestRead.current;
     try {
       const payload = await coopFetch<PublicTripCoopData>(`/api/public/trip-coop/${encodeURIComponent(token)}`, codeToUse);
+      if (request !== latestRead.current) return;
       setData(payload);
+      setPreviewDoc((current) => current && payload.documents?.some((doc) => doc.id === current.id) ? current : null);
       setUnavailable(false);
       setCodeErr("");
       if (!payload.locked && codeToUse) {
         try { sessionStorage.setItem(`orbit.trip_coop_code.${token}`, codeToUse); } catch { /* ignore */ }
       }
     } catch (err) {
+      if (request !== latestRead.current) return;
+      setPreviewDoc(null);
       if (err instanceof ApiError && err.status === 401) {
+        setUnavailable(false);
         setCodeErr(t("guestCoopWrongCode"));
-        setData((prev) => prev ?? { locked: true });
+        setData({ locked: true });
       } else {
         setUnavailable(true);
       }
@@ -130,7 +139,24 @@ export function GuestTripCoopView({
 
   useEffect(() => {
     void loadCoop(passcode);
-  }, [loadCoop, passcode]);
+    return () => { latestRead.current++; };
+  }, [loadCoop, passcode, tab]);
+
+  const vaultOpen = tab === "vault" && !!data?.include_vault && !data?.locked;
+  useEffect(() => {
+    if (!vaultOpen) return;
+    function refreshVisible() {
+      if (document.visibilityState === "visible" && navigator.onLine) void loadCoop(passcode);
+    }
+    const timer = window.setInterval(refreshVisible, 45_000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    window.addEventListener("online", refreshVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisible);
+      window.removeEventListener("online", refreshVisible);
+    };
+  }, [vaultOpen, loadCoop, passcode]);
 
   function updateGuestName(val: string) {
     setGuestName(val);
@@ -160,21 +186,36 @@ export function GuestTripCoopView({
   async function handleUploadDocs(files: FileList | null) {
     if (!files || !files.length || uploading) return;
     setUploading(true);
+    setFailedUploads([]);
+    const failures: string[] = [];
+    const batch = Array.from(files);
     try {
-      for (const file of Array.from(files)) {
+      for (const file of batch) {
         const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
-        const dataUrl = await readFileAsDataUrl(file);
-        await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/documents`, passcode, "POST", {
-          filename: file.name,
-          mime_type: isPdf ? "application/pdf" : file.type,
-          data_url: dataUrl,
-          auto_parse: autoExtract,
-          auto_commit: autoExtract,
-          guest_name: effectiveGuest,
-          travelers: activeTrack !== "all" ? [activeTrack] : undefined,
-        });
+        try {
+          if (!file.size || file.size > (isPdf ? 15 : 8) * 1024 * 1024) {
+            failures.push(file.name);
+            continue;
+          }
+          const dataUrl = await readFileAsDataUrl(file);
+          const result = await coopFetch<{ document: TripDocument }>(
+            `/api/public/trip-coop/${encodeURIComponent(token)}/documents`, passcode, "POST", {
+              filename: file.name,
+              mime_type: isPdf ? "application/pdf" : file.type,
+              data_url: dataUrl,
+              auto_parse: autoExtract,
+              auto_commit: autoExtract,
+              guest_name: effectiveGuest,
+              travelers: activeTrack !== "all" ? [activeTrack] : undefined,
+            },
+          );
+          if (docFilter !== "all" && docFilter !== result.document.doc_kind) setDocFilter("all");
+        } catch {
+          failures.push(file.name);
+        }
       }
-      await loadCoop(passcode);
+      setFailedUploads(failures);
+      if (failures.length < batch.length) await loadCoop(passcode);
     } finally {
       setUploading(false);
     }
@@ -573,7 +614,7 @@ export function GuestTripCoopView({
             <div className="row-gap wrap">
               <div className="grow">
                 <h3 className="guest-coop-sec-title"><FolderArchive size={16} strokeWidth={1.75} /> {t("tripVaultTitle")}</h3>
-                <p className="muted small">{t("tripVaultSubtitle")}</p>
+                <p className="muted small">{t("tripGuestVaultScope")}</p>
               </div>
               {canEdit && (
                 <label className="row-gap small">
@@ -587,6 +628,7 @@ export function GuestTripCoopView({
               <label className="trip-vault-dropzone">
                 <span className="trip-vault-drop-ic"><Upload size={18} /></span>
                 <strong>{uploading ? t("tripVaultUploading") : t("tripVaultUploadBtn")}</strong>
+                <span className="small">{t("tripGuestUploadShared")}</span>
                 <span className="muted small">{t("tripVaultDropHint")}</span>
                 <input
                   type="file"
@@ -601,16 +643,25 @@ export function GuestTripCoopView({
               </label>
             )}
 
-            <div className="chips">
-              {DOC_KIND_FILTERS.map((f) => (
-                <button key={f.id} type="button" className="chip pick" data-on={docFilter === f.id} onClick={() => setDocFilter(f.id)}>
-                  {t(f.labelKey)}
-                </button>
-              ))}
+            {failedUploads.length > 0 && (
+              <div role="status" className="notice warn small">
+                <strong>{t("tripVaultFailedUploads")}</strong>
+                <ul>{failedUploads.map((name, index) => <li key={index}>{name}</li>)}</ul>
+              </div>
+            )}
+            <div className="row-gap wrap">
+              <TripVaultFilters docs={docs} filter={docFilter} onChange={setDocFilter} t={t} />
+              <button type="button" className="btn sm" onClick={() => void loadCoop(passcode)}>
+                <RefreshCw size={14} /> {t("tripRefreshDocuments")}
+              </button>
             </div>
-
-            {visibleDocs.length === 0 ? (
-              <Empty>{t("tripVaultEmpty")}</Empty>
+            {!visibleDocs.length && docs.length > 0 ? (
+              <div role="status">
+                <Empty>{t("tripVaultFilterEmpty")}</Empty>
+                <button type="button" className="btn sm" onClick={() => setDocFilter("all")}>{t("tripVaultShowAll")}</button>
+              </div>
+            ) : !visibleDocs.length ? (
+              <Empty>{t("tripGuestVaultEmpty")}</Empty>
             ) : (
               <div className="trip-doc-grid">
                 {visibleDocs.map((doc) => {

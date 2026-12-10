@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent } from "react";
 import { AlertTriangle, Check, Download, FileText, GitBranch, GitMerge, HardDrive, PackageCheck, Pencil, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { useTripPhoneDock } from "../useTripPhoneDock";
 import { api } from "../api";
 import { useAgentPage, useApp } from "../ctx";
 import { cacheFileUrl, cacheTripOfflinePack, canonicalFileCacheUrl, useOfflineVaultStats } from "../offlineVault";
@@ -12,6 +14,7 @@ import { Empty, Modal, Seg, Select, Switch, TzDot } from "../ui";
 import { useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { TrashButton } from "./TrashModal";
+import { TripVisibilityChoice } from "./TripFileVisibility";
 import { readFileAsDataUrl, TripCoopShareModal, TripDocPreviewModal, TripStubButtons, TripTodosMemoPanel, TripVaultPanel } from "./TripHubPanels";
 import {
   BedIcon, CheckIcon, CloudIcon, CopyIcon, ExternalIcon, MapPinIcon, PaperclipIcon, PlusIcon, RadarIcon, SearchIcon, ShieldIcon, TripIcon,
@@ -240,6 +243,8 @@ export function TripsView() {
   const [pid, setPid] = useUiState<number | null>(uid, "trips.pid", null);
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
+  const importRequest = useRef(0);
+  const [readingBooking, setReadingBooking] = useState(false);
   const [importVisibility, setImportVisibility] = useState<DocumentVisibility | null>(null);
   const bookingVisibility = importVisibility ?? state.user.trip_document_visibility ?? "private";
   const [rawText, setRawText] = useState("");
@@ -260,6 +265,11 @@ export function TripsView() {
   const [coopOpen, setCoopOpen] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<(TripDocument | TripLinkedDoc) | null>(null);
   const [subTab, setSubTab] = useUiState<"overview" | "vault" | "memo" | "map" | "ledger">(uid, "trips.subTab", "overview");
+  const phoneDock = useTripPhoneDock();
+  const [tracksOpen, setTracksOpen] = useState(false);
+  const sectionAnchor = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (!phoneDock) setTracksOpen(false); }, [phoneDock]);
+
   const [mapDay, setMapDay] = useUiState<number>(uid, "trips.mapDay", 0);
   const [mapScope, setMapScope] = useUiState<"local" | "transit">(uid, "trips.mapScope", "local");
   const [mapStyle, setMapStyle] = useState<MapStyleMode>(() => {
@@ -466,6 +476,7 @@ export function TripsView() {
       const nextHub = await api<TripHubState>(`/api/trips/${trip.id}/hub`);
       if (request !== hubRequest.current) return;
       setHub(nextHub);
+      setPreviewDoc((doc) => doc && nextHub.documents.some(({ id }) => id === doc.id) ? doc : null);
       setHubFailedFor(null);
     } catch {
       if (request !== hubRequest.current) return;
@@ -517,15 +528,22 @@ export function TripsView() {
     setCreating(false);
   }
 
-  function resetImportModal() {
-    setImporting(false);
+  function clearImportFile() {
+    importRequest.current++;
+    setReadingBooking(false);
+    setParsing(false);
     setImportVisibility(null);
     setDrafts([]);
     setParsedVaultDocId("");
     setParseEngine(null);
-    setRawText("");
     setShotName("");
     setShotData("");
+  }
+
+  function resetImportModal() {
+    clearImportFile();
+    setImporting(false);
+    setRawText("");
   }
 
   function tzOptions(currentTz?: string) {
@@ -544,17 +562,17 @@ export function TripsView() {
     setDrafts((prev) => prev.filter((_, i) => i !== idx));
   }
 
-  async function runParse(overrideText?: string, overrideName?: string, overrideData?: string) {
-    if (!trip) return;
-    const textVal = (overrideText ?? rawText).trim();
-    const imgVal = overrideData ?? shotData;
-    const fileVal = overrideName ?? shotName;
-    if (!textVal && !imgVal) return;
+  async function runParse(sampleText?: string) {
+    if (!trip || readingBooking || parsing) return;
+    const textVal = (sampleText ?? rawText).trim();
+    if (!textVal && !shotData) return;
+    const request = ++importRequest.current;
     setParsing(true);
     try {
       const res = await api<BookingParseResponse>(`/api/trips/${trip.id}/ingest/parse`, "POST", {
-        text: textVal, filename: fileVal, image_data_url: imgVal, visibility: bookingVisibility,
+        text: textVal, filename: shotName, image_data_url: shotData, visibility: bookingVisibility,
       });
+      if (request !== importRequest.current) return;
       const rawList = Array.isArray(res.drafts) && res.drafts.length > 0 ? res.drafts : (res.draft ? [res.draft] : []);
       const list = rawList.map((d) => ({
         ...d,
@@ -574,9 +592,9 @@ export function TripsView() {
         void refreshHub();
       }
     } catch {
-      toast(t("actionFailed"));
+      if (request === importRequest.current) toast(t("actionFailed"));
     } finally {
-      setParsing(false);
+      if (request === importRequest.current) setParsing(false);
     }
   }
 
@@ -623,14 +641,18 @@ export function TripsView() {
       return;
     }
     const name = file.name || (isPdf ? "booking-voucher.pdf" : "booking-screenshot.png");
-    setShotName(name);
-    const dataUrl = isPdf ? await readFileAsDataUrl(file).catch(() => "") : await prepareBookingImage(file);
+    clearImportFile();
+    const request = importRequest.current;
+    setReadingBooking(true);
+    const dataUrl = await (isPdf ? readFileAsDataUrl(file) : prepareBookingImage(file)).catch(() => "");
+    if (request !== importRequest.current) return;
+    setReadingBooking(false);
     if (!dataUrl) {
       toast(t("chatImageInvalid"));
       return;
     }
+    setShotName(name);
     setShotData(dataUrl);
-    void runParse(rawText, name, dataUrl);
   }
 
   function onPasteBooking(e: ClipboardEvent<HTMLTextAreaElement>) {
@@ -900,21 +922,16 @@ export function TripsView() {
     <Modal title={t("importBooking")} closeLabel={t("close")} onClose={resetImportModal}>
       <div className="stack">
         <p className="muted small">{t("importHint")}</p>
-        <label className="row-gap wrap">
-          <span>{t("tripVaultUploadPrivate")}</span>
-          <Switch label={t("tripVaultUploadPrivate")} checked={bookingVisibility === "private"} disabled={parsing || !!parsedVaultDocId}
-            onChange={(next) => setImportVisibility(next ? "private" : "shared")} />
-        </label>
         <div className="chips">
           <button type="button" className="chip pick" onClick={() => {
             const s = "返程预订确认：NH959 大阪关西 KIX 14:10 → 上海浦东 PVG 16:00 经济舱 23A 行李 23kg";
             setRawText(s);
-            void runParse(s);
+            if (!shotData) void runParse(s);
           }}>{t("sampleFlight")}</button>
           <button type="button" className="chip pick" onClick={() => {
             const s = "岚山翠岚温泉旅馆 确认号 #SR-702 入住 15:00 退房 11:00 Day 3";
             setRawText(s);
-            void runParse(s);
+            if (!shotData) void runParse(s);
           }}>{t("sampleStay")}</button>
         </div>
         <textarea
@@ -939,7 +956,7 @@ export function TripsView() {
             <button
               type="button"
               className="icon-btn sm"
-              onClick={() => { setShotName(""); setShotData(""); }}
+              onClick={clearImportFile} disabled={parsing}
               aria-label={t("clearShot")}
               title={t("clearShot")}
             >
@@ -947,14 +964,18 @@ export function TripsView() {
             </button>
           </div>
         )}
+        {shotData && (
+          <TripVisibilityChoice label={t("tripFileVisibility")} value={bookingVisibility}
+            disabled={parsing || !!parsedVaultDocId} onChange={setImportVisibility} />
+        )}
         <div className="row-gap wrap">
           <label className="btn sm upload-btn">
             <PaperclipIcon size={14} /> {shotName || t("importPdfOrImage")}
-            <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.pdf" onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ""; }} />
+            <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.pdf" disabled={parsing} onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ""; }} />
           </label>
           <div className="grow" />
-          <button type="button" className="btn primary sm" disabled={parsing || (!rawText.trim() && !shotData)} onClick={() => void runParse()}>
-            {parsing ? t("parsingBooking") : t("parseBtn")}
+          <button type="button" className="btn primary sm" disabled={readingBooking || parsing || (!rawText.trim() && !shotData)} onClick={() => void runParse()}>
+            {parsing ? t("parsingBooking") : t(shotData && !parsedVaultDocId ? "tripSaveAndParseFile" : "parseBtn")}
           </button>
         </div>
         {drafts.length > 0 && (
@@ -1134,6 +1155,86 @@ export function TripsView() {
     form.reset();
   }
 
+  function pickTrack(track: string) {
+    setActiveTrack(track);
+    setTracksOpen(false);
+  }
+  function selectSection(section: typeof subTab) {
+    setSubTab(section);
+    if (phoneDock) requestAnimationFrame(() => {
+      sectionAnchor.current?.nextElementSibling?.scrollIntoView({ block: "start", behavior: "instant" });
+    });
+  }
+  const selectedTraveler = roster.find((member) => member.username === activeTrack)?.display_name;
+  const trackControls = (roster.length >= 2 || canWrite) && (
+    <section className="trip-track-bar" aria-label={t("tripTrackBarLabel")}>
+      <div className="trip-track-bar-main">
+        {roster.length >= 2 ? (
+          <div className="trip-track-pills">
+            <span className="trip-track-label"><Users size={13} strokeWidth={1.75} /> {t("tripTrackBarLabel")}</span>
+            <button
+              type="button"
+              className="trip-track-tab"
+              data-on={activeTrack === "all"}
+              aria-pressed={activeTrack === "all"}
+              onClick={() => pickTrack("all")}
+            >
+              <span>{t("tripTrackAll")}</span>
+              <span className="trip-track-cnt tnum">{nonChecklistAll.length}</span>
+            </button>
+            {roster.map((tv, idx) => {
+              const cnt = nonChecklistAll.filter((it) => matchesTrack(it, tv.username)).length;
+              const label = tv.username === myUsername
+                ? t("tripTrackOnlyMe", { name: tv.display_name })
+                : t("tripTrackOnlyOne", { name: tv.display_name });
+              return (
+                <button
+                  key={tv.username}
+                  type="button"
+                  className="trip-track-tab"
+                  data-track-idx={idx % 4}
+                  data-on={activeTrack === tv.username}
+                  aria-pressed={activeTrack === tv.username}
+                  onClick={() => pickTrack(tv.username)}
+                >
+                  <i className="trip-track-dot" />
+                  <span>{label}</span>
+                  <span className="trip-track-cnt tnum">{cnt}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <span className="muted small">{t("tripTrackAddHintSolo")}</span>
+        )}
+        {canWrite && (
+          <button type="button" className="btn sm" onClick={() => { setTracksOpen(false); setCompanionModalOpen(true); }}>
+            <UserPlus size={13} strokeWidth={1.75} /> {t("tripTrackAddCompanionBtn")}
+          </button>
+        )}
+      </div>
+      {activeTrack !== "all" && (
+        <div className="trip-track-note">
+          {t("tripTrackFilteringBanner", { name: roster.find((x) => x.username === activeTrack)?.display_name || activeTrack })}
+        </div>
+      )}
+    </section>
+  );
+  const sectionTabs = (
+    <Seg
+      value={subTab}
+      label={t("navTrips")}
+      onChange={selectSection}
+      options={[
+        { id: "overview", label: t("tripTabOverview"), shortLabel: t("tripTabOverviewShort") },
+        { id: "vault", label: t("tripTabVault"), shortLabel: t("tripTabVaultShort") },
+        { id: "memo", label: t("tripTabMemo"), shortLabel: t("tripTabMemoShort") },
+        { id: "map", label: t("tripTabMap"), shortLabel: t("tripTabMapShort") },
+        { id: "ledger", label: t("tripTabLedger"), shortLabel: t("tripTabLedgerShort") },
+      ]}
+    />
+  );
+
   return (
     <div className="stack-lg trips-stage" data-subtab={subTab}>
       <section className="toolbar wrap">
@@ -1257,57 +1358,12 @@ export function TripsView() {
         </div>
       </section>
 
-      {(roster.length >= 2 || canWrite) && (
-        <section className="trip-track-bar" aria-label={t("tripTrackBarLabel")}>
-          <div className="trip-track-bar-main">
-            {roster.length >= 2 ? (
-              <div className="trip-track-pills">
-                <span className="trip-track-label"><Users size={13} strokeWidth={1.75} /> {t("tripTrackBarLabel")}</span>
-                <button
-                  type="button"
-                  className="trip-track-tab"
-                  data-on={activeTrack === "all"}
-                  onClick={() => setActiveTrack("all")}
-                >
-                  <span>{t("tripTrackAll")}</span>
-                  <span className="trip-track-cnt tnum">{nonChecklistAll.length}</span>
-                </button>
-                {roster.map((tv, idx) => {
-                  const cnt = nonChecklistAll.filter((it) => matchesTrack(it, tv.username)).length;
-                  const label = tv.username === myUsername
-                    ? t("tripTrackOnlyMe", { name: tv.display_name })
-                    : t("tripTrackOnlyOne", { name: tv.display_name });
-                  return (
-                    <button
-                      key={tv.username}
-                      type="button"
-                      className="trip-track-tab"
-                      data-track-idx={idx % 4}
-                      data-on={activeTrack === tv.username}
-                      onClick={() => setActiveTrack(tv.username)}
-                    >
-                      <i className="trip-track-dot" />
-                      <span>{label}</span>
-                      <span className="trip-track-cnt tnum">{cnt}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <span className="muted small">{t("tripTrackAddHintSolo")}</span>
-            )}
-            {canWrite && (
-              <button type="button" className="btn sm" onClick={() => setCompanionModalOpen(true)}>
-                <UserPlus size={13} strokeWidth={1.75} /> {t("tripTrackAddCompanionBtn")}
-              </button>
-            )}
-          </div>
-          {activeTrack !== "all" && (
-            <div className="trip-track-note">
-              {t("tripTrackFilteringBanner", { name: roster.find((x) => x.username === activeTrack)?.display_name || activeTrack })}
-            </div>
-          )}
-        </section>
+      {!phoneDock && trackControls}
+
+      {phoneDock && tracksOpen && trackControls && (
+        <Modal title={t("tripTrackBarLabel")} onClose={() => setTracksOpen(false)} closeLabel={t("close")}>
+          {trackControls}
+        </Modal>
       )}
 
       {(() => {
@@ -1347,18 +1403,19 @@ export function TripsView() {
         });
       })()}
 
-      <Seg
-        value={subTab}
-        label={t("navTrips")}
-        onChange={setSubTab}
-        options={[
-          { id: "overview", label: t("tripTabOverview"), shortLabel: t("tripTabOverviewShort") },
-          { id: "vault", label: t("tripTabVault"), shortLabel: t("tripTabVaultShort") },
-          { id: "memo", label: t("tripTabMemo"), shortLabel: t("tripTabMemoShort") },
-          { id: "map", label: t("tripTabMap"), shortLabel: t("tripTabMapShort") },
-          { id: "ledger", label: t("tripTabLedger"), shortLabel: t("tripTabLedgerShort") },
-        ]}
-      />
+      <div ref={sectionAnchor} className="trip-section-nav">
+        {phoneDock ? createPortal(
+          <div className="trip-phone-nav">
+            {sectionTabs}
+            {trackControls && (
+              <button type="button" className="trip-phone-travelers" aria-haspopup="dialog" aria-expanded={tracksOpen}
+                data-filtered={activeTrack !== "all"} aria-label={t("tripTrackBarLabel") + " · " + (selectedTraveler || t("tripTrackAll"))}
+                onClick={() => setTracksOpen(true)}>
+                <Users size={15} aria-hidden="true" /><span>{selectedTraveler || t("tripPhoneTravelers")}</span>
+              </button>
+            )}
+          </div>, phoneDock) : sectionTabs}
+      </div>
 
       {subTab === "vault" && (
         <TripVaultPanel

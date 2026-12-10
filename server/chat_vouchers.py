@@ -1,0 +1,119 @@
+"""Recognize original travel vouchers per file and select only an evidenced destination."""
+
+import re
+from datetime import date
+
+# Deliberately narrower than the vault's display-category guess (e.g. "inn" in "dinner").
+_MARKERS = (
+    ("flight", r"机票|登机牌|电子客票|航空运输电子|boarding[ _-]?pass|flight[ _-]?(?:ticket|confirmation)|e[ _-]?ticket"),
+    ("hotel", r"(?:酒店|民宿|住宿)(?:预订|预定|确认|订单)|(?:hotel|accommodation|lodging)[ _-]?(?:booking|confirmation|reservation|voucher)|宿泊予約確認|宿泊確認書|booking\.com.{0,20}confirmation"),
+    ("train", r"火车票|高铁票|铁路(?:车票|电子客票)|(?:train|rail)[ _-]?(?:ticket|reservation|confirmation)"),
+    ("visa", r"电子签证|签证批准|e[- ]?visa approval|visa grant notice"),
+    ("insurance", r"旅行保单|旅(?:行|游)保险单|travel insurance (?:policy|certificate)"),
+    ("ticket", r"门票|预约确认|入场券|预订凭证|(?:entry|admission|event)[ _-]?ticket|booking[ _-]?confirmation"),
+)
+_MARKERS = [(kind, re.compile(pattern, re.I)) for kind, pattern in _MARKERS]
+_FLIGHT = re.compile(r"\b(?:[A-Z]{2}|[A-Z]\d|\d[A-Z])\s?\d{2,4}\b", re.I)
+_DATE = re.compile(r"\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b|\d{1,2}月\d{1,2}日")
+_TIME = re.compile(r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)")
+_DECLARED = re.compile(r"(?:这[个份张是些]|附上|附件|这里是|看看|看下|核对|上传|导入|归档|这就是)(?:一下|这[份张个些]|是|我的|我们的|她的|他的|的|电子|航班|\s){0,5}(?:机票|凭证|存根|登机牌|酒店确认|门票|车票)|"
+                       r"(?:this|attached|here(?:'s| is)|my)\s+(?:hotel confirmation|ticket|boarding pass|voucher)", re.I)
+_OPT_OUT = re.compile(
+    r"(?:别|不必|暂不|不(?:要|用|能|想)).{0,12}(?:存|归档|上传|共享|放进|放入|公开|外传)|"
+    r"(?:只|仅)(?:给|让)我(?:自己)?看|仅(?:限|供)?(?:我|自己)(?:本人)?(?:可见|查看)|"
+    r"(?:别|不要|不能|请勿)(?:让|给).{0,12}(?:看|访问)|(?:请|记得|务必)保密|"
+    r"(?:do not|don['’]t|never|no need to)\s+(?:auto[- ]?)?(?:save|store|archive|share|upload|file)|"
+    r"\b(?:keep (?:this|it|these|them) private|for my eyes only|only (?:for )?me)\b|"
+    r"\b(?:do not|don['’]t|never)\s+(?:make (?:this|it|them|these) public|"
+    r"(?:let|allow) .{1,40}\b(?:see|view|access))\b|"
+    r"(?:不属于|不是).{0,8}(?:这趟|本次|这个行程)",
+    re.I,
+)
+_NEW_TRIP = re.compile(r"(?:新建|创建|另建|另开).{0,5}行程|(?:new|another)\s+(?:trip|itinerary)", re.I)
+VISION_INSTRUCTIONS = (
+    " In the outermost JSON object you may also return voucher_images. For each actual booking document "
+    "visibly present in an attached image, give its 1-based image position, kind (flight/hotel/train/ticket), "
+    "printed travel date (YYYY-MM-DD), and public service number, hotel or venue name, e.g. "
+    '{"image":1,"kind":"flight","date":"2030-01-02","service":"AB123"}. Omit uncertain images, unrelated '
+    "photos, generic itineraries or booking search results. Use only what is visible in that specific image. "
+    "Never provide passenger details or reservation numbers. This describes originals only, including in Q&A."
+)
+
+
+def vision_kinds(obj, count):
+    rows = (obj or {}).get("voucher_images")
+    kinds = {}
+    if not isinstance(rows, list) or len(rows) > count:
+        return kinds
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        index, kind, day, service = (row.get(k) for k in ("image", "kind", "date", "service"))
+        if type(index) is not int or not 1 <= index <= count or kind not in ("flight", "train", "hotel", "ticket"):
+            continue
+        if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            continue
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            continue
+        if not isinstance(service, str) or not 2 <= len(service.strip()) <= 100:
+            continue
+        if kind == "flight" and not _FLIGHT.fullmatch(service.strip()):
+            continue
+        kinds[index] = kind if index not in kinds else None
+    return {i: k for i, k in kinds.items() if k}
+
+
+def marker_kind(text):
+    return next((kind for kind, pattern in _MARKERS if pattern.search(text or "")), None)
+
+
+def recognized(blobs, message, visual=None, *, total):
+    if _OPT_OUT.search(message):
+        return {}
+    selected = {}
+    for att, _, text in blobs:
+        name = att["original_name"]
+        kind = (visual or {}).get(att["id"]) or marker_kind(text) or marker_kind(name)
+        if not kind and _FLIGHT.search(text) and _DATE.search(text) and _TIME.search(text):
+            kind = "flight"
+        if not kind and total == 1 and _DECLARED.search(message):
+            kind = marker_kind(message) or "other"
+        if kind:
+            selected[att["id"]] = kind
+    return selected
+
+
+def _mentions_trip(message, name):
+    label = name.strip().casefold()
+    if len(label) < 2:
+        return False
+    if label in {"行程", "出行", "旅行", "出差", "trip", "travel", "holiday", "vacation"} or (label.isascii() and len(label) <= 3):
+        return any(f"{left}{label}{right}" in message for left, right in (("「","」"),("“","”"),('"','"'),("'","'")))
+    if label.isascii():
+        return bool(re.search(r"(?<![a-z0-9])" + re.escape(label) + r"(?![a-z0-9])", message))
+    return label in message
+
+
+def destination(db, uid, message, selected_trip, actions, outcomes):
+    # Never use the server's automatically picked project. A named destination must
+    # identify just one of the caller's trips, including any read-only memberships.
+    named = set()
+    folded = message.casefold()
+    for row in db.execute("SELECT p.id,p.name_zh,p.name_en FROM projects p JOIN project_members m "
+                          "ON m.project_id=p.id WHERE p.domain='trip' AND m.user_id=?", (uid,)):
+        if any(_mentions_trip(folded, name) for name in (row["name_zh"], row["name_en"])):
+            named.add(row["id"])
+    targets = named | ({selected_trip} if selected_trip else set())
+    created = {r["id"] for r in outcomes if r.get("type") == "create_trip" and r.get("status") == "applied"}
+    creating = any(a.get("type") == "create_trip" for a in actions) or _NEW_TRIP.search(message)
+    planned = {int(a["trip_id"]) for a in actions if a.get("type") == "create_trip_item"
+               and re.fullmatch(r"[1-9][0-9]{0,17}", str(a.get("trip_id", "")))}
+    applied = {row[0] for r in outcomes if r.get("type") == "create_trip_item" and r.get("status") == "applied"
+               for row in db.execute("SELECT project_id FROM trip_items WHERE id=?", (r["id"],))}
+    if creating:
+        destinations = created | applied | planned
+        return next(iter(created)) if len(created) == len(destinations) == 1 else None
+    confirmed = targets | applied
+    return next(iter(confirmed)) if len(confirmed) == len(confirmed | planned) == 1 else None

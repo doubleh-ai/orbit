@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from http.client import HTTPException as HTTPClientError
 from typing import Callable, Literal, TypedDict
 
-from . import agent_brain, ops, schedule, travel, workspace_tools
+from . import agent_brain, chat_vouchers, ops, schedule, travel, workspace_tools
 
 MODEL_RATE_CNY_PER_1K = {
     "deepseek-v4-flash": 0.002,
@@ -885,7 +885,7 @@ def try_live_plan(db, user_id: int, agent, prompt: str, lang: str, project_id: i
     if slug == "scout":
         system += "\nBy default research and flag risks. Propose changes only when explicitly requested."
     if attachments:
-        system += "\n" + _VISION_PRIVACY
+        system += "\n" + _VISION_PRIVACY + chat_vouchers.VISION_INSTRUCTIONS
     payload = {
         "language": lang, "workspace": context, "request": prompt, "history": history or {},
         "mode": mode, "cabin": cabin, "seat": slug,
@@ -900,7 +900,8 @@ def try_live_plan(db, user_id: int, agent, prompt: str, lang: str, project_id: i
         return None
     content, usage, evidence = result
     web_citations = list(usage.pop("web_citations", []) or [])
-    plan = normalize_plan_payload(extract_json_object(content))
+    obj = extract_json_object(content)
+    plan = normalize_plan_payload(obj)
     if plan is None and use_web and content.strip():
         plain = re.sub(r"<think\b[^>]*>.*?</think\s*>", "", content, flags=re.IGNORECASE | re.DOTALL).strip()
         if plain and not plain.startswith("{"):
@@ -920,7 +921,8 @@ def try_live_plan(db, user_id: int, agent, prompt: str, lang: str, project_id: i
     if plan is not None and evidence:
         plan["evidence"] = evidence
         plan["citations"] = [receipt["label"] for receipt in evidence]
-    return {"plan": plan, "evidence": evidence, **usage}
+    images = chat_vouchers.vision_kinds(obj, len(attachments or [])) if plan else {}
+    return {"plan": plan, "evidence": evidence, "voucher_images": images, **usage}
 
 
 def try_live_roundtable(db, user_id: int, seats, prompt: str, lang: str, project_id: int | None,
@@ -948,7 +950,7 @@ def try_live_roundtable(db, user_id: int, seats, prompt: str, lang: str, project
     if use_web:
         system += "\n" + _WEB_SEARCH_INSTRUCTIONS
     if attachments:
-        system += "\n" + _VISION_PRIVACY
+        system += "\n" + _VISION_PRIVACY + chat_vouchers.VISION_INSTRUCTIONS
     payload = {
         "language": lang, "workspace": context, "request": prompt, "history": history or {},
         "mode": "roundtable", "cabin": cabin, "seats": seats,
@@ -979,7 +981,8 @@ def try_live_roundtable(db, user_id: int, seats, prompt: str, lang: str, project
     if evidence:
         ordered[-1]["evidence"] = evidence
         ordered[-1]["citations"] = [receipt["label"] for receipt in evidence]
-    return {"turns": ordered, "actions": actions, "evidence": evidence, **usage}
+    images = chat_vouchers.vision_kinds(obj, len(attachments or []))
+    return {"turns": ordered, "actions": actions, "evidence": evidence, "voucher_images": images, **usage}
 
 
 _FORGE_BREAKDOWN = (

@@ -74,7 +74,7 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
 }
 
 export function AgentsView() {
-  const { state, t, b, locale, run, setHome, setSecondary, openQuickImport, toast, skin, setSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin } = useApp();
+  const { state, t, b, locale, run, setHome, setSecondary, openQuickImport, toast, perchCompact, setPerchCompact, skin, setSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin } = useApp();
   const [tab, setTab] = useUiState<Tab>(state.user.id, "agents.tab", "seats");
   useAgentPage({ tab });
   const [openSeat, setOpenSeat] = useState<number | null>(null);
@@ -214,6 +214,17 @@ export function AgentsView() {
                     { id: "minimal", label: t("skinMinimal") },
                   ]}
                 />
+              </div>
+              <div className="field">
+                <span>{t("perchSizeLabel")}</span>
+                <div className="row-gap wrap" role="radiogroup" aria-label={t("perchSizeLabel")}>
+                  {[true, false].map((small) => (
+                    <label className="row-gap small perch-size-option" key={String(small)}>
+                      <input type="radio" name="perch-size" checked={perchCompact === small} onChange={() => setPerchCompact(small)} />
+                      {t(small ? "perchSmall" : "perchLarge")}
+                    </label>
+                  ))}
+                </div>
               </div>
               {skin === "minimal" && (
                 <div className="field"><span>{t("minimalToneLabel")}</span>
