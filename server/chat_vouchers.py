@@ -14,6 +14,7 @@ _MARKERS = (
 )
 _MARKERS = [(kind, re.compile(pattern, re.I)) for kind, pattern in _MARKERS]
 _FLIGHT = re.compile(r"\b(?:[A-Z]{2}|[A-Z]\d|\d[A-Z])\s?\d{2,4}\b", re.I)
+_FLIGHT_SERVICE = re.compile(r"(?:[A-Z]{2}|[A-Z]\d|\d[A-Z])\s?\d{1,4}[A-Z]?", re.I | re.ASCII)
 _DATE = re.compile(r"\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b|\d{1,2}月\d{1,2}日")
 _TIME = re.compile(r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)")
 _DECLARED = re.compile(r"(?:这[个份张是些]|附上|附件|这里是|看看|看下|核对|上传|导入|归档|这就是)(?:一下|这[份张个些]|是|我的|我们的|她的|他的|的|电子|航班|\s){0,5}(?:机票|凭证|存根|登机牌|酒店确认|门票|车票)|"
@@ -33,36 +34,91 @@ _NEW_TRIP = re.compile(r"(?:新建|创建|另建|另开).{0,5}行程|(?:new|anot
 VISION_INSTRUCTIONS = (
     " In the outermost JSON object you may also return voucher_images. For each actual booking document "
     "visibly present in an attached image, give its 1-based image position, kind (flight/hotel/train/ticket), "
-    "printed travel date (YYYY-MM-DD), and public service number, hotel or venue name, e.g. "
-    '{"image":1,"kind":"flight","date":"2030-01-02","service":"AB123"}. Omit uncertain images, unrelated '
+    "printed travel date (YYYY-MM-DD), and public service number, hotel or venue name. For a flight voucher "
+    "include every leg in that image, including connections and return flights, as separate entries, e.g. "
+    '{"image":1,"kind":"flight","legs":[{"service":"AB123","date":"2030-01-02","start_time":"08:30",'
+    '"origin_code":"HGH","dest_code":"KIX"}]}. Use the printed local departure date and clock per leg. '
+    "Omit legs with any uncertain or missing field. Omit uncertain images, unrelated "
     "photos, generic itineraries or booking search results. Use only what is visible in that specific image. "
-    "Never provide passenger details or reservation numbers. This describes originals only, including in Q&A."
+    "Never provide passenger details or reservation numbers. This describes originals only, including in Q&A. "
+    "The app offers archiving separately after recognition. Never say an original has been archived by this reply or plan."
 )
 
 
-def vision_kinds(obj, count):
-    rows = (obj or {}).get("voucher_images")
-    kinds = {}
+def _vision_rows(obj, count):
+    rows = obj.get("voucher_images") if isinstance(obj, dict) else None
     if not isinstance(rows, list) or len(rows) > count:
-        return kinds
+        return {}
+    images = {}
     for row in rows:
         if not isinstance(row, dict):
             continue
-        index, kind, day, service = (row.get(k) for k in ("image", "kind", "date", "service"))
-        if type(index) is not int or not 1 <= index <= count or kind not in ("flight", "train", "hotel", "ticket"):
+        index = row.get("image")
+        if type(index) is not int or not 1 <= index <= count:
             continue
-        if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        images[index] = row if index not in images else None
+    return {i: row for i, row in images.items() if row is not None}
+
+
+def _valid_day(day):
+    if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        return False
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        return False
+    return True
+
+
+def _flight_legs(row):
+    evidence = {}
+    legs = row.get("legs")
+    if not isinstance(legs, list):
+        return []
+    for leg in legs[:32]:
+        if not isinstance(leg, dict):
             continue
-        try:
-            date.fromisoformat(day)
-        except ValueError:
+        service = str(leg.get("service") or leg.get("badge") or "").strip()
+        day = leg.get("date")
+        clock = _TIME.fullmatch(str(leg.get("start_time") or "").strip())
+        origin = str(leg.get("origin_code") or "").strip().upper()
+        dest = str(leg.get("dest_code") or "").strip().upper()
+        if not _FLIGHT_SERVICE.fullmatch(service) or not _valid_day(day) or not clock:
+            continue
+        if origin == dest or not all(re.fullmatch("[A-Z]{3}", airport) for airport in (origin, dest)):
+            continue
+        badge = re.sub(r"\s+", "", service).upper()
+        start_time = clock[0].zfill(5)
+        slot = (badge, day, start_time)
+        flight = {"kind": "flight", "badge": badge, "date": day, "start_time": start_time,
+                  "origin_code": origin, "dest_code": dest}
+        if slot not in evidence:
+            evidence[slot] = flight
+        elif evidence[slot] != flight:
+            evidence[slot] = None
+    return [flight for flight in evidence.values() if flight is not None][:12]
+
+
+def vision_flights_by_image(obj, count):
+    return {i: flights for i, row in _vision_rows(obj, count).items()
+            if row.get("kind") == "flight" and (flights := _flight_legs(row))}
+
+
+def vision_kinds(obj, count):
+    kinds = {}
+    for index, row in _vision_rows(obj, count).items():
+        kind, day, service = (row.get(k) for k in ("kind", "date", "service"))
+        if kind == "flight" and _flight_legs(row):
+            kinds[index] = kind
+            continue
+        if kind not in ("flight", "train", "hotel", "ticket") or not _valid_day(day):
             continue
         if not isinstance(service, str) or not 2 <= len(service.strip()) <= 100:
             continue
-        if kind == "flight" and not _FLIGHT.fullmatch(service.strip()):
+        if kind == "flight" and not _FLIGHT_SERVICE.fullmatch(service.strip()):
             continue
-        kinds[index] = kind if index not in kinds else None
-    return {i: k for i, k in kinds.items() if k}
+        kinds[index] = kind
+    return kinds
 
 
 def marker_kind(text):
@@ -75,11 +131,13 @@ def recognized(blobs, message, visual=None, *, total):
     selected = {}
     for att, _, text in blobs:
         name = att["original_name"]
-        kind = (visual or {}).get(att["id"]) or marker_kind(text) or marker_kind(name)
+        kind = (visual or {}).get(att["id"]) or marker_kind(text)
+        if not kind and att["mime_type"] == "application/pdf":
+            kind = marker_kind(name)
         if not kind and _FLIGHT.search(text) and _DATE.search(text) and _TIME.search(text):
             kind = "flight"
-        if not kind and total == 1 and _DECLARED.search(message):
-            kind = marker_kind(message) or "other"
+        if not kind and total == 1 and att["mime_type"] == "application/pdf" and _DECLARED.search(message):
+            kind = marker_kind(message)
         if kind:
             selected[att["id"]] = kind
     return selected

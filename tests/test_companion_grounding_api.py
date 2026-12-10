@@ -64,7 +64,7 @@ def test_move_task_is_confirmable_reversible_and_checks_both_projects(owner, mon
 
 
 def test_chat_original_archives_in_confirmed_new_trip_only(tmp_path, monkeypatch):
-    from test_trip_document_visibility import chat_file, visible
+    from test_trip_document_visibility import chat_file, pdf, visible
 
     maya, jo, existing = _setup(tmp_path, monkeypatch)
     first = chat_file(jo, "personal-photo.pdf")
@@ -75,7 +75,8 @@ def test_chat_original_archives_in_confirmed_new_trip_only(tmp_path, monkeypatch
     assert jo.post("/api/chat/send", {"cabin": "trips", "project_id": existing, "message": "看看这张照片",
                                        "attachment_ids": [first["id"]]}).status_code == 200
     assert not visible(jo, existing)
-    original = chat_file(jo, "outbound.pdf", visibility="private")
+    original = chat_file(jo, "outbound-flight-ticket.pdf",
+                         data_base64=pdf("2031-04-11 XV222 ITM 13:55 -> FUK 15:00"))
     monkeypatch.setattr(llm, "try_live_plan", lambda *a, **kw: {
         "model": "fixture", "prompt_tokens": 1, "completion_tokens": 1,
         "plan": {"reply": "确认后录入。", "reply_kind": "proposal", "actions": [
@@ -93,8 +94,16 @@ def test_chat_original_archives_in_confirmed_new_trip_only(tmp_path, monkeypatch
     applied = jo.post(f"/api/chat/messages/{card['id']}/action", {"action": "approve"})
     assert applied.status_code == 200, applied.text
     new_trip = applied.json()["action_results"][0]["id"]
-    assert set(visible(jo, new_trip)) == {"outbound.pdf"}
-    assert visible(jo, new_trip)["outbound.pdf"]["visibility"] == "private"
+    assert not visible(jo, new_trip)
+    dest = f"/api/chat/attachments/{original['id']}/archive-to-trip"
+    selection = {"message_id": card["id"], "visibility": "private"}
+    assert jo.post(dest, {**selection, "project_id": existing}).status_code == 404
+    confirmed = jo.post(dest, {**selection, "project_id": new_trip})
+    assert confirmed.status_code == 201, confirmed.text
+    assert set(visible(jo, new_trip)) == {"outbound-flight-ticket.pdf"}
+    stored = visible(jo, new_trip)["outbound-flight-ticket.pdf"]
+    assert stored["visibility"] == "private"
+    assert stored["trip_item_ids"] == [applied.json()["action_results"][1]["id"]]
     assert not visible(jo, existing)
 
 

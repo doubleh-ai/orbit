@@ -1,4 +1,4 @@
-"""Mascot catalog powered by doubleh-companions (18 animals x 4 art styles, defaulting to cel)."""
+"""Mascot catalog powered by doubleh-companions, using the cel art style."""
 
 ANIMALS = {
     "aby": ("阿比西尼亚猫", "Abyssinian"),
@@ -19,6 +19,8 @@ ANIMALS = {
     "cheetahcub": ("小猎豹", "Cheetah Cub"),
     "dachshund": ("长毛腊肠", "Long-haired Dachshund"),
     "iggy": ("小灵缇", "Italian Greyhound"),
+    "schnauzer": ("雪纳瑞", "Miniature Schnauzer"),
+    "westie": ("西高地白梗", "West Highland White Terrier"),
 }
 AVATAR_STYLES = {
     "cel": ("灵动国漫", "Cel companion"),
@@ -26,7 +28,8 @@ AVATAR_STYLES = {
 
 
 def avatar_url(animal_id: str, style: str = "cel") -> str:
-    return f"/companions/cutouts/medallion/bust_cel_{animal_id}.webp"
+    ext = "png" if animal_id in {"schnauzer", "westie"} else "webp"
+    return f"/companions/cutouts/medallion/bust_cel_{animal_id}.{ext}"
 
 
 def catalog() -> dict:

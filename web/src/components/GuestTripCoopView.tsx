@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BedDouble, CalendarDays, Check, Copy, Download, Eye, FileText, FolderArchive,
-  GitBranch, GitMerge, Image as ImageIcon, Lock, MapPin, Moon, Orbit, Pencil, Plane, Plus, RefreshCw, Sun, Upload, Users, Wallet,
+  GitBranch, GitMerge, Image as ImageIcon, Lock, MapPin, Moon, Pencil, Plane, Plus, RefreshCw, Sun, Upload, Users, Wallet,
 } from "lucide-react";
 import { ApiError } from "../api";
 import { forgetDeniedSnapshot, readApiJsonSnapshot, saveApiJsonSnapshot } from "../offlineVault";
 import { shortDate } from "../time";
 import { tripDocumentsByItem } from "../tripDocuments";
+import { tripVaultFileFailure, tripVaultRequestFailure, type TripVaultUploadFailure } from "../tripVaultUpload";
 import type { Bi, Locale, PublicTripCoopData, PublicTripCoopItem, Theme, TripDocKind, TripDocument, TripTodo, TripTodoStage } from "../types";
 import { Empty, Seg, Select, Switch } from "../ui";
 import { copyTripPassLink } from "./GuestTripView";
 import { Monogram } from "./MascotAvatar";
-import { TripVaultFilters, formatBytes, readFileAsDataUrl, TODO_STAGE_FILTERS, TripDocPreviewModal, TripDocumentSummary, TripMemoMarkdown, TripStubButtons } from "./TripHubPanels";
+import { TripVaultFilters, formatBytes, readFileAsDataUrl, TODO_STAGE_FILTERS, TripDocPreviewModal, TripDocumentSummary, TripMemoMarkdown, TripStubButtons, TripTodoEditModal } from "./TripHubPanels";
+import { OrbitMark } from "./Icons";
 import "../styles/trip-hub.css";
 
 async function coopFetch<T>(path: string, code: string, method = "GET", body?: unknown): Promise<T> {
@@ -90,13 +92,14 @@ export function GuestTripCoopView({
   const [docFilter, setDocFilter] = useState<"all" | TripDocKind>("all");
   const [autoExtract, setAutoExtract] = useState(true);
   const [uploading, setUploading] = useState(false);
-  const [failedUploads, setFailedUploads] = useState<string[]>([]);
+  const [failedUploads, setFailedUploads] = useState<TripVaultUploadFailure[]>([]);
 
   // Todos & Memo state
   const [stageFilter, setStageFilter] = useState<"all" | TripTodoStage>("all");
   const [todoTitle, setTodoTitle] = useState("");
   const [todoStage, setTodoStage] = useState<TripTodoStage>("pre_trip");
   const [addingTodo, setAddingTodo] = useState(false);
+  const [editingTodo, setEditingTodo] = useState<TripTodo | null>(null);
   const [editingMemo, setEditingMemo] = useState(false);
   const [memoDraft, setMemoDraft] = useState("");
   const [savingMemo, setSavingMemo] = useState(false);
@@ -187,16 +190,15 @@ export function GuestTripCoopView({
     if (!files || !files.length || uploading) return;
     setUploading(true);
     setFailedUploads([]);
-    const failures: string[] = [];
+    const failures: TripVaultUploadFailure[] = [];
+    const fail = (failure: TripVaultUploadFailure) => { failures.push(failure); setFailedUploads([...failures]); };
     const batch = Array.from(files);
     try {
       for (const file of batch) {
         const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
         try {
-          if (!file.size || file.size > (isPdf ? 15 : 8) * 1024 * 1024) {
-            failures.push(file.name);
-            continue;
-          }
+          const invalid = tripVaultFileFailure(file);
+          if (invalid) { fail(invalid); continue; }
           const dataUrl = await readFileAsDataUrl(file);
           const result = await coopFetch<{ document: TripDocument }>(
             `/api/public/trip-coop/${encodeURIComponent(token)}/documents`, passcode, "POST", {
@@ -210,8 +212,8 @@ export function GuestTripCoopView({
             },
           );
           if (docFilter !== "all" && docFilter !== result.document.doc_kind) setDocFilter("all");
-        } catch {
-          failures.push(file.name);
+        } catch (error) {
+          fail(tripVaultRequestFailure(file, error));
         }
       }
       setFailedUploads(failures);
@@ -265,7 +267,7 @@ export function GuestTripCoopView({
       <div className="guest-coop-screen">
         <div className="guest-coop-shell">
           <header className="guest-coop-topbar">
-            <a href="/" className="guest-coop-brand"><Orbit size={20} strokeWidth={1.7} /> Orbit</a>
+            <a href="/" className="guest-coop-brand"><OrbitMark size={20} /> Orbit</a>
             <div className="row-gap">
               <button type="button" className="top-pill" onClick={toggleLang}>{t("tripPassLanguage")}</button>
               <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>
@@ -284,7 +286,7 @@ export function GuestTripCoopView({
       <div className="guest-coop-screen">
         <div className="guest-coop-shell">
           <header className="guest-coop-topbar">
-            <a href="/" className="guest-coop-brand"><Orbit size={20} strokeWidth={1.7} /> Orbit</a>
+            <a href="/" className="guest-coop-brand"><OrbitMark size={20} /> Orbit</a>
             <div className="row-gap">
               <button type="button" className="top-pill" onClick={toggleLang}>{t("tripPassLanguage")}</button>
               <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t("theme")}>
@@ -370,7 +372,7 @@ export function GuestTripCoopView({
     <div className="guest-coop-screen">
       <div className="guest-coop-shell">
         <header className="guest-coop-topbar">
-          <a href="/" className="guest-coop-brand"><Orbit size={20} strokeWidth={1.75} /> Orbit</a>
+          <a href="/" className="guest-coop-brand"><OrbitMark size={20} /> Orbit</a>
           <div className="row-gap wrap">
             {canEdit && (
               <label className="guest-coop-nick">
@@ -646,7 +648,7 @@ export function GuestTripCoopView({
             {failedUploads.length > 0 && (
               <div role="status" className="notice warn small">
                 <strong>{t("tripVaultFailedUploads")}</strong>
-                <ul>{failedUploads.map((name, index) => <li key={index}>{name}</li>)}</ul>
+                <ul>{failedUploads.map((failure, index) => <li key={index} style={{ overflowWrap: "anywhere" }}><strong>{failure.name}</strong> · {t(failure.reason)}</li>)}</ul>
               </div>
             )}
             <div className="row-gap wrap">
@@ -766,10 +768,15 @@ export function GuestTripCoopView({
                           {td.assignee && <span>@{td.assignee}</span>}
                         </div>
                       </div>
+                      {canEdit && <button type="button" className="icon-btn sm" onClick={() => setEditingTodo(td)} aria-label={t("tripTodoEdit")} title={t("tripTodoEdit")}><Pencil size={14} /></button>}
                     </div>
                   ))
                 )}
               </div>
+              {editingTodo && canEdit && <TripTodoEditModal todo={editingTodo} t={t} onClose={() => setEditingTodo(null)} onSave={async (changes) => {
+                await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/todos/${editingTodo.id}`, passcode, "PATCH", changes);
+                await loadCoop(passcode);
+              }} />}
             </section>
 
             <section className="card pad stack">

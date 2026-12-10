@@ -1,6 +1,6 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.18.1";
+export const CURRENT_VERSION = "v0.18.2";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
@@ -85,6 +85,38 @@ export interface ReleaseEntry {
 
 export const RELEASES: ReleaseEntry[] = [
   {
+    version: "v0.18.2",
+    date: "2026-12-10",
+    headline: { zh: "行程协作与多屏体验", en: "Trip collaboration and responsive navigation" },
+    intro: { zh: "查看和分享同行支出汇总，优化日程、行程导航与伙伴形象。", en: "Review and share trip expense summaries, with improved schedule, trip navigation and companion appearances." },
+    features: [
+      {
+        id: "trip-expense-summary",
+        tag: { zh: "同行账本", en: "Trip ledger" },
+        title: { zh: "每人支出汇总与只读分享", en: "Per-person expenses and read-only sharing" },
+        summary: { zh: "查看每人的付款、应分摊和结算建议，并可创建或撤销汇总链接。", en: "See each person's payments, share and settlement, and create or revoke a summary link." },
+        points: { zh: ["分享链接展示汇总，不展示逐笔明细。", "汇率和分摊依据行程账本计算。"], en: ["Shared links show summaries without individual expenses.", "Calculations use the trip ledger's rates and allocation."] },
+        visual: "trips_radar_ledger", animated: false, jumpCabin: "trips",
+      },
+      {
+        id: "responsive-trip-nav",
+        tag: { zh: "多屏", en: "Responsive" },
+        title: { zh: "行程与日程导航更顺手", en: "Improved trip and schedule navigation" },
+        summary: { zh: "宽屏在页面内切换，窄屏将常用导航放在底部；支持日期拖动和事项编辑。", en: "Navigate within the page on wide screens or from a compact footer on narrow screens; drag dates and edit trip tasks." },
+        points: { zh: ["长名称和较多项目通过查找入口管理。", "日程重叠时改善时间块的显示。"], en: ["Browse long names and larger collections through search.", "Overlapping schedule items are easier to read."] },
+        visual: "phone_trip_navigation", animated: false, jumpCabin: "trips",
+      },
+      {
+        id: "new-companion-looks",
+        tag: { zh: "伙伴", en: "Companions" },
+        title: { zh: "新增雪纳瑞和西高地形象", en: "Schnauzer and Westie appearances" },
+        summary: { zh: "为现有伙伴选择两种新形象，伙伴和气泡随屏幕尺寸适配。", en: "Choose two new looks for existing companions, with responsive character and bubble sizing." },
+        points: { zh: ["新形象使用轻柔的整体浮动。", "已有伙伴分工保持不变。"], en: ["The new looks use a gentle floating motion.", "Existing companion responsibilities remain unchanged."] },
+        visual: "companions_cast", animated: false, jumpCabin: "agents",
+      },
+    ],
+  },
+  {
     version: "v0.18.1",
     date: "2026-12-10",
     headline: { zh: "手机出行导航与聊天凭证归档", en: "Mobile trip navigation and chat vouchers" },
@@ -96,8 +128,8 @@ export const RELEASES: ReleaseEntry[] = [
         title: { zh: "行程视角和存根放到手机底栏", en: "Trip views and vouchers in the phone footer" },
         summary: { zh: "直板手机可在底部切换总览、存根、备忘、地图和账本，同行人入口就在右侧。", en: "On single-screen phones, the footer opens Overview, Vault, Memos, Map and Ledger, with a traveler picker on the right." },
         points: {
-          zh: ["电脑与可识别的折叠屏继续使用页内导航。", "浮动伙伴默认使用小尺寸，手机可从右上角快捷设置调整。"],
-          en: ["Computers and detected foldables use the in-page navigation.", "The floating companion starts compact. Change its size in the phone’s quick settings."],
+          zh: ["电脑与可识别的折叠屏继续使用页内导航。", "浮动伙伴根据屏幕尺寸自动适配。"],
+          en: ["Computers and detected foldables use the in-page navigation.", "The floating companion adapts to the screen size."],
         },
         visual: "phone_trip_navigation",
         animated: false,

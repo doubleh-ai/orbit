@@ -383,9 +383,15 @@ CREATE TABLE IF NOT EXISTS trip_shares (
   token TEXT NOT NULL UNIQUE,
   expires_at TEXT,
   revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
+  include_details INTEGER NOT NULL DEFAULT 0 CHECK(include_details IN (0,1)),
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS trip_shares_trip_active ON trip_shares(trip_id, revoked, created_at);
+CREATE TABLE IF NOT EXISTS trip_expense_shares (
+  trip_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token TEXT NOT NULL UNIQUE
+);
 CREATE TABLE IF NOT EXISTS habits (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -865,6 +871,7 @@ def init_db() -> None:
         _ensure_column(db, "projects", "trip_memo_updated_by", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "projects", "trip_memo_updated_at", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "projects", "companions_json", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(db, "trip_shares", "include_details", "INTEGER NOT NULL DEFAULT 0 CHECK(include_details IN (0,1))")
         if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='trip_documents'").fetchone():
             _ensure_column(db, "trip_documents", "visibility", "TEXT NOT NULL DEFAULT 'shared'")
         if db.execute("INSERT OR IGNORE INTO system_settings(key,value,updated_at) "

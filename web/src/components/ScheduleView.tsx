@@ -1,5 +1,7 @@
+import { ScheduleDateControl } from "./ScheduleDateControl";
+import { CabinSectionNav } from "./CabinSectionNav";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowUpRight, CalendarSync, ChevronLeft, ChevronRight, Play, ShieldCheck, Timer, Trash2, Users } from "lucide-react";
+import { ArrowUpRight, CalendarSync, Play, ShieldCheck, Timer, Trash2, Users } from "lucide-react";
 import { api } from "../api";
 import { useAgentPage, useApp } from "../ctx";
 import { convert, localizeTzHint, toMinutes, tzCity } from "../time";
@@ -9,7 +11,6 @@ import { fmtTaskEstimate, useUiState } from "../uiCache";
 import { DelegationAccessDrawer, PeerSchedulesDrawer } from "./DelegationDrawers";
 import { FocusTimerModal, type FocusTarget } from "./FocusTimerModal";
 import { MascotAvatar } from "./MascotAvatar";
-import { TrashButton } from "./TrashModal";
 import { ClockIcon, CloseIcon, CopyIcon, ExternalIcon, GlobeIcon, PlusIcon, RefreshIcon, TripIcon } from "./Icons";
 import "../styles/week-focus.css";
 
@@ -349,6 +350,7 @@ export function ScheduleView() {
   const [weekStart, setWeekStart] = useUiState<string>(uid, "schedule.weekStart", "");
   const [monthCursor, setMonthCursor] = useUiState<string>(uid, "schedule.monthCursor", "");
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
+  const [blockInfo, setBlockInfo] = useState<Block | null>(null);
   const [adding, setAdding] = useState(false);
   const [addStart, setAddStart] = useState("");
   const [addEnd, setAddEnd] = useState("");
@@ -362,6 +364,10 @@ export function ScheduleView() {
   const viewDate = state.schedule_date || scheduleDate || state.today;
   const activeWeek = weekStart || mondayOf(viewDate);
   const activeMonth = monthCursor || viewDate.slice(0, 7);
+  const departure = state.travel_shield;
+  const departureVisible = departure && (view === "day" ? viewDate !== departure.start_date
+    : view === "week" ? departure.start_date < activeWeek || departure.start_date > shiftDate(activeWeek, 6)
+    : departure.start_date.slice(0, 7) !== activeMonth);
   useAgentPage(view === "month" ? null : { tab: view, date: view === "week" ? activeWeek : viewDate });
   const firstHour = useMemo(() => {
     let minH = FIRST;
@@ -541,7 +547,8 @@ export function ScheduleView() {
         {isTrip && !compact && <span className="blk-trip-ic" aria-hidden="true"><TripIcon size={14} /></span>}
         {agent && !compact && <MascotAvatar url={agent.avatar_url} name={agent.name} size={18} ring={false} />}
         <div className="blk-t">
-          <strong>{b(s.title)}</strong>
+          <button type="button" className="blk-title-button" aria-label={`${t("scheduleBlockDetails")} · ${b(s.title)}`}
+            onPointerDown={(event) => event.stopPropagation()} onClick={() => setBlockInfo(s)}><strong>{b(s.title)}</strong></button>
           {!compact && (
             <small className="tnum">
               {dispStart}–{dispEnd}
@@ -632,7 +639,7 @@ export function ScheduleView() {
       <section className="toolbar schedule-toolbar">
         <div className="schedule-navline">
           <div className="row-gap wrap schedule-navigation">
-            <Seg
+            <CabinSectionNav><div className="schedule-combined-nav"><Seg
               value={view}
               label={t("scheduleView")}
               onChange={switchView}
@@ -642,43 +649,27 @@ export function ScheduleView() {
                 { id: "month", label: t("scheduleMonth") },
               ]}
             />
-            <div className="date-nav">
-              {view === "day" ? (
-                <>
-                  <button type="button" className="btn sm ghost" aria-label={t("previousDay")} title={t("previousDay")} onClick={() => setScheduleDate(shiftDate(viewDate, -1))}>
-                    <ChevronLeft size={15} strokeWidth={1.65} />
-                  </button>
-                  <button type="button" className="btn sm" onClick={() => setScheduleDate(state.today)}>
-                    <span className="tnum">{viewDate === state.today ? `${t("todayLabel")} · ${viewDate.slice(5)}` : viewDate}</span>
-                  </button>
-                  <button type="button" className="btn sm ghost" aria-label={t("nextDay")} title={t("nextDay")} onClick={() => setScheduleDate(shiftDate(viewDate, 1))}>
-                    <ChevronRight size={15} strokeWidth={1.65} />
-                  </button>
-                </>
-              ) : view === "week" ? (
-                <>
-                  <button type="button" className="btn sm ghost" aria-label={t("previousWeek")} title={t("previousWeek")} onClick={() => setWeekStart(shiftDate(activeWeek, -7))}>
-                    <ChevronLeft size={15} strokeWidth={1.65} />
-                  </button>
-                  <button type="button" className="btn sm" onClick={() => setWeekStart(mondayOf(state.today))}>{t("thisWeek")}</button>
-                  <button type="button" className="btn sm ghost" aria-label={t("nextWeek")} title={t("nextWeek")} onClick={() => setWeekStart(shiftDate(activeWeek, 7))}>
-                    <ChevronRight size={15} strokeWidth={1.65} />
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button type="button" className="btn sm ghost" aria-label={t("previousMonth")} title={t("previousMonth")} onClick={() => setMonthCursor(shiftMonth(activeMonth, -1))}>
-                    <ChevronLeft size={15} strokeWidth={1.65} />
-                  </button>
-                  <button type="button" className="btn sm" onClick={() => setMonthCursor(state.today.slice(0, 7))}>
-                    <span className="tnum">{monthLabel}</span>
-                  </button>
-                  <button type="button" className="btn sm ghost" aria-label={t("nextMonth")} title={t("nextMonth")} onClick={() => setMonthCursor(shiftMonth(activeMonth, 1))}>
-                    <ChevronRight size={15} strokeWidth={1.65} />
-                  </button>
-                </>
-              )}
-            </div>
+            <div className="schedule-bottom-date"><div className="schedule-bottom-date-inner">
+              <ScheduleDateControl
+                label={view === "day" ? (viewDate === state.today ? `${t("todayLabel")} · ${viewDate.slice(5)}` : viewDate) : view === "week" ? `${activeWeek} – ${shiftDate(activeWeek, 6)}` : monthLabel}
+                previousLabel={t(view === "day" ? "previousDay" : view === "week" ? "previousWeek" : "previousMonth")}
+                nextLabel={t(view === "day" ? "nextDay" : view === "week" ? "nextWeek" : "nextMonth")}
+                previewLabel={t("scheduleDragPreview")}
+                displayDate={(offset) => view === "day" ? shiftDate(viewDate, offset)
+                  : view === "week" ? `${shiftDate(activeWeek, offset * 7)} – ${shiftDate(activeWeek, offset * 7 + 6)}`
+                  : shiftMonth(activeMonth, offset)}
+                onMove={(offset) => {
+                  if (view === "day") setScheduleDate(shiftDate(viewDate, offset));
+                  else if (view === "week") setWeekStart(shiftDate(activeWeek, offset * 7));
+                  else setMonthCursor(shiftMonth(activeMonth, offset));
+                }}
+                onToday={() => {
+                  if (view === "day") setScheduleDate(state.today);
+                  else if (view === "week") setWeekStart(mondayOf(state.today));
+                  else setMonthCursor(state.today.slice(0, 7));
+                }}
+              />
+            </div></div></div></CabinSectionNav>
           </div>
           <div className="row-gap wrap schedule-focus">
             <span className="badge shield tnum">
@@ -687,28 +678,16 @@ export function ScheduleView() {
             <button type="button" className="btn sm" onClick={() => setFocusTarget({ durationMin: 25 })}>
               <Play size={14} strokeWidth={1.65} /> {t("startFocus")}
             </button>
-            <TrashButton cabin="schedule" compact />
           </div>
         </div>
         <div className="tz-pair">
-          {state.travel_shield && state.travel_shield.start_date && (
-            view === "day"
-              ? viewDate !== state.travel_shield.start_date && (
-                <button type="button" className="chip pick" onClick={() => setScheduleDate(state.travel_shield!.start_date)}>
-                  <TripIcon size={13} /> {t("jumpDeparture")}
-                </button>
-              )
-              : view === "week"
-                ? (state.travel_shield.start_date < activeWeek || state.travel_shield.start_date > shiftDate(activeWeek, 6)) && (
-                  <button type="button" className="chip pick" onClick={() => setWeekStart(mondayOf(state.travel_shield!.start_date))}>
-                    <TripIcon size={13} /> {t("jumpDeparture")}
-                  </button>
-                )
-                : state.travel_shield.start_date.slice(0, 7) !== activeMonth && (
-                  <button type="button" className="chip pick" onClick={() => setMonthCursor(state.travel_shield!.start_date.slice(0, 7))}>
-                    <TripIcon size={13} /> {t("jumpDeparture")}
-                  </button>
-                )
+          {departure && departure.start_date && departureVisible && (
+            <button type="button" className="chip pick schedule-departure" title={`${t("jumpDeparture")} · ${b(departure.name)} · ${departure.start_date}`}
+              onClick={() => { if (view === "day") setScheduleDate(departure.start_date);
+                else if (view === "week") setWeekStart(mondayOf(departure.start_date));
+                else setMonthCursor(departure.start_date.slice(0, 7)); }}>
+              <TripIcon size={13} /><span>{t("jumpDeparture")}</span><span className="schedule-departure-name">{b(departure.name)}</span><span className="tnum">{departure.start_date}</span>
+            </button>
           )}
           <div className="tz-cards">
             <div className="tz-card" title={tz.home.tz}>
@@ -730,17 +709,17 @@ export function ScheduleView() {
           </div>
         </div>
         <div className="schedule-tools" data-compact={view !== "day" || undefined}>
-          <button type="button" className="chip pick span-2" data-on={drawer === "access"} onClick={() => toggleDrawer("access")}>
+          <button type="button" className="btn sm span-2" data-on={drawer === "access"} onClick={() => toggleDrawer("access")}>
             <ShieldCheck size={13} strokeWidth={1.65} /> {t("delegationAccessBtn")}
           </button>
-          <button type="button" className="chip pick span-2" data-on={drawer === "peers"} onClick={() => toggleDrawer("peers")}>
+          <button type="button" className="btn sm span-2" data-on={drawer === "peers"} onClick={() => toggleDrawer("peers")}>
             <Users size={13} strokeWidth={1.65} /> {t("delegationPeersBtn")}{sharedPeerCount > 0 ? ` (${sharedPeerCount})` : ""}
           </button>
           {view === "day" && (
             <>
-              <button type="button" className="chip pick span-2" data-on={drawer === "pool"} onClick={() => toggleDrawer("pool")}><ClockIcon size={13} /> {t("taskPool")} ({poolTasks.length})</button>
-              <button type="button" className="chip pick span-3" data-on={drawer === "scrubber"} onClick={() => toggleDrawer("scrubber")}><GlobeIcon size={13} /> {t("worldScrubber")}</button>
-              <button type="button" className="chip pick span-3" data-on={drawer === "ics"} onClick={() => toggleDrawer("ics")}><CalendarSync size={13} strokeWidth={1.65} /> {t("icsImport")}</button>
+              <button type="button" className="btn sm span-2" data-on={drawer === "pool"} onClick={() => toggleDrawer("pool")}><ClockIcon size={13} /> {t("taskPool")} ({poolTasks.length})</button>
+              <button type="button" className="btn sm span-3" data-on={drawer === "scrubber"} onClick={() => toggleDrawer("scrubber")}><GlobeIcon size={13} /> {t("worldScrubber")}</button>
+              <button type="button" className="btn sm span-3" data-on={drawer === "ics"} onClick={() => toggleDrawer("ics")}><CalendarSync size={13} strokeWidth={1.65} /> {t("icsImport")}</button>
               <button type="button" className="btn sm span-3" onClick={() => setAdding(!adding)}><PlusIcon size={14} /> {t("addBlock")}</button>
               <button type="button" className="btn sm primary span-3" onClick={() => void previewReflow()}>
                 <RefreshIcon size={14} /> {t("reflow")}
@@ -887,6 +866,10 @@ export function ScheduleView() {
 
       {view === "week" ? <WeekMatrix start={activeWeek} onDay={showDay} onBlock={focusBlock} onTrip={openTrip} /> : view === "month" ? <MonthMatrix month={activeMonth} onDay={showDay} onBlock={focusBlock} onTrip={openTrip} /> : (
       <section className="card tl-wrap">
+        {(tz.overlap_secondary.length > 0 || tz.overlap_team.length > 0) && <div className="tl-overlap-legend">
+          {tz.overlap_secondary.length > 0 && <span><i data-kind="second" />{t("overlapWith", { city: tzCity(tz.secondary, locale) })}</span>}
+          {tz.overlap_team.length > 0 && <span><i data-kind="team" />{t("goldenWindow")}</span>}
+        </div>}
         <div className="tl-head">
           <span>{tzCity(tz.home, locale)}</span><span>{tzCity(tz.secondary, locale)}</span>
           <strong>{t("humanTrack")}</strong><strong>{t("agentTrack")}</strong>
@@ -968,6 +951,14 @@ export function ScheduleView() {
           </div>
         </Modal>
       )}
+      {blockInfo && <Modal title={t("scheduleBlockDetails")} closeLabel={t("close")} onClose={() => setBlockInfo(null)}>
+        <div className="stack"><strong>{b(blockInfo.title)}</strong>
+          <p className="tnum">{blockInfo.start}–{blockInfo.end}</p>
+          {blockInfo.local_hint && <p className="muted small">{localizeTzHint(blockInfo.local_hint, locale)}</p>}
+          <div><button type="button" className="btn" onClick={() => { const selected = blockInfo; setBlockInfo(null); selected.kind === "trip" ? openTrip(selected.trip_id) : focusBlock(selected); }}>
+            {t(blockInfo.kind === "trip" ? "openInTrips" : "startFocus")}</button></div>
+        </div>
+      </Modal>}
       {focusTarget && <FocusTimerModal target={focusTarget} onClose={() => setFocusTarget(null)} />}
     </div>
   );

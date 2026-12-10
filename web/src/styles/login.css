@@ -983,3 +983,96 @@ html[data-skin="minimal"] .login-demo-btn {
   background: var(--bg2);
   color: var(--text);
 }
+
+/* Compact sign-in layout: the companion gallery opens only when requested. */
+.login-shell {
+  --login-ink: #263a30; --login-muted: #708075; --login-line: #dce5d9;
+  --login-panel: #fffefa; --login-soft: #edf5ee;
+  color: var(--login-ink);
+  background: radial-gradient(ellipse at 14% 15%, #e0ede3 0, transparent 43%), radial-gradient(ellipse at 90% 85%, #f2ead8 0, transparent 38%), #f7f8f4;
+}
+html.dark .login-shell {
+  --login-ink: #e3eee5; --login-muted: #a7b9ab; --login-line: #34483c;
+  --login-panel: #1c2922; --login-soft: #283d30;
+  background: linear-gradient(145deg, #111a15, #19251d);
+}
+.login-topbar { width: 100%; max-width: 1120px; min-height: 78px; flex: none; padding: max(12px, var(--safe-top-ui)) max(28px, var(--safe-right)) 8px max(28px, var(--safe-left)); }
+.login-topbar-logo, html[data-skin="minimal"] .login-topbar-logo { width: 37px; height: 37px; border: 0; background: transparent; box-shadow: none; overflow: hidden; border-radius: 10px; }
+.login-topbar-logo .orbit-mark { width: 100%; height: 100%; }
+.login-topbar-word { color: var(--login-ink); font: 700 22px/1 Georgia, serif; letter-spacing: -.04em; }
+.login-topbar-word small { display: block; margin-top: 3px; color: var(--login-muted); font: 600 8px/1 -apple-system, sans-serif; letter-spacing: .17em; }
+.login-stage-main { min-height: 0; flex: 1 0 auto; justify-content: center; padding: 12px max(24px, var(--safe-right)) max(22px, var(--safe-bottom)) max(24px, var(--safe-left)); }
+.login-stage-card, html[data-skin="minimal"] .login-stage-card {
+  width: 100%; max-width: 760px; min-height: 390px; grid-template-columns: minmax(0, 1fr) minmax(0, 315px);
+  gap: 0; padding: 0; overflow: hidden; border-radius: 22px; border: 1px solid var(--login-line);
+  background: var(--login-panel); box-shadow: 0 22px 65px rgba(50,75,57,.09), 0 2px 8px rgba(50,75,57,.04); animation: none; backdrop-filter: none;
+}
+html.dark .login-stage-card { background: var(--login-panel); border-color: var(--login-line); box-shadow: 0 22px 65px rgba(0,0,0,.28); }
+html[data-skin="minimal"] .login-stage-card { max-width: 440px; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.login-form-pane { padding: 38px 42px 35px; display: block; min-width: 0; color: var(--login-ink); }
+.login-card-head { margin: 0 0 26px; display: block; }
+.login-form-pane h1 { color: var(--login-ink); font: 700 30px/1.3 Georgia, "Songti SC", serif; letter-spacing: -.04em; margin: 0; }
+.login-form { gap: 15px; }
+.login-field { gap: 7px; }
+.login-field > span { color: var(--login-ink); font-size: 12px; font-weight: 650; }
+.login-form-pane input { height: 43px; border: 1px solid var(--login-line); border-radius: 9px; background: var(--login-panel); color: var(--login-ink); padding-inline: 12px; }
+.login-form-pane input::placeholder { color: var(--login-muted); opacity: .75; }
+.login-password input { padding-right: 48px; }
+.login-password-toggle { color: var(--login-muted); }
+.login-submit, html.dark .login-submit { height: 44px; border-radius: 9px; color: #fff; background: #2e725b; box-shadow: 0 4px 9px rgba(45,112,91,.16); }
+.login-alt { margin-top: 16px; gap: 10px; justify-content: space-between; }
+.login-mode-link { font-size: 12px; font-weight: 600; }
+.login-demo-btn { min-height: 36px; border-radius: 8px; font-size: 12px; }
+.login-companion-pane { position: relative; display: flex; flex-direction: column; justify-content: center; align-items: center; min-width: 0; padding: 24px; text-align: center; border-left: 1px solid var(--login-line); background: linear-gradient(155deg,#e7f1e8,#f2f5ed 70%,#fbf5e9); }
+html.dark .login-companion-pane { background: linear-gradient(155deg,#233c2e,#25312a 70%,#302d25); }
+.login-companion-ring { position: absolute; width: 230px; height: 230px; top: calc(50% - 145px); border: 1px solid rgba(90,144,107,.12); border-radius: 50%; pointer-events: none; }
+.login-greeting-pet, .login-crew-pet { display: grid; place-items: center; padding: 0; border: 0; background: transparent; cursor: pointer; line-height: 0; }
+.login-greeting-pet { position: relative; width: 190px; height: 190px; }
+.login-companion-greeting { color: var(--login-ink); font: 600 20px/1.5 Georgia, "Songti SC", serif; letter-spacing: -.03em; margin: 11px 0 5px; }
+.login-meet-crew { display: inline-flex; align-items: center; gap: 6px; margin-top: 20px; padding: 8px; border: 0; background: transparent; color: var(--accent); font-size: 12px; font-weight: 650; }
+.login-crew-dialog { width: min(480px, calc(100% - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 23px; border: 1px solid var(--login-line); border-radius: 18px; color: var(--login-ink); background: var(--login-panel); box-shadow: 0 24px 80px rgba(15,35,22,.25); }
+.login-crew-dialog::backdrop { background: rgba(24,36,28,.48); backdrop-filter: blur(3px); }
+.login-crew-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.login-crew-heading h2 { margin: 0; font: 700 21px/1.3 Georgia, "Songti SC", serif; color: var(--login-ink); }
+.login-crew-heading p { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--login-muted); }
+.login-crew-close { width: 32px; height: 32px; display: grid; place-items: center; border: 0; border-radius: 8px; color: var(--login-muted); background: var(--login-soft); }
+.login-crew-display { display: flex; justify-content: center; align-items: center; gap: 22px; min-height: 160px; margin: 10px 0 8px; }
+.login-crew-pet { width: 160px; height: 160px; flex: none; }
+.login-crew-identity strong, .login-crew-identity span { display: block; }
+.login-crew-identity strong { color: var(--accent); font-size: 15px; }
+.login-crew-identity span { color: var(--login-muted); font-size: 12px; }
+.login-crew-dialog .login-pose-bar { justify-content: center; }
+.login-crew-dialog .login-cast { margin-top: 18px; }
+.login-crew-dialog .login-cast-btn { color: var(--login-muted); }
+.login-crew-dialog .login-cast-btn[data-active="true"] { background: var(--login-soft); color: var(--accent); }
+@media (max-width: 600px) {
+  .login-topbar { min-height: 62px; padding: max(10px, var(--safe-top-ui)) max(14px, var(--safe-right)) 6px max(14px, var(--safe-left)); }
+  .login-topbar-logo, html[data-skin="minimal"] .login-topbar-logo { width: 33px; height: 33px; }
+  .login-topbar-word { font-size: 19px; }
+  .login-topbar-controls { gap: 4px; }
+  .login-pill-seg { padding: 2px; }
+  .login-pill-seg button { padding: 4px 6px; font-size: 11px; }
+  .login-stage-main { justify-content: center; padding: 8px max(12px, var(--safe-right)) max(12px, var(--safe-bottom)) max(12px, var(--safe-left)); }
+  .login-stage-card, html[data-ios-standalone="true"] .login-stage-card { max-width: 480px; min-height: 0; display: flex; flex-direction: column-reverse; gap: 0; padding: 0; border-radius: 18px; }
+  html[data-skin="minimal"] .login-stage-card { display: block; }
+  .login-form-pane { padding: 21px 23px 22px; }
+  .login-card-head { margin-bottom: 19px; }
+  .login-form-pane h1 { font-size: 25px; }
+  .login-form { gap: 12px; }
+  .login-companion-pane { display: grid; grid-template-columns: 82px minmax(0, 1fr); column-gap: 12px; min-height: 102px; padding: 12px 18px; text-align: left; border-left: 0; border-bottom: 1px solid var(--login-line); }
+  .login-companion-ring { width: 78px; height: 78px; top: 13px; left: 20px; }
+  .login-greeting-pet { grid-row: 1 / 3; width: 82px; height: 82px; }
+  .login-greeting-pet .mascot-host { width: 82px !important; height: 82px !important; }
+  .login-greeting-pet dh-companion { --dh-size: 82px !important; }
+  .login-companion-greeting { align-self: end; margin: 2px 0 0; font-size: 16px; line-height: 1.3; }
+  .login-meet-crew { align-self: start; justify-self: start; margin: 2px 0 0; padding: 3px 0; font-size: 11px; }
+  .login-crew-pet { width: 135px; height: 135px; }
+  .login-crew-pet .mascot-host { width: 135px !important; height: 135px !important; }
+  .login-crew-pet dh-companion { --dh-size: 135px !important; }
+  .login-crew-dialog .login-cast-btn img { width: 35px; height: 35px; }
+}
+.login-alt { display: flex; flex-wrap: wrap; align-items: center; }
+.login-demo-btn { width: auto; height: 36px; padding: 0 13px; border-width: 1px; }
+@media (max-width: 350px) {
+  .login-topbar-word small { display: none; }
+}

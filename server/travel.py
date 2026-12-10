@@ -803,7 +803,10 @@ def normalize_booking_draft(
     title_zh = str(raw.get("title_zh") or raw.get("title") or "").strip()
     title_en = str(raw.get("title_en") or "").strip()
     if not title_zh and not title_en:
-        return None
+        origin, dest = (str(raw.get(field) or "").strip().upper() for field in ("origin_code", "dest_code"))
+        if kind != "transit" or origin == dest or not all(re.fullmatch("[A-Z]{3}", airport) for airport in (origin, dest)):
+            return None
+        title_zh = f"{origin} → {dest}"
     title_zh = (title_zh or title_en)[:120]
     title_en = (title_en or title_zh)[:120]
 
@@ -882,6 +885,36 @@ def normalize_booking_draft(
         "meta_en": meta_en,
         "engine": engine,
     }
+
+
+def distinct_booking_drafts(drafts: list[dict]) -> list[dict]:
+    """Keep distinct departures, including recurring flight numbers on separate dates."""
+    unique = {}
+    for draft in drafts:
+        badge = re.sub(r"\s+", "", draft.get("badge") or "").upper()
+        day = draft.get("date") or draft.get("day_index")
+        origin, dest = draft.get("origin_code"), draft.get("dest_code")
+        if not origin or not dest:
+            airports = _extract_ordered_airports(draft.get("title_zh") or "")
+            if len(airports) == 2:
+                origin, dest = (code for code, _ in airports)
+        route = (origin, dest) if origin and dest else (draft.get("title_zh"),)
+        key = (draft["kind"], day, badge, draft.get("start_time"), route)
+        if key not in unique:
+            unique[key] = draft
+        elif not unique[key].get("end_time") and draft.get("end_time"):
+            unique[key] = {**unique[key], "end_time": draft["end_time"], "day_offset": draft.get("day_offset", 0)}
+    return list(unique.values())
+
+
+def booking_summary(drafts: list[dict]) -> str:
+    if not drafts:
+        return ""
+    if len(drafts) == 1:
+        draft = drafts[0]
+        return " · ".join(filter(None, (draft.get("badge"), draft.get("title_zh"))))[:160]
+    badges = [draft.get("badge") or draft.get("title_zh") or "" for draft in drafts]
+    return " · ".join(filter(None, badges))[:240]
 
 
 def _extract_iso_date_hint(line: str, trip_start: str) -> str:
@@ -1634,6 +1667,8 @@ def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
         "total_cny": round(total_cny, 2),
         "fair_share_cny": share,
         "paid_cny": paid,
+        "owed_cny": {person: round(value, 2) for person, value in owed.items()},
+        "balance_cny": balances,
         "settlements": settlements,
         "items": enriched,
         "rates": FX_TO_CNY,

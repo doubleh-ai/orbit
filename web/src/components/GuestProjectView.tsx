@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { OrbitMark } from "./Icons";
 import {
   AlertTriangle,
   CalendarDays,
@@ -9,7 +10,6 @@ import {
   Layers,
   Lock,
   Moon,
-  Orbit,
   Printer,
   Sun,
   XCircle,
@@ -102,7 +102,7 @@ export function GuestProjectView({
         <div className="pp-topbar-in">
           <div className="pp-brand-group">
             <a href="/" className="pp-brand" aria-label={t("backToOrbit")}>
-              <Orbit size={19} strokeWidth={1.75} />
+              <OrbitMark size={19} />
               <span>Orbit</span>
             </a>
             <span className="pp-brand-sep" aria-hidden="true">/</span>

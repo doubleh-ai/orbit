@@ -42,7 +42,8 @@ function parseCompanionFromUrl(url?: string): { animal: string; artStyle: ArtSty
 }
 
 export function companionThumbUrl(animalId: string, _style = "cel"): string {
-  return `/companions/cutouts/medallion/bust_cel_${animalId}.webp`;
+  const ext = animalId === "schnauzer" || animalId === "westie" ? "png" : "webp";
+  return `/companions/cutouts/medallion/bust_cel_${animalId}.${ext}`;
 }
 
 function resolveSeatKey(name: string, animal?: string, url?: string): string {
@@ -112,7 +113,10 @@ export function MascotAvatar({
   const resolvedStyle: ArtStyle = "cel";
   const resolvedVariant: CompanionVariant = variant;
   const dhState = status === "resting" || status === "focus" ? "focus_dnd" : status;
-  const effectiveEngine: EngineMode = engine ?? (resolvedVariant === "full" || size >= 36 ? "rig" : "static");
+  // These new illustrations have no calibrated facial rig yet; the static
+  // renderer still supplies a gentle float without moving the wrong features.
+  const effectiveEngine: EngineMode = resolvedAnimal === "schnauzer" || resolvedAnimal === "westie"
+    ? "static" : engine ?? (resolvedVariant === "full" || size >= 36 ? "rig" : "static");
 
   return (
     <span className="mascot-host" data-status={status} data-shape={shape} style={{ width: size, height: size }}>

@@ -35,6 +35,34 @@ def make_trip(session, **fields):
     }), 201)["id"]
 
 
+def test_expense_summary_share_totals_permissions_and_revocation(app, owner, member):
+    trip_id = make_trip(owner)
+    trip = f"/api/trips/{trip_id}"
+    result(owner.post(f"/api/projects/{trip_id}/members", {"username": "wave3-member"}), 201)
+    result(owner.post(f"{trip}/expenses", {"title": "Private dinner", "payer": "avery", "amount": 120,
+                                             "currency": "CNY", "beneficiaries": ["avery", "wave3-member"]}), 201)
+    result(owner.post(f"{trip}/expenses", {"title": "Private ticket", "payer": "wave3-member", "amount": 30,
+                                             "currency": "CNY", "beneficiaries": ["wave3-member"]}), 201)
+    endpoint = f"{trip}/expense-summary-share"
+    assert member.post(endpoint).status_code == 403
+    assert result(owner.get(endpoint))["share_path"] == ""
+    share = result(owner.post(endpoint))
+    assert result(owner.post(endpoint)) == share
+    token = share["share_path"].split("=", 1)[1]
+    with TestClient(app) as guest:
+        response = guest.get(f"/api/public/trip-expense-summary/{token}")
+        payload = result(response)
+        assert response.headers["cache-control"] == "no-store"
+        assert set(payload) == {"title", "total_cny", "people", "settlements"}
+        assert payload["total_cny"] == 150
+        assert sorted((p["paid_cny"], p["owed_cny"], p["balance_cny"]) for p in payload["people"]) == [(30, 90, -60), (120, 60, 60)]
+        assert len(payload["settlements"]) == 1 and payload["settlements"][0]["amount_cny"] == 60
+        assert "Private dinner" not in response.text and "Private ticket" not in response.text
+        assert member.delete(endpoint).status_code == 403
+        result(owner.delete(endpoint))
+        assert guest.get(f"/api/public/trip-expense-summary/{token}").status_code == 404
+
+
 def test_public_trip_pass_is_sanitized_revocable_and_expirable(app, owner, member):
     trip = make_trip(owner, name="A weekend away · internal@example.test", destination="Kyoto · CAD 19991",
                      description="Private planning discussion only")
@@ -80,6 +108,80 @@ def test_public_trip_pass_is_sanitized_revocable_and_expirable(app, owner, membe
         with db.get_db() as conn:
             conn.execute("UPDATE trip_shares SET expires_at='2000-01-01T00:00:00+00:00' WHERE token=?", (fresh["token"],))
         assert guest.get(f'/api/public/trip/{fresh["token"]}').status_code == 404
+
+
+def test_detailed_trip_share_keeps_existing_links_private_and_uses_confirmed_timing(app, owner, member):
+    trip = make_trip(owner, name="札幌往返 | 12 月 11–14 日", destination="札幌",
+                     start_date="2026-12-10", end_date="2026-12-15")
+    path = f"/api/trips/{trip}"
+    result(owner.post(f"/api/projects/{trip}/members", {"username": "wave3-member"}), 201)
+    legacy = result(owner.post(f"{path}/share"))
+    assert result(owner.get(f"{path}/share")) == {"share_path": ""}
+    result(owner.post(f"{path}/ingest/commit", {
+        "kind": "transit", "title_zh": "上海浦东 PVG → 大连周水子 DLC", "date": "2026-12-10",
+        "start_time": "21:00", "end_time": "23:20", "origin_tz": "Asia/Shanghai",
+        "dest_tz": "Asia/Shanghai", "badge": "CZ6212", "travelers": ["avery"],
+    }), 201)
+    result(owner.post(f"{path}/items", {
+        "kind": "stay", "title": "机场附近酒店", "address": "大连市甘井子区示例路123号", "badge": "#ROOM-99",
+        "day_index": 1, "end_day": 2, "start_time": "14:00", "end_time": "12:00", "travelers": ["avery"],
+        "meta": "预订号 ROOM-99，仅限读者与 private@example.test",
+    }), 201)
+    result(owner.post(f"{path}/ingest/commit", {
+        "kind": "transit", "title_zh": "杭州萧山 HGH → 大阪关西 KIX", "date": "2026-12-11",
+        "start_time": "23:15", "end_time": "02:15", "day_offset": 1, "origin_tz": "Asia/Shanghai",
+        "dest_tz": "Asia/Tokyo", "badge": "CA725", "travelers": ["wave3-member"],
+    }), 201)
+    result(owner.post(f"{path}/items", {
+        "kind": "stay", "title": "札幌同行住宿", "address": "札幌市示例路999号", "day_index": 2, "end_day": 5,
+        "start_time": "14:00", "end_time": "10:00", "travelers": [],
+    }), 201)
+    result(owner.post(f"{path}/ingest/commit", {
+        "kind": "transit", "title_zh": "札幌新千岁 CTS → 东京成田 NRT", "date": "2026-12-15",
+        "start_time": "10:30", "end_time": "12:10", "origin_tz": "Asia/Tokyo", "dest_tz": "Asia/Tokyo",
+        "badge": "AB123", "meta_en": "Booking No. AB123", "travelers": ["avery"],
+    }), 201)
+    assert member.post(f"{path}/share", {"include_details": True}).status_code == 403
+    assert member.get(f"{path}/share").status_code == 403
+    rich = result(owner.post(f"{path}/share", {"include_details": True}))
+    active = owner.get(f"{path}/share")
+    assert result(active) == {"share_path": rich["share_path"]}
+    assert active.headers["cache-control"] == "no-store"
+    assert rich["token"] != legacy["token"]
+    assert result(owner.post(f"{path}/share", {"include_details": True})) == rich
+    assert result(owner.post(f"{path}/share")) == legacy
+
+    with TestClient(app) as guest:
+        old = result(guest.get(f'/api/public/trip/{legacy["token"]}'))
+        assert set(old) == {"trip", "items"}
+        assert all("traveler_ids" not in item and "end_time" not in item for item in old["items"])
+
+        response = guest.get(f'/api/public/trip/{rich["token"]}')
+        data = result(response)
+        assert response.headers["cache-control"] == "no-store"
+        assert data["trip"]["display_title"]["zh"] == "札幌往返"
+        assert data["trip"]["shared_start_date"] == "2026-12-11"
+        assert data["trip"]["shared_end_date"] == "2026-12-14"
+        assert data["travelers"] == [
+            {"id":"A","start_date":"2026-12-10","end_date":"2026-12-15"},
+            {"id":"B","start_date":"2026-12-11","end_date":"2026-12-14"},
+        ]
+        hotel = next(x for x in data["items"] if x["title"]["zh"] == "机场附近酒店")
+        assert (hotel["location"]["zh"], hotel["traveler_ids"], hotel["time"], hotel["end_date"]) == (
+            "大连", ["A"], "14:00", "2026-12-11",
+        )
+        overnight = next(x for x in data["items"] if x.get("flight_number") == "CA725")
+        assert (overnight["origin"]["zh"], overnight["destination_timezone"], overnight["end_time"],
+                overnight["end_date"], overnight["traveler_ids"]) == (
+            "杭州萧山 HGH", "Asia/Tokyo", "02:15", "2026-12-12", ["B"],
+        )
+        assert next(x for x in data["items"] if x["title"]["zh"] == "札幌同行住宿")["traveler_ids"] == []
+        for private in ("wave3-member", "Avery", "ROOM-99", "示例路", "private@example.test", "AB123"):
+            assert private not in response.text
+        result(owner.delete(f"{path}/share"))
+        assert result(owner.get(f"{path}/share")) == {"share_path": ""}
+        for link in (rich, legacy):
+            assert guest.get(f'/api/public/trip/{link["token"]}').status_code == 404
 
 
 def test_smart_packing_deduplication_and_expense_csv(owner, member):

@@ -195,3 +195,5 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.life-view .proj-head h2 { font-size: 15px; }
+.life-view .proj-head p { font-size: 13px; }

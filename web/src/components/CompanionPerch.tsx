@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MessageSquare, Sparkles } from "lucide-react";
 import { useSkin } from "../skin";
 import type { Agent, Cabin } from "../types";
@@ -21,6 +21,7 @@ interface Props {
 
 export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0, isQuiet, dockOpen, overlayOpen = false, onOpenDock, t }: Props) {
   const skin = useSkin();
+  const perchRef = useRef<HTMLDivElement>(null);
   const [celebrating, setCelebrating] = useState(false);
   const [patted, setPatted] = useState(false);
   const prevPending = useRef(pending);
@@ -42,6 +43,45 @@ export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0,
       window.clearTimeout(patTimer.current);
     };
   }, []);
+
+  useLayoutEffect(() => {
+    const perch = perchRef.current;
+    const root = document.getElementById("root");
+    const slot = document.getElementById("trip-desktop-dock-slot");
+    if (cabin !== "trips" || !perch || !root || !slot) return;
+    let fullWidth = 0;
+    let frame = 0;
+    const update = () => {
+      const stage = perch.querySelector<HTMLElement>(".perch-stage");
+      const card = perch.querySelector<HTMLElement>(".perch-card");
+      const tabs = slot.querySelectorAll<HTMLElement>(".trip-desktop-sections .seg button");
+      if (card?.offsetWidth) fullWidth = card.offsetWidth + (stage?.offsetWidth ?? 0) + 8;
+      const navWidth = Array.from(tabs).reduce((width, tab) => width + tab.scrollWidth + 2, 0) + 34;
+      const figureWidth = stage?.offsetWidth ?? 0;
+      if (tabs.length && slot.clientWidth) {
+        const mode = slot.clientWidth < navWidth + figureWidth + 48 ? "stacked"
+          : fullWidth && slot.clientWidth < navWidth + fullWidth + 48 ? "compact" : "full";
+        root.dataset.tripFooterLayout = mode;
+      }
+      root.style.setProperty("--trip-perch-width", `${perch.offsetWidth}px`);
+      root.style.setProperty("--trip-perch-height", `${perch.offsetHeight}px`);
+    };
+    const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(update); };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(perch);
+    observer.observe(slot);
+    const contentObserver = new MutationObserver(schedule);
+    contentObserver.observe(slot, { childList: true, subtree: true, characterData: true });
+    update();
+    return () => {
+      observer.disconnect();
+      contentObserver.disconnect();
+      cancelAnimationFrame(frame);
+      delete root.dataset.tripFooterLayout;
+      root.style.removeProperty("--trip-perch-width");
+      root.style.removeProperty("--trip-perch-height");
+    };
+  }, [cabin, skin, compact]);
 
   function triggerPat() {
     window.clearTimeout(celebrateTimer.current);
@@ -69,6 +109,7 @@ export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0,
   if (skin === "minimal") {
     return (
       <div
+        ref={perchRef}
         className="companion-perch is-minimal"
         data-hidden={isHidden}
         data-compact={compact}
@@ -93,12 +134,13 @@ export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0,
 
   return (
     <div
+      ref={perchRef}
       className="companion-perch"
       data-hidden={isHidden}
       data-compact={compact}
       aria-hidden={isHidden}
     >
-      {!compact && (
+      {
         <div className="perch-card">
           <div className="perch-head">
             <span className="perch-dot" aria-hidden="true" />
@@ -122,7 +164,7 @@ export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0,
             {whisper}
           </button>
         </div>
-      )}
+      }
 
       <div className="perch-figure-wrap">
         <button
@@ -150,7 +192,7 @@ export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0,
             name={agent.name}
           />
           <span className="perch-shadow" aria-hidden="true" />
-          {compact && unreadChat > 0 && <i className="perch-float-dot tnum">{unreadChat}</i>}
+          {unreadChat > 0 && <i className={`perch-float-dot tnum${compact ? "" : " trip-collapsed-unread"}`}>{unreadChat}</i>}
         </button>
       </div>
     </div>

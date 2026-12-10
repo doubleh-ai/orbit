@@ -1,3 +1,4 @@
+import { EntityPicker } from "./EntityPicker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { useAgentPage, useApp } from "../ctx";
@@ -84,6 +85,7 @@ export function LedgerView() {
     () => books.find((b) => b.id === activeId) ?? books[0],
     [books, activeId],
   );
+
 
   useAgentPage({ ledger_id: book?.id });
 
@@ -377,23 +379,13 @@ export function LedgerView() {
         }}
       />
 
-      <div className="ledger-book-strip">
-        {books.map((b) => (
-          <button
-            key={b.id}
-            type="button"
-            className={`ledger-book-pill${b.id === book.id ? " is-active" : ""}`}
-            onClick={() => setActiveId(b.id)}
-          >
-            <span>{b.name[locale]}</span>
-            <span className="ledger-book-kind">{t(`ledgerKind_${b.kind}`)}</span>
-            <span className="tnum">{b.base_currency}</span>
-          </button>
-        ))}
-        <button type="button" className="btn sm" onClick={() => setNewBookOpen(true)}>
-          <PlusIcon size={14} /> {t("ledgerNewBook")}
-        </button>
-        <TrashButton cabin="ledger" compact />
+      <div className="ledger-book-toolbar">
+        <EntityPicker label={t("navLedger")} activeId={book.id} onPick={setActiveId}
+          beforeMore={<button type="button" className="btn sm primary" onClick={() => setNewBookOpen(true)}><PlusIcon size={14} /> {t("ledgerNewBook")}</button>}
+          afterMore={<TrashButton cabin="ledger" compact />}
+          items={books.map((entry) => ({ id: entry.id, name: entry.name[locale], type: t(`ledgerKind_${entry.kind}`),
+            detail: `${t(`ledgerKind_${entry.kind}`)} · ${entry.base_currency}`,
+            date: entry.entries.map((row) => row.spent_date).filter(Boolean).sort().reverse()[0] }))} />
       </div>
 
       {book.kind === "debt" ? <DebtLedger key={book.id} book={book} onMembers={() => setShareModalOpen(true)} /> : <>

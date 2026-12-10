@@ -1,5 +1,7 @@
+import { ExpenseShareModal, TripExpensePeople } from "./TripExpenseSummary";
+import { EntityPicker } from "./EntityPicker";
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent } from "react";
-import { AlertTriangle, Check, Download, FileText, GitBranch, GitMerge, HardDrive, PackageCheck, Pencil, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
+import { AlertTriangle, Check, Download, FileText, GitBranch, GitMerge, HardDrive, Link2, PackageCheck, Pencil, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useTripPhoneDock } from "../useTripPhoneDock";
 import { api } from "../api";
@@ -9,13 +11,13 @@ import { fmtDuration, offsetLabel, tzCity, zonedInstant } from "../time";
 import { itemStubs, linkedTripItemIds, tripDocumentsByItem } from "../tripDocuments";
 import { buildExternalMapLinks, searchExternalMapLinks } from "../geo/worldLand";
 import { RouteMapCanvas, type MapStyleMode } from "./RouteMapCanvas";
-import type { BookingDraft, BookingParseResponse, ChatEngineMeta, DocumentVisibility, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripDocument, TripExpenseItem, TripHubState, TripItem, TripLinkedDoc, TripTraveler, UnlocatedRouteStop } from "../types";
+import type { BookingDraft, BookingParseResponse, ChatEngineMeta, DocumentVisibility, FlightSearchResult, RadarAlert, RadarData, RouteMapData, RouteStop, TripDocument, TripExpenseItem, TripHubState, TripItem, TripLinkedDoc, TripTraveler, UnlocatedRouteStop } from "../types";
 import { Empty, Modal, Seg, Select, Switch, TzDot } from "../ui";
 import { useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { TrashButton } from "./TrashModal";
 import { TripVisibilityChoice } from "./TripFileVisibility";
-import { readFileAsDataUrl, TripCoopShareModal, TripDocPreviewModal, TripStubButtons, TripTodosMemoPanel, TripVaultPanel } from "./TripHubPanels";
+import { readFileAsDataUrl, TripCoopShareModal, TripDocPreviewModal, TripPassShareModal, TripStubButtons, TripTodosMemoPanel, TripVaultPanel } from "./TripHubPanels";
 import {
   BedIcon, CheckIcon, CloudIcon, CopyIcon, ExternalIcon, MapPinIcon, PaperclipIcon, PlusIcon, RadarIcon, SearchIcon, ShieldIcon, TripIcon,
 } from "./Icons";
@@ -235,6 +237,38 @@ async function prepareBookingImage(file: File): Promise<string> {
   }
 }
 
+type FlightLookup = NonNullable<RadarAlert["suggested_search"]>;
+
+function ReturnFlightModal({ tripId, lookup, onClose }: { tripId: number; lookup: FlightLookup; onClose: () => void }) {
+  const { t } = useApp();
+  const [result, setResult] = useState<Pick<FlightSearchResult, "links" | "date"> | "failed" | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    api<Pick<FlightSearchResult, "links" | "date">>(`/api/trips/${tripId}/flights/search`, "POST", lookup)
+      .then((data) => { if (current) setResult(data); })
+      .catch(() => { if (current) setResult("failed"); });
+    return () => { current = false; };
+  }, [tripId, lookup]);
+
+  return (
+    <Modal title={t("queryReturnBtn", { o: lookup.origin, d: lookup.destination })} closeLabel={t("close")} onClose={onClose}>
+      {result === null ? <p role="status" className="muted">{t("loading")}</p>
+        : result === "failed" ? <p role="alert" className="muted">{t("actionFailed")}</p>
+        : (
+          <div className="stack">
+            <div className="small muted tnum">{result.date}</div>
+            <p className="small muted">{t("tripReturnSearchHint")}</p>
+            <div className="row-gap wrap">
+              <a className="btn" href={result.links.google_flights} target="_blank" rel="noopener noreferrer"><ExternalIcon size={13} /> {t("googleFlights")}</a>
+              <a className="btn" href={result.links.trip_com} target="_blank" rel="noopener noreferrer"><ExternalIcon size={13} /> {t("tripCom")}</a>
+            </div>
+          </div>
+        )}
+    </Modal>
+  );
+}
+
 export function TripsView() {
   const { state, t, b, locale, run, reload, go, toast } = useApp();
   const uid = state.user.id;
@@ -262,13 +296,13 @@ export function TripsView() {
   const [hubSnapshot, setHub] = useState<TripHubState | null>(null);
   const [hubFailedFor, setHubFailedFor] = useState<number | null>(null);
   const hubRequest = useRef(0);
-  const [coopOpen, setCoopOpen] = useState(false);
+  const [expenseShareOpen, setExpenseShareOpen] = useState(false);
+  const [sharingPanel, setSharingPanel] = useState<"collaboration" | "pass" | null>(null);
   const [previewDoc, setPreviewDoc] = useState<(TripDocument | TripLinkedDoc) | null>(null);
   const [subTab, setSubTab] = useUiState<"overview" | "vault" | "memo" | "map" | "ledger">(uid, "trips.subTab", "overview");
-  const phoneDock = useTripPhoneDock();
-  const [tracksOpen, setTracksOpen] = useState(false);
+  const { phone: phoneDock, desktop: desktopDock } = useTripPhoneDock();
   const sectionAnchor = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (!phoneDock) setTracksOpen(false); }, [phoneDock]);
+  const phoneTrackScroll = useRef<HTMLDivElement>(null);
 
   const [mapDay, setMapDay] = useUiState<number>(uid, "trips.mapDay", 0);
   const [mapScope, setMapScope] = useUiState<"local" | "transit">(uid, "trips.mapScope", "local");
@@ -292,14 +326,7 @@ export function TripsView() {
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [receiptText, setReceiptText] = useState("");
   const [receiptParsing, setReceiptParsing] = useState(false);
-  const [finderOpen, setFinderOpen] = useState(false);
-  const [originQ, setOriginQ] = useState("KIX");
-  const [destQ, setDestQ] = useState("PVG");
-  const [flightDate, setFlightDate] = useState("");
-  const [searching, setSearching] = useState(false);
-  const [flightRes, setFlightRes] = useState<FlightSearchResult | null>(null);
-  const [share, setShare] = useState<{ tripId: number; path: string } | null>(null);
-  const [sharing, setSharing] = useState(false);
+  const [returnLookup, setReturnLookup] = useState<FlightLookup | null>(null);
   const [packing, setPacking] = useState(false);
   const [expenseToDelete, setExpenseToDelete] = useState<TripExpenseItem | null>(null);
   const [deletingExpense, setDeletingExpense] = useState(false);
@@ -347,55 +374,33 @@ export function TripsView() {
     ? tripItems.map((item) => ({ ...item, linked_docs: visibleStubs.get(item.id) ?? [] }))
     : tripItems;
   const canWrite = trip ? trip.role !== "viewer" : false;
-  const bookingsRef = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const list = bookingsRef.current;
-    const perch = document.querySelector<HTMLElement>(".companion-perch");
-    if (!list || !perch || !canWrite || subTab !== "overview") return;
-    const actions = list.querySelectorAll<HTMLElement>(".stay-actions");
-    if (!actions.length) return;
-    const touch = window.matchMedia("(pointer: coarse), (max-width: 767px)");
-    let frame = 0;
-    const update = () => {
-      frame = 0;
-      const anchor = perch.getBoundingClientRect();
-      let bottom = anchor.bottom;
-      if (touch.matches) {
-        // The fixed anchor stays put. Only its children lift above an overlapping touch target.
-        for (let i = actions.length - 1; i >= 0; i--) {
-          const r = actions[i].getBoundingClientRect();
-          if (r.right >= anchor.left - 6 && r.left <= anchor.right + 6 &&
-              r.top < bottom + 6 && r.bottom > bottom - anchor.height - 6) {
-            bottom = r.top - 6;
-          }
-        }
-      }
-      perch.style.setProperty("--stay-perch-offset", `${Math.round(bottom - anchor.bottom)}px`);
-    };
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
-    const resize = new ResizeObserver(schedule);
-    resize.observe(list);
-    resize.observe(perch);
-    document.addEventListener("scroll", schedule, { capture: true, passive: true });
-    window.addEventListener("resize", schedule);
-    touch.addEventListener("change", schedule);
-    update();
-    return () => {
-      cancelAnimationFrame(frame);
-      resize.disconnect();
-      document.removeEventListener("scroll", schedule, true);
-      window.removeEventListener("resize", schedule);
-      touch.removeEventListener("change", schedule);
-      perch.style.removeProperty("--stay-perch-offset");
-    };
-  }, [canWrite, trip?.id, activeTrack, subTab, state.trip_items]);
-
   const roster: TripTraveler[] = trip
     ? (trip.travelers && trip.travelers.length > 0
       ? trip.travelers
       : trip.members.map((m) => ({ username: m.username.toLowerCase(), display_name: m.display_name, role: m.role })))
     : [];
   const myUsername = state.user.username.toLowerCase();
+  useEffect(() => {
+    const scroll = phoneTrackScroll.current;
+    if ((!phoneDock && !desktopDock) || !scroll) return;
+    const reveal = () => {
+      const selected = scroll.querySelector<HTMLElement>('[aria-pressed="true"]');
+      if (!selected) return;
+      const outer = scroll.getBoundingClientRect(), inner = selected.getBoundingClientRect();
+      if (inner.left < outer.left) scroll.scrollLeft -= outer.left - inner.left;
+      else if (inner.right > outer.right) scroll.scrollLeft += inner.right - outer.right;
+    };
+    let frame = 0;
+    const scheduleReveal = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(reveal);
+    };
+    const observer = new ResizeObserver(scheduleReveal);
+    observer.observe(scroll);
+    window.addEventListener("resize", scheduleReveal);
+    scheduleReveal();
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener("resize", scheduleReveal); };
+  }, [phoneDock, desktopDock, activeTrack, roster.length]);
   const previewBelongsToTrip = previewDoc && (hub
     ? hub.documents.some((doc) => doc.id === previewDoc.id)
     : hubFailedFor !== trip?.id && items.some((item) => itemStubs(item).some((doc) => doc.id === previewDoc.id)));
@@ -457,9 +462,10 @@ export function TripsView() {
 
   useEffect(() => {
     const onBack = (e: Event) => {
-      if (finderOpen) {
+      if (returnLookup || sharingPanel) {
         e.preventDefault();
-        setFinderOpen(false);
+        setReturnLookup(null);
+        setSharingPanel(null);
       } else if (subTab !== "overview") {
         e.preventDefault();
         setSubTab("overview");
@@ -467,7 +473,7 @@ export function TripsView() {
     };
     window.addEventListener("orbit:navigate-back", onBack);
     return () => window.removeEventListener("orbit:navigate-back", onBack);
-  }, [finderOpen, subTab]);
+  }, [returnLookup, sharingPanel, subTab]);
 
   const refreshHub = useCallback(async () => {
     if (!trip) return;
@@ -500,7 +506,6 @@ export function TripsView() {
     if (!trip) return;
     let alive = true;
     setRadar(null);
-    setFlightDate(trip.end_date || trip.start_date || state.today);
     api<RadarData>(`/api/trips/${trip.id}/radar`).then((next) => { if (alive) setRadar(next); }).catch(() => {});
     return () => { alive = false; };
   }, [trip?.id, state.today, uid, state.revision]);
@@ -667,77 +672,6 @@ export function TripsView() {
           return;
         }
       }
-    }
-  }
-
-  async function runFlightSearch(o?: string, d?: string, dt?: string) {
-    if (!trip) return;
-    const orig = (o ?? originQ).trim();
-    const dest = (d ?? destQ).trim();
-    const dateVal = dt ?? flightDate;
-    if (!orig || !dest) return;
-    setOriginQ(orig);
-    setDestQ(dest);
-    if (dt !== undefined) setFlightDate(dt);
-    setFinderOpen(true);
-    setSearching(true);
-    try {
-      const res = await api<FlightSearchResult>(`/api/trips/${trip.id}/flights/search`, "POST", {
-        origin: orig, destination: dest, date: dateVal,
-      });
-      setFlightRes(res);
-    } catch {
-      toast(t("actionFailed"));
-    } finally {
-      setSearching(false);
-    }
-  }
-
-  async function addFlightOption(f: FlightOption) {
-    if (!trip) return;
-    const tripDays = trip.start_date && trip.end_date
-      ? Math.max(1, Math.round((Date.parse(trip.end_date) - Date.parse(trip.start_date)) / 86400000) + 1)
-      : 5;
-    let dayIdx = tripDays;
-    if (trip.start_date && flightRes?.date) {
-      const diff = Math.round((Date.parse(flightRes.date) - Date.parse(trip.start_date)) / 86400000) + 1;
-      if (diff >= 1 && diff <= 60) dayIdx = diff;
-    }
-    const ok = await run(() => api(`/api/trips/${trip.id}/ingest/commit`, "POST", {
-      kind: "transit", day_index: dayIdx, date: flightRes?.date || undefined, badge: f.badge,
-      title_zh: f.title_zh, title_en: f.title_en,
-      start_time: f.start_time, end_time: f.end_time,
-      origin_tz: f.origin_tz, dest_tz: f.dest_tz, day_offset: f.day_offset,
-      meta_zh: f.meta_zh, meta_en: f.meta_en,
-      travelers: activeTrack !== "all" ? [activeTrack] : undefined,
-    }));
-    if (ok) toast(t("bookingAdded"));
-  }
-
-  async function openShare() {
-    if (!trip) return;
-    setSharing(true);
-    try {
-      const { share_path } = await api<{ share_path: string }>(`/api/trips/${trip.id}/share`, "POST");
-      setShare({ tripId: trip.id, path: share_path });
-    } catch {
-      toast(t("actionFailed"));
-    } finally {
-      setSharing(false);
-    }
-  }
-
-  async function revokeShare() {
-    if (!share) return;
-    setSharing(true);
-    try {
-      await api(`/api/trips/${share.tripId}/share`, "DELETE");
-      setShare(null);
-      toast(t("tripPassRevoked"));
-    } catch {
-      toast(t("actionFailed"));
-    } finally {
-      setSharing(false);
     }
   }
 
@@ -1157,15 +1091,13 @@ export function TripsView() {
 
   function pickTrack(track: string) {
     setActiveTrack(track);
-    setTracksOpen(false);
   }
   function selectSection(section: typeof subTab) {
     setSubTab(section);
-    if (phoneDock) requestAnimationFrame(() => {
+    if (phoneDock || desktopDock) requestAnimationFrame(() => {
       sectionAnchor.current?.nextElementSibling?.scrollIntoView({ block: "start", behavior: "instant" });
     });
   }
-  const selectedTraveler = roster.find((member) => member.username === activeTrack)?.display_name;
   const trackControls = (roster.length >= 2 || canWrite) && (
     <section className="trip-track-bar" aria-label={t("tripTrackBarLabel")}>
       <div className="trip-track-bar-main">
@@ -1208,7 +1140,7 @@ export function TripsView() {
           <span className="muted small">{t("tripTrackAddHintSolo")}</span>
         )}
         {canWrite && (
-          <button type="button" className="btn sm" onClick={() => { setTracksOpen(false); setCompanionModalOpen(true); }}>
+          <button type="button" className="btn sm" onClick={() => setCompanionModalOpen(true)}>
             <UserPlus size={13} strokeWidth={1.75} /> {t("tripTrackAddCompanionBtn")}
           </button>
         )}
@@ -1219,6 +1151,27 @@ export function TripsView() {
         </div>
       )}
     </section>
+  );
+  const trackStrip = (
+    <div className="trip-phone-tracks" role="group" aria-label={t("tripTrackBarLabel")}>
+      <div className="trip-phone-track-scroll" ref={phoneTrackScroll}>
+        <span className="trip-desktop-track-label"><Users size={14} aria-hidden="true" /> {t("tripTrackBarLabel")}</span>
+        <button type="button" className="trip-phone-track" aria-pressed={activeTrack === "all"}
+          onClick={() => pickTrack("all")}>
+          <Users size={14} aria-hidden="true" /><span>{t("tripTrackAll")}</span><small>{nonChecklistAll.length}</small>
+        </button>
+        {roster.map((tv) => {
+          const label = tv.username === myUsername ? t("tripTrackOnlyMe", { name: tv.display_name }) : t("tripTrackOnlyOne", { name: tv.display_name });
+          const cnt = nonChecklistAll.filter((it) => matchesTrack(it, tv.username)).length;
+          return <button key={tv.username} type="button" className="trip-phone-track" aria-label={`${label} · ${cnt}`}
+            title={label} aria-pressed={activeTrack === tv.username} onClick={() => pickTrack(tv.username)}>
+            <span>{tv.username === myUsername ? `${t("tripTrackMeShort")} · ${tv.display_name}` : tv.display_name}</span><small>{cnt}</small>
+          </button>;
+        })}
+      </div>
+      {canWrite && <button type="button" className="trip-phone-add" aria-label={t("tripTrackAddCompanionBtn")}
+        title={t("tripTrackAddCompanionBtn")} onClick={() => setCompanionModalOpen(true)}><UserPlus size={17} aria-hidden="true" /><span className="trip-desktop-add-label">{t("tripTrackAddCompanionBtn")}</span></button>}
+    </div>
   );
   const sectionTabs = (
     <Seg
@@ -1237,17 +1190,20 @@ export function TripsView() {
 
   return (
     <div className="stack-lg trips-stage" data-subtab={subTab}>
-      <section className="toolbar wrap">
-        <div className="chips">
-          {trips.map((p) => <button type="button" key={p.id} data-trip-id={p.id} className="chip pick" data-on={p.id === trip.id} onClick={() => setPid(p.id)}><TripIcon size={14} /> {b(p.name)}</button>)}
-        </div>
+      <section className="toolbar wrap trip-toolbar">
+        <EntityPicker label={t("navTrips")} activeId={trip.id} onPick={setPid} maxVisible={6}
+          items={trips.map((entry) => ({ id: entry.id, name: b(entry.name), date: entry.start_date || (entry.created_at ? new Date(entry.created_at * 1000).toLocaleDateString("sv-SE") : ""), dateIsCreated: !entry.start_date && !!entry.created_at, detail: b(entry.destination) }))} />
         <div className="grow" />
-        <div className="row-gap wrap">
-          <TrashButton cabin="trips" compact />
-          <button type="button" className="btn" onClick={() => setFinderOpen(!finderOpen)}><SearchIcon size={15} /> {t("flightFinder")}</button>
-          {canShare && <button type="button" className="btn" onClick={() => setCoopOpen(true)} disabled={sharing}><Users size={15} strokeWidth={1.65} /> {t("tripShareCoopBtn")}</button>}
-          {canWrite && <button type="button" className="btn primary" onClick={() => setImporting(true)}><PaperclipIcon size={15} /> {t("importBooking")}</button>}
-          <button type="button" className="btn" onClick={() => setCreating(true)}><PlusIcon size={15} /> {t("newTrip")}</button>
+        <div className="trip-toolbar-actions">
+          <div className="trip-action-group">
+            <button type="button" className="btn primary" onClick={() => setCreating(true)}><PlusIcon size={15} /> {t("newTrip")}</button>
+            {canWrite && <button type="button" className="btn" onClick={() => setImporting(true)}><PaperclipIcon size={15} /> {t("importBooking")}</button>}
+            <TrashButton cabin="trips" compact />
+          </div>
+          {canShare && <div className="trip-action-group">
+            <button type="button" className="btn" onClick={() => setSharingPanel("collaboration")}><Users size={15} strokeWidth={1.65} /> {t("tripShareCoopBtn")}</button>
+            <button type="button" className="btn" onClick={() => setSharingPanel("pass")}><Link2 size={15} strokeWidth={1.65} /> {t("tripCoopReadOnlyPass")}</button>
+          </div>}
         </div>
       </section>
 
@@ -1304,6 +1260,8 @@ export function TripsView() {
             <span className="badge pin">{t("pinned")} {trip.timezone} · {offsetLabel(Date.now(), trip.timezone)}</span>
             {shield?.active && <span className="badge shield"><ShieldIcon size={13} /> {t("shieldOn")}</span>}
             {trip.visibility === "shared" && <span className="badge">{t("sharedLive")}</span>}
+          </div>
+          <div className="trip-head-quick-actions">
             <a className="btn sm" href={`/api/trips/${trip.id}/itinerary.ics`} download>
               <Download size={13} strokeWidth={1.65} aria-hidden="true" /> {t("exportTripIcs")}
             </a>
@@ -1358,13 +1316,7 @@ export function TripsView() {
         </div>
       </section>
 
-      {!phoneDock && trackControls}
-
-      {phoneDock && tracksOpen && trackControls && (
-        <Modal title={t("tripTrackBarLabel")} onClose={() => setTracksOpen(false)} closeLabel={t("close")}>
-          {trackControls}
-        </Modal>
-      )}
+      {!phoneDock && !desktopDock && trackControls}
 
       {(() => {
         const overlaps = (a: typeof trip, c: typeof trip) => {
@@ -1403,18 +1355,24 @@ export function TripsView() {
         });
       })()}
 
+      {desktopDock && createPortal(
+        <div className="trip-desktop-nav" data-tracks-visible={["overview", "vault", "map"].includes(subTab)}>
+          <div className="trip-desktop-sections">{sectionTabs}</div>
+          <div className="trip-track-expand">{roster.length >= 2 ? trackStrip : canWrite && <button type="button" className="trip-desktop-solo-add" onClick={() => setCompanionModalOpen(true)}>
+            <UserPlus size={16} aria-hidden="true" /> {t("tripTrackAddCompanionBtn")}
+          </button>}</div>
+        </div>, desktopDock)}
+
       <div ref={sectionAnchor} className="trip-section-nav">
         {phoneDock ? createPortal(
           <div className="trip-phone-nav">
-            {sectionTabs}
-            {trackControls && (
-              <button type="button" className="trip-phone-travelers" aria-haspopup="dialog" aria-expanded={tracksOpen}
-                data-filtered={activeTrack !== "all"} aria-label={t("tripTrackBarLabel") + " · " + (selectedTraveler || t("tripTrackAll"))}
-                onClick={() => setTracksOpen(true)}>
-                <Users size={15} aria-hidden="true" /><span>{selectedTraveler || t("tripPhoneTravelers")}</span>
-              </button>
-            )}
-          </div>, phoneDock) : sectionTabs}
+            {roster.length >= 2 && trackStrip}
+            <div className="trip-phone-sections">
+              {sectionTabs}
+              {roster.length < 2 && canWrite && <button type="button" className="trip-phone-add" aria-label={t("tripTrackAddCompanionBtn")}
+                title={t("tripTrackAddCompanionBtn")} onClick={() => setCompanionModalOpen(true)}><UserPlus size={17} aria-hidden="true" /></button>}
+            </div>
+          </div>, phoneDock) : !desktopDock ? sectionTabs : null}
       </div>
 
       {subTab === "vault" && (
@@ -1584,7 +1542,7 @@ export function TripsView() {
                     <div className="small muted">{address}</div>
                     {!located && <small className="badge">{t("mapNotLocated")}</small>}
                   </div>
-                  <div className="row-gap wrap">
+                  <div className="row-gap wrap trip-map-actions">
                     <a className="btn sm" href={ext.googleUrl} target="_blank" rel="noopener noreferrer">
                       <ExternalIcon size={12} /> {t("openGoogleMaps")}
                     </a>
@@ -1628,6 +1586,9 @@ export function TripsView() {
                 </div>
               </div>
             </section>
+            {expSum && <TripExpensePeople summary={expSum} roster={roster} t={t} />}
+            {canShare && <div><button type="button" className="btn" onClick={() => setExpenseShareOpen(true)}><Link2 size={15} /> {t("tripExpenseShareTitle")}</button></div>}
+            {expenseShareOpen && canShare && <ExpenseShareModal key={trip.id} tripId={trip.id} t={t} onClose={() => setExpenseShareOpen(false)} />}
             {canWrite && (
               <section className="card pad stack">
                 <div className="row-gap wrap">
@@ -1793,7 +1754,7 @@ export function TripsView() {
                         <p className="small muted">{b(al.detail)}</p>
                       </div>
                       {al.suggested_search && (
-                        <button type="button" className="btn sm primary" onClick={() => void runFlightSearch(al.suggested_search!.origin, al.suggested_search!.destination, al.suggested_search!.date)}>
+                        <button type="button" className="btn sm" onClick={() => setReturnLookup(al.suggested_search ?? null)}>
                           <SearchIcon size={13} /> {t("queryReturnBtn", { o: al.suggested_search.origin, d: al.suggested_search.destination })}
                         </button>
                       )}
@@ -1806,46 +1767,9 @@ export function TripsView() {
         </section>
       )}
 
-      {finderOpen && (
-        <section className="card pad stack">
-          <div className="row-gap wrap">
-            <h3 className="grow">{t("flightFinder")}</h3>
-            {flightRes && (
-              <div className="row-gap wrap">
-                <a className="btn sm" href={flightRes.links.google_flights} target="_blank" rel="noopener noreferrer"><ExternalIcon size={13} /> {t("googleFlights")}</a>
-                <a className="btn sm" href={flightRes.links.trip_com} target="_blank" rel="noopener noreferrer"><ExternalIcon size={13} /> {t("tripCom")}</a>
-              </div>
-            )}
-          </div>
-          <form className="flight-form" onSubmit={(e) => { e.preventDefault(); void runFlightSearch(); }}>
-            <input value={originQ} onChange={(e) => setOriginQ(e.target.value)} placeholder={t("fromPlace")} aria-label={t("fromPlace")} />
-            <input value={destQ} onChange={(e) => setDestQ(e.target.value)} placeholder={t("toPlace")} aria-label={t("toPlace")} />
-            <input type="date" value={flightDate} onChange={(e) => setFlightDate(e.target.value)} aria-label={t("start")} />
-            <button className="btn primary" disabled={searching}><SearchIcon size={14} /> {t("searchFlights")}</button>
-          </form>
-          {flightRes && (
-            <div className="flight-list">
-              {flightRes.flights.map((f) => (
-                <div key={f.badge} className="flight-row">
-                  <span className="badge tnum">{f.badge}</span>
-                  <div className="grow">
-                    <strong>{locale === "en" ? f.title_en : f.title_zh}</strong>
-                    <div className="small muted tnum">
-                      {f.start_time} {f.origin_code} → {f.end_time}{f.day_offset > 0 ? ` +${f.day_offset}d` : ""} {f.dest_code} · {fmtDuration(f.duration_min)} · {b(f.carrier)}
-                    </div>
-                  </div>
-                  <strong className="tnum price">¥{f.price_cny}+</strong>
-                  {canWrite && <button type="button" className="btn sm primary" onClick={() => void addFlightOption(f)}><PlusIcon size={13} /> {t("pickFlight")}</button>}
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
       {subTab === "overview" && (
       <div className="grid-2 trip-grid">
-        <section className="stack" ref={bookingsRef}>
+        <section className="stack">
           <div className="sec-hd"><h3>{t("flightsStays")}</h3></div>
           {transit.map((i) => (
             <Transit
@@ -2131,19 +2055,18 @@ export function TripsView() {
           </Modal>
         );
       })()}
-      {coopOpen && (
+      {returnLookup && <ReturnFlightModal tripId={trip.id} lookup={returnLookup} onClose={() => setReturnLookup(null)} />}
+      {canShare && sharingPanel === "pass" && <TripPassShareModal key={trip.id} tripId={trip.id} onClose={() => setSharingPanel(null)} />}
+      {canShare && sharingPanel === "collaboration" && (
         <TripCoopShareModal
           trip={trip}
           coop={hub?.coop ?? null}
-          legacySharePath={share?.tripId === trip.id ? share.path : ""}
           t={t}
           locale={locale}
           toast={toast}
-          onClose={() => setCoopOpen(false)}
+          onClose={() => setSharingPanel(null)}
           onCoopChange={(next) => setHub((prev) => (prev ? { ...prev, coop: next } : prev))}
           onReloadState={reload}
-          onOpenLegacyPass={openShare}
-          onRevokeLegacyPass={revokeShare}
         />
       )}
       <TripDocPreviewModal doc={previewBelongsToTrip ? previewDoc : null} t={t} onClose={() => setPreviewDoc(null)} />

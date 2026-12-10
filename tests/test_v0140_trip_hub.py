@@ -97,7 +97,7 @@ def test_agent_chat_pdf_upload_parses_itinerary_and_archives_trip_stub(owner):
     assert r_get_att.headers["content-type"] == "application/pdf"
     assert r_get_att.content.startswith(b"%PDF-")
 
-    # Send PDF to Roam in Trips cabin -> extracts flight confirmation card AND archives PDF into Trip Stub Vault!
+    # Roam proposes the flight and an archive choice for the original.
     r_chat = owner.post("/api/chat/send", {
         "message": "帮我把这张机票 PDF 转换到行程里并留存存根",
         "cabin": "trips",
@@ -106,12 +106,18 @@ def test_agent_chat_pdf_upload_parses_itinerary_and_archives_trip_stub(owner):
     })
     assert r_chat.status_code == 200, r_chat.text
     last_msg = r_chat.json()["messages"][-1]
-    assert last_msg["meta"].get("archived_trip_docs")
+    assert [p["attachment_id"] for p in last_msg["meta"]["trip_archive_candidates"]] == [att_id]
     assert last_msg["action"] is not None
+    assert not owner.get(f"/api/trips/{trip_id}/hub").json()["documents"]
 
-    # Approve the Agent's proposed flight action -> creates trip_item AND links the archived PDF stub to that flight card!
+    # Approving the itinerary and archiving the original are independent choices.
     r_act = owner.post(f"/api/chat/messages/{last_msg['id']}/action", {"action": "approve"})
     assert r_act.status_code == 200, r_act.text
+    assert not owner.get(f"/api/trips/{trip_id}/hub").json()["documents"]
+    archived = owner.post(f"/api/chat/attachments/{att_id}/archive-to-trip", {
+        "message_id": last_msg["id"], "project_id": trip_id, "visibility": "private",
+    })
+    assert archived.status_code == 201, archived.text
 
     hub = owner.get(f"/api/trips/{trip_id}/hub").json()
     assert len(hub["documents"]) == 1
