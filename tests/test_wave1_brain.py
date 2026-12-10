@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from server import agent_brain, db, heartbeat, ops, schedule
+from server import agent_brain, db, heartbeat, ops, schedule, seed
 from test_orbit_api import app, owner, register
 
 
@@ -292,6 +292,39 @@ def test_duty_replaces_a_stale_proposal(member, monkeypatch):
     blocks = member.get(f"/api/state?schedule_date={day}").json()["schedule"]
     focus, = [block for block in blocks if block["source"] == "navi"]
     assert (focus["start"], focus["end"]) == ("10:15", "11:15")
+
+
+def test_expire_pending_duties_retires_old_days_and_edited_trip_dates(member):
+    user_id = member.get("/api/me").json()["user"]["id"]
+    trip_id = member.post("/api/projects", {
+        "name": "Shared trip", "domain": "trip", "destination": "Tokyo",
+        "start_date": "2026-12-10", "end_date": "2026-12-15",
+    }).json()["id"]
+    with db.get_db() as conn:
+        def add_card(key, kind="duty_reminder"):
+            return seed.add_triage(
+                conn, user_id, "action", "navi", kind, "检查", "Check", (), (),
+                payload={"duty_key": key},
+            )
+
+        old_focus = add_card("task:7:2026-12-09")
+        current_focus = add_card("task:7:2026-12-10", "schedule_proposal")
+        old_stay = add_card(f"trip_stay:{trip_id}:2026-12-11")
+        current_stay = add_card(f"trip_stay:{trip_id}:2026-12-10")
+        user_dismissed = add_card("task:8:2026-12-09")
+        conn.execute("UPDATE triage_items SET status='dismissed' WHERE id=?", (user_dismissed,))
+        unrelated = add_card("trip_alert:20:missing_return")
+
+        heartbeat.expire_pending_duties(conn, user_id, "2026-12-10")
+        heartbeat.expire_pending_duties(conn, user_id, "2026-12-10")
+        rows = {row["id"]: row for row in conn.execute("SELECT id,status,payload_json FROM triage_items")}
+
+    for retired in (old_focus, old_stay):
+        assert rows[retired]["status"] == "dismissed"
+        assert "duty_key" not in json.loads(rows[retired]["payload_json"])
+    for still_open in (current_focus, current_stay, unrelated):
+        assert rows[still_open]["status"] == "pending"
+    assert json.loads(rows[user_dismissed]["payload_json"])["duty_key"] == "task:8:2026-12-09"
 
 
 def test_duty_prioritizes_expiring_documents_and_overdue_low_priority_tasks(member, monkeypatch):

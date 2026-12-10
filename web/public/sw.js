@@ -1,4 +1,4 @@
-const CACHE = "orbit-shell-v44";
+const CACHE = "orbit-shell-v45";
 const DATA_CACHE = "orbit-offline-data-v1";
 const FILES_CACHE = "orbit-offline-files-v1";
 const KEEP_CACHES = new Set([CACHE, DATA_CACHE, FILES_CACHE]);

@@ -1208,6 +1208,7 @@ export function TripsView() {
           trip={trip}
           hub={hub}
           items={items}
+          transitTraveler={activeTrack === "all" ? undefined : activeTrack}
           canWrite={canWrite}
           retentionDays={retentionDays}
           t={t}

@@ -19,6 +19,19 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "triage_current_duties":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <text x="32" y="36" className="rn-txt-bold">{zh ? "待你确认" : "Needs Your Review"}</text>
+          <rect x="30" y="48" width="300" height="34" rx="7" className="rn-card-surface" />
+          <circle cx="47" cy="65" r="5" className="rn-accent-fill" />
+          <text x="62" y="69" className="rn-txt">{zh ? "Roam · 行程住宿提醒" : "Roam · Missing Stay"}</text>
+          <rect x="30" y="91" width="300" height="34" rx="7" className="rn-card-surface" />
+          <circle cx="47" cy="108" r="5" className="rn-accent-fill" />
+          <text x="62" y="112" className="rn-txt">{zh ? "Navi · 今日专注建议" : "Navi · Focus Time Today"}</text>
+        </svg>
+      );
     case "coop_ai_flights_merge_track":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" role="img" aria-hidden="true">

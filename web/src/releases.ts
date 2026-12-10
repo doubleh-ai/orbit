@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.17.1";
+export const CURRENT_VERSION = "v0.17.2";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "triage_current_duties"
   | "coop_ai_flights_merge_track"
   | "vault_visibility_toggle"
   | "trip_shared_spine_split_tracks"
@@ -80,6 +81,49 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.17.2",
+    date: "2026-12-10",
+    headline: { zh: "同行票据自动归属与分诊提醒修复", en: "Traveler Assignment and Triage Reminder Fixes" },
+    intro: {
+      zh: "凭证网盘将机票和车票放到对应同行人的行程，分诊台自动收起失效的巡检卡。",
+      en: "The trip vault puts tickets on the right traveler’s itinerary, and Triage closes outdated duty cards.",
+    },
+    features: [
+      {
+        id: "vault-ticket-traveler",
+        tag: { zh: "出行舱", en: "Trips" },
+        title: { zh: "凭证网盘按同行视角导入机票和车票", en: "Trip Vault Imports Tickets Into the Selected Track" },
+        summary: {
+          zh: "多人行程里的第一张机票也会归到正确的同行人。",
+          en: "The first ticket in a group trip is assigned to the right traveler.",
+        },
+        points: {
+          zh: ["切到某位同行人的视角后上传，交通归到这位同行人。", "总览上传默认归上传者，酒店默认全员同行。"],
+          en: ["Upload from a traveler’s view to assign transit to that traveler.", "Uploads in All Tracks assign transit to the uploader and keep accommodations shared by default."],
+        },
+        visual: "trip_shared_spine_split_tracks",
+        animated: true,
+        jumpCabin: "trips",
+      },
+      {
+        id: "triage-current-reminders",
+        tag: { zh: "分诊台", en: "Triage" },
+        title: { zh: "自动收起失效的巡检提醒", en: "Outdated Duty Cards Close Automatically" },
+        summary: {
+          zh: "行程改期或专注建议跨天时，旧卡会退出待确认列表。",
+          en: "When trip dates change or a focus suggestion expires overnight, the old card leaves the inbox.",
+        },
+        points: {
+          zh: ["补录酒店后，缺住宿的提醒会在下一次巡检时收起。", "升级时会清理已经失效的待确认卡片。"],
+          en: ["The missing-stay card closes on the next check after a hotel is added.", "The update also closes existing cards that have expired."],
+        },
+        visual: "triage_current_duties",
+        animated: false,
+        jumpCabin: "triage",
+      },
+    ],
+  },
   {
     version: "v0.17.1",
     date: "2026-12-10",

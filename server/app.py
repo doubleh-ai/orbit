@@ -373,6 +373,10 @@ class TripDocUploadReq(Body):
     visibility: Literal["shared", "private"] = "shared"
 
 
+class TripVaultUploadReq(TripDocUploadReq):
+    transit_traveler: str | None = Field(default=None, max_length=32)
+
+
 class TripDocPatchReq(Body):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     doc_kind: str | None = Field(default=None, pattern="^(flight|train|hotel|ticket|visa|insurance|receipt|other)$")
@@ -889,8 +893,9 @@ def _heartbeat_pass() -> bool:
         uid = user["id"]
         try:
             with get_db() as db:
-                runs = heartbeat.run_user_duties(db, uid, user["locale"])
-            changed = bool(runs) or changed
+                heartbeat.run_user_duties(db, uid, user["locale"])
+                duty_changed = db.total_changes > 0
+            changed = duty_changed or changed
         except Exception:
             logger.exception("Could not complete a user's scheduled duty check")
         # Auto-refresh stale URL-backed ICS subscriptions (>6h)
@@ -959,9 +964,11 @@ async def _heartbeat_loop(interval: int, stopped: asyncio.Event) -> None:
 @asynccontextmanager
 async def lifespan(_app):
     init_db()
-    if config.demo_enabled():
-        with get_db() as db:
+    with get_db() as db:
+        if config.demo_enabled():
             seed.seed_demo(db)
+        for user in db.execute("SELECT id, home_timezone FROM users WHERE is_active=1"):
+            heartbeat.expire_pending_duties(db, user["id"], _today(user))
     try:
         interval = int(os.getenv("ORBIT_HEARTBEAT_SEC", "0"))
     except ValueError:
@@ -2445,7 +2452,7 @@ def get_trip_hub(project_id: int, ctx=Depends(auth)):
 
 
 @app.post("/api/trips/{project_id}/documents", status_code=201)
-def upload_trip_document(project_id: int, body: TripDocUploadReq, ctx=Depends(auth)):
+def upload_trip_document(project_id: int, body: TripVaultUploadReq, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     try:
         declared_mime, raw_bytes = trip_hub.parse_data_url(body.data_url, body.mime_type)
@@ -2477,9 +2484,18 @@ def upload_trip_document(project_id: int, body: TripDocUploadReq, ctx=Depends(au
                 linked_item_id = None
         if body.auto_commit and drafts:
             roster = _trip_traveler_roster(db, project_id, project)
-            has_split = _trip_has_personal_tracks(db, project_id)
+            travelers = travel.normalize_travelers_list(body.travelers)
+            transit_travelers = travelers
+            if body.travelers is None:
+                if body.transit_traveler is not None:
+                    selected = travel.normalize_traveler_id(body.transit_traveler)
+                    if not any(member["username"] == selected for member in roster):
+                        raise HTTPException(422, "selected traveler is not on this trip")
+                    transit_travelers = [selected]
+                elif len(roster) > 1:
+                    transit_travelers = [travel.normalize_traveler_id(ctx["user"]["username"])]
             for d in drafts:
-                d_travelers = _resolve_item_travelers(body.travelers, d["kind"], ctx["user"]["username"], len(roster), has_personal_tracks=has_split)
+                d_travelers = transit_travelers if d["kind"] == "transit" else travelers
                 d_end_day = max(0, int(d.get("end_day") or 0)) if d["kind"] == "stay" else 0
                 cid = seed.add_trip_item(
                     db, project_id, d["kind"], d["title_zh"], d.get("title_en") or d["title_zh"],
@@ -4572,7 +4588,8 @@ def run_duty(body: DutyRequest | None = None, ctx=Depends(auth)):
         if key:
             _validate_agent_key(db, user["id"], key)
         runs = heartbeat.run_user_duties(db, user["id"], user["locale"], key)
-    if runs:
+        changed = db.total_changes > 0
+    if changed:
         bump()
     return {"runs": runs}
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 
+import pytest
 from fastapi.testclient import TestClient
 
 from server import app as app_mod, db as db_mod, security
@@ -86,6 +87,33 @@ def test_web_search_grounded_qa_turn_keeps_companion_flight_actions(tmp_path, mo
     assert by_badge["CZ6212"]["travelers"] == ["briedgy"]  # defaulted to requester in a multi-traveler trip
     assert by_badge["CZ8706"]["travelers"] == ["briedgy"] and by_badge["CZ8706"]["day"] == 6
     assert by_badge["CZ6212"]["assignee"] == "briedgy"
+
+
+@pytest.mark.parametrize(("upload_options", "flight_travelers", "stay_travelers"), [
+    ({}, ["briedgy"], []),
+    ({"transit_traveler": "simonhua"}, ["simonhua"], []),
+    ({"travelers": []}, [], []),
+    ({"travelers": ["simonhua"]}, ["simonhua"], ["simonhua"]),
+])
+def test_vault_import_assigns_first_flight_without_affecting_shared_stay(
+    tmp_path, monkeypatch, upload_options, flight_travelers, stay_travelers,
+):
+    simon, bee, shared = _setup(tmp_path, monkeypatch)
+    drafts = [
+        {"kind": "transit", "title_zh": "东京成田 → 札幌新千岁", "badge": "JL873", "day_index": 2},
+        {"kind": "stay", "title_zh": "同行酒店", "day_index": 2, "end_day": 4},
+    ]
+    monkeypatch.setattr(app_mod, "_parse_trip_file_or_text", lambda *args, **kwargs: (drafts, None, ""))
+
+    upload = bee.post(f"/api/trips/{shared}/documents", {
+        "filename": "booking.png", "mime_type": "image/png",
+        "data_url": f"data:image/png;base64,{PNG_1PX}", "auto_commit": True, **upload_options,
+    })
+    assert upload.status_code == 201, upload.text
+    committed = set(upload.json()["committed_ids"])
+    items = {item["kind"]: item for item in simon.get("/api/state").json()["trip_items"] if item["id"] in committed}
+    assert items["transit"]["travelers"] == flight_travelers
+    assert items["stay"]["travelers"] == stay_travelers
 
 
 def test_private_vault_file_hidden_from_companion_and_toggle(tmp_path, monkeypatch):
