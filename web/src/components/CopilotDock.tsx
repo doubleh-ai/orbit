@@ -4,11 +4,10 @@ import { ApiError, api, apiStream } from "../api";
 import { useApp } from "../ctx";
 import { cacheBlobDirect, readOrFetchFileBlob } from "../offlineVault";
 import { useSwipeDismiss } from "../swipeBack";
-import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, ChatStreamPacket, ManifestStep, Message, OrbitUiIntent } from "../types";
+import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, TripArchiveCandidate, ChatStreamPacket, ManifestStep, Message, OrbitUiIntent } from "../types";
 import { Seg, Select } from "../ui";
 import { readUiCache, writeUiCache } from "../uiCache";
 import { MascotAvatar } from "./MascotAvatar";
-import { TripFileReview, type TripUploadFile } from "./TripFileVisibility";
 import { useActionBus } from "./OrbitActionBus";
 import { VoiceMicButton } from "./VoiceMicButton";
 import { AgentsIcon, ArrowRightIcon, CloseIcon, ConnectionsIcon, LedgerIcon, LifeIcon, ScheduleIcon, TripIcon, UndoIcon, WorkIcon } from "./Icons";
@@ -371,6 +370,46 @@ function flushIosTopChromeRepaint() {
   });
 }
 
+function TripArchivePrompt({ candidate, messageId, onCloseDock }: { candidate: TripArchiveCandidate; messageId: number; onCloseDock: () => void }) {
+  const { state, t, locale, go } = useApp();
+  const cacheKey = `chat.archive.${candidate.attachment_id}.${candidate.project_id}`;
+  const [status, setStatus] = useState<"pending" | "saved" | "dismissed">(() => readUiCache(state.user.id, cacheKey, "pending"));
+  const [visibility, setVisibility] = useState<"private" | "shared">("private");
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  function finish(next: "saved" | "dismissed") {
+    writeUiCache(state.user.id, cacheKey, next);
+    setStatus(next);
+  }
+  function openVault() {
+    writeUiCache(state.user.id, "trips.pid", candidate.project_id);
+    writeUiCache(state.user.id, "trips.subTab", "vault");
+    go("trips");
+    if (window.innerWidth <= 900) onCloseDock();
+  }
+  if (status === "dismissed" && !candidate.archived_doc) return null;
+  if (status === "saved" || candidate.archived_doc) return <div className="chat-archived-stubs"><button type="button" className="chat-stub-pill" onClick={openVault}><FolderArchive size={13} aria-hidden="true" /><span>{t("chatArchivedStub")} · {candidate.original_name}</span><ArrowUpRight size={12} aria-hidden="true" /></button></div>;
+  return <section className="chat-archive-prompt" aria-label={t("chatArchiveQuestion")}>
+    <strong>{t("chatArchiveQuestion")}</strong>
+    <span>{candidate.original_name} · {candidate.project_name[locale]}</span>
+    <div className="chat-archive-options" role="group" aria-label={t("chatArchiveVisibility")}>
+      {(["private", "shared"] as const).map((option) => <button key={option} type="button" className="btn sm" aria-pressed={visibility === option} disabled={saving} onClick={() => setVisibility(option)}>{t(option === "private" ? "tripDocPrivateBadge" : "tripDocSharedBadge")}</button>)}
+    </div>
+    <div className="chat-archive-options">
+      <button type="button" className="btn sm" disabled={saving} onClick={() => void (async () => {
+        setSaving(true); setFailed(false);
+        try {
+          await api(`/api/chat/attachments/${candidate.attachment_id}/archive-to-trip`, "POST", { project_id: candidate.project_id, visibility, message_id: messageId });
+          finish("saved");
+          window.dispatchEvent(new CustomEvent("orbit:trip-hub-refresh", { detail: { projectId: candidate.project_id } }));
+        } catch { setFailed(true); } finally { setSaving(false); }
+      })()}>{t(saving ? "chatArchiveSaving" : "chatArchiveConfirm")}</button>
+      <button type="button" className="btn sm" disabled={saving} onClick={() => finish("dismissed")}>{t("chatArchiveLater")}</button>
+    </div>
+    {failed && <span role="alert">{t("chatArchiveFailed")}</span>}
+  </section>;
+}
+
 export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }: Props) {
   const { agentPage, state, t, b, locale, cabin, go, run, reload, toast } = useApp();
   const actionBus = useActionBus();
@@ -378,7 +417,6 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
   const [busy, setBusy] = useState(false);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
-  const [reviewFiles, setReviewFiles] = useState<File[]>([]);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<ChatAttachment | null>(null);
@@ -597,24 +635,23 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
   useEffect(() => {
     if (!open) return;
     function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape" && !event.defaultPrevented && !reviewFiles.length && !previewRef.current?.open) {
+      if (event.key === "Escape" && !event.defaultPrevented && !previewRef.current?.open) {
         event.preventDefault();
         onClose();
       }
     }
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [open, onClose, reviewFiles.length]);
+  }, [open, onClose]);
 
   function pickChatFiles(files: File[]) {
     if (sending.current || uploadActive.current || !files.length) return;
     const places = MAX_IMAGES - attachments.length;
     if (files.length > places) setError("chatImageCount");
-    setReviewFiles(files.slice(0, places));
+    void addImages(files.slice(0, places));
   }
 
-  async function addImages(files: TripUploadFile[]) {
-    setReviewFiles([]);
+  async function addImages(files: File[]) {
     if (sending.current || uploadActive.current) return;
     uploadActive.current = true;
     setUploading(true);
@@ -622,7 +659,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     let count = attachments.length;
     let total = attachments.reduce((sum, image) => sum + image.byte_size, 0);
     try {
-      for (const { file: rawFile, visibility } of files) {
+      for (const rawFile of files) {
         if (count >= MAX_IMAGES) { setError("chatImageCount"); break; }
         const pdf = isPdfFile(rawFile);
         const file = pdf ? rawFile : await normalizeChatImage(rawFile);
@@ -633,10 +670,10 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         if (total + file.size > TOTAL_ATTACHMENT_LIMIT) { setError("chatFileTotal"); continue; }
         try {
           const image = await api<ChatAttachment>("/api/chat/attachments", "POST", {
-            filename: file.name, mime_type: effMime, data_base64: await fileData(file), visibility,
+            filename: file.name, mime_type: effMime, data_base64: await fileData(file),
           });
           void cacheBlobDirect(image.url, file, effMime);
-          setAttachments((current) => [...current, { ...image, visibility }]);
+          setAttachments((current) => [...current, image]);
           count++;
           total += image.byte_size;
         } catch (issue) {
@@ -684,7 +721,6 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
         project_id: selection.project_id,
         page_context: selection,
         attachment_ids: draftAttachments.map((image) => image.id),
-        attachment_visibility: Object.fromEntries(draftAttachments.filter((file) => file.visibility).map((file) => [file.id, file.visibility])),
         web_search: webSearch,
       }, onPacket, controller.signal);
       stopTypewriter();
@@ -1002,6 +1038,9 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                     ))}
                   </div>
                 )}
+                {m.meta?.trip_archive_candidates?.map((candidate) => (
+                  <TripArchivePrompt key={`${state.user.id}:${candidate.attachment_id}:${candidate.project_id}`} candidate={candidate} messageId={m.id} onCloseDock={onClose} />
+                ))}
                 {(() => {
                   const originalReceipts = m.meta?.ui_intents?.length ? m.meta.ui_intents : appliedIntents[m.id];
                   const addressIds = new Set((m.action?.steps ?? (m.action ? [m.action] : []))
@@ -1202,12 +1241,6 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
               {attachments.map((image) => (
                 <li key={image.id}>
                   <AttachmentThumb image={image} onOpen={() => setPreview(image)} />
-                  <button type="button" className="chat-attachment-visibility" disabled={disabled}
-                    aria-pressed={image.visibility === "shared"} aria-label={t("tripShareFile", { name: image.filename })}
-                    onClick={() => setAttachments((current) => current.map((file) => file.id === image.id
-                      ? { ...file, visibility: file.visibility === "shared" ? "private" : "shared" } : file))}>
-                    {t(image.visibility === "shared" ? "tripDocSharedBadge" : "tripDocPrivateBadge")}
-                  </button>
                   <button type="button" className="chat-remove icon-btn" disabled={disabled}
                     aria-label={t("chatRemoveImage", { name: image.filename || t("chatImage") })}
                     onClick={() => { setAttachments((current) => current.filter((item) => item.id !== image.id)); setError(""); }}>
@@ -1333,45 +1366,15 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           </div>
         </div>
       </form>
-      {open && reviewFiles.length > 0 && (
-        <TripFileReview files={reviewFiles} initial={state.user.trip_document_visibility || "private"}
-          hint={t("chatFileScopeHint")} acceptLabel={t("tripAttachConfirmed")}
-          onClose={() => setReviewFiles([])} onAccept={(entries) => void addImages(entries)} />
-      )}
       <dialog ref={previewRef} className="chat-preview" aria-label={t("chatImagePreview")} onClose={() => setPreview(null)}
         onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
         {preview && (() => {
           const isPdfPreview = preview.mime_type === PDF_TYPE || /\.pdf$/i.test(preview.filename || "");
-          const writableTrips = state.projects.filter((p) => p.domain === "trip" && p.role !== "viewer");
-          const page = agentPage.current;
-          const cachedTripId = page?.userId === state.user.id && page.cabin === "trips"
-            ? page.selection.project_id : readUiCache<number | null>(state.user.id, "trips.pid", null);
-          const currentTrip = writableTrips.find((p) => p.id === cachedTripId);
-          const archiveTargetTrip = page?.cabin === "trips" ? currentTrip : currentTrip ?? writableTrips[0];
-          const archiveVisibility = preview.visibility ?? state.user.trip_document_visibility ?? "private";
           return (
             <div className={`chat-preview-frame${isPdfPreview ? " is-pdf" : ""}`}>
               <div className="chat-preview-heading">
                 <strong>{preview.filename || t("chatImage")}</strong>
                 <div className="row-gap">
-                  {archiveTargetTrip && (
-                    <button
-                      type="button"
-                      className="btn sm"
-                      title={`${b(archiveTargetTrip.name)} · ${t(archiveVisibility === "private" ? "tripDocPrivateBadge" : "tripDocSharedBadge")}`}
-                      onClick={async () => {
-                        try {
-                          await api(`/api/chat/attachments/${preview.id}/archive-to-trip`, "POST", { project_id: archiveTargetTrip.id, visibility: archiveVisibility });
-                          toast(t("chatSavedToVaultToast"));
-                          window.dispatchEvent(new CustomEvent("orbit:trip-hub-refresh", { detail: { projectId: archiveTargetTrip.id } }));
-                        } catch {
-                          toast(t("actionFailed"));
-                        }
-                      }}
-                    >
-                      <FolderArchive size={13} strokeWidth={1.75} /> {t("chatSaveToVault")}
-                    </button>
-                  )}
                   <a className="btn sm" href={previewBlobUrl || preview.url} download={preview.filename || "voucher"}>
                     <Download size={13} strokeWidth={1.75} /> {t("chatDownloadFile")}
                   </a>

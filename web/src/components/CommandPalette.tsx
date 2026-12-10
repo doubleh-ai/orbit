@@ -27,10 +27,10 @@ import { CURRENT_VERSION } from "../releases";
 import { useSwipeDismiss } from "../swipeBack";
 import { clockIn, tzCity } from "../time";
 import type { Cabin } from "../types";
-import { AgentsIcon, CloseIcon, ConnectionsIcon, LedgerIcon, LifeIcon, ScheduleIcon, SearchIcon, TriageIcon, TripIcon, WorkIcon } from "./Icons";
+import { CloseIcon, ConnectionsIcon, LedgerIcon, LifeIcon, ScheduleIcon, SearchIcon, SettingsIcon, TriageIcon, TripIcon, WorkIcon } from "./Icons";
 
 const NAV_ICONS: Record<string, (p: { size?: number }) => JSX.Element> = {
-  triage: TriageIcon, schedule: ScheduleIcon, work: WorkIcon, trips: TripIcon, ledger: LedgerIcon, life: LifeIcon, connections: ConnectionsIcon, agents: AgentsIcon,
+  triage: TriageIcon, schedule: ScheduleIcon, work: WorkIcon, trips: TripIcon, ledger: LedgerIcon, life: LifeIcon, connections: ConnectionsIcon, agents: SettingsIcon,
 };
 
 function rowIcon(id: string): ReactNode {

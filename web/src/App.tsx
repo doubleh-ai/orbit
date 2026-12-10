@@ -1,5 +1,6 @@
+import { GuestTripExpenseSummary } from "./components/TripExpenseSummary";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { Briefcase, ChevronLeft, Globe, MoreHorizontal, Sparkles, Trash2 } from "lucide-react";
+import { Briefcase, ChevronLeft, Globe, MoreHorizontal, NotebookText, Sparkles, Trash2 } from "lucide-react";
 import { api, ApiError, setCsrf } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { CompanionPerch } from "./components/CompanionPerch";
@@ -13,7 +14,7 @@ import { GuestPortalView } from "./components/GuestPortalView";
 import { GuestProjectView } from "./components/GuestProjectView";
 import { GuestTripCoopView } from "./components/GuestTripCoopView";
 import { GuestTripView } from "./components/GuestTripView";
-import { AgentsIcon, ConnectionsIcon, LedgerIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
+import { ConnectionsIcon, LedgerIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SettingsIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
 import { LedgerView } from "./components/LedgerView";
 import { LifeView } from "./components/LifeView";
 import { LoginView } from "./components/LoginView";
@@ -39,7 +40,6 @@ import { liveTravelShield, tripStatusLabel, dateIn, liveTzSnap, tzCity, useNowTi
 import type { AppState, Bi, BookingDraft, Cabin, Locale, MinimalTone, Skin, Theme, UserInfo } from "./types";
 import { Modal, TzDot } from "./ui";
 import { useUiState } from "./uiCache";
-import { usePerchSize } from "./perchSize";
 
 const NAV: { id: Cabin; icon: (p: { size?: number }) => JSX.Element; key: string; group: "global" | "areas" | "crew" }[] = [
   { id: "triage", icon: TriageIcon, key: "navTriage", group: "global" },
@@ -49,7 +49,7 @@ const NAV: { id: Cabin; icon: (p: { size?: number }) => JSX.Element; key: string
   { id: "ledger", icon: LedgerIcon, key: "navLedger", group: "areas" },
   { id: "life", icon: LifeIcon, key: "navLife", group: "areas" },
   { id: "connections", icon: ConnectionsIcon, key: "navConnections", group: "areas" },
-  { id: "agents", icon: AgentsIcon, key: "navAgents", group: "crew" },
+  { id: "agents", icon: SettingsIcon, key: "navAgents", group: "crew" },
 ];
 const isCabin = (v: string): v is Cabin => NAV.some((n) => n.id === v);
 const readCabin = (): Cabin => {
@@ -62,6 +62,7 @@ export default function App() {
   const query = useMemo(() => new URLSearchParams(window.location.search), []);
   const meetToken = query.get("meet");
   const tripToken = query.get("trip");
+  const tripExpensesToken = query.get("trip_expenses");
   const tripCoopToken = query.get("trip_coop");
   const portalToken = query.get("portal");
   const ledgerToken = query.get("ledger");
@@ -71,7 +72,6 @@ export default function App() {
   const friendInviteCode = query.get("invite") || "";
   const [boot, setBoot] = useState<"loading" | "login" | "ready">("loading");
   const [state, setState] = useState<AppState | null>(null);
-  const [perchCompact, setPerchCompact] = usePerchSize(state?.user.id);
   const agentPage = useRef<ActiveAgentPage | null>(null);
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
   const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("orbit.theme") as Theme) || "light");
@@ -104,6 +104,13 @@ export default function App() {
   const [toastState, setToastState] = useState<{ msg: string; undoTrashId?: number } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const [desktop, setDesktop] = useState(() => window.matchMedia(SPLIT_DOCK_MQ).matches);
+  const [compactPerch, setCompactPerch] = useState(() => window.matchMedia("(max-width: 767px)").matches);
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 767px)");
+    const update = () => setCompactPerch(query.matches);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
   const suspended = useRef(false);
   const rev = useRef(-1);
   const userId = useRef<number | null>(null);
@@ -356,11 +363,11 @@ export default function App() {
   }, [state, dockOpen, seenMsgId]);
 
   useEffect(() => {
-    if (tripToken !== null || meetToken || portalToken !== null || ledgerToken !== null || projectToken !== null) return;
+    if (tripExpensesToken !== null || tripToken !== null || meetToken || portalToken !== null || ledgerToken !== null || projectToken !== null) return;
     api<{ user: UserInfo; csrf: string }>("/api/me")
       .then((me) => enter(me.user, me.csrf))
       .catch(() => setBoot("login"));
-  }, [enter, meetToken, tripToken, portalToken, ledgerToken, projectToken]);
+  }, [enter, meetToken, tripToken, tripExpensesToken, portalToken, ledgerToken, projectToken]);
 
   useEffect(() => {
     const onOff = () => setOffline(true);
@@ -744,6 +751,9 @@ export default function App() {
   if (tripCoopToken !== null) {
     return <GuestTripCoopView token={tripCoopToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
   }
+  if (tripExpensesToken !== null) {
+    return <GuestTripExpenseSummary token={tripExpensesToken} locale={locale} t={t} />;
+  }
   if (tripToken !== null) {
     return <GuestTripView token={tripToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
   }
@@ -785,7 +795,7 @@ export default function App() {
     return <LoginView t={t} locale={locale} theme={theme} skin={skin} toggleLang={toggleLang} toggleTheme={toggleTheme} toggleSkin={toggleSkin} onAuthed={enter} />;
   }
 
-  const ctx: Ctx = { agentPage, perchCompact, setPerchCompact, locale, t, b, state: liveState, reload, run, go, cabin, scheduleDate: scheduleDate || liveState.schedule_date || liveState.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, openTrash, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin, dockMode, offline };
+  const ctx: Ctx = { agentPage, locale, t, b, state: liveState, reload, run, go, cabin, scheduleDate: scheduleDate || liveState.schedule_date || liveState.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, openTrash, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin, dockMode, offline };
   const trashTotal = liveState.trash_summary?.total ?? 0;
   const lead = liveState.agents.find((a) => a.slug === LEAD[cabin]) ?? liveState.agents[0];
   const perchAgent = dockMode === "direct" ? (liveState.agents.find((a) => a.slug === dockTarget) ?? lead) : lead;
@@ -810,36 +820,39 @@ export default function App() {
               <span className="rail-word"><strong>Orbit</strong><small>DOUBLEH · OS</small></span>
             </button>
             <RailNav cabin={cabin} go={go} t={t} pending={pending} incomingFriends={incomingFriends} />
-            <button
-              type="button"
-              className="rail-version-btn rail-trash-btn"
-              onClick={() => openTrash("all")}
-              title={t("trashTitle")}
-              aria-label={t("trashTitle")}
-            >
-              <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
-              <span className="rail-version-lbl">{t("trashBtn")}</span>
-              {trashTotal > 0 && <span className="rail-count tnum">{trashTotal}</span>}
-            </button>
-            <button
-              type="button"
-              className="rail-version-btn"
-              onClick={openReleases}
-              title={t("whatsNewOpen", { v: CURRENT_VERSION })}
-              aria-label={t("whatsNewOpen", { v: CURRENT_VERSION })}
-            >
-              <Sparkles size={13} strokeWidth={1.75} aria-hidden="true" />
-              <span className="rail-version-num tnum">{CURRENT_VERSION}</span>
-              <span className="rail-version-lbl">{t("whatsNewBtn")}</span>
-              {hasUnreadRelease && <span className="rail-version-new">{t("whatsNewNew")}</span>}
-            </button>
-            <div className="rail-foot">
-              <Monogram name={liveState.user.display_name} size={28} />
-              <div className="rail-user">
-                <strong>{liveState.user.display_name}</strong>
-                <small className="tnum">{tzCity(tz.home, locale)} · {tz.home.offset}</small>
+            <div className="rail-footer">
+              <div className="rail-utilities">
+                <button
+                  type="button"
+                  className="rail-utility rail-utility-release"
+                  onClick={openReleases}
+                  title={t("whatsNewOpen", { v: CURRENT_VERSION })}
+                  aria-label={t("whatsNewOpen", { v: CURRENT_VERSION })}
+                >
+                  <NotebookText size={15} strokeWidth={1.75} aria-hidden="true" />
+                  <span className="rail-release-label">{t("whatsNewBtn")}</span>
+                  <span className="rail-release-number tnum">{CURRENT_VERSION}</span>
+                  {hasUnreadRelease && <i className="rail-release-dot" aria-hidden="true" />}
+                </button>
+                <button
+                  type="button"
+                  className="rail-utility rail-utility-trash"
+                  onClick={() => openTrash("all")}
+                  title={t("trashTitle")}
+                  aria-label={t("trashTitle")}
+                >
+                  <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" />
+                  {trashTotal > 0 && <span className="rail-trash-count tnum">{Math.min(trashTotal, 99)}{trashTotal > 99 && "+"}</span>}
+                </button>
               </div>
-              <button type="button" className="icon-btn" onClick={logout} aria-label={t("signOut")} title={t("signOut")}><LogoutIcon size={16} /></button>
+              <div className="rail-foot">
+                <Monogram name={liveState.user.display_name} size={28} />
+                <div className="rail-user">
+                  <strong>{liveState.user.display_name}</strong>
+                  <small className="tnum">{tzCity(tz.home, locale)} · {tz.home.offset}</small>
+                </div>
+                <button type="button" className="icon-btn" onClick={logout} aria-label={t("signOut")} title={t("signOut")}><LogoutIcon size={16} /></button>
+              </div>
             </div>
           </nav>
 
@@ -912,6 +925,11 @@ export default function App() {
                       <span>{t("navConnections")}</span>
                       {incomingFriends > 0 && <em className="topbar-more-tag tnum">{incomingFriends}</em>}
                     </button>
+                    <button type="button" role="menuitem" data-action="trash" className="topbar-more-item"
+                      onClick={() => { setTopMenuOpen(false); openTrash(cabin); }}>
+                      <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>{t("trashBtn")}</span>
+                    </button>
                     <button
                       type="button"
                       role="menuitem"
@@ -920,24 +938,8 @@ export default function App() {
                       data-current={cabin === "agents" || undefined}
                       onClick={() => { setTopMenuOpen(false); go("agents"); }}
                     >
-                      <AgentsIcon size={15} />
+                      <SettingsIcon size={15} />
                       <span>{t("navAgents")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={!perchCompact}
-                      data-action="perch-size"
-                      className="topbar-more-item"
-                      onClick={() => {
-                        setPerchCompact(!perchCompact);
-                        setTopMenuOpen(false);
-                        topMenuRef.current?.querySelector<HTMLButtonElement>(".topbar-more-btn")?.focus();
-                      }}
-                    >
-                      <AgentsIcon size={15} aria-hidden="true" />
-                      <span>{t("perchExpandedSetting")}</span>
-                      <em className="topbar-more-tag" aria-hidden="true">{t(perchCompact ? "perchSmall" : "perchLarge")}</em>
                     </button>
                     <button
                       type="button"
@@ -989,6 +991,7 @@ export default function App() {
             </header>
             <OrbitFollowBar />
             <OrbitMainStage cabin={cabin} View={View} onScrolledChange={setMainScrolled} />
+            <div id="trip-desktop-dock-slot" />
           </div>
 
           <CopilotDock open={dockOpen} onClose={() => setDockOpen(false)} mode={dockMode} setMode={setDockMode} target={dockTarget} setTarget={setDockTarget} />
@@ -997,7 +1000,7 @@ export default function App() {
         {perchAgent && (
           <CompanionPerch
             agent={perchAgent}
-            compact={perchCompact}
+            compact={compactPerch}
             cabin={cabin}
             pending={pending}
             unreadChat={unreadChat}
@@ -1123,6 +1126,7 @@ function RailNav({ cabin, go, t, pending, incomingFriends }: { cabin: Cabin; go:
     measure();
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
     ro?.observe(nav);
+    nav.querySelectorAll<HTMLElement>(".rail-btn, .rail-group, .rail-label").forEach((item) => ro?.observe(item));
     return () => ro?.disconnect();
   }, [cabin]);
   useEffect(() => {
@@ -1135,8 +1139,8 @@ function RailNav({ cabin, go, t, pending, incomingFriends }: { cabin: Cabin; go:
     <div ref={navRef} className="rail-nav" data-ind={ind ? "" : undefined} data-ready={ready || undefined} style={style}>
       {ind && <i className="rail-ind" aria-hidden="true" />}
       {(["global", "areas", "crew"] as const).map((g) => (
-        <div key={g} className="rail-group">
-          <span className="rail-label">{t(`group_${g}`)}</span>
+        <div key={g} className="rail-group" data-group={g}>
+          {g !== "crew" && <span className="rail-label">{t(`group_${g}`)}</span>}
           {NAV.filter((n) => n.group === g).map((n) => (
             <button type="button" key={n.id} data-cabin={n.id} className="rail-btn" aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)} title={t(n.key)}>
               <n.icon size={17} />

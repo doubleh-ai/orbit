@@ -520,3 +520,10 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.ledger-book-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.ledger-book-strip { flex: 1 1 250px; flex-wrap: nowrap; min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: thin; padding-bottom: 4px; }
+.ledger-book-actions { display: flex; flex-wrap: nowrap; gap: 6px; }
+.ledger-book-pill { flex: none; max-width: min(360px, 82vw); white-space: nowrap; }
+.ledger-book-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ledger-book-kind, .ledger-book-pill > .tnum { flex: none; }

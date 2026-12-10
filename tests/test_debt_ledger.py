@@ -98,6 +98,24 @@ def test_viewer_and_nonmember_cannot_write_or_preview_conversion(people):
     summary(jo, lid, 100, 0, 100)
 
 
+def test_debt_to_shared_preserves_transactions_and_balances(people):
+    maya, jo = people
+    lid = create(maya)
+    ok(entry(maya, lid, 100))
+    ok(entry(jo, lid, 30, repay=True))
+    before = book(maya, lid)
+    path = f"/api/ledgers/{lid}/shared-conversion"
+    assert jo.post(path).status_code == 403
+    assert book(maya, lid)["kind"] == "debt"
+    ok(maya.post(path))
+    after = book(maya, lid)
+    assert after["kind"] == "shared"
+    assert [(e["id"], e["amount_base"], e["payer_key"], e["beneficiaries"], e["entry_type"]) for e in after["entries"]] == [
+        (e["id"], e["amount_base"], e["payer_key"], e["beneficiaries"], e["entry_type"]) for e in before["entries"]]
+    assert {p["member_key"]: p["net_base"] for p in after["participants"]} == {p["member_key"]: p["net_base"] for p in before["participants"]}
+    assert maya.post(path).status_code == 409
+
+
 def test_all_supported_base_currencies_and_history_beyond_display_limit(people):
     maya, jo = people
     for currency in ledger.SUPPORTED_CURRENCIES:

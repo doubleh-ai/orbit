@@ -234,12 +234,17 @@ def test_five_mascot_seats_and_switching(app, owner):
         "roam": "bengal", "iggy": "iggy", "scout": "aby",
     }
     assert all(a["avatar_style"] == "cel" for a in seats.values())
-    assert len(st["mascots"]["animals"]) == 18 and [s["id"] for s in st["mascots"]["styles"]] == ["cel"]
+    assert {"schnauzer", "westie"} <= {a["id"] for a in st["mascots"]["animals"]}
+    assert [s["id"] for s in st["mascots"]["styles"]] == ["cel"]
     roam = seats["roam"]
     r_iggy = owner.patch(f"/api/agents/{roam['id']}", {"animal_id": "iggy", "avatar_style": "cel"})
     assert r_iggy.status_code == 200 and r_iggy.json()["avatar_url"] == "/companions/cutouts/medallion/bust_cel_iggy.webp"
     r = owner.patch(f"/api/agents/{roam['id']}", {"animal_id": "snowleopard", "avatar_style": "cel"})
     assert r.status_code == 200 and r.json()["avatar_url"] == "/companions/cutouts/medallion/bust_cel_snowleopard.webp"
+    for animal in ("schnauzer", "westie"):
+        r = owner.patch(f"/api/agents/{roam['id']}", {"animal_id": animal})
+        assert r.status_code == 200
+        assert r.json()["avatar_url"] == f"/companions/cutouts/medallion/bust_cel_{animal}.png"
     assert owner.patch(f"/api/agents/{roam['id']}", {"animal_id": "dragon"}).status_code == 422
     assert owner.patch(f"/api/agents/{roam['id']}", {"avatar_style": "planar"}).status_code == 422
     assert owner.patch(f"/api/agents/{roam['id']}", {"avatar_style": "neon"}).status_code == 422

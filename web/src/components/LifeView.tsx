@@ -1,3 +1,4 @@
+import { CabinSectionNav } from "./CabinSectionNav";
 import { Archive, ArchiveRestore, Check, Moon, Pencil, Plus, Shield, Sparkles, Sunrise, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../api";
@@ -32,7 +33,7 @@ export function LifeView() {
   return (
     <div className="stack-lg life-view">
       <div className="toolbar">
-        <Seg
+        <CabinSectionNav><Seg
           value={tab}
           label={t("navLife")}
           onChange={setTab}
@@ -41,7 +42,7 @@ export function LifeView() {
             { id: "habits", label: t("lifeTabHabits") },
             { id: "vault", label: t("lifeTabVaultJournal") },
           ]}
-        />
+        /></CabinSectionNav>
         <div className="grow" />
         <TrashButton cabin="life" compact />
       </div>

@@ -46,6 +46,7 @@ export interface ProjectShareConfig {
 export interface Project {
   id: number; slug: string; domain: "work" | "trip" | "life"; name: Bi; description: Bi;
   visibility: "private" | "shared"; cycle: string; timezone: string; start_date: string; end_date: string;
+  created_at?: number;
   destination: Bi; role: "owner" | "editor" | "viewer"; members: Member[];
   companions?: TripTraveler[];
   travelers?: TripTraveler[];
@@ -302,7 +303,7 @@ export interface JournalEntry {
   title: string; body: string; source: "manual" | "shutdown"; created_at: string; updated_at: string;
 }
 export interface TripExpenseItem { id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi; can_delete: boolean; beneficiaries?: string[] }
-export interface ExpenseSummary { total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
+export interface ExpenseSummary { total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; owed_cny: Record<string, number>; balance_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
 export type LedgerKind = "personal" | "shared" | "trip" | "household" | "work" | "debt";
 export type LedgerSplitMode = "equal" | "shares" | "exact" | "reimburse";
 export interface LedgerParticipant {
@@ -468,6 +469,10 @@ export interface OrbitUiIntent {
   date?: string;
   label: Bi;
 }
+export interface TripArchiveCandidate {
+  attachment_id: string; project_id: number; project_name: Bi; original_name: string; doc_kind: string; item_ids?: number[];
+  archived_doc?: { id: string; project_id: number; title: string; ext: string; file_url: string } | null;
+}
 export interface Message {
   id: number; mode: "router" | "direct" | "roundtable"; sender: "user" | "agent"; speaker: string;
   speaker_name: Bi; content: Bi; action: ChatAction | null; action_state: "" | "applied" | "undone";
@@ -480,6 +485,7 @@ export interface Message {
     evidence?: { tool: string; label: string; document_id?: string }[];
     bullets?: string[];
     ui_intents?: OrbitUiIntent[];
+    trip_archive_candidates?: TripArchiveCandidate[];
     archived_trip_docs?: { id: string; project_id: number; title: string; ext: string; file_url: string }[];
   };
 }

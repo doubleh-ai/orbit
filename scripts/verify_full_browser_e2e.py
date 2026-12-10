@@ -59,7 +59,7 @@ def scan_dom(page: Page, step_name: str, findings: list[str], *, expect_version:
         const selectTexts = Array.from(document.querySelectorAll('.select-btn, .select-menu button, .select-opt')).map(e => e.textContent || '');
         const ov = Math.max(0, Math.round(document.documentElement.scrollWidth - window.innerWidth));
         const visVersions = [];
-        for (const sel of ['.rail-version-btn:not(.rail-trash-btn)', '.top-version-pill']) {
+        for (const sel of ['.rail-utility-release', '.top-version-pill']) {
             const el = document.querySelector(sel);
             if (el) {
                 const r = el.getBoundingClientRect();
@@ -128,14 +128,14 @@ def run_suite() -> dict:
 
                 page.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.18.1');
+                    localStorage.removeItem('orbit.seen_release');
                 }""")
                 page.reload(wait_until="networkidle")
                 page.wait_for_timeout(160)
                 audit(page, f"{vp_name}:triage")
 
                 # Release Notes modal
-                vbtn = page.locator(".top-version-pill:visible, .rail-version-btn:not(.rail-trash-btn):visible").first
+                vbtn = page.locator(".top-version-pill:visible, .rail-utility-release:visible").first
                 vbtn.click()
                 page.wait_for_timeout(150)
                 audit(page, f"{vp_name}:release_notes_modal")
@@ -249,11 +249,11 @@ def run_suite() -> dict:
                     else:
                         undo_btn.click()
                         page.wait_for_timeout(260)
-                        if proj_name and proj_name not in (page.locator(".work-projects .chips").text_content() or ""):
+                        if proj_name and proj_name not in (page.locator(".work-projects .entity-switcher-items").text_content() or ""):
                             findings.append("[desktop:work] Undo did not restore deleted project")
 
                     # Open TrashModal -> verify retention menu, styled .trash-item, Restore, AND Escape key close!
-                    page.locator(".rail-trash-btn").click()
+                    page.locator(".rail-utility-trash").click()
                     page.wait_for_timeout(220)
                     audit(page, "desktop:trash_modal_zh")
                     ret_sel = page.locator(".trash-ret-select button").first
@@ -325,7 +325,7 @@ def run_suite() -> dict:
                     page.wait_for_timeout(180)
                     page.locator(".topbar .lang").click()
                     page.wait_for_timeout(140)
-                    page.locator(".rail-trash-btn").click()
+                    page.locator(".rail-utility-trash").click()
                     page.wait_for_timeout(180)
                     audit(page, "desktop:trash_modal_en_minimal")
                     close_any_modal(page, findings, "trash_modal_en")

@@ -106,6 +106,8 @@ export function DebtLedger({ book, onMembers }: { book: LedgerBook; onMembers: (
   const [date, setDate] = useState(state.today);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [switchBack, setSwitchBack] = useState(false);
+  const [switchError, setSwitchError] = useState("");
   const pendingEntry = useRef<{ fingerprint: string; id: string } | null>(null);
   const myRole = book.participants.find((p) => p.user_id === state.user.id)?.role;
   const canWrite = book.is_owner || myRole === "editor";
@@ -150,6 +152,7 @@ export function DebtLedger({ book, onMembers }: { book: LedgerBook; onMembers: (
       <div className="ledger-panel-head">
         <h2 className="ledger-panel-title">{t("ledgerKind_debt")}</h2>
         <div className="row-gap wrap">
+          {book.is_owner && !book.project_id && <button type="button" className="btn sm" onClick={() => setSwitchBack(true)}>{t("debtToShared")}</button>}
           <a className="btn sm" href={`/api/ledgers/${book.id}/export.csv`} download>{t("ledgerExportCsv")}</a>
           <button type="button" className="btn sm" onClick={onMembers}>{t("ledgerMembersShare")}</button>
         </div>
@@ -197,6 +200,16 @@ export function DebtLedger({ book, onMembers }: { book: LedgerBook; onMembers: (
         try { await api(`/api/ledgers/${book.id}/entries/${id}`, "DELETE"); await reload(); }
         catch (e) { toast(e instanceof ApiError ? e.message : t("actionFailed")); }
       } : undefined} />
+      {switchBack && <Modal title={t("debtToShared")} closeLabel={t("close")} onClose={() => { if (!busy) setSwitchBack(false); }}>
+        <div className="stack"><p>{t("debtToSharedHint")}</p>{switchError && <p role="alert">{switchError}</p>}
+          <div className="row-gap wrap"><button type="button" className="btn" disabled={busy} onClick={() => setSwitchBack(false)}>{t("cancel")}</button>
+            <button type="button" className="btn primary" disabled={busy} onClick={async () => {
+              setBusy(true); setSwitchError("");
+              try { await api(`/api/ledgers/${book.id}/shared-conversion`, "POST"); setSwitchBack(false); await reload(); toast(t("debtToSharedDone")); }
+              catch (e) { setSwitchError(e instanceof ApiError ? e.message : t("actionFailed")); } finally { setBusy(false); }
+            }}>{t("debtToShared")}</button></div>
+        </div>
+      </Modal>}
     </>
   );
 }

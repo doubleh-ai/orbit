@@ -93,7 +93,7 @@ def case_data(tmp_path, monkeypatch):
     return _setup(tmp_path, monkeypatch)
 
 
-def test_chat_recovers_only_own_confirmed_vouchers_with_recorded_visibility(case_data):
+def test_chat_suggests_only_own_confirmed_vouchers_and_requires_per_file_visibility(case_data):
     maya, jo, trip = case_data
     ticket = historical_turn(jo, "jodemo", "flight-ticket.pdf", project=trip)
     hotel = historical_turn(jo, "jodemo", "hotel-confirmation.pdf", project=trip, text="这是酒店订单")
@@ -112,10 +112,17 @@ def test_chat_recovers_only_own_confirmed_vouchers_with_recorded_visibility(case
     assert "可逐份核对" in send("找找我之前聊天里的凭证", trip)["content"]["zh"]
     assert not jo.get(f"/api/trips/{trip}/hub").json()["documents"]
     msg = send(prompt, trip)
-    assert len(msg["meta"]["archived_trip_docs"]) == 2
-    assert "legacy-boarding-pass" in msg["content"]["zh"]
+    proposals = msg["meta"]["trip_archive_candidates"]
+    assert {p["attachment_id"] for p in proposals} == {ticket, hotel, legacy}
+    assert not jo.get(f"/api/trips/{trip}/hub").json()["documents"]
+    for att, visibility in ((ticket, "shared"), (hotel, "private")):
+        path = f"/api/chat/attachments/{att}/archive-to-trip"
+        body = {"project_id": trip, "message_id": msg["id"]}
+        assert jo.post(path, body).status_code == 422
+        archived = jo.post(path, {**body, "visibility": visibility})
+        assert archived.status_code == 201, archived.text
     assert {d["original_name"] for d in maya.get(f"/api/trips/{trip}/hub").json()["documents"]} == {"flight-ticket.pdf"}
-    assert not send(prompt, trip)["meta"].get("archived_trip_docs")
+    assert [p["attachment_id"] for p in send(prompt, trip)["meta"]["trip_archive_candidates"]] == [legacy]
     with db_mod.get_db() as db:
         assert {r[0] for r in db.execute("SELECT attachment_id FROM chat_trip_archives")} == {ticket, hotel}
 
@@ -127,5 +134,5 @@ def test_old_hotel_image_matched_by_booking_and_existing_stay_stays_for_review(c
     historical_turn(jo, "jodemo", "IMG_002.pdf", reply="札幌站南口JR酒店附近有什么好吃的？")
     assert [(r["id"], r["match"]) for r in candidates(jo, trip)] == [(hotel, "suggested")]
     response = jo.post("/api/chat/send", {"cabin":"trips", "project_id":trip, "message":"把我之前聊天里的凭证补到这趟行程"})
-    assert response.status_code == 200 and not response.json()["messages"][-1]["meta"].get("archived_trip_docs")
+    assert response.status_code == 200 and not response.json()["messages"][-1]["meta"].get("trip_archive_candidates")
     assert candidates(maya, trip) == []

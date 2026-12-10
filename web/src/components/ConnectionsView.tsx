@@ -1,3 +1,4 @@
+import { CabinSectionNav } from "./CabinSectionNav";
 import { useMemo, useState } from "react";
 import {
   Calendar,
@@ -886,7 +887,7 @@ export function ConnectionsView() {
       <section className="conn-toolbar">
         <div className="conn-toolbar-top">
           <div className="conn-toolbar-segs">
-            <Seg
+            <CabinSectionNav><Seg
               value={viewMode}
               label={t("navConnections")}
               onChange={setViewMode}
@@ -894,7 +895,7 @@ export function ConnectionsView() {
                 { id: "directory", label: t("connViewDirectory") },
                 { id: "orbit", label: t("connViewOrbit") },
               ]}
-            />
+            /></CabinSectionNav>
             <Seg
               value={kindFilter}
               label={t("connKindAll")}

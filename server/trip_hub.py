@@ -375,17 +375,30 @@ def extract_pdf_text(raw: bytes, max_chars: int = 8000) -> str:
     return "\n".join(cleaned_lines)[:max_chars]
 
 
-def extract_pdf_first_jpeg(raw: bytes) -> str:
-    """Extract the first embedded /DCTDecode JPEG page image from a scanned PDF as a data URL."""
+def extract_pdf_jpegs(raw: bytes, *, limit: int = 4) -> list[str]:
+    """Collect distinct JPEG page images in stream order, within the image byte budget."""
+    images, seen = [], set()
+    remaining = MAX_VAULT_IMAGE_BYTES
     for idx, m in enumerate(_PDF_STREAM_RE.finditer(raw)):
-        if idx >= _MAX_PDF_STREAMS:
+        if idx >= _MAX_PDF_STREAMS or len(images) >= limit:
             break
         hdr, body = m.group(1), m.group(2).strip()
-        if b"/DCTDecode" in hdr and body.startswith(b"\xff\xd8") and len(body) <= MAX_VAULT_IMAGE_BYTES:
-            dims = agent_brain._jpeg_dimensions(body)
-            if dims and dims[0] >= 120 and dims[1] >= 120:
-                return f"data:image/jpeg;base64,{base64.b64encode(body).decode('ascii')}"
-    return ""
+        if b"/DCTDecode" not in hdr or not body.startswith(b"\xff\xd8") or len(body) > remaining:
+            continue
+        dims = agent_brain._jpeg_dimensions(body)
+        if not dims or min(dims) < 120:
+            continue
+        digest = hashlib.sha256(body).digest()
+        if digest not in seen:
+            seen.add(digest)
+            remaining -= len(body)
+            images.append(f"data:image/jpeg;base64,{base64.b64encode(body).decode('ascii')}")
+    return images
+
+
+def extract_pdf_first_jpeg(raw: bytes) -> str:
+    images = extract_pdf_jpegs(raw, limit=1)
+    return images[0] if images else ""
 
 
 def infer_doc_kind(filename: str, text: str = "", drafts: list[dict] | None = None) -> str:
@@ -1021,49 +1034,31 @@ def own_history_request(text):
 
 
 def recover_own_chat_vouchers(db, user, pid, mode):
-    """Run in the chat write transaction, with a user-selected trip and current membership."""
+    """List the uploader’s historical candidates without creating or sharing files."""
     rows = recoverable_trip_attachments(db, pid, user["id"])
-    review, saved = [], []
-    for item in rows:
-        if mode != "save" or item["match"] != "confirmed":
-            review.append(item)
-            continue
-        att = db.execute(
-            "SELECT a.*,m.content_zh,m.content_en,(SELECT COUNT(*) FROM chat_attachments b WHERE b.message_id=m.id) AS batch "
-            "FROM chat_attachments a JOIN agent_messages m ON m.id=a.message_id AND m.user_id=a.user_id "
-            "WHERE a.id=? AND a.user_id=? AND a.purged_at IS NULL", (item["id"], user["id"]),
-        ).fetchone()
-        # Legacy uploads predate per-file sharing choices; let the uploader choose on the vault card.
-        if att is None or att["visibility"] not in ("private", "shared"):
-            review.append(item)
-            continue
-        try:
-            raw = agent_brain.read_chat_attachment(att)
-        except OSError:
-            continue
-        parsed = extract_pdf_text(raw) if att["mime_type"] == "application/pdf" else ""
-        kinds = chat_vouchers.recognized([(att, raw, parsed)], att["content_zh"] + " " + att["content_en"], total=att["batch"])
-        if att["id"] not in kinds:
-            review.append(item)
-            continue
-        doc = archive_chat_original(db, pid, att, raw, parsed, user["display_name"] or user["username"], doc_kind=kinds[att["id"]])
-        if doc:
-            saved.append({key: doc[key] for key in ("id", "project_id", "title", "ext", "file_url")})
     if not rows:
-        return "你的聊天里没有找到可补入这趟行程的原件。", "I found no retained originals to recover for this trip in your chat.", saved
+        return "你的聊天里没有找到可补入这趟行程的原件。", "I found no retained originals to recover for this trip in your chat.", []
+    if mode == "list":
+        return (f"存根页有 {len(rows)} 份历史原件可逐份核对和选择可见性。",
+                f"Review {len(rows)} chat originals and choose sharing for each in the vault.", [])
+    project = db.execute("SELECT name_zh,name_en FROM projects WHERE id=?", (pid,)).fetchone()
+    offers = []
+    for item in rows:
+        if item["match"] != "confirmed":
+            continue
+        offers.append({
+            "attachment_id": item["id"], "project_id": pid,
+            "project_name": {"zh": project["name_zh"], "en": project["name_en"]},
+            "original_name": item["original_name"], "doc_kind": chat_vouchers.marker_kind(item["original_name"]),
+            "item_ids": [],
+        })
+    review = len(rows) - len(offers)
+    zh = f"找到 {len(offers)} 份可找回的凭证，请逐份确认是否存入及可见性。" if offers else ""
+    en = f"I found {len(offers)} originals. Confirm whether to save each one and who can see it." if offers else ""
     if review:
-        names = "、".join(row["original_name"] for row in review)
-        zh = f"存根页有 {len(review)} 份历史原件可逐份核对和选择可见性：{names}。"
-        en = f"Review {len(review)} chat originals and choose sharing for each in the vault: " + ", ".join(row["original_name"] for row in review) + "."
-    else:
-        zh, en = "", ""
-    if not review and not saved:
-        return "这批原件暂时无法读取。", "These originals could not be read.", []
-    if saved:
-        zh = f"已将 {len(saved)} 份原件按上传时的可见性补入本次行程。" + zh
-        en = f"Recovered {len(saved)} originals using their upload-time visibility. " + en
-    return zh, en, saved
-
+        zh += f"另有 {review} 份待核对的原件可在存根页查看。" if offers else f"存根页有 {review} 份历史原件可逐份核对和选择可见性。"
+        en += f" Review {review} possible matches in the trip vault."
+    return zh, en.strip(), offers
 
 def build_trip_hub_state(db, project_row, *, viewer_is_owner: bool = False, viewer_uid: int | None = None) -> dict[str, Any]:
     pid = int(project_row["id"])

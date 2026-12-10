@@ -176,6 +176,24 @@
       },
       "prism_seat": null,
       "orbit_seat": null
+    },
+    {
+      "id": "schnauzer",
+      "name": {
+        "zh": "雪纳瑞",
+        "en": "Miniature Schnauzer"
+      },
+      "prism_seat": null,
+      "orbit_seat": null
+    },
+    {
+      "id": "westie",
+      "name": {
+        "zh": "西高地白梗",
+        "en": "West Highland White Terrier"
+      },
+      "prism_seat": null,
+      "orbit_seat": null
     }
   ],
   "styles": [
@@ -33227,6 +33245,158 @@
           ]
         },
         "head_shift_scale": 1.0
+      },
+      "sequences": {},
+      "sequences_total_bytes": 0
+    },
+    "cel_schnauzer": {
+      "animal": "schnauzer",
+      "style": "cel",
+      "variant": "bust",
+      "pose": "bust",
+      "pilot": false,
+      "cutouts": {
+        "medallion": "cutouts/medallion/bust_cel_schnauzer.png",
+        "floating": "cutouts/medallion/bust_cel_schnauzer.png",
+        "medallion_bytes": 259708,
+        "floating_bytes": 259708
+      },
+      "anchors": {},
+      "rig": {
+        "calibrated": false
+      },
+      "sequences": {},
+      "sequences_total_bytes": 0
+    },
+    "cel_full_sit_schnauzer": {
+      "animal": "schnauzer",
+      "style": "cel",
+      "variant": "full",
+      "pose": "sit",
+      "pilot": false,
+      "cutouts": {
+        "medallion": "cutouts/floating/full_sit_cel_schnauzer.png",
+        "floating": "cutouts/floating/full_sit_cel_schnauzer.png",
+        "medallion_bytes": 917175,
+        "floating_bytes": 917175
+      },
+      "anchors": {},
+      "rig": {
+        "calibrated": false
+      },
+      "sequences": {},
+      "sequences_total_bytes": 0
+    },
+    "cel_full_work_schnauzer": {
+      "animal": "schnauzer",
+      "style": "cel",
+      "variant": "full",
+      "pose": "work",
+      "pilot": false,
+      "cutouts": {
+        "medallion": "cutouts/floating/full_sit_cel_schnauzer.png",
+        "floating": "cutouts/floating/full_sit_cel_schnauzer.png",
+        "medallion_bytes": 917175,
+        "floating_bytes": 917175
+      },
+      "anchors": {},
+      "rig": {
+        "calibrated": false
+      },
+      "sequences": {},
+      "sequences_total_bytes": 0
+    },
+    "cel_full_rest_schnauzer": {
+      "animal": "schnauzer",
+      "style": "cel",
+      "variant": "full",
+      "pose": "rest",
+      "pilot": false,
+      "cutouts": {
+        "medallion": "cutouts/floating/full_sit_cel_schnauzer.png",
+        "floating": "cutouts/floating/full_sit_cel_schnauzer.png",
+        "medallion_bytes": 917175,
+        "floating_bytes": 917175
+      },
+      "anchors": {},
+      "rig": {
+        "calibrated": false
+      },
+      "sequences": {},
+      "sequences_total_bytes": 0
+    },
+    "cel_westie": {
+      "animal": "westie",
+      "style": "cel",
+      "variant": "bust",
+      "pose": "bust",
+      "pilot": false,
+      "cutouts": {
+        "medallion": "cutouts/medallion/bust_cel_westie.png",
+        "floating": "cutouts/medallion/bust_cel_westie.png",
+        "medallion_bytes": 256477,
+        "floating_bytes": 256477
+      },
+      "anchors": {},
+      "rig": {
+        "calibrated": false
+      },
+      "sequences": {},
+      "sequences_total_bytes": 0
+    },
+    "cel_full_sit_westie": {
+      "animal": "westie",
+      "style": "cel",
+      "variant": "full",
+      "pose": "sit",
+      "pilot": false,
+      "cutouts": {
+        "medallion": "cutouts/floating/full_sit_cel_westie.png",
+        "floating": "cutouts/floating/full_sit_cel_westie.png",
+        "medallion_bytes": 922047,
+        "floating_bytes": 922047
+      },
+      "anchors": {},
+      "rig": {
+        "calibrated": false
+      },
+      "sequences": {},
+      "sequences_total_bytes": 0
+    },
+    "cel_full_work_westie": {
+      "animal": "westie",
+      "style": "cel",
+      "variant": "full",
+      "pose": "work",
+      "pilot": false,
+      "cutouts": {
+        "medallion": "cutouts/floating/full_sit_cel_westie.png",
+        "floating": "cutouts/floating/full_sit_cel_westie.png",
+        "medallion_bytes": 922047,
+        "floating_bytes": 922047
+      },
+      "anchors": {},
+      "rig": {
+        "calibrated": false
+      },
+      "sequences": {},
+      "sequences_total_bytes": 0
+    },
+    "cel_full_rest_westie": {
+      "animal": "westie",
+      "style": "cel",
+      "variant": "full",
+      "pose": "rest",
+      "pilot": false,
+      "cutouts": {
+        "medallion": "cutouts/floating/full_sit_cel_westie.png",
+        "floating": "cutouts/floating/full_sit_cel_westie.png",
+        "medallion_bytes": 922047,
+        "floating_bytes": 922047
+      },
+      "anchors": {},
+      "rig": {
+        "calibrated": false
       },
       "sequences": {},
       "sequences_total_bytes": 0

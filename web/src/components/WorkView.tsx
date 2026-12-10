@@ -1,3 +1,5 @@
+import { EntityPicker } from "./EntityPicker";
+import { CabinSectionNav } from "./CabinSectionNav";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -26,7 +28,7 @@ import type { ProjectHealth, Task } from "../types";
 import { Empty, Modal, Seg, Select } from "../ui";
 import { fmtTaskEstimate, useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
-import { ArrowRightIcon, FlagIcon, LockIcon, PaperclipIcon, PlusIcon, UsersIcon } from "./Icons";
+import { ArrowRightIcon, FlagIcon, PaperclipIcon, PlusIcon } from "./Icons";
 import { MarkdownPreview, stripMarkdown, TaskDrawer } from "./TaskDrawer";
 import { ShareProgressModal } from "./ShareProgressModal";
 import { TrashButton } from "./TrashModal";
@@ -316,51 +318,19 @@ export function WorkView() {
     <div className="stack-lg work-view">
       {/* Row 1: Unified Project Switcher & Compact Actions */}
       <section className="toolbar work-projects">
-        <div className="chips" role="tablist" aria-label={t("navWork")}>
-          {(projects.length > 1 || hasUnassigned) && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === "all"}
-              className="chip pick"
-              data-on={scope === "all"}
-              onClick={() => { setProjectFilter("all"); setMilestoneFilter(""); }}
-            >
-              <span>{t("workAllProjects")}</span>
-            </button>
-          )}
-          {projects.map((p) => (
-            <button
-              type="button"
-              key={p.id}
-              role="tab"
-              aria-selected={p.id === project?.id}
-              className="chip pick"
-              data-on={p.id === project?.id}
-              onClick={() => { setProjectFilter(String(p.id)); setMilestoneFilter(""); }}
-            >
-              {p.visibility === "private" ? <LockIcon size={13} /> : <UsersIcon size={13} />}
-              <span>{b(p.name)}</span>
-            </button>
-          ))}
-          {hasUnassigned && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === "unassigned"}
-              className="chip pick"
-              data-on={scope === "unassigned"}
-              onClick={() => { setProjectFilter("unassigned"); setMilestoneFilter(""); }}
-            >
-              <span>{t("workNoProject")}</span>
-            </button>
-          )}
-          <button type="button" className="btn sm ghost work-new-proj-btn" onClick={() => setNewProject(true)}>
-            <Plus size={14} strokeWidth={1.75} /> {t("newProject")}
-          </button>
+        <div className="work-switcher">
+          <EntityPicker label={t("navWork")} activeId={project?.id} onPick={(id) => { setProjectFilter(String(id)); setMilestoneFilter(""); }}
+            leading={(projects.length > 1 || hasUnassigned) && <button type="button" className="entity-pill work-all-projects" data-active={scope === "all"}
+              aria-pressed={scope === "all"} onClick={() => { setProjectFilter("all"); setMilestoneFilter(""); }}><span className="entity-pill-name">{t("workAllProjects")}</span></button>}
+            items={projects.map((entry) => ({ id: entry.id, name: b(entry.name), date: entry.target_date || entry.start_date }))} />
+          {hasUnassigned && <button type="button" className="chip pick" data-on={scope === "unassigned"}
+            onClick={() => { setProjectFilter("unassigned"); setMilestoneFilter(""); }}>{t("workNoProject")}</button>}
         </div>
 
         <div className="row-gap wrap work-top-actions">
+          <button type="button" className="btn sm primary work-new-proj-btn" onClick={() => setNewProject(true)}>
+            <Plus size={14} strokeWidth={1.75} /> {t("newProject")}
+          </button>
           {project && project.members.length > 0 && (
             <div className="work-avatar-stack" aria-label={t("inviteTitle")}>
               {project.members.slice(0, 4).map((m) => (
@@ -567,7 +537,7 @@ export function WorkView() {
 
       {/* Row 3: Unified View Switcher, Inline Quick-Add & Filter Toolbar */}
       <section className="toolbar work-toolbar" aria-label={t("navWork")}>
-        <Seg
+        <CabinSectionNav><Seg
           value={viewMode}
           onChange={setViewMode}
           label={t("navWork")}
@@ -576,7 +546,7 @@ export function WorkView() {
             { id: "list", label: t("workViewList") },
             { id: "timeline", label: t("workViewTimeline") },
           ]}
-        />
+        /></CabinSectionNav>
 
         {project && project.role !== "viewer" && (
           <form className="proj-quick-add" onSubmit={(e) => { e.preventDefault(); void addTask(e.currentTarget); }}>

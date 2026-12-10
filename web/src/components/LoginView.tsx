@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Briefcase, Eye, EyeOff, Sparkles } from "lucide-react";
+import { ArrowRight, Briefcase, Eye, EyeOff, Sparkles, X } from "lucide-react";
 import { api, ApiError, setCsrf } from "../api";
 import { CURRENT_VERSION } from "../releases";
 import type { Locale, Skin, Theme, UserInfo } from "../types";
 import type { CompanionPose } from "../vendor/dh-companion/types";
-import { LoginAmbientCanvas } from "./LoginAmbientCanvas";
 import { companionThumbUrl, MascotAvatar } from "./MascotAvatar";
 import { ReleaseNotesModal } from "./ReleaseNotesModal";
 import { OrbitMark } from "./Icons";
@@ -58,6 +57,7 @@ export function LoginView({ t, locale, theme, skin, toggleLang, toggleTheme, tog
   const [celebrating, setCelebrating] = useState(false);
   const celebrateTimer = useRef<number>(0);
   const pwdRef = useRef<HTMLInputElement | null>(null);
+  const crewDialogRef = useRef<HTMLDialogElement | null>(null);
 
   useEffect(() => {
     api<{ demo: boolean; registration_mode?: "open" | "invite_only" | "closed" | "bootstrap"; bootstrap?: boolean; version?: string }>("/api/health")
@@ -164,15 +164,13 @@ export function LoginView({ t, locale, theme, skin, toggleLang, toggleTheme, tog
   return (
     <div className="login-shell" data-skin={skin}>
       <div className="ios-status-cap" aria-hidden="true" />
-      {skin !== "minimal" && <LoginAmbientCanvas theme={theme} />}
 
       <header className="login-topbar">
         <div className="login-topbar-brand">
           <span className="login-topbar-logo" aria-hidden="true">
             <OrbitMark size={22} />
           </span>
-          <span className="login-topbar-word">doubleh Orbit</span>
-          <em className="login-topbar-badge">{t("loginBadge")}</em>
+          <span className="login-topbar-word">Orbit<small>DOUBLEH · OS</small></span>
         </div>
         <div className="login-topbar-controls">
           <button
@@ -227,92 +225,9 @@ export function LoginView({ t, locale, theme, skin, toggleLang, toggleTheme, tog
 
       <main className="login-stage-main">
         <div className="login-stage-card">
-          {skin !== "minimal" && (
-          <section className="login-playground" aria-label={t("crewStandby")}>
-            <div className="login-speech" aria-live="polite">
-              <div className="login-speech-head">
-                <i className="login-crew-dot" aria-hidden="true" />
-                <strong>{hero.name}</strong>
-                <span>{t(`crewRole_${hero.name}`)}</span>
-              </div>
-              <p>{t(`crewGreet_${hero.name}`)}</p>
-            </div>
-
-            <button
-              type="button"
-              className="login-pet-stage"
-              data-celebrate={celebrating}
-              onClick={triggerPet}
-              aria-label={`${hero.name} · ${t("posePet")}`}
-            >
-              <span className="login-pet-halo" aria-hidden="true" />
-              <MascotAvatar
-                animal={hero.animal}
-                artStyle="cel"
-                variant="full"
-                pose={pose}
-                shape="floating"
-                status={heroStatus}
-                ring={false}
-                size={184}
-                name={hero.name}
-              />
-              <span className="login-pet-shadow" aria-hidden="true" />
-            </button>
-
-            <div className="login-pose-bar" role="group" aria-label={t("crewPetHint")}>
-              {POSES.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={pose === p.id ? "login-pose-btn is-on" : "login-pose-btn"}
-                  aria-pressed={pose === p.id}
-                  onClick={() => setPose(p.id)}
-                >
-                  {t(p.key)}
-                </button>
-              ))}
-              <button type="button" className="login-pose-btn is-pet" onClick={triggerPet}>
-                <Sparkles size={13} aria-hidden="true" />
-                <span>{t("posePet")}</span>
-              </button>
-            </div>
-
-            <div className="login-cast" role="tablist" aria-label={t("crewStandby")}>
-              {CAST.map((member, idx) => (
-                <button
-                  key={member.animal}
-                  type="button"
-                  role="tab"
-                  aria-selected={heroIdx === idx}
-                  className="login-cast-btn"
-                  data-active={heroIdx === idx}
-                  title={`${member.name} · ${t(`crewRole_${member.name}`)}`}
-                  onClick={() => setHeroIdx(idx)}
-                >
-                  <img
-                    src={companionThumbUrl(member.animal, "cel")}
-                    alt={member.name}
-                    width={42}
-                    height={42}
-                    draggable={false}
-                  />
-                  <span>{member.name}</span>
-                </button>
-              ))}
-            </div>
-          </section>
-          )}
-
           <section className="login-form-pane">
             <div className="login-card-head">
-              <span className="login-mark" aria-hidden="true">
-                <OrbitMark size={26} />
-              </span>
-              <div className="login-card-titles">
-                <h1>{mode === "login" ? t("loginWelcomeTitle") : t("loginRegisterTitle")}</h1>
-                <p className="login-subtitle">{t("tagline")}</p>
-              </div>
+              <div className="login-card-titles"><h1>{mode === "login" ? t("loginNewWelcome") : t("loginRegisterTitle")}</h1></div>
             </div>
 
             {bootstrap && <div className="login-notice">{t("bootstrapClaimHint")}</div>}
@@ -421,6 +336,17 @@ export function LoginView({ t, locale, theme, skin, toggleLang, toggleTheme, tog
               </div>
             )}
           </section>
+          {skin !== "minimal" && <aside className="login-companion-pane">
+            <span className="login-companion-ring" aria-hidden="true" />
+            <button type="button" className="login-greeting-pet" onClick={triggerPet} aria-label={`Navi · ${t("posePet")}`}>
+              <MascotAvatar animal="devon" artStyle="cel" variant="full" pose="sit" shape="floating" engine="rig"
+                status={celebrating ? "celebrate" : "idle"} ring={false} size={190} name="Navi" />
+            </button>
+            <p className="login-companion-greeting">{t("loginHelloNavi")}</p>
+            <button type="button" className="login-meet-crew" onClick={() => crewDialogRef.current?.showModal()} aria-haspopup="dialog">
+              {t("loginMeetCrew")} <ArrowRight size={14} aria-hidden="true" />
+            </button>
+          </aside>}
         </div>
         <button
           type="button"
@@ -433,6 +359,30 @@ export function LoginView({ t, locale, theme, skin, toggleLang, toggleTheme, tog
           <span>· {t("whatsNewBtn")}</span>
         </button>
       </main>
+      <dialog ref={crewDialogRef} className="login-crew-dialog" aria-labelledby="login-crew-title">
+        <div className="login-crew-heading">
+          <div><h2 id="login-crew-title">{t("loginMeetCrew")}</h2><p>{t("loginMeetCrewHint")}</p></div>
+          <button type="button" className="login-crew-close" aria-label={t("close")} onClick={() => crewDialogRef.current?.close()}><X size={17} /></button>
+        </div>
+        <div className="login-crew-display">
+          <button type="button" className="login-crew-pet" onClick={triggerPet} aria-label={`${hero.name} · ${t("posePet")}`}>
+            <MascotAvatar key={hero.animal} animal={hero.animal} artStyle="cel" variant="full" pose={pose} shape="floating" engine="rig"
+              status={heroStatus} ring={false} size={160} name={hero.name} />
+          </button>
+          <div className="login-crew-identity"><strong>{hero.name}</strong><span>{t(`crewRole_${hero.name}`)}</span></div>
+        </div>
+        <div className="login-pose-bar" role="group" aria-label={t("crewPetHint")}>
+          {POSES.map((p) => <button key={p.id} type="button" className={pose === p.id ? "login-pose-btn is-on" : "login-pose-btn"}
+            aria-pressed={pose === p.id} onClick={() => setPose(p.id)}>{t(p.key)}</button>)}
+          <button type="button" className="login-pose-btn is-pet" onClick={triggerPet}><Sparkles size={13} aria-hidden="true" /> {t("posePet")}</button>
+        </div>
+        <div className="login-cast" role="group" aria-label={t("crewStandby")}>
+          {CAST.map((member, idx) => <button key={member.animal} type="button" aria-pressed={heroIdx === idx} className="login-cast-btn"
+            data-active={heroIdx === idx} title={`${member.name} · ${t(`crewRole_${member.name}`)}`} onClick={() => setHeroIdx(idx)}>
+            <img src={companionThumbUrl(member.animal, "cel")} alt="" width={42} height={42} draggable={false} /><span>{member.name}</span>
+          </button>)}
+        </div>
+      </dialog>
       <ReleaseNotesModal
         open={releasesOpen}
         onClose={() => setReleasesOpen(false)}

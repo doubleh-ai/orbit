@@ -6,6 +6,7 @@ import {
 import { ApiError, api } from "../api";
 import { useApp } from "../ctx";
 import { linkedTripItemIds } from "../tripDocuments";
+import { tripVaultFileFailure, tripVaultRequestFailure, type TripVaultUploadFailure } from "../tripVaultUpload";
 import {
   cacheBlobDirect,
   cacheFileUrl,
@@ -404,7 +405,7 @@ export function TripVaultPanel({
   const { state: appState } = useApp();
   const myUid = appState.user.id;
   const [uploading, setUploading] = useState(false);
-  const [failedUploads, setFailedUploads] = useState<string[]>([]);
+  const [failedUploads, setFailedUploads] = useState<TripVaultUploadFailure[]>([]);
   const [dragging, setDragging] = useState(false);
   const [gdriveOpen, setGdriveOpen] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
@@ -449,17 +450,15 @@ export function TripVaultPanel({
     setReviewFiles([]);
     setUploading(true);
     setFailedUploads([]);
-    const failures: string[] = [];
+    const failures: TripVaultUploadFailure[] = [];
+    const fail = (failure: TripVaultUploadFailure) => { failures.push(failure); setFailedUploads([...failures]); };
     let totalAddedItems = 0;
     let uploadedCount = 0;
     try {
       for (const { file, visibility } of files) {
         const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
-        const maxB = isPdf ? 15 * 1024 * 1024 : 8 * 1024 * 1024;
-        if (file.size <= 0 || file.size > maxB) {
-          failures.push(`${file.name} · ${t(isPdf ? "chatPdfSize" : "chatImageSize")}`);
-          continue;
-        }
+        const invalid = tripVaultFileFailure(file);
+        if (invalid) { fail(invalid); continue; }
         try {
           const dataUrl = await readFileAsDataUrl(file);
           const res = await api<{ document: TripDocument; committed_ids: number[] }>(
@@ -481,8 +480,8 @@ export function TripVaultPanel({
             void cacheBlobDirect(res.document.file_url, file, isPdf ? "application/pdf" : file.type).catch(() => undefined);
           }
           if (filter !== "all" && res.document.doc_kind !== filter) setFilter("all");
-        } catch {
-          failures.push(file.name);
+        } catch (error) {
+          fail(tripVaultRequestFailure(file, error));
         }
       }
       setFailedUploads(failures);
@@ -728,7 +727,7 @@ export function TripVaultPanel({
         {failedUploads.length > 0 && (
           <div role="status" className="notice warn small">
             <strong>{t("tripVaultFailedUploads")}</strong>
-            <ul>{failedUploads.map((filename, index) => <li key={index}>{filename}</li>)}</ul>
+            <ul>{failedUploads.map((failure, index) => <li key={index} style={{ overflowWrap: "anywhere" }}><strong>{failure.name}</strong> · {t(failure.reason)}</li>)}</ul>
           </div>
         )}
         {hub && <TripVaultFilters docs={docs} filter={filter} onChange={setFilter} t={t} />}
@@ -929,6 +928,37 @@ export function TripVaultPanel({
   );
 }
 
+export function TripTodoEditModal({ todo, t, onSave, onClose }: {
+  todo: TripTodo; t: (key: string, vars?: Record<string, string | number>) => string;
+  onSave: (changes: { title: string; stage: TripTodoStage; assignee: string; due_date: string }) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [title, setTitle] = useState(todo.title);
+  const [stage, setStage] = useState(todo.stage);
+  const [assignee, setAssignee] = useState(todo.assignee);
+  const [dueDate, setDueDate] = useState(todo.due_date);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  return <Modal title={t("tripTodoEdit")} closeLabel={t("close")} onClose={() => { if (!saving) onClose(); }}>
+    <form className="stack" onSubmit={async (event) => {
+      event.preventDefault();
+      if (saving || !title.trim()) return;
+      setSaving(true); setFailed(false);
+      try { await onSave({ title: title.trim(), stage, assignee: assignee.trim(), due_date: dueDate }); onClose(); }
+      catch { setFailed(true); }
+      finally { setSaving(false); }
+    }}>
+      <label className="field"><span>{t("tripTodoTitleLabel")}</span><input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} required autoFocus /></label>
+      <div className="field"><span>{t("tripTodoStageLabel")}</span><Select ariaLabel={t("tripTodoStageLabel")} value={stage} onChange={(v) => setStage(v as TripTodoStage)}
+        options={TODO_STAGE_FILTERS.filter((item) => item.id !== "all").map((item) => ({ value: item.id, label: t(item.labelKey) }))} /></div>
+      <label className="field"><span>{t("tripTodoAssigneePh")}</span><input value={assignee} onChange={(event) => setAssignee(event.target.value)} maxLength={60} /></label>
+      <label className="field"><span>{t("tripTodoDueLabel")}</span><input type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} /></label>
+      {failed && <p role="alert" className="small">{t("tripTodoSaveFailed")}</p>}
+      <div className="row-gap end"><button type="button" className="btn" disabled={saving} onClick={onClose}>{t("cancel")}</button><button className="btn primary" disabled={saving || !title.trim()}>{t("saveChanges")}</button></div>
+    </form>
+  </Modal>;
+}
+
 export function TripTodosMemoPanel({
   tripId,
   hub,
@@ -951,6 +981,7 @@ export function TripTodosMemoPanel({
   const [todoStage, setTodoStage] = useState<TripTodoStage>("pre_trip");
   const [todoAssignee, setTodoAssignee] = useState("");
   const [addingTodo, setAddingTodo] = useState(false);
+  const [editingTodo, setEditingTodo] = useState<TripTodo | null>(null);
 
   const memo = hub?.memo ?? { body_md: "", updated_by: "", updated_at: 0 };
   const [editingMemo, setEditingMemo] = useState(false);
@@ -1016,6 +1047,10 @@ export function TripTodosMemoPanel({
 
   return (
     <div className="trip-todos-memo-grid">
+      {editingTodo && <TripTodoEditModal todo={editingTodo} t={t} onClose={() => setEditingTodo(null)} onSave={async (changes) => {
+        await api(`/api/trips/${tripId}/todos/${editingTodo.id}`, "PATCH", changes);
+        await onRefreshHub();
+      }} />}
       <section className="card pad stack">
         <div className="row-gap wrap">
           <div className="grow">
@@ -1091,6 +1126,7 @@ export function TripTodosMemoPanel({
                     {td.due_date && <span className="tnum">{td.due_date}</span>}
                   </div>
                 </div>
+                {canWrite && <button type="button" className="icon-btn sm" onClick={() => setEditingTodo(td)} aria-label={t("tripTodoEdit")} title={t("tripTodoEdit")}><Pencil size={14} strokeWidth={1.65} /></button>}
                 {canWrite && (
                   <button
                     type="button"
@@ -1160,30 +1196,98 @@ export function TripTodosMemoPanel({
   );
 }
 
+export function TripPassShareModal({ tripId, onClose }: { tripId: number; onClose: () => void }) {
+  const { t, toast } = useApp();
+  const endpoint = `/api/trips/${tripId}/share`;
+  const [share, setShare] = useState<{ share_path: string } | "failed" | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    api<{ share_path: string }>(endpoint)
+      .then((data) => { if (current) setShare(data); })
+      .catch(() => { if (current) setShare("failed"); });
+    return () => { current = false; };
+  }, [endpoint]);
+
+  async function createLink() {
+    setBusy(true);
+    try {
+      setShare(await api<{ share_path: string }>(endpoint, "POST", { include_details: true }));
+    } catch {
+      toast(t("actionFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revokeLink() {
+    setBusy(true);
+    try {
+      await api(endpoint, "DELETE");
+      setShare({ share_path: "" });
+      toast(t("tripPassRevoked"));
+    } catch {
+      toast(t("actionFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={t("tripCoopReadOnlyPass")} closeLabel={t("close")} onClose={onClose}>
+      <div className="stack">
+        <p className="muted small">{t("tripPassReadOnly")}</p>
+        {share === null ? <p className="muted small" role="status">{t("loading")}</p>
+          : share === "failed" ? <p className="muted small" role="alert">{t("actionFailed")}</p>
+          : share.share_path ? (
+            <>
+              <input type="url" readOnly value={`${window.location.origin}${share.share_path}`} aria-label={t("tripShareUrl")} />
+              <div className="row-gap wrap">
+                <button type="button" className="btn sm primary" disabled={busy} onClick={async () => {
+                  const ok = await copyTripPassLink(`${window.location.origin}${share.share_path}`);
+                  toast(t(ok ? "tripPassCopied" : "actionFailed"));
+                }}>
+                  <Copy size={13} /> {t("tripPassCopy")}
+                </button>
+                <a className="btn sm" href={share.share_path} target="_blank" rel="noopener noreferrer">
+                  <ExternalLink size={13} /> {t("previewTripPass")}
+                </a>
+                <button type="button" className="btn sm trip-danger" disabled={busy} onClick={() => void revokeLink()}>
+                  <Unlink size={13} /> {t("revokeTripPass")}
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="row-gap">
+              <button type="button" className="btn primary" disabled={busy} onClick={() => void createLink()}>
+                <Link2 size={14} /> {t("shareTripPass")}
+              </button>
+            </div>
+          )}
+      </div>
+    </Modal>
+  );
+}
+
 export function TripCoopShareModal({
   trip,
   coop,
-  legacySharePath,
   t,
   locale,
   toast,
   onClose,
   onCoopChange,
   onReloadState,
-  onOpenLegacyPass,
-  onRevokeLegacyPass,
 }: {
   trip: Project;
   coop: TripCoopSettings | null;
-  legacySharePath: string;
   t: (k: string, vars?: Record<string, string | number>) => string;
   locale: Locale;
   toast: (msg: string) => void;
   onClose: () => void;
   onCoopChange: (next: TripCoopSettings) => void;
   onReloadState: () => Promise<void>;
-  onOpenLegacyPass: () => Promise<void>;
-  onRevokeLegacyPass: () => Promise<void>;
 }) {
   const { state, b } = useApp();
   const [busy, setBusy] = useState(false);
@@ -1518,38 +1622,6 @@ export function TripCoopShareModal({
             ))}
           </div>
         </div>
-
-        <details className="small">
-          <summary className="muted" style={{ cursor: "pointer" }}>{t("tripCoopLegacyPassToggle")}</summary>
-          <div className="stack" style={{ marginTop: 8 }}>
-            <p className="muted small">{t("tripPassReadOnly")}</p>
-            {legacySharePath ? (
-              <div className="row-gap wrap">
-                <input type="url" readOnly value={`${window.location.origin}${legacySharePath}`} aria-label={t("tripShareUrl")} />
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={async () => {
-                    const ok = await copyTripPassLink(`${window.location.origin}${legacySharePath}`);
-                    toast(t(ok ? "tripPassCopied" : "actionFailed"));
-                  }}
-                >
-                  <Copy size={13} /> {t("tripPassCopy")}
-                </button>
-                <a className="btn sm" href={legacySharePath} target="_blank" rel="noopener noreferrer">
-                  <ExternalLink size={13} /> {t("previewTripPass")}
-                </a>
-                <button type="button" className="btn sm trip-danger" onClick={() => void onRevokeLegacyPass()}>
-                  <Unlink size={13} /> {t("revokeTripPass")}
-                </button>
-              </div>
-            ) : (
-              <button type="button" className="btn sm" onClick={() => void onOpenLegacyPass()}>
-                <Link2 size={13} /> {t("shareTripPass")}
-              </button>
-            )}
-          </div>
-        </details>
       </div>
     </Modal>
   );

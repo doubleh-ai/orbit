@@ -98,12 +98,12 @@ def test_booking_parse_and_bearer_shortcut_honor_default_and_file_override(trave
     assert visible(jo, trip)["shortcut-default.pdf"]["visibility"] == "private"
 
 
-def test_chat_batch_freezes_defaults_and_confirmation_respects_later_privacy_change(travel_pair, monkeypatch):
+def test_chat_archive_uses_per_file_consent_and_keeps_later_privacy_changes(travel_pair, monkeypatch):
     maya, jo, trip = travel_pair
     set_default(jo, "private")
     first = chat_file(jo, "first-flight-ticket.pdf")
     second = chat_file(jo, "second-flight-ticket.pdf", visibility="shared")
-    assert first["visibility"] == "private" and second["visibility"] == "shared"
+    assert first["visibility"] is None and second["visibility"] == "shared"
     set_default(jo, "shared")
     # Simulate a final plan from the configured model; storage, permissions and approval use real code.
     def plan(*args, **kwargs):
@@ -122,28 +122,42 @@ def test_chat_batch_freezes_defaults_and_confirmation_respects_later_privacy_cha
     })
     assert send.status_code == 200, send.text
     bot = send.json()["messages"][-1]
-    assert set(visible(maya, trip)) == {"second-flight-ticket.pdf"}
-    original = visible(jo, trip)["second-flight-ticket.pdf"]
-    jo.patch(f"/api/trips/{trip}/documents/{original['id']}", {"visibility": "private"})
+    assert not visible(jo, trip) and not visible(maya, trip)
     apply = jo.post(f"/api/chat/messages/{bot['id']}/action", {"action": "approve"})
     assert apply.status_code == 200, apply.text
+    assert not visible(jo, trip) and not visible(maya, trip)
+    archive_body = {"project_id": trip, "message_id": bot["id"]}
+    for attachment, visibility in ((first, "private"), (second, "shared")):
+        archived = jo.post(f"/api/chat/attachments/{attachment['id']}/archive-to-trip", {**archive_body, "visibility": visibility})
+        assert archived.status_code == 201, archived.text
+        assert archived.json()["document"]["visibility"] == visibility
+    assert set(visible(maya, trip)) == {"second-flight-ticket.pdf"}
+    original = visible(jo, trip)["second-flight-ticket.pdf"]
+    assert jo.patch(f"/api/trips/{trip}/documents/{original['id']}", {"visibility": "private"}).status_code == 200
     assert not visible(maya, trip)
     assert len(visible(jo, trip)) == 2 and visible(jo, trip)["second-flight-ticket.pdf"]["id"] == original["id"]
-    retry = jo.post(f"/api/chat/attachments/{second['id']}/archive-to-trip", {"project_id": trip})
+    retry = jo.post(f"/api/chat/attachments/{second['id']}/archive-to-trip", {**archive_body, "visibility": "shared"})
     assert retry.status_code == 201 and retry.json()["document"]["id"] == original["id"]
     assert retry.json()["document"]["visibility"] == "private"
 
 
-def test_send_time_override_and_unstamped_legacy_original(travel_pair):
+def test_chat_send_override_does_not_archive_and_unstamped_legacy_is_private(travel_pair):
     maya, jo, trip = travel_pair
-    first = chat_file(jo, "sent-as-private.pdf", visibility="shared")
+    first = chat_file(jo, "sent-as-private-boarding-pass.pdf", visibility="shared")
     other = chat_file(jo, "legacy.pdf")
     pending = chat_file(jo, "manual-override.pdf", visibility="private")
     shared = jo.post(f"/api/chat/attachments/{pending['id']}/archive-to-trip", {"project_id": trip, "visibility": "shared"})
     assert shared.status_code == 201 and shared.json()["document"]["visibility"] == "shared"
     send = jo.post("/api/chat/send", {"message": "请看看凭证", "cabin": "trips", "project_id": trip,
                                        "attachment_ids": [first["id"]], "attachment_visibility": {first["id"]: "private"}})
-    assert send.status_code == 200 and visible(jo, trip)["sent-as-private.pdf"]["visibility"] == "private"
+    assert send.status_code == 200
+    assert "sent-as-private-boarding-pass.pdf" not in visible(jo, trip)
+    reply = send.json()["messages"][-1]
+    confirmed = jo.post(f"/api/chat/attachments/{first['id']}/archive-to-trip", {
+        "project_id": trip, "message_id": reply["id"], "visibility": "private",
+    })
+    assert confirmed.status_code == 201, confirmed.text
+    assert visible(jo, trip)["sent-as-private-boarding-pass.pdf"]["visibility"] == "private"
     with db_mod.get_db() as db:
         db.execute("UPDATE chat_attachments SET visibility=NULL WHERE id=?", (other["id"],))
     set_default(jo, "private")

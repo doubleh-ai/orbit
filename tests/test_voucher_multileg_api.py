@@ -1,11 +1,13 @@
 """One passenger's original can support every leg without crossing trip, document or passenger boundaries."""
 import base64
+import json
 
 import pytest
 
+from server import agent_documents, chat_vouchers, trip_hub
 from server import app as app_mod
 from test_v0140_trip_hub import make_flate_pdf
-from test_v0171_coop_fixes import _setup
+from test_v0171_coop_fixes import PNG_1PX, _setup
 
 
 LEGS = [
@@ -40,6 +42,111 @@ def documents(actor, trip):
 
 def trip_items(actor, trip):
     return {i["id"]: i for i in actor.get(f"/api/state?project_id={trip}").json()["trip_items"]}
+
+
+def confirm_archives(actor, trip, reply):
+    state = actor.get(f"/api/state?project_id={trip}").json()
+    message = next(m for m in state["messages"] if m["id"] == reply["id"])
+    proposals = message["meta"]["trip_archive_candidates"]
+    for proposal in proposals:
+        att_id = proposal["attachment_id"]
+        response = actor.post(f"/api/chat/attachments/{att_id}/archive-to-trip", {
+            "message_id": reply["id"], "project_id": trip, "visibility": "shared",
+        })
+        assert response.status_code == 201, response.text
+    return proposals
+
+
+def model_leg(leg):
+    badge, day, start = leg
+    return {"kind": "flight", "badge": badge, "date": day, "start_time": start,
+            "end_time": "22:00", "origin_code": "ITM", "dest_code": "NKG", "title": "ITM → NKG"}
+
+
+def mock_booking_gateway(monkeypatch, booking_rows, expected_images):
+    monkeypatch.setattr(app_mod.llm, "_live_config", lambda *args: ({}, "fixture"))
+
+    def complete(config, model, system, data, attachments, max_tokens):
+        assert len(attachments or []) == expected_images
+        assert "one booking per flight leg" in system
+        return json.dumps({"bookings": booking_rows}), {"model": model, "prompt_tokens": 10, "completion_tokens": 20}
+
+    monkeypatch.setattr(app_mod.llm, "_chat_completion", complete)
+
+
+def test_one_photo_keeps_each_unique_leg_with_its_departure_date_and_traveler(tmp_path, monkeypatch):
+    a, b, trip = _setup(tmp_path, monkeypatch)
+    same_flight_later = (LEGS[0][0], LEGS[1][1], LEGS[0][2])
+    flights = [model_leg(leg) for leg in (LEGS[0], LEGS[0], same_flight_later, *LEGS[2:])]
+    mock_booking_gateway(monkeypatch, flights, expected_images=1)
+    first = commit(b, trip, LEGS[0]).json()["id"]
+    other = commit(a, trip, LEGS[0], travelers=["mayademo"]).json()["id"]
+    payload = {"filename": "all-flights.png", "mime_type": "image/png", "data_url": f"data:image/png;base64,{PNG_1PX}",
+               "auto_parse": True, "auto_commit": True, "visibility": "shared"}
+    response = b.post(f"/api/trips/{trip}/documents", payload)
+    assert response.status_code == 201, response.text
+    result = response.json()
+    ids = result["committed_ids"]
+    assert len(set(ids)) == 4 and ids[0] == first and other not in ids
+    assert [d["date"] for d in result["drafts"]] == [leg[1] for leg in LEGS]
+    assert result["document"]["trip_item_ids"] == ids
+    assert result["document"]["parsed_summary"] == "NH101 · NH101 · NH333 · NH444"
+    assert b.post(f"/api/trips/{trip}/documents", payload).json()["committed_ids"] == ids
+    assert set(trip_items(a, trip)) == {other, *ids}
+
+
+def test_printed_pdf_legs_survive_partial_gateway_output(tmp_path, monkeypatch):
+    a, b, trip = _setup(tmp_path, monkeypatch)
+    mock_booking_gateway(monkeypatch, [model_leg(LEGS[0])], expected_images=0)
+    response = b.post(f"/api/trips/{trip}/documents", upload(auto_parse=True, auto_commit=True))
+    assert response.status_code == 201, response.text
+    doc = response.json()["document"]
+    rows = trip_items(a, trip)
+    assert set(doc["trip_item_ids"]) == set(rows)
+    assert {row["badge"] for row in rows.values()} == {leg[0] for leg in LEGS}
+
+
+def test_scanned_pdf_supplies_multiple_distinct_pages_to_vision(tmp_path, monkeypatch):
+    a, b, trip = _setup(tmp_path, monkeypatch)
+
+    def jpeg_page(width):
+        return b"\xff\xd8\xff\xc0\x00\x0b\x08\x01\x00" + width.to_bytes(2, "big") + b"\x01\x01\x11\x00\xff\xd9"
+
+    pdf = b"%PDF-1.4\n" + b"".join(
+        b"<< /Subtype /Image /Filter /DCTDecode >>\nstream\n" + jpeg_page(width) + b"\nendstream\n"
+        for width in (320, 320, 360, 480)
+    ) + b"%%EOF"
+    assert len(trip_hub.extract_pdf_jpegs(pdf)) == 3
+    mock_booking_gateway(monkeypatch, [model_leg(leg) for leg in LEGS], expected_images=3)
+    response = b.post(f"/api/trips/{trip}/documents", upload(
+        filename="scan.pdf", data_url="data:application/pdf;base64," + base64.b64encode(pdf).decode(),
+        auto_parse=True, auto_commit=True,
+    ))
+    assert response.status_code == 201, response.text
+    assert len(response.json()["document"]["trip_item_ids"]) == 4
+    assert len(trip_items(a, trip)) == 4
+
+
+def test_per_image_flight_evidence_matches_only_exact_passenger_leg(tmp_path, monkeypatch):
+    a, b, trip = _setup(tmp_path, monkeypatch)
+    ids = [commit(b, trip, leg).json()["id"] for leg in LEGS]
+    commit(a, trip, LEGS[0], travelers=["mayademo"])
+    invalid = [{**model_leg(LEGS[1]), "start_time": "bad"},
+               {**model_leg(LEGS[2]), "date": "2031-04-12"},
+               {**model_leg(LEGS[3]), "dest_code": "PEK"}]
+    payload = {"voucher_images": [
+        {"image": 1, "kind": "flight", "legs": [model_leg(LEGS[0]), model_leg(LEGS[0]), *invalid]},
+        {"image": 2, "kind": "flight", "legs": [model_leg(leg) for leg in LEGS[1:]]},
+    ]}
+    evidence = chat_vouchers.vision_flights_by_image(payload, 2)
+    assert chat_vouchers.vision_kinds(payload, 2) == {1: "flight", 2: "flight"}
+    assert len(evidence[1]) == 3 and len(evidence[2]) == 3
+    from server.db import get_db
+    with get_db() as db:
+        project = db.execute("SELECT * FROM projects WHERE id=?", (trip,)).fetchone()
+        assert set(agent_documents.match_existing_flights(db, project, evidence[1], "jodemo")) == {ids[0]}
+        assert set(agent_documents.match_existing_flights(db, project, evidence[2], "jodemo")) == set(ids[1:])
+        assert not agent_documents.match_existing_flights(db, project, evidence[2], "mayademo")
 
 
 def test_one_file_four_preexisting_legs_retries_privacy_and_manual_replacement(tmp_path, monkeypatch):
@@ -127,7 +234,11 @@ def test_chat_attributes_each_pdf_to_its_own_flights(tmp_path, monkeypatch, gear
         assert result.status_code == 200, result.text
     rows = trip_items(a, trip)
     assert len(rows) == 4
-    for doc in documents(a, trip).values():
+    assert not documents(a, trip)
+    proposals = confirm_archives(b, trip, reply)
+    stored = documents(a, trip)
+    assert len(proposals) == len(stored) == sum(bool(batch) for batch in batches)
+    for doc in stored.values():
         claimed = batches[int(doc["original_name"][4])]
         assert {rows[i]["badge"] for i in doc["trip_item_ids"]} == {leg[0] for leg in claimed}
 
@@ -201,6 +312,8 @@ def test_files_for_two_passengers_on_the_same_flight_use_the_named_passenger(tmp
     assert chat.status_code == 200, chat.text
     bot = chat.json()["messages"][-1]
     assert b.post(f"/api/chat/messages/{bot['id']}/action", {"action": "approve"}).status_code == 200
+    assert not documents(a, trip)
+    confirm_archives(b, trip, bot)
     rows = trip_items(a, trip)
     docs = {d["original_name"]: d["trip_item_ids"] for d in documents(a, trip).values()}
     assert [rows[i]["travelers"] for i in docs["one.pdf"]] == [["jodemo"]]

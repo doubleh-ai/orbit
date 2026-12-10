@@ -16,7 +16,6 @@
   --perch-card-shadow: 0 12px 30px rgba(31, 46, 37, 0.1), 0 2px 6px rgba(31, 46, 37, 0.04);
 }
 
-.companion-perch > * { translate: 0 var(--stay-perch-offset, 0px); }
 
 html.dark .companion-perch {
   --perch-card-bg: rgba(24, 34, 30, 0.88);
@@ -26,7 +25,6 @@ html.dark .companion-perch {
 
 .companion-perch[data-hidden="true"] {
   opacity: 0;
-  transform: translateY(18px) scale(0.92);
   visibility: hidden;
   transition: opacity 0.18s ease, transform 0.22s ease, visibility 0s linear 0.2s;
 }
@@ -246,7 +244,7 @@ html.dark .perch-shadow {
 
 @media (max-width: 639px) {
   .companion-perch {
-    right: max(12px, calc(10px + var(--safe-right)));
+    right: max(16px, calc(14px + var(--safe-right)));
     bottom: calc(72px + var(--safe-bottom));
     gap: 6px;
   }
@@ -262,7 +260,7 @@ html.dark .perch-shadow {
   }
 
   .perch-stage dh-companion {
-    --dh-size: 78px;
+    --dh-size: 78px !important;
   }
 
   .companion-perch[data-compact="true"] .perch-stage {
@@ -276,7 +274,7 @@ html.dark .perch-shadow {
   }
 
   .companion-perch[data-compact="true"] .perch-stage dh-companion {
-    --dh-size: 58px;
+    --dh-size: 58px !important;
   }
 
   .perch-card {
@@ -298,12 +296,12 @@ html.dark .perch-shadow {
   }
 
   .companion-perch[data-compact="true"] .perch-stage dh-companion {
-    --dh-size: 52px;
+    --dh-size: 52px !important;
   }
 }
 
-@media (max-width: 480px) {
-  .perch-whisper {
+@media (max-width: 639px) {
+  .perch-whisper, .perch-tag {
     display: none;
   }
 
@@ -312,6 +310,7 @@ html.dark .perch-shadow {
     border-radius: 999px;
     margin-bottom: 12px;
   }
+  #root[data-trip-footer-layout] .companion-perch[data-compact="true"] .perch-card { display: grid; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

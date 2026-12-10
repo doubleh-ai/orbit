@@ -34,7 +34,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from . import agent_brain, agent_documents, config, connections, heartbeat, ledger, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, trash, travel, trip_hub, webpush, work
-from . import chat_vouchers, trip_calendar, trip_document_links as voucher_links, trip_locations, trip_status
+from . import chat_vouchers, trip_calendar, trip_document_links as voucher_links, trip_locations, trip_pass, trip_status
 from .db import get_db, init_db
 from .security import hash_password, new_token, throttled, token_hash, verify_password
 
@@ -473,6 +473,7 @@ class GuestCoopItemCreateReq(Body):
 
 
 class ChatArchiveToTripReq(Body):
+    message_id: int | None = Field(default=None, gt=0)
     trip_item_id: int | None = None
     trip_item_ids: list[int] | None = Field(default=None, max_length=128)
     project_id: int | None = None
@@ -1339,7 +1340,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
             projects.append({"id": p["id"], "slug": p["slug"], "domain": p["domain"], "name": {"zh": p["name_zh"], "en": p["name_en"]},
                              "description": {"zh": p["description_zh"], "en": p["description_en"]},
                              "visibility": "shared" if len(members) > 1 else "private", "cycle": p["cycle_label"],
-                             "timezone": p["timezone"], "start_date": p["start_date"], "end_date": p["end_date"],
+                             "timezone": p["timezone"], "start_date": p["start_date"], "end_date": p["end_date"], "created_at": p["created_at"],
                              "status": p["status"], "target_date": p["target_date"], "color": p["color"],
                              "destination": {"zh": p["destination_zh"], "en": p["destination_en"]},
                              "role": p["role"], "members": members,
@@ -1851,26 +1852,48 @@ def _active_trip_share(row, now: datetime) -> bool:
     return (expires if expires.tzinfo else expires.replace(tzinfo=UTC)) > now
 
 
-@app.post("/api/trips/{project_id}/share")
-def create_trip_share(project_id: int, ctx=Depends(auth)):
+class TripPassCreateReq(Body):
+    include_details: bool = False
+
+
+def _find_active_trip_share(db, project_id: int, uid: int, include_details: bool, now: datetime):
+    links = db.execute(
+        "SELECT token, created_at, expires_at, revoked FROM trip_shares "
+        "WHERE trip_id=? AND user_id=? AND revoked=0 AND include_details=? ORDER BY created_at DESC",
+        (project_id, uid, int(include_details)),
+    )
+    return next((row for row in links if _active_trip_share(row, now)), None)
+
+
+@app.get("/api/trips/{project_id}/share")
+def get_trip_share(project_id: int, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN")
+        _need_trip(db, project_id, uid, owner=True)
+        active = _find_active_trip_share(db, project_id, uid, True, datetime.now(UTC))
+    return JSONResponse(
+        {"share_path": f"/?trip={active['token']}" if active else ""},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/trips/{project_id}/share")
+def create_trip_share(project_id: int, body: TripPassCreateReq | None = None, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    include_details = body.include_details if body is not None else False
     now = datetime.now(UTC)
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         _need_trip(db, project_id, uid, owner=True)
-        links = db.execute(
-            "SELECT token, created_at, expires_at, revoked FROM trip_shares "
-            "WHERE trip_id=? AND user_id=? AND revoked=0 ORDER BY created_at DESC",
-            (project_id, uid),
-        )
-        active = next((row for row in links if _active_trip_share(row, now)), None)
+        active = _find_active_trip_share(db, project_id, uid, include_details, now)
         if active is not None:
             token, created_at = active["token"], active["created_at"]
         else:
             token, created_at = secrets.token_urlsafe(24), now.isoformat()
             db.execute(
-                "INSERT INTO trip_shares(id, trip_id, user_id, token, created_at) VALUES(?, ?, ?, ?, ?)",
-                (uuid4().hex, project_id, uid, token, created_at),
+                "INSERT INTO trip_shares(id,trip_id,user_id,token,created_at,include_details) VALUES(?,?,?,?,?,?)",
+                (uuid4().hex, project_id, uid, token, created_at, int(include_details)),
             )
     return JSONResponse(
         {"token": token, "share_path": f"/?trip={token}", "created_at": created_at},
@@ -1927,16 +1950,18 @@ def public_trip_pass(token: str):
         if not _active_trip_share(link, datetime.now(UTC)):
             raise HTTPException(404, "trip pass not found", headers=PUBLIC_LINK_HEADERS)
         project = db.execute(
-            "SELECT name_zh,name_en,destination_zh,destination_en,start_date,end_date,status FROM projects "
+            "SELECT name_zh,name_en,destination_zh,destination_en,start_date,end_date,status,companions_json FROM projects "
             "WHERE id=? AND owner_id=? AND domain='trip'", (link["trip_id"], link["user_id"]),
         ).fetchone()
         if project is None:
             raise HTTPException(404, "trip pass not found", headers=PUBLIC_LINK_HEADERS)
         items = db.execute(
-            "SELECT kind,day_index,start_time,title_zh,title_en,code_badge FROM trip_items "
+            "SELECT kind,day_index,end_day,start_time,end_time,day_offset,origin_tz,dest_tz,"
+            "title_zh,title_en,meta_zh,meta_en,code_badge,address,travelers_json FROM trip_items "
             "WHERE project_id=? AND kind IN ('transit','stay','activity') ORDER BY day_index,start_time,id",
             (link["trip_id"],),
         ).fetchall()
+        roster = _trip_traveler_roster(db, link["trip_id"], project) if link["include_details"] else []
 
     destination = _pass_bilingual(project, "destination")
     empty_text = {"zh": "", "en": ""}
@@ -1949,19 +1974,22 @@ def public_trip_pass(token: str):
             airports = " → ".join(dict.fromkeys(code for code in routes if code in travel.AIRPORTS))
             location = {"zh": airports, "en": airports}
         else:
-            location = destination
+            location = trip_pass.verified_city(item["address"], title) if link["include_details"] else empty_text
         item_date = _trip_item_date(project["start_date"], item["day_index"])
         local_time = item["start_time"] if re.fullmatch(TIME_RE, item["start_time"]) else ""
         public_items.append({"title": title, "kind": item["kind"], "date": item_date.isoformat() if item_date else "",
                              "time": local_time, "location": location, "notes": empty_text})
     status = project["status"] if project["status"] in {"active", "planned", "completed", "archived"} else ""
-    return JSONResponse({
+    payload = {
         "trip": {"title": _pass_bilingual(project, "name"), "destination": destination,
                  "start_date": start_date.isoformat() if start_date else "",
                  "end_date": end_date.isoformat() if end_date else "",
                  "status": status, "summary": empty_text},
         "items": public_items,
-    }, headers=PUBLIC_LINK_HEADERS)
+    }
+    if link["include_details"]:
+        trip_pass.add_details(payload, items, roster)
+    return JSONResponse(payload, headers=PUBLIC_LINK_HEADERS)
 
 
 def _trip_traveler_roster(db, project_id: int, project_row) -> list[dict]:
@@ -1974,6 +2002,62 @@ def _trip_traveler_roster(db, project_id: int, project_row) -> list[dict]:
     ]
     comp_raw = project_row["companions_json"] if "companions_json" in project_row.keys() else "[]"
     return travel.merge_trip_travelers(members, comp_raw)
+
+
+@app.get("/api/trips/{project_id}/expense-summary-share")
+def get_expense_summary_share(project_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        _need_trip(db, project_id, uid, owner=True)
+        row = db.execute("SELECT token FROM trip_expense_shares WHERE trip_id=? AND owner_id=?", (project_id, uid)).fetchone()
+    return JSONResponse({"share_path": f"/?trip_expenses={row['token']}" if row else ""}, headers=PUBLIC_LINK_HEADERS)
+
+
+@app.post("/api/trips/{project_id}/expense-summary-share")
+def create_expense_summary_share(project_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_trip(db, project_id, uid, owner=True)
+        row = db.execute("SELECT token FROM trip_expense_shares WHERE trip_id=? AND owner_id=?", (project_id, uid)).fetchone()
+        token = row["token"] if row else secrets.token_urlsafe(24)
+        if not row:
+            db.execute("INSERT INTO trip_expense_shares(trip_id,owner_id,token) VALUES(?,?,?)", (project_id, uid, token))
+    return JSONResponse({"share_path": f"/?trip_expenses={token}"}, headers=PUBLIC_LINK_HEADERS)
+
+
+@app.delete("/api/trips/{project_id}/expense-summary-share")
+def revoke_expense_summary_share(project_id: int, ctx=Depends(auth)):
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _need_trip(db, project_id, ctx["user"]["id"], owner=True)
+        db.execute("DELETE FROM trip_expense_shares WHERE trip_id=?", (project_id,))
+    return JSONResponse({"ok": True}, headers=PUBLIC_LINK_HEADERS)
+
+
+@app.get("/api/public/trip-expense-summary/{token}")
+def public_expense_summary(token: str):
+    with get_db() as db:
+        db.execute("BEGIN")
+        project = db.execute(
+            "SELECT p.* FROM trip_expense_shares s JOIN projects p ON p.id=s.trip_id "
+            "JOIN users u ON u.id=s.owner_id WHERE s.token=? AND p.owner_id=s.owner_id AND u.is_active=1", (token,),
+        ).fetchone()
+        if not project:
+            raise HTTPException(404, "shared summary not found", headers=PUBLIC_LINK_HEADERS)
+        roster = _trip_traveler_roster(db, project["id"], project)
+        rows = [dict(row) for row in db.execute("SELECT * FROM trip_expenses WHERE project_id=? ORDER BY id", (project["id"],))]
+        summary = travel.summarize_expenses(rows, [member["username"] for member in roster])
+        names = {member["username"]: member["display_name"] for member in roster}
+        payload = {"title": {"zh": project["name_zh"], "en": project["name_en"]},
+                   "total_cny": summary["total_cny"],
+                   "people": [{"name": names.get(key, key), "paid_cny": value,
+                               "owed_cny": summary["owed_cny"][key], "balance_cny": summary["balance_cny"][key]}
+                              for key, value in summary["paid_cny"].items()],
+                   "settlements": [{"from_user": names.get(item["from_user"], item["from_user"]),
+                                    "to_user": names.get(item["to_user"], item["to_user"]),
+                                    "amount_cny": item["amount_cny"]} for item in summary["settlements"]]}
+    return JSONResponse(payload, headers=PUBLIC_LINK_HEADERS)
 
 
 def _trip_has_personal_tracks(db, project_id: int) -> bool:
@@ -2345,12 +2429,14 @@ def _parse_trip_file_or_text(
         except ValueError:
             pass
     extracted_pdf_text = ""
-    vision_url = file_data_url
+    images = [file_data_url] if file_data_url else []
     if file_data_url.startswith("data:application/pdf"):
         _, raw_pdf = trip_hub.parse_data_url(file_data_url, "application/pdf")
         extracted_pdf_text = trip_hub.extract_pdf_text(raw_pdf)
-        vision_url = trip_hub.extract_pdf_first_jpeg(raw_pdf) if len(extracted_pdf_text) < 24 else ""
+        images = trip_hub.extract_pdf_jpegs(raw_pdf)
+    vision_url = images[0] if images else ""
     combined_text = "\n\n".join(part for part in (text.strip(), extracted_pdf_text.strip()) if part).strip()[:10000]
+    pdf_flights = agent_documents.text_flights(extracted_pdf_text, project)
     llm.reset_call_diagnostic()
     live = None
     if combined_text or vision_url:
@@ -2363,6 +2449,7 @@ def _parse_trip_file_or_text(
             image_data_url=vision_url,
             trip=project,
             trip_days=trip_days,
+            extra_image_data_urls=tuple(images[1:]),
         )
     engine_meta = llm.last_call_diagnostic()
     if live:
@@ -2376,18 +2463,16 @@ def _parse_trip_file_or_text(
             live["completion_tokens"],
             (filename or combined_text or "Smart booking import")[:80],
         )
-    drafts = (
-        live["drafts"]
-        if (live and live["drafts"])
-        else travel.parse_bookings_local(
+    drafts = travel.distinct_booking_drafts([*(live["drafts"] if live else []), *pdf_flights])
+    if not drafts:
+        drafts = travel.distinct_booking_drafts(travel.parse_bookings_local(
             combined_text,
             filename,
             vision_url,
             project["timezone"],
             project["start_date"],
             trip_days,
-        )
-    )
+        ))
     return drafts, engine_meta, extracted_pdf_text
 
 
@@ -2413,9 +2498,7 @@ def parse_trip_booking(project_id: int, body: BookingParseReq, ctx=Depends(auth)
                 declared_mime, raw_bytes = trip_hub.parse_data_url(body.image_data_url)
                 mime, ext = trip_hub.verify_vault_bytes(raw_bytes, declared_mime, body.filename)
                 first_title = drafts[0]["title_zh"] if drafts else ""
-                summary_str = " · ".join(
-                    filter(None, [drafts[0].get("badge", ""), drafts[0].get("title_zh", "")])
-                )[:160] if drafts else ""
+                summary_str = travel.booking_summary(drafts)
                 if not db.in_transaction:
                     db.execute("BEGIN IMMEDIATE")
                 _need_trip(db, project_id, uid, write=True)
@@ -2605,10 +2688,7 @@ def upload_trip_document(project_id: int, body: TripVaultUploadReq, ctx=Depends(
                     transit_travelers = [selected]
                 elif len(roster) > 1:
                     transit_travelers = [travel.normalize_traveler_id(ctx["user"]["username"])]
-        summary_str = ""
-        if drafts:
-            lead_d = drafts[0]
-            summary_str = " · ".join(filter(None, [lead_d.get("badge", ""), lead_d.get("title_zh", "")]))[:160]
+        summary_str = travel.booking_summary(drafts)
         doc = trip_hub.save_vault_document(
             db,
             project_id=project_id,
@@ -2981,7 +3061,7 @@ def upload_public_trip_coop_doc(token: str, body: TripDocUploadReq, request: Req
         if locked_resp is not None or not proj["coop_include_vault"]:
             raise HTTPException(403, "document vault access changed", headers=PUBLIC_LINK_HEADERS)
         explicit_items = _requested_document_items(db, pid, body)
-        summary_str = " · ".join(filter(None, [drafts[0].get("badge", ""), drafts[0].get("title_zh", "")]))[:160] if drafts else ""
+        summary_str = travel.booking_summary(drafts)
         doc = trip_hub.save_vault_document(
             db,
             project_id=pid,
@@ -5082,6 +5162,7 @@ def pwa_quick_ingest(body: QuickIngestReq, request: Request):
                     visibility=body.visibility,
                     doc_kind=trip_hub.infer_doc_kind(body.filename, extracted_text or body.text, drafts),
                     extracted_text=extracted_text,
+                    parsed_summary=travel.booking_summary(drafts),
                 )
             for d in drafts:
                 track = [user["username"]] if d["kind"] == "transit" and len(roster) > 1 else []
@@ -5208,7 +5289,7 @@ def upload_chat_attachment(body: AttachmentUpload, ctx: Annotated[dict, Depends(
                 "INSERT INTO chat_attachments(id,user_id,mime_type,ext,original_name,byte_size,width,height,sha256,created_at,visibility) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
                 (att_id, uid, mime, ext, original_name, len(raw), width, height, digest, int(time.time()),
-                 trip_hub.document_visibility(db, uid, body.visibility)),
+                 body.visibility),
             ).fetchone()
     except Exception:
         agent_brain.remove_chat_attachment(uid, att_id, ext)
@@ -5268,15 +5349,47 @@ def archive_chat_attachment_to_trip(att_id: str, body: ChatArchiveToTripReq, ctx
             raw = agent_brain.read_chat_attachment(row)
         except OSError as exc:
             raise HTTPException(404, "attachment not found") from exc
+        archive_meta = None
+        archive_candidate = None
+        if body.message_id is not None:
+            if body.project_id is None or body.visibility is None:
+                raise HTTPException(422, "select a trip and visibility")
+            message = db.execute(
+                "SELECT meta_json FROM agent_messages WHERE id=? AND user_id=? AND sender_kind='agent'",
+                (body.message_id, uid),
+            ).fetchone()
+            if message:
+                archive_meta = json.loads(message["meta_json"] or "{}")
+                archive_candidate = next((
+                    entry for entry in archive_meta.get("trip_archive_candidates", [])
+                    if entry.get("attachment_id") == att_id and entry.get("project_id") == body.project_id
+                ), None)
+            if archive_candidate is None:
+                raise HTTPException(404, "archive proposal not found")
         target_pid = body.project_id if body.project_id is not None else _pick_project(db, uid, "trip")
         if target_pid is None:
             raise HTTPException(404, "no writable trip found")
         _need_trip(db, target_pid, uid, write=True)
+        if archive_candidate:
+            proposed = archive_candidate.get("item_ids", [])
+            allowed = {r[0] for r in db.execute(
+                "SELECT id FROM trip_items WHERE project_id=? AND kind!='checklist'", (target_pid,),
+            )}
+            item_ids = [item for item in proposed if item in allowed]
+        else:
+            item_ids = _requested_document_items(db, target_pid, body, uid)
         extracted = trip_hub.extract_pdf_text(raw) if row["mime_type"] == "application/pdf" else ""
         doc = trip_hub.archive_chat_original(
             db, target_pid, row, raw, extracted, ctx["user"]["display_name"] or ctx["user"]["username"],
-            visibility=body.visibility, manual=True, trip_item_ids=_requested_document_items(db, target_pid, body, uid),
+            visibility=body.visibility or "private", manual=archive_candidate is None, trip_item_ids=item_ids,
+            doc_kind=archive_candidate.get("doc_kind") if archive_candidate else None,
         )
+        if not doc:
+            raise HTTPException(409, "the archived file has been removed")
+        if archive_candidate:
+            archive_candidate["archived_doc"] = _chat_archive_receipt(doc)
+            db.execute("UPDATE agent_messages SET meta_json=? WHERE id=? AND user_id=?",
+                       (json.dumps(archive_meta, ensure_ascii=False), body.message_id, uid))
         doc = _visible_document_links(db, doc, uid)
     bump()
     return {"document": doc}
@@ -5602,8 +5715,8 @@ def _capability_reply(lead: str, engine: llm.EngineMeta) -> _ChatReply:
         status_zh, status_en = "当前使用本地引擎，配置视觉模型网关后可看图。", "The local planner is active. Image reading requires a vision-enabled gateway."
     persona = agent_brain.SEAT_PERSONAS[lead]
     examples = {
-        "roam": ("你可以说“读一下 B 上传的机票”。我会在当前行程查找可见原件，把读到的航班、当地日期和乘客放进确认卡。在选定行程后，说“把我之前聊天里的凭证补到这趟行程”，可按上传时选的可见性补回本人可确认的原件。",
-                 "Ask me to read a companion’s ticket. I can find the trip original and draft flights with local dates and passengers for confirmation. With a trip selected, say “Recover my previous chat vouchers for this trip” to recover your confirmed originals with their upload-time visibility."),
+        "roam": ("你可以说“读一下 B 上传的机票”。我会在当前行程查找可见原件，把读到的航班、当地日期和乘客放进确认卡。在选定行程后，可以找回本人历史凭证。确认存入行程时，再选择仅自己可见或同行共享。",
+                 "Ask me to read a companion’s ticket. I can find the trip original and draft flights with local dates and passengers for confirmation. With a trip selected, say “Recover my previous chat vouchers for this trip” to review your originals and choose who can see each one before saving."),
         "forge": ("选中任务后，可以让我查项目进度，或把无所属任务移入你指定的项目。移动前会列出任务和目标项目。",
                   "Select a task to check progress or move an unassigned task. I’ll show the task and destination for approval."),
     }
@@ -5743,14 +5856,33 @@ def _existing_voucher_leg(db, uid, pid, action, attachments):
     return next(iter(matches), None)
 
 
-def _archive_turn_originals(db, pid, blobs, item_ids, uploader, *, total_attachments, recognized):
-    """Link only items written in the selected trip and attributable to one original."""
+def _chat_archive_receipt(doc):
+    return {key: doc[key] for key in ("id", "project_id", "title", "ext", "file_url")}
+
+
+def _trip_archive_candidates(db, pid, blobs, item_ids, *, total_attachments, recognized, image_flights=None):
+    """Suggest files and their attributed links without writing to the vault."""
     blobs = [blob for blob in blobs if blob[0]["id"] in recognized]
     if not blobs:
         return []
     sources = {att["id"]: [] for att, _, _ in blobs}
+    project = db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
+    claims = {}
+    passenger_labels = {}
+    roster = _trip_traveler_roster(db, pid, project)
+    for att, _, pdf_text in blobs:
+        source_id = att["id"]
+        labels = re.findall(r"(?:乘客姓名|旅客姓名|乘客|旅客|passenger(?: +name)?|travell?er(?: +name)?)"
+                            r"[ \t]*[:：][ \t]*([^\n]{1,80})", pdf_text, re.I)
+        if labels:
+            passenger_labels[source_id] = {person["username"] for person in roster
+                if any(agent_documents._mentions(label, name) for label in labels
+                       for name in (person["username"], person["display_name"]))}
+        flights = [*(image_flights or {}).get(source_id, []), *agent_documents.text_flights(pdf_text, project)]
+        for flight in flights:
+            key = (flight["badge"], flight["date"], flight["start_time"])
+            claims.setdefault(key, {}).setdefault(source_id, []).append(flight)
     if item_ids:
-        project = db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
         marks = ",".join("?" for _ in item_ids)
         items = db.execute(
             "SELECT t.*, date(p.start_date,printf('%+d days',t.day_index-1)) AS departure "
@@ -5758,22 +5890,6 @@ def _archive_turn_originals(db, pid, blobs, item_ids, uploader, *, total_attachm
             (pid, *item_ids),
         ).fetchall()
         tracks = {tuple(sorted(travel.parse_travelers_json(row["travelers_json"]))) for row in items}
-        # For multiple originals require a flight number, local departure date and time from each PDF.
-        # Check distinct passenger tracks, including an explicitly shared track, before using the single-original shortcut.
-        claims = {}
-        passenger_labels = {}
-        roster = _trip_traveler_roster(db, pid, project)
-        for att, _, pdf_text in blobs:
-            labels = re.findall(r"(?:乘客姓名|旅客姓名|乘客|旅客|passenger(?: +name)?|travell?er(?: +name)?)"
-                                r"[ \t]*[:：][ \t]*([^\n]{1,80})", pdf_text, re.I)
-            if labels:
-                passenger_labels[att["id"]] = {person["username"] for person in roster
-                    if any(agent_documents._mentions(label, name) for label in labels
-                           for name in (person["username"], person["display_name"]))}
-            flights = agent_documents._text_flights(pdf_text, project) if pdf_text else []
-            for f in flights:
-                key = (f["badge"], f["date"], f["start_time"])
-                claims.setdefault(key, {}).setdefault(att["id"], []).append(f)
         keys = {}
         for row in items:
             key = (row["code_badge"].upper().replace(" ", ""), row["departure"], row["start_time"])
@@ -5795,7 +5911,7 @@ def _archive_turn_originals(db, pid, blobs, item_ids, uploader, *, total_attachm
                     continue
                 badge = row["code_badge"].replace(" ", "").upper()
                 badge_pattern = r"(?<![A-Z0-9])" + r"[ \t]*".join(re.escape(ch) for ch in badge) + r"(?![A-Z0-9])"
-                if not pdf_text or (badge and re.search(badge_pattern, pdf_text, re.I)) or (
+                if (badge and re.search(badge_pattern, pdf_text, re.I)) or (
                     row["kind"] == "stay" and source_kind == "hotel"
                 ):
                     sources[source_id].append(row["id"])
@@ -5807,14 +5923,51 @@ def _archive_turn_originals(db, pid, blobs, item_ids, uploader, *, total_attachm
                                 and any(agent_documents.compatible_flight_route(row, flight) for flight in flights)]
                     if len(matching) == 1 and (len(origins) == 1 or source_id in passenger_labels):
                         sources[source_id].append(matching[0]["id"])
-    archived = []
-    for att, raw, pdf_text in blobs:
-        doc = trip_hub.archive_chat_original(db, pid, att, raw, pdf_text, uploader, trip_item_ids=sources[att["id"]],
-                                             doc_kind=recognized[att["id"]])
+    # Offer links to legs already on the itinerary even when the chat was only a question.
+    # Without a named passenger in the original, the uploader is the only evidenced track.
+    for att, _, _ in blobs:
+        source_id = att["id"]
+        uploader = db.execute("SELECT username FROM users WHERE id=?", (att["user_id"],)).fetchone()
+        travelers = passenger_labels.get(source_id, {uploader["username"]} if uploader else set())
+        evidence = [
+            flight for origins in claims.values()
+            if len(origins) == 1 or source_id in passenger_labels
+            for flight in origins.get(source_id, ())
+        ]
+        for traveler in travelers:
+            sources[source_id].extend(agent_documents.match_existing_flights(db, project, evidence, traveler))
+    proposals = []
+    for att, _, _ in blobs:
+        doc = db.execute(
+            "SELECT d.id, d.project_id, d.title, d.ext FROM chat_trip_archives a "
+            "LEFT JOIN trip_documents d ON d.id=a.document_id AND d.project_id=a.project_id AND d.uploader_user_id=? "
+            "WHERE a.attachment_id=? AND a.project_id=?",
+            (att["user_id"], att["id"], pid),
+        ).fetchone()
+        if doc and doc["id"] is None:
+            continue
+        if doc is None and db.execute(
+            "SELECT 1 FROM chat_attachments original JOIN chat_trip_archives a ON a.attachment_id=original.id "
+            "WHERE original.user_id=? AND original.sha256=? AND original.original_name=? AND a.project_id=? "
+            "AND NOT EXISTS(SELECT 1 FROM trip_documents d WHERE d.id=a.document_id) LIMIT 1",
+            (att["user_id"], att["sha256"], att["original_name"], pid),
+        ).fetchone():
+            continue
+        linked_ids = list(dict.fromkeys(sources[att["id"]]))
+        candidate = {
+            "attachment_id": att["id"], "project_id": pid,
+            "project_name": {"zh": project["name_zh"], "en": project["name_en"]},
+            "original_name": att["original_name"], "doc_kind": recognized[att["id"]],
+            "item_ids": linked_ids,
+        }
         if doc:
-            archived.append({k: doc[k] for k in ("id", "project_id", "title", "ext", "file_url")})
-    return archived
-
+            if linked_ids:
+                voucher_links.append_items(db, pid, doc["id"], linked_ids)
+            candidate["archived_doc"] = {
+                **dict(doc), "file_url": f"/api/trips/{pid}/documents/{doc['id']}/file",
+            }
+        proposals.append(candidate)
+    return proposals
 
 def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, on_stage=None) -> tuple[dict, int]:
     uid, lang = user["id"], user["locale"]
@@ -5838,11 +5991,9 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             attachment_blobs.append((dict(row), raw, pdf_txt))
             if pdf_txt:
                 pdf_context_blocks.append(f"[PDF Document: {row['original_name'] or 'document.pdf'}]\n{pdf_txt}")
-            else:
-                scan_jpeg = trip_hub.extract_pdf_first_jpeg(raw)
-                if scan_jpeg:
-                    image_urls.append(scan_jpeg)
-                    image_ids.append(row["id"])
+            for scan_page in trip_hub.extract_pdf_jpegs(raw):
+                image_urls.append(scan_page)
+                image_ids.append(row["id"])
         else:
             attachment_blobs.append((dict(row), raw, ""))
             image_urls.append(f"data:{row['mime_type']};base64,{base64.b64encode(raw).decode('ascii')}")
@@ -5999,12 +6150,6 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
                         zh, en = "这些航段已在行程或待确认提案中。", "These flights are on the itinerary or already await confirmation."
                     replies = [_ChatReply("roam", zh, en, "proposal" if available else "grounded_qa")]
         attached = _chat_attachments(db, uid, body.attachment_ids)
-        for att in attached:
-            if att["visibility"] is None or att["id"] in body.attachment_visibility:
-                att["visibility"] = trip_hub.document_visibility(db, uid, body.attachment_visibility.get(att["id"]))
-                db.execute("UPDATE chat_attachments SET visibility=? WHERE id=? AND user_id=?",
-                           (att["visibility"], att["id"], uid))
-        attachments_by_id = {att["id"]: att for att in attached}
         user_message_id = db.execute(
             "INSERT INTO agent_messages(user_id,project_id,mode,sender_kind,speaker_slug,speaker_zh,speaker_en,"
             "content_zh,content_en,attachments_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -6018,8 +6163,13 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
         gear = current_agent["autonomy_gear"] if current_agent else "copilot"
         final = replies[-1]
         visual = (live or {}).get("voucher_images", {})
-        recognized = chat_vouchers.recognized(attachment_blobs, text,
-            {att_id: visual[i] for i, att_id in enumerate(image_ids, 1) if i in visual}, total=len(attached))
+        visual_kinds = {att_id: visual[i] for i, att_id in enumerate(image_ids, 1) if i in visual}
+        flights_by_position = (live or {}).get("voucher_flights", {})
+        image_flights = {}
+        for index, att_id in enumerate(image_ids, 1):
+            if index in flights_by_position:
+                image_flights.setdefault(att_id, []).extend(flights_by_position[index])
+        recognized = chat_vouchers.recognized(attachment_blobs, text, visual_kinds, total=len(attached))
         final_intents = list(final.ui_intents or [])
         if nav_intent and not final_intents:
             final_intents.append(nav_intent)
@@ -6036,15 +6186,17 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             result["user_message_id"] = user_message_id
             if attached:
                 result["voucher_attachments"] = recognized
+                if image_flights:
+                    result["voucher_flights"] = image_flights
             final.action = result
             final.kind = "proposal"
             final.zh, final.en = _structured_chat_reply({"reply": final.zh}, explicit, result["results"])
             final_intents.extend(agent_brain.intents_for_results(result["results"]))
 
-        archived_trip_docs: list[dict] = []
+        archive_candidates: list[dict] = []
         if history_mode and history_trip is not None:
             if _role(db, history_trip, uid) in ROLES_WRITE:
-                final.zh, final.en, archived_trip_docs = trip_hub.recover_own_chat_vouchers(db, user, history_trip, history_mode)
+                final.zh, final.en, archive_candidates = trip_hub.recover_own_chat_vouchers(db, user, history_trip, history_mode)
             else:
                 final.zh = "需要行程编辑权限才能找回聊天凭证。"
                 final.en = "Trip editing access is required to recover chat originals."
@@ -6054,9 +6206,10 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             archive_pid = chat_vouchers.destination(db, uid, text, selected, candidates, results)
             if archive_pid is not None and _role(db, archive_pid, uid) in ROLES_WRITE:
                 applied_items = [r["id"] for r in results if r["type"] == "create_trip_item" and r["status"] == "applied"]
-                blobs = [(attachments_by_id[meta["id"]], raw, pdf) for meta, raw, pdf in attachment_blobs]
-                archived_trip_docs = _archive_turn_originals(db, archive_pid, blobs, applied_items,
-                    user["display_name"] or user["username"], total_attachments=len(attached), recognized=recognized)
+                archive_candidates = _trip_archive_candidates(
+                    db, archive_pid, attachment_blobs, applied_items, total_attachments=len(attached), recognized=recognized,
+                    image_flights=image_flights,
+                )
 
         if final_intents:
             final.ui_intents = final_intents
@@ -6071,8 +6224,8 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
                 meta["evidence"] = evidence
             if reply.ui_intents:
                 meta["ui_intents"] = reply.ui_intents
-            if archived_trip_docs and idx_r == len(replies) - 1:
-                meta["archived_trip_docs"] = archived_trip_docs
+            if archive_candidates and idx_r == len(replies) - 1:
+                meta["trip_archive_candidates"] = archive_candidates
             _say(
                 db, uid, reply.project_id if reply.project_id is not None else pid, body.mode, reply.speaker,
                 reply.zh, reply.en, reply.action, lang=lang,
@@ -6292,10 +6445,9 @@ def _decide_structured_plan(db, uid: int, message, plan: dict, decision: str) ->
             trip_id = next(iter(touched_trips))
             _need_trip(db, trip_id, uid, write=True)
             if user_msg:
-                uploader = db.execute("SELECT display_name, username FROM users WHERE id=?", (uid,)).fetchone()
                 blobs = []
                 for att in atts:
-                    if not att["purged_at"] and att["visibility"] in ("shared", "private"):
+                    if not att["purged_at"]:
                         try:
                             raw = agent_brain.read_chat_attachment(att)
                         except OSError:
@@ -6306,10 +6458,13 @@ def _decide_structured_plan(db, uid: int, message, plan: dict, decision: str) ->
                     recognized = plan.get("voucher_attachments")
                     if recognized is None:  # A proposal generated before per-file recognition.
                         recognized = chat_vouchers.recognized(blobs, user_msg["content_zh"], total=len(atts))
-                    docs = _archive_turn_originals(db, trip_id, blobs, created_items,
-                        uploader["display_name"] or uploader["username"], total_attachments=len(atts), recognized=recognized)
+                    proposals = _trip_archive_candidates(
+                        db, trip_id, blobs, created_items, total_attachments=len(atts), recognized=recognized,
+                        image_flights=plan.get("voucher_flights"),
+                    )
                     meta = json.loads(message["meta_json"] or "{}")
-                    meta["archived_trip_docs"] = docs
+                    if proposals:
+                        meta["trip_archive_candidates"] = proposals
                     db.execute("UPDATE agent_messages SET meta_json=? WHERE id=? AND user_id=?",
                                (json.dumps(meta, ensure_ascii=False), message["id"], uid))
         if not reversals:
@@ -6647,6 +6802,18 @@ def convert_ledger_to_debt(ledger_id: int, body: DebtConversion, ctx=Depends(aut
     if body.confirm:
         bump()
     return {"debt_summary": amounts, "preview_token": token, "converted": body.confirm}
+
+
+@app.post("/api/ledgers/{ledger_id}/shared-conversion")
+def convert_debt_to_shared(ledger_id: int, ctx=Depends(auth)):
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        book = _need_ledger(db, ledger_id, ctx["user"]["id"], owner_only=True)
+        if not ledger.debt.is_debt(book) or book["kind"] != "shared" or book["project_id"] is not None:
+            raise HTTPException(409, "only standalone debt ledgers can be converted")
+        db.execute("UPDATE ledgers SET purpose='',updated_at=? WHERE id=?", (int(time.time()), ledger_id))
+    bump()
+    return {"converted": True}
 
 
 @app.patch("/api/ledgers/{ledger_id}")
@@ -7585,6 +7752,6 @@ def spa(path: str, request: Request):
         return FileResponse(target)
     index = config.WEB_DIST / "index.html"
     if index.is_file():
-        headers = PUBLIC_LINK_HEADERS if any(k in request.query_params for k in ("trip", "trip_coop", "meet", "portal", "ledger", "project", "friend")) else None
+        headers = PUBLIC_LINK_HEADERS if any(k in request.query_params for k in ("trip", "trip_coop", "trip_expenses", "meet", "portal", "ledger", "project", "friend")) else None
         return FileResponse(index, headers=headers)
     return JSONResponse({"detail": "frontend not built: run `npm run build` in web/"}, status_code=503)

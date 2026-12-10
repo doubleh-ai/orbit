@@ -43,8 +43,6 @@ export interface Ctx {
   toast: (message: string, opts?: ToastOpts) => void;
   toggleLang: () => void;
   toggleTheme: () => void;
-  perchCompact: boolean;
-  setPerchCompact: (compact: boolean) => void;
   skin: Skin;
   setSkin: (s: Skin) => void;
   toggleSkin: () => void;

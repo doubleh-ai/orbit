@@ -40,6 +40,9 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
+.schedule-departure { justify-self: start; min-width: 0; max-width: 100%; }
+.schedule-departure > svg, .schedule-departure > .tnum { flex: none; }
+.schedule-departure-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .schedule-toolbar .tz-cards {
   width: 100%;
@@ -675,4 +678,42 @@ html.dark .month-dot[data-kind="trip"] { background: #6bc4d8; }
   .month-busy-tag, .month-trip-bar, .month-pills, .month-more { display: none; }
   .month-dots { display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-height: 6px; }
   .month-mobile-agenda { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}
+
+.schedule-combined-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.schedule-date-control { position: relative; }
+.schedule-date-drag { position: relative; }
+.schedule-date-handle { touch-action: pan-y; user-select: none; cursor: grab; }
+.schedule-date-handle:active { cursor: grabbing; }
+.schedule-date-preview {
+  position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%);
+  z-index: 3; display: grid; justify-items: center; gap: 4px; min-width: max-content;
+  padding: 8px 12px; border: 1px solid var(--border2); border-radius: 10px;
+  background: var(--surface-raised); box-shadow: 0 5px 18px rgba(31, 46, 37, .14);
+  color: var(--text); font-size: 12px; pointer-events: none;
+}
+.schedule-date-dots { display: flex; gap: 5px; }
+.schedule-date-dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); opacity: .7; }
+@media (max-width: 639px) {
+  .schedule-combined-nav { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
+  .schedule-combined-nav .seg { order: 2; }
+  .schedule-bottom-date { order: 1; display: flex; justify-content: center; }
+  .schedule-bottom-date-inner { display: flex; justify-content: center; padding: 4px 0 5px; }
+  body:has(.schedule-bottom-date) .companion-perch { margin-bottom: 84px; }
+  body:has(.schedule-bottom-date) .toast { margin-bottom: 84px; }
+  body:has(.schedule-bottom-date) .main { padding-bottom: calc(230px + var(--safe-bottom)); }
+}
+.tl-overlap-legend { display: flex; flex-wrap: wrap; gap: 5px 14px; padding: 7px 14px; font-size: 11px; color: var(--text2); }
+.blk-title-button { display: block; width: 100%; min-width: 0; padding: 0; border: 0; color: inherit; background: transparent; text-align: left; cursor: pointer; }
+.blk-title-button strong { display: block; }
+.blk-title-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tl-overlap-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.tl-overlap-legend i { width: 9px; height: 9px; border-radius: 3px; background: rgba(215,154,43,.38); }
+.tl-overlap-legend i[data-kind="team"] { background: rgba(46,158,107,.45); }
+.tl-tracks .band span { display: none; }
+@media (max-width: 639px) {
+  .tl .blk:not([data-compact="true"]) .blk-t strong,
+  .tl .blk:not([data-compact="true"]) .blk-t small { white-space: normal; overflow-wrap: anywhere; }
+  .tl .blk:not([data-compact="true"]) .blk-trip-ic,
+  .tl .blk:not([data-compact="true"]) > .mascot-host { display: none; }
 }
