@@ -34,7 +34,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from . import agent_brain, agent_documents, config, connections, heartbeat, ledger, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, trash, travel, trip_hub, webpush, work
-from . import trip_calendar, trip_document_links as voucher_links, trip_locations, trip_status
+from . import chat_vouchers, trip_calendar, trip_document_links as voucher_links, trip_locations, trip_status
 from .db import get_db, init_db
 from .security import hash_password, new_token, throttled, token_hash, verify_password
 
@@ -5602,8 +5602,8 @@ def _capability_reply(lead: str, engine: llm.EngineMeta) -> _ChatReply:
         status_zh, status_en = "当前使用本地引擎，配置视觉模型网关后可看图。", "The local planner is active. Image reading requires a vision-enabled gateway."
     persona = agent_brain.SEAT_PERSONAS[lead]
     examples = {
-        "roam": ("你可以说“读一下 B 上传的机票”。我会在当前行程查找可见原件，把读到的航班、当地日期和乘客放进确认卡。",
-                 "Ask me to read a companion’s ticket. I can find the trip original and draft flights with local dates and passengers for confirmation."),
+        "roam": ("你可以说“读一下 B 上传的机票”。我会在当前行程查找可见原件，把读到的航班、当地日期和乘客放进确认卡。在选定行程后，说“把我之前聊天里的凭证补到这趟行程”，可按上传时选的可见性补回本人可确认的原件。",
+                 "Ask me to read a companion’s ticket. I can find the trip original and draft flights with local dates and passengers for confirmation. With a trip selected, say “Recover my previous chat vouchers for this trip” to recover your confirmed originals with their upload-time visibility."),
         "forge": ("选中任务后，可以让我查项目进度，或把无所属任务移入你指定的项目。移动前会列出任务和目标项目。",
                   "Select a task to check progress or move an unassigned task. I’ll show the task and destination for approval."),
     }
@@ -5743,8 +5743,11 @@ def _existing_voucher_leg(db, uid, pid, action, attachments):
     return next(iter(matches), None)
 
 
-def _archive_turn_originals(db, pid, blobs, item_ids, uploader, *, total_attachments):
+def _archive_turn_originals(db, pid, blobs, item_ids, uploader, *, total_attachments, recognized):
     """Link only items written in the selected trip and attributable to one original."""
+    blobs = [blob for blob in blobs if blob[0]["id"] in recognized]
+    if not blobs:
+        return []
     sources = {att["id"]: [] for att, _, _ in blobs}
     if item_ids:
         project = db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
@@ -5785,9 +5788,10 @@ def _archive_turn_originals(db, pid, blobs, item_ids, uploader, *, total_attachm
         if total_attachments == 1 and len(tracks) == 1 and not claims:
             attachment, _, pdf_text = blobs[0]
             source_id = attachment["id"]
-            source_kind = trip_hub.infer_doc_kind(attachment["original_name"], pdf_text)
+            source_kind = recognized[source_id]
+            compatible = {"flight": "transit", "train": "transit", "hotel": "stay", "ticket": "activity"}
             for row in items:
-                if not matches_passenger(source_id, row):
+                if compatible.get(source_kind) != row["kind"] or not matches_passenger(source_id, row):
                     continue
                 badge = row["code_badge"].replace(" ", "").upper()
                 badge_pattern = r"(?<![A-Z0-9])" + r"[ \t]*".join(re.escape(ch) for ch in badge) + r"(?![A-Z0-9])"
@@ -5805,9 +5809,10 @@ def _archive_turn_originals(db, pid, blobs, item_ids, uploader, *, total_attachm
                         sources[source_id].append(matching[0]["id"])
     archived = []
     for att, raw, pdf_text in blobs:
-        doc = trip_hub.archive_chat_original(db, pid, att, raw, pdf_text, uploader, trip_item_ids=sources[att["id"]])
+        doc = trip_hub.archive_chat_original(db, pid, att, raw, pdf_text, uploader, trip_item_ids=sources[att["id"]],
+                                             doc_kind=recognized[att["id"]])
         if doc:
-            archived.append(doc)
+            archived.append({k: doc[k] for k in ("id", "project_id", "title", "ext", "file_url")})
     return archived
 
 
@@ -5820,6 +5825,7 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
     intent = agent_brain.classify_local_intent(text, body.cabin, body.mode)
     nav_intent = agent_brain.detect_navigation_intent(text) if intent == "navigate" else None
     image_urls = []
+    image_ids = []
     attachment_blobs: list[tuple[dict, bytes, str]] = []
     pdf_context_blocks: list[str] = []
     for row in turn.attachments:
@@ -5836,9 +5842,11 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
                 scan_jpeg = trip_hub.extract_pdf_first_jpeg(raw)
                 if scan_jpeg:
                     image_urls.append(scan_jpeg)
+                    image_ids.append(row["id"])
         else:
             attachment_blobs.append((dict(row), raw, ""))
             image_urls.append(f"data:{row['mime_type']};base64,{base64.b64encode(raw).decode('ascii')}")
+            image_ids.append(row["id"])
 
     llm_prompt_text = (
         f"{text}\n\n" + "\n\n".join(pdf_context_blocks)
@@ -5850,14 +5858,16 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
         agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
         llm.reset_call_diagnostic()
         # Gateway and domain tools can both wait on external services. SQLite writes begin after they return.
+        history_mode = trip_hub.own_history_request(text) if not turn.attachments else None
+        history_trip = pid if turn.domain == "trip" and (body.project_id or turn.page.get("project_id")) == pid else None
         address_turn = None
         document_turn = None
-        if not turn.attachments and turn.domain == "trip" and pid is not None:
+        if not history_mode and not turn.attachments and turn.domain == "trip" and pid is not None:
             address_text = agent_brain.address_followup(db, uid, pid, body.mode, text)
             address_turn = agent_brain.explicit_trip_address(db, uid, pid, address_text, turn.page, lang)
             if address_turn is None:
                 document_turn = agent_documents.prepare_document_turn(db, user, pid, turn.page, text, lang, on_stage=on_stage)
-        if address_turn is not None or document_turn is not None:
+        if history_mode or address_turn is not None or document_turn is not None:
             live = None
         elif body.mode == "roundtable":
             rt_kwargs: dict = {"page_context": turn.page} if turn.page else {}
@@ -5884,7 +5894,10 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
         engine = llm.last_call_diagnostic()
         replies, candidates = _gateway_replies(live, body, turn, intent)
         evidence = live.get("evidence", []) if live else []
-        if address_turn is not None:
+        if history_mode:
+            explicit, candidates = None, []
+            replies = [_ChatReply("roam", "请先在出行舱选中要找回凭证的行程。", "Select the trip in Trips to recover your originals.", "grounded_qa")]
+        elif address_turn is not None:
             explicit = None
             candidates = address_turn["actions"]
             replies = [_ChatReply("roam", address_turn["reply"], address_turn["reply"], "proposal" if candidates else "grounded_qa")]
@@ -5902,6 +5915,9 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             replies = [_ChatReply("roam", reply, reply, "proposal" if candidates else "grounded_qa")]
         elif intent == "capability" and not turn.attachments:
             replies = [_capability_reply(lead, engine)]
+        if not replies and pdf_context_blocks and agent_brain.is_read_only_question(text):
+            replies = [_ChatReply(lead, "已读到 PDF 中的文字。当前本地引擎无法可靠回答这个问题。",
+                                  "I could read the PDF text, but the local engine cannot reliably answer this question.", "grounded_qa")]
         if not replies and pdf_context_blocks:
             target_trip_for_pdf = (body.project_id or turn.page.get("project_id")) if turn.domain == "trip" else None
             if target_trip_for_pdf is not None:
@@ -5984,8 +6000,8 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
                     replies = [_ChatReply("roam", zh, en, "proposal" if available else "grounded_qa")]
         attached = _chat_attachments(db, uid, body.attachment_ids)
         for att in attached:
-            if att["id"] in body.attachment_visibility:
-                att["visibility"] = body.attachment_visibility[att["id"]]
+            if att["visibility"] is None or att["id"] in body.attachment_visibility:
+                att["visibility"] = trip_hub.document_visibility(db, uid, body.attachment_visibility.get(att["id"]))
                 db.execute("UPDATE chat_attachments SET visibility=? WHERE id=? AND user_id=?",
                            (att["visibility"], att["id"], uid))
         attachments_by_id = {att["id"]: att for att in attached}
@@ -6001,6 +6017,9 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
         current_agent = db.execute("SELECT autonomy_gear FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
         gear = current_agent["autonomy_gear"] if current_agent else "copilot"
         final = replies[-1]
+        visual = (live or {}).get("voucher_images", {})
+        recognized = chat_vouchers.recognized(attachment_blobs, text,
+            {att_id: visual[i] for i, att_id in enumerate(image_ids, 1) if i in visual}, total=len(attached))
         final_intents = list(final.ui_intents or [])
         if nav_intent and not final_intents:
             final_intents.append(nav_intent)
@@ -6013,42 +6032,31 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
         if explicit or candidates:
             result = agent_brain.run_chat_plan(db, uid, lead, gear, lang, pid, candidates, explicit,
                                                from_documents=document_turn is not None,
-                                               existing_trip_leg=lambda a: _existing_voucher_leg(db, uid, pid, a, attached))
+                                               existing_trip_leg=lambda a: _existing_voucher_leg(db, uid, a.get("trip_id"), a, attached))
             result["user_message_id"] = user_message_id
+            if attached:
+                result["voucher_attachments"] = recognized
             final.action = result
             final.kind = "proposal"
             final.zh, final.en = _structured_chat_reply({"reply": final.zh}, explicit, result["results"])
             final_intents.extend(agent_brain.intents_for_results(result["results"]))
 
         archived_trip_docs: list[dict] = []
-        if attachment_blobs:
-            trip_action_types = {"create_trip", "create_trip_item", "add_trip_expense", "create_trip_todo", "update_trip_memo"}
-            trip_steps = [c for c in candidates if isinstance(c, dict) and c.get("type") in trip_action_types]
-            archive_requested = re.search(
-                r"存根|凭证|机票|登机牌|酒店确认|门票|归档|电子客票|boarding pass|ticket|voucher|archive|booking confirmation",
-                body.message or "", re.I,
-            )
-            if trip_steps or archive_requested:
-                results = (final.action or {}).get("results", [])
-                applied_items = [outcome["id"] for outcome in results
-                                 if outcome.get("status") == "applied" and outcome["type"] == "create_trip_item"]
-                new_trip_ids = [outcome["id"] for outcome in results
-                                if outcome.get("status") == "applied" and outcome["type"] == "create_trip"]
-                archive_pid = new_trip_ids[0] if len(new_trip_ids) == 1 else None
-                creating_trip = any(c["type"] == "create_trip" for c in trip_steps)
-                selected_trip = body.project_id or turn.page.get("project_id")
-                # New trips get their own originals on approval. Never send a private
-                # conversation attachment to some other, automatically picked project.
-                if not creating_trip and archive_pid is None and turn.domain == "trip" and selected_trip == pid:
-                    archive_pid = selected_trip
-                if archive_pid is not None and _role(db, archive_pid, uid) in ROLES_WRITE:
-                    uploader_lbl = user["display_name"] or user["username"]
-                    blobs = [(attachments_by_id[meta["id"]], raw, pdf) for meta, raw, pdf in attachment_blobs]
-                    for doc in _archive_turn_originals(db, archive_pid, blobs, applied_items, uploader_lbl, total_attachments=len(attached)):
-                        archived_trip_docs.append({
-                            "id": doc["id"], "project_id": archive_pid, "title": doc["title"],
-                            "ext": doc["ext"], "file_url": doc["file_url"],
-                        })
+        if history_mode and history_trip is not None:
+            if _role(db, history_trip, uid) in ROLES_WRITE:
+                final.zh, final.en, archived_trip_docs = trip_hub.recover_own_chat_vouchers(db, user, history_trip, history_mode)
+            else:
+                final.zh = "需要行程编辑权限才能找回聊天凭证。"
+                final.en = "Trip editing access is required to recover chat originals."
+        if recognized and gear != "shadow":
+            results = (final.action or {}).get("results", [])
+            selected = (body.project_id or turn.page.get("project_id")) if turn.domain == "trip" else None
+            archive_pid = chat_vouchers.destination(db, uid, text, selected, candidates, results)
+            if archive_pid is not None and _role(db, archive_pid, uid) in ROLES_WRITE:
+                applied_items = [r["id"] for r in results if r["type"] == "create_trip_item" and r["status"] == "applied"]
+                blobs = [(attachments_by_id[meta["id"]], raw, pdf) for meta, raw, pdf in attachment_blobs]
+                archived_trip_docs = _archive_turn_originals(db, archive_pid, blobs, applied_items,
+                    user["display_name"] or user["username"], total_attachments=len(attached), recognized=recognized)
 
         if final_intents:
             final.ui_intents = final_intents
@@ -6215,11 +6223,13 @@ def _decide_structured_plan(db, uid: int, message, plan: dict, decision: str) ->
         created_items = []
         touched_trips = set()
         if plan.get("user_message_id"):
-            user_msg = db.execute("SELECT id FROM agent_messages WHERE id=? AND user_id=? AND sender_kind='user'",
+            user_msg = db.execute("SELECT id,project_id,content_zh FROM agent_messages WHERE id=? AND user_id=? AND sender_kind='user'",
                                   (plan["user_message_id"], uid)).fetchone()
         else:
-            user_msg = db.execute("SELECT id FROM agent_messages WHERE user_id=? AND project_id IS ? AND sender_kind='user' "
+            user_msg = db.execute("SELECT id,project_id,content_zh FROM agent_messages WHERE user_id=? AND project_id IS ? AND sender_kind='user' "
                                   "AND id<? ORDER BY id DESC LIMIT 1", (uid, message["project_id"], message["id"])).fetchone()
+        if user_msg and user_msg["project_id"] and not _role(db, user_msg["project_id"], uid):
+            user_msg = None
         atts = db.execute("SELECT * FROM chat_attachments WHERE user_id=? AND message_id=?",
                           (uid, user_msg["id"])).fetchall() if user_msg else []
         for item in plan["queued"]:
@@ -6255,7 +6265,7 @@ def _decide_structured_plan(db, uid: int, message, plan: dict, decision: str) ->
                 results[index]["status"] = "skipped"
                 continue
             if action["type"] == "create_trip_item" and not candidate.get("_source_document_id"):
-                existing_id = _existing_voucher_leg(db, uid, message["project_id"], action, atts)
+                existing_id = _existing_voucher_leg(db, uid, action.get("trip_id"), action, atts)
                 if existing_id is not None:
                     results[index].update(status="skipped", id=existing_id, effect="already_linked")
                     continue
@@ -6275,14 +6285,17 @@ def _decide_structured_plan(db, uid: int, message, plan: dict, decision: str) ->
                 touched_trips.add(int(action["trip_id"]))
             results[index].update(status="applied", id=ref)
             reversals.append({"index": index, "undo": reversal})
-        if len(touched_trips) == 1:
+        # A task's automatically picked trip cannot decide where a personal original belongs.
+        # Consider unapplied actions too, e.g. if one of two trip memberships was just revoked.
+        proposed_trips = {q["action"]["trip_id"] for q in plan["queued"] if q["action"].get("trip_id")}
+        if (created_trip_id or created_items) and len(touched_trips | proposed_trips) == 1:
             trip_id = next(iter(touched_trips))
             _need_trip(db, trip_id, uid, write=True)
             if user_msg:
                 uploader = db.execute("SELECT display_name, username FROM users WHERE id=?", (uid,)).fetchone()
                 blobs = []
                 for att in atts:
-                    if not att["purged_at"]:
+                    if not att["purged_at"] and att["visibility"] in ("shared", "private"):
                         try:
                             raw = agent_brain.read_chat_attachment(att)
                         except OSError:
@@ -6290,8 +6303,15 @@ def _decide_structured_plan(db, uid: int, message, plan: dict, decision: str) ->
                         pdf_text = trip_hub.extract_pdf_text(raw) if att["mime_type"] == "application/pdf" else ""
                         blobs.append((att, raw, pdf_text))
                 if blobs:
-                    _archive_turn_originals(db, trip_id, blobs, created_items, uploader["display_name"] or uploader["username"],
-                                            total_attachments=len(atts))
+                    recognized = plan.get("voucher_attachments")
+                    if recognized is None:  # A proposal generated before per-file recognition.
+                        recognized = chat_vouchers.recognized(blobs, user_msg["content_zh"], total=len(atts))
+                    docs = _archive_turn_originals(db, trip_id, blobs, created_items,
+                        uploader["display_name"] or uploader["username"], total_attachments=len(atts), recognized=recognized)
+                    meta = json.loads(message["meta_json"] or "{}")
+                    meta["archived_trip_docs"] = docs
+                    db.execute("UPDATE agent_messages SET meta_json=? WHERE id=? AND user_id=?",
+                               (json.dumps(meta, ensure_ascii=False), message["id"], uid))
         if not reversals:
             plan["queued"] = []
         state_name = "applied" if reversals else ""
@@ -6376,7 +6396,8 @@ def chat_action(message_id: int, body: Decision, ctx=Depends(auth)):
                        "WHERE id=? AND user_id=?", (message_id, uid))
             state_name = "undone"
         if ui_intents:
-            cur_meta = json.loads(m["meta_json"] or "{}")
+            current_meta = db.execute("SELECT meta_json FROM agent_messages WHERE id=? AND user_id=?", (message_id, uid)).fetchone()
+            cur_meta = json.loads(current_meta["meta_json"] or "{}")
             cur_meta["ui_intents"] = ui_intents
             db.execute("UPDATE agent_messages SET meta_json=? WHERE id=? AND user_id=?",
                        (json.dumps(cur_meta, ensure_ascii=False), message_id, uid))

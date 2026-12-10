@@ -19,7 +19,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-from . import agent_brain, config, ops, timezones, travel, trip_document_links as links
+from . import agent_brain, chat_vouchers, config, ops, timezones, travel, trip_document_links as links
 from .security import hash_password, verify_password
 
 ALLOWED_VAULT_MIMES = {
@@ -513,7 +513,7 @@ def save_vault_document(
 
 
 def archive_chat_original(db, project_id, att, raw, extracted, uploader_name, *, visibility=None,
-                          trip_item_id=None, trip_item_ids=(), manual=False):
+                          trip_item_id=None, trip_item_ids=(), manual=False, doc_kind=None):
     """One archive per chat attachment and trip, even after the owner changes sharing later."""
     uid = att["user_id"]
     link = db.execute("SELECT document_id FROM chat_trip_archives WHERE attachment_id=? AND project_id=?",
@@ -526,6 +526,18 @@ def archive_chat_original(db, project_id, att, raw, extracted, uploader_name, *,
             # Confirming an old itinerary proposal must not recreate a deleted original.
             return None
     filename = att["original_name"] or f"chat-{att['id'][:8]}.{att['ext']}"
+    if not manual and not link and db.execute(
+        "SELECT 1 FROM chat_attachments a JOIN chat_trip_archives ar ON ar.attachment_id=a.id "
+        "WHERE a.user_id=? AND a.sha256=? AND a.original_name=? AND ar.project_id=? "
+        "AND NOT EXISTS(SELECT 1 FROM trip_documents d WHERE d.id=ar.document_id) LIMIT 1",
+        (uid, att["sha256"], att["original_name"], project_id),
+    ).fetchone():
+        # A client retry can allocate a new chat attachment ID for the same deleted original.
+        existing = db.execute("SELECT * FROM trip_documents WHERE project_id=? AND uploader_user_id=? AND sha256=? "
+                              "AND original_name=? ORDER BY (visibility='private') DESC,created_at,id LIMIT 1",
+                              (project_id, uid, att["sha256"], filename)).fetchone()
+        if not existing:
+            return None
     if not existing and att["visibility"] is None:
         # Pre-preference attachments have no archive mapping. Preserve existing originals
         # (including the uploader’s later visibility changes) before materializing a new one.
@@ -540,7 +552,7 @@ def archive_chat_original(db, project_id, att, raw, extracted, uploader_name, *,
     else:
         doc = save_vault_document(
             db, project_id=project_id, raw=raw, mime_type=att["mime_type"], ext=att["ext"],
-            original_name=filename, title=Path(filename).stem, doc_kind=infer_doc_kind(filename, extracted),
+            original_name=filename, title=Path(filename).stem, doc_kind=doc_kind or infer_doc_kind(filename, extracted),
             trip_item_id=trip_item_id, trip_item_ids=trip_item_ids, uploader_user_id=uid, uploader_name=uploader_name,
             extracted_text=extracted, visibility=visibility or att["visibility"],
         )
@@ -874,8 +886,6 @@ def coop_settings_dict(project_row) -> dict[str, Any]:
 
 
 _FLIGHT_NUMBER = re.compile(r"(?<![A-Z0-9])([A-Z]{2}|[0-9][A-Z]|[A-Z][0-9])[ -]?(\d{1,4}[A-Z]?)(?![A-Z0-9])", re.I | re.ASCII)
-_BOOKING_ORIGINAL = re.compile(r"机票|登机牌|电子客票|住宿确认|酒店订单|铁路车票|预订凭证|"
-                               r"boarding[ _-]?pass|flight[ _-]?(?:ticket|confirmation)|e[ _-]?ticket|booking[ _-]?confirmation", re.I)
 
 
 def _flight_numbers(text):
@@ -927,10 +937,17 @@ def recoverable_trip_attachments(db, pid, uid):
         "(SELECT 1 FROM project_members pm WHERE pm.project_id=m.project_id AND pm.user_id=a.user_id)) "
         "AND NOT EXISTS (SELECT 1 FROM trip_documents d WHERE d.project_id=? AND d.sha256=a.sha256 "
         "AND d.uploader_user_id=a.user_id) "
-        "AND NOT EXISTS (SELECT 1 FROM chat_trip_archives ar WHERE ar.attachment_id=a.id AND ar.project_id=?) "
-        "ORDER BY a.created_at DESC,a.id LIMIT 200", (uid, pid, pid),
+        "AND NOT EXISTS (SELECT 1 FROM chat_trip_archives ar JOIN chat_attachments prior ON prior.id=ar.attachment_id "
+        "WHERE ar.project_id=? AND prior.user_id=a.user_id AND prior.sha256=a.sha256) "
+        "AND NOT EXISTS (SELECT 1 FROM trash_items t WHERE t.entity_kind='trip_document' "
+        "AND json_extract(t.payload_json,'$.trip_document.project_id')=? "
+        "AND json_extract(t.payload_json,'$.trip_document.uploader_user_id')=a.user_id "
+        "AND json_extract(t.payload_json,'$.trip_document.sha256')=a.sha256) "
+        "ORDER BY a.created_at DESC,a.id LIMIT 200", (uid, pid, pid, pid),
     )
-    items = db.execute("SELECT id,kind,code_badge FROM trip_items WHERE project_id=?", (pid,)).fetchall()
+    items = db.execute("SELECT id,kind,code_badge,title_zh,title_en FROM trip_items WHERE project_id=?", (pid,)).fetchall()
+    stays = {label.strip().casefold() for item in items if item["kind"] == "stay"
+             for label in (item["title_zh"], item["title_en"]) if label and len(label.strip()) >= 4}
     item_ids = {r["id"] for r in items}
     flight_numbers = set()
     for item in items:
@@ -950,15 +967,24 @@ def recoverable_trip_attachments(db, pid, uid):
         turn = replies[mid]
         filename = row["original_name"]
         one = row["attachment_count"] == 1
-        file_hint = bool(_BOOKING_ORIGINAL.search(filename))
+        file_hint = bool(chat_vouchers.marker_kind(filename))
         user_text = row["content_zh"] + " " + row["content_en"]
-        declared = bool(_BOOKING_ORIGINAL.search(user_text))
+        declared = bool(chat_vouchers.marker_kind(user_text))
         applied = any(_applied_trip_reply(reply, pid, item_ids) for reply in turn)
         if (applied and (one or file_hint)) or (row["project_id"] == pid and (file_hint or (one and declared))):
             match = "confirmed"
         else:
             text = " ".join([user_text, *(r["content_zh"] + " " + r["content_en"] for r in turn)])
-            if not (one or file_hint) or len(_flight_numbers(text) & flight_numbers) < 2:
+            if not (one or file_hint):
+                continue
+            codes = _flight_numbers(text) & flight_numbers
+            booking = chat_vouchers.marker_kind(text)
+            # A previously discussed booking can be suggested even when the file had a camera-generated name.
+            # An exact stay name or a single matching flight requires separate evidence that this was a booking.
+            same_or_unassigned = row["project_id"] in (None, pid)
+            named_stay = booking == "hotel" and any(name in text.casefold() for name in stays)
+            same_trip_flight = row["project_id"] == pid and codes and booking == "flight"
+            if len(codes) < 2 and not (same_or_unassigned and (named_stay or same_trip_flight)):
                 continue
             match = "suggested"
         prior = matches.get(row["sha256"])
@@ -971,6 +997,72 @@ def recoverable_trip_attachments(db, pid, uid):
                 "visibility": row["visibility"] or default_visibility,
             }
     return sorted(matches.values(), key=lambda item: (item["match"] != "confirmed", -item["created_at"]))[:12]
+
+
+# Bulk recovery is an explicit owner command. Other history questions only list candidates.
+_HISTORY_SAVE = re.compile(
+    r"(?:请|帮我|请帮我)?(?:把|将)我(?:之前|以前|历史|过去)(?:在)?(?:聊天|对话)(?:记录)?(?:中|里)?"
+    r"(?:发给你|发过|上传过)?的(?:行程|出行)?(?:凭证|存根|附件)(?:都|全部)?(?:补到|存到|补入|归档到|放入|存入|加入)"
+    r"(?:这趟|这次|本次|当前)行程(?:的存根|的网盘)?[。！!]?|"
+    r"(?:please )?(?:recover|archive|save) my (?:previous|past) chat vouchers (?:for|to) this trip[.!]?", re.I,
+)
+
+
+def own_history_request(text):
+    if _HISTORY_SAVE.fullmatch(text.strip()):
+        return "save"
+    owner = re.search(r"我的|我(?:之前|以前|在|跟|和|曾经|聊天)|my (?:old |previous |past )?chat", text, re.I)
+    history = re.search(r"聊天|对话|之前发|以前发|之前传|以前传|chat", text, re.I)
+    voucher = re.search(r"凭证|存根|机票|酒店|订单|附件|vouchers?|attachments?|tickets?|bookings?", text, re.I)
+    lookup = re.search(r"找|查|看|列|漏|补|归档|存入|放入|加入|recover|list|find|archive|save|look for", text, re.I)
+    if owner and history and voucher and lookup:
+        return "list"
+    return None
+
+
+def recover_own_chat_vouchers(db, user, pid, mode):
+    """Run in the chat write transaction, with a user-selected trip and current membership."""
+    rows = recoverable_trip_attachments(db, pid, user["id"])
+    review, saved = [], []
+    for item in rows:
+        if mode != "save" or item["match"] != "confirmed":
+            review.append(item)
+            continue
+        att = db.execute(
+            "SELECT a.*,m.content_zh,m.content_en,(SELECT COUNT(*) FROM chat_attachments b WHERE b.message_id=m.id) AS batch "
+            "FROM chat_attachments a JOIN agent_messages m ON m.id=a.message_id AND m.user_id=a.user_id "
+            "WHERE a.id=? AND a.user_id=? AND a.purged_at IS NULL", (item["id"], user["id"]),
+        ).fetchone()
+        # Legacy uploads predate per-file sharing choices; let the uploader choose on the vault card.
+        if att is None or att["visibility"] not in ("private", "shared"):
+            review.append(item)
+            continue
+        try:
+            raw = agent_brain.read_chat_attachment(att)
+        except OSError:
+            continue
+        parsed = extract_pdf_text(raw) if att["mime_type"] == "application/pdf" else ""
+        kinds = chat_vouchers.recognized([(att, raw, parsed)], att["content_zh"] + " " + att["content_en"], total=att["batch"])
+        if att["id"] not in kinds:
+            review.append(item)
+            continue
+        doc = archive_chat_original(db, pid, att, raw, parsed, user["display_name"] or user["username"], doc_kind=kinds[att["id"]])
+        if doc:
+            saved.append({key: doc[key] for key in ("id", "project_id", "title", "ext", "file_url")})
+    if not rows:
+        return "你的聊天里没有找到可补入这趟行程的原件。", "I found no retained originals to recover for this trip in your chat.", saved
+    if review:
+        names = "、".join(row["original_name"] for row in review)
+        zh = f"存根页有 {len(review)} 份历史原件可逐份核对和选择可见性：{names}。"
+        en = f"Review {len(review)} chat originals and choose sharing for each in the vault: " + ", ".join(row["original_name"] for row in review) + "."
+    else:
+        zh, en = "", ""
+    if not review and not saved:
+        return "这批原件暂时无法读取。", "These originals could not be read.", []
+    if saved:
+        zh = f"已将 {len(saved)} 份原件按上传时的可见性补入本次行程。" + zh
+        en = f"Recovered {len(saved)} originals using their upload-time visibility. " + en
+    return zh, en, saved
 
 
 def build_trip_hub_state(db, project_row, *, viewer_is_owner: bool = False, viewer_uid: int | None = None) -> dict[str, Any]:

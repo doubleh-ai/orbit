@@ -19,6 +19,22 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "phone_trip_navigation": {
+      const labels = zh ? ["总览", "存根", "备忘", "地图", "账本", "同行人"] : ["Overview", "Vault", "Memos", "Map", "Ledger", "Travelers"];
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <rect x="29" y="27" width="302" height="46" rx="8" className="rn-card-surface" />
+          <text x="48" y="55" className="rn-txt-bold">{zh ? "行程凭证网盘" : "Trip Document Vault"}</text>
+          <rect x="29" y="92" width="302" height="38" rx="6" className="rn-card-surface" />
+          {labels.map((label, index) => (
+            <text key={label} x={54 + index * 50} y="115" textAnchor="middle"
+              className={index === 1 ? "rn-mono-accent" : "rn-mono-sm"}>{label}</text>
+          ))}
+          <rect x="94" y="121" width="20" height="2" rx="1" className="rn-accent-fill" />
+        </svg>
+      );
+    }
     case "companion_record_lookup":
     case "debt_repayments": {
       const debt = visual === "debt_repayments";

@@ -19,7 +19,7 @@ import { copyTripPassLink } from "./GuestTripView";
 import { Monogram } from "./MascotAvatar";
 import { TripFileReview, TripVisibilityPreference, type TripUploadFile } from "./TripFileVisibility";
 import type {
-  Bi, DocumentVisibility, Locale, Project, RecoverableTripAttachment, TripCoopSettings, TripDocKind, TripDocument, TripGDriveConfig, TripHubState, TripItem, TripLinkedDoc, TripTodo, TripTodoStage,
+  Bi, Locale, Project, RecoverableTripAttachment, TripCoopSettings, TripDocKind, TripDocument, TripGDriveConfig, TripHubState, TripItem, TripLinkedDoc, TripTodo, TripTodoStage,
 } from "../types";
 import { Empty, Modal, Select, Switch } from "../ui";
 import "../styles/trip-hub.css";
@@ -34,6 +34,27 @@ export const DOC_KIND_FILTERS: { id: "all" | TripDocKind; labelKey: string }[] =
   { id: "receipt", labelKey: "tripDocKind_receipt" },
   { id: "other", labelKey: "tripDocKind_other" },
 ];
+
+export function TripVaultFilters({ docs, filter, onChange, t }: {
+  docs: TripDocument[];
+  filter: "all" | TripDocKind;
+  onChange: (kind: "all" | TripDocKind) => void;
+  t: (key: string) => string;
+}) {
+  return (
+    <div className="chips trip-vault-filters">
+      {DOC_KIND_FILTERS.map(({ id, labelKey }) => {
+        const count = id === "all" ? docs.length : docs.filter((doc) => doc.doc_kind === id).length;
+        return (
+          <button key={id} type="button" className="chip pick" data-on={filter === id} aria-pressed={filter === id}
+            onClick={() => onChange(id)}>
+            {t(labelKey)}{(count > 0 || id === "all") && <span className="tnum">{count}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 export const TODO_STAGE_FILTERS: { id: "all" | TripTodoStage; labelKey: string }[] = [
   { id: "all", labelKey: "tripTodoStage_all" },
@@ -378,7 +399,6 @@ export function TripVaultPanel({
 }) {
   const [filter, setFilter] = useState<"all" | TripDocKind>("all");
   const [autoExtract, setAutoExtract] = useState(true);
-  const [uploadVisibility, setUploadVisibility] = useState<DocumentVisibility | null>(null);
   const [reviewFiles, setReviewFiles] = useState<File[]>([]);
   const [togglingVisId, setTogglingVisId] = useState<string | null>(null);
   const { state: appState } = useApp();
@@ -419,18 +439,14 @@ export function TripVaultPanel({
   const itemById = new Map(items.map((it) => [it.id, it]));
 
   const defaultVisibility = appState.user.trip_document_visibility || "private";
-  const nextVisibility = uploadVisibility ?? defaultVisibility;
 
   function pickFiles(fileList: FileList | null) {
     if (!fileList?.length || !canWrite || uploading) return;
-    const files = Array.from(fileList);
-    if (files.length > 1) setReviewFiles(files);
-    else void handleFiles([{ file: files[0], visibility: nextVisibility }]);
+    setReviewFiles(Array.from(fileList));
   }
 
   async function handleFiles(files: TripUploadFile[]) {
     setReviewFiles([]);
-    setUploadVisibility(null);
     setUploading(true);
     setFailedUploads([]);
     const failures: string[] = [];
@@ -670,19 +686,13 @@ export function TripVaultPanel({
         <div className="row-gap wrap">
           <div className="grow">
             <h3>{t("tripVaultTitle")}</h3>
-            <p className="muted small">{t("tripVaultSubtitle")}</p>
+            <p className="muted small">{t("tripMemberVaultScope")}</p>
           </div>
           {canWrite && (
-            <div className="stack" style={{ gap: 6, alignItems: "flex-end" }}>
-              <label className="row-gap small">
-                <span>{t("tripVaultAutoExtract")}</span>
-                <Switch checked={autoExtract} onChange={setAutoExtract} label={t("tripVaultAutoExtract")} />
-              </label>
-              <label className="row-gap small">
-                <span><Lock size={12} strokeWidth={1.8} /> {t("tripVaultUploadPrivate")}</span>
-                <Switch checked={nextVisibility === "private"} onChange={(next) => setUploadVisibility(next ? "private" : "shared")} label={t("tripVaultUploadPrivate")} />
-              </label>
-            </div>
+            <label className="row-gap small trip-vault-autoextract">
+              <span>{t("tripVaultAutoExtract")}</span>
+              <Switch checked={autoExtract} onChange={setAutoExtract} label={t("tripVaultAutoExtract")} />
+            </label>
           )}
         </div>
         {canWrite && <TripVisibilityPreference />}
@@ -721,19 +731,7 @@ export function TripVaultPanel({
             <ul>{failedUploads.map((filename, index) => <li key={index}>{filename}</li>)}</ul>
           </div>
         )}
-        <div className="chips">
-          {DOC_KIND_FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              className="chip pick"
-              data-on={filter === f.id}
-              onClick={() => setFilter(f.id)}
-            >
-              {t(f.labelKey)}
-            </button>
-          ))}
-        </div>
+        {hub && <TripVaultFilters docs={docs} filter={filter} onChange={setFilter} t={t} />}
 
         {!hub ? (
           <div role="status">
@@ -858,7 +856,7 @@ export function TripVaultPanel({
       </section>
 
       {reviewFiles.length > 0 && (
-        <TripFileReview files={reviewFiles} initial={nextVisibility} acceptLabel={t("tripUploadConfirmed")}
+        <TripFileReview files={reviewFiles} initial={defaultVisibility} acceptLabel={t("tripUploadConfirmed")}
           onAccept={(entries) => void handleFiles(entries)} onClose={() => setReviewFiles([])} />
       )}
       {canWrite && !!hub?.recoverable_attachments?.length && (

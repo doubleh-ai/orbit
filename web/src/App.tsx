@@ -39,6 +39,7 @@ import { liveTravelShield, tripStatusLabel, dateIn, liveTzSnap, tzCity, useNowTi
 import type { AppState, Bi, BookingDraft, Cabin, Locale, MinimalTone, Skin, Theme, UserInfo } from "./types";
 import { Modal, TzDot } from "./ui";
 import { useUiState } from "./uiCache";
+import { usePerchSize } from "./perchSize";
 
 const NAV: { id: Cabin; icon: (p: { size?: number }) => JSX.Element; key: string; group: "global" | "areas" | "crew" }[] = [
   { id: "triage", icon: TriageIcon, key: "navTriage", group: "global" },
@@ -70,6 +71,7 @@ export default function App() {
   const friendInviteCode = query.get("invite") || "";
   const [boot, setBoot] = useState<"loading" | "login" | "ready">("loading");
   const [state, setState] = useState<AppState | null>(null);
+  const [perchCompact, setPerchCompact] = usePerchSize(state?.user.id);
   const agentPage = useRef<ActiveAgentPage | null>(null);
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
   const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("orbit.theme") as Theme) || "light");
@@ -783,7 +785,7 @@ export default function App() {
     return <LoginView t={t} locale={locale} theme={theme} skin={skin} toggleLang={toggleLang} toggleTheme={toggleTheme} toggleSkin={toggleSkin} onAuthed={enter} />;
   }
 
-  const ctx: Ctx = { agentPage, locale, t, b, state: liveState, reload, run, go, cabin, scheduleDate: scheduleDate || liveState.schedule_date || liveState.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, openTrash, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin, dockMode, offline };
+  const ctx: Ctx = { agentPage, perchCompact, setPerchCompact, locale, t, b, state: liveState, reload, run, go, cabin, scheduleDate: scheduleDate || liveState.schedule_date || liveState.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, openTrash, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin, dockMode, offline };
   const trashTotal = liveState.trash_summary?.total ?? 0;
   const lead = liveState.agents.find((a) => a.slug === LEAD[cabin]) ?? liveState.agents[0];
   const perchAgent = dockMode === "direct" ? (liveState.agents.find((a) => a.slug === dockTarget) ?? lead) : lead;
@@ -923,6 +925,22 @@ export default function App() {
                     </button>
                     <button
                       type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={!perchCompact}
+                      data-action="perch-size"
+                      className="topbar-more-item"
+                      onClick={() => {
+                        setPerchCompact(!perchCompact);
+                        setTopMenuOpen(false);
+                        topMenuRef.current?.querySelector<HTMLButtonElement>(".topbar-more-btn")?.focus();
+                      }}
+                    >
+                      <AgentsIcon size={15} aria-hidden="true" />
+                      <span>{t("perchExpandedSetting")}</span>
+                      <em className="topbar-more-tag" aria-hidden="true">{t(perchCompact ? "perchSmall" : "perchLarge")}</em>
+                    </button>
+                    <button
+                      type="button"
                       role="menuitem"
                       data-action="skin"
                       className="topbar-more-item"
@@ -979,6 +997,7 @@ export default function App() {
         {perchAgent && (
           <CompanionPerch
             agent={perchAgent}
+            compact={perchCompact}
             cabin={cabin}
             pending={pending}
             unreadChat={unreadChat}
@@ -990,14 +1009,17 @@ export default function App() {
           />
         )}
 
-        <nav className="bottom-dock" aria-label={t("navMain")}>
-          {NAV.filter((n) => n.id !== "agents" && n.id !== "connections").map((n) => (
-            <button type="button" key={n.id} data-cabin={n.id} aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)}>
-              <n.icon size={22} /><span>{t(n.key)}</span>
-              {n.id === "triage" && pending > 0 && <i className="dot tnum">{pending}</i>}
-            </button>
-          ))}
-        </nav>
+        <div className="orbit-bottom-bars">
+          <div id="trip-phone-dock-slot" />
+          <nav className="bottom-dock" aria-label={t("navMain")}>
+            {NAV.filter((n) => n.id !== "agents" && n.id !== "connections").map((n) => (
+              <button type="button" key={n.id} data-cabin={n.id} aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)}>
+                <n.icon size={22} /><span>{t(n.key)}</span>
+                {n.id === "triage" && pending > 0 && <i className="dot tnum">{pending}</i>}
+              </button>
+            ))}
+          </nav>
+        </div>
         {palette && (
           <CommandPalette
             onClose={() => setPalette(false)}

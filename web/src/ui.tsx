@@ -269,7 +269,7 @@ export function useModalFocus(onClose: () => void) {
       const elements = focusable();
       const first = elements[0];
       const last = elements[elements.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      if (event.shiftKey && (active === first || active === modal)) {
         event.preventDefault();
         last?.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -292,7 +292,7 @@ export function Modal({ title, onClose, children, closeLabel }: { title: string;
   useSwipeDismiss(modal, { enabled: true, interactive: true, onDismiss: onClose });
   return createPortal(
     <div className="scrim" onMouseDown={onClose}>
-      <div ref={modal} className="modal" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(e) => e.stopPropagation()}>
+      <div ref={modal} className="modal" role="dialog" aria-modal="true" tabIndex={-1} aria-label={title} onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-hd">
           <h2>{title}</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label={closeLabel}><CloseIcon size={18} /></button>

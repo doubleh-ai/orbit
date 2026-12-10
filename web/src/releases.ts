@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.18.0";
+export const CURRENT_VERSION = "v0.18.1";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "phone_trip_navigation"
   | "companion_record_lookup"
   | "debt_repayments"
   | "triage_current_duties"
@@ -83,6 +84,53 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.18.1",
+    date: "2026-12-10",
+    headline: { zh: "手机出行导航与聊天凭证归档", en: "Mobile trip navigation and chat vouchers" },
+    intro: { zh: "从手机底栏切换行程视角，直接在凭证网盘上传原件，或从 Roam 对话找回凭证。", en: "Switch trip views from the phone footer, upload originals to the vault, or recover vouchers from your Roam chat." },
+    features: [
+      {
+        id: "phone-trip-navigation",
+        tag: { zh: "手机", en: "Mobile" },
+        title: { zh: "行程视角和存根放到手机底栏", en: "Trip views and vouchers in the phone footer" },
+        summary: { zh: "直板手机可在底部切换总览、存根、备忘、地图和账本，同行人入口就在右侧。", en: "On single-screen phones, the footer opens Overview, Vault, Memos, Map and Ledger, with a traveler picker on the right." },
+        points: {
+          zh: ["电脑与可识别的折叠屏继续使用页内导航。", "浮动伙伴默认使用小尺寸，手机可从右上角快捷设置调整。"],
+          en: ["Computers and detected foldables use the in-page navigation.", "The floating companion starts compact. Change its size in the phone’s quick settings."],
+        },
+        visual: "phone_trip_navigation",
+        animated: false,
+        jumpCabin: "trips",
+      },
+      {
+        id: "voucher-sharing-controls",
+        tag: { zh: "凭证网盘", en: "Trip vault" },
+        title: { zh: "每份凭证都可以单独选谁能看", en: "Choose who can see each voucher" },
+        summary: { zh: "上传区改为横排，默认可见性使用并排选项。同批文件可分别选择。", en: "The upload area uses a compact row. Visibility choices appear side by side and can differ for each file in a batch." },
+        points: {
+          zh: ["上传者可以在归档后调整单份凭证的可见性。", "撤回共享时，同行页面会移除该文件并关闭它的预览。"],
+          en: ["Uploaders can change visibility after a voucher is archived.", "Revoking sharing removes the voucher from the companion view and closes its preview."],
+        },
+        visual: "vault_visibility_toggle",
+        animated: false,
+        jumpCabin: "trips",
+      },
+      {
+        id: "archive-chat-vouchers",
+        tag: { zh: "Roam", en: "Roam" },
+        title: { zh: "从聊天归档和找回行程原件", en: "Archive and recover trip originals from chats" },
+        summary: { zh: "Roam 识别到机票或酒店确认单后，可按上传时的可见性存入已明确的行程。", en: "Roam can archive recognized flight tickets and hotel confirmations to a confirmed trip with their upload-time visibility." },
+        points: {
+          zh: ["可用「找回聊天里的凭证」补回本人历史原件。", "行程匹配或可见性不明确时，凭证会留待上传者核对。"],
+          en: ["Use Recover chat vouchers to find originals from your own chats.", "The uploader can review vouchers whose destination or visibility needs confirmation."],
+        },
+        visual: "multi_flight_import",
+        animated: true,
+        jumpCabin: "trips",
+      },
+    ],
+  },
   {
     version: "v0.18.0",
     date: "2026-12-10",

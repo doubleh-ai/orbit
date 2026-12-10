@@ -91,3 +91,41 @@ def test_missing_files_repeated_digests_and_revoked_sources(case_data):
 @pytest.fixture()
 def case_data(tmp_path, monkeypatch):
     return _setup(tmp_path, monkeypatch)
+
+
+def test_chat_recovers_only_own_confirmed_vouchers_with_recorded_visibility(case_data):
+    maya, jo, trip = case_data
+    ticket = historical_turn(jo, "jodemo", "flight-ticket.pdf", project=trip)
+    hotel = historical_turn(jo, "jodemo", "hotel-confirmation.pdf", project=trip, text="这是酒店订单")
+    legacy = historical_turn(jo, "jodemo", "legacy-boarding-pass.pdf", project=trip)
+    historical_turn(maya, "mayademo", "other-flight-ticket.pdf", project=trip)
+    historical_turn(jo, "jodemo", "palm.png", project=trip, text="这是什么照片")
+    with db_mod.get_db() as db:
+        db.execute("UPDATE chat_attachments SET visibility='private' WHERE id=?", (hotel,))
+        db.execute("UPDATE chat_attachments SET visibility=NULL WHERE id=?", (legacy,))
+    def send(message, pid=None):
+        resp = jo.post("/api/chat/send", {"mode":"direct", "cabin":"trips", "target":"roam", "message":message, "project_id":pid})
+        assert resp.status_code == 200, resp.text
+        return resp.json()["messages"][-1]
+    prompt = "把我之前聊天里的凭证补到这趟行程"
+    assert "先在出行舱选中" in send(prompt)["content"]["zh"]
+    assert "可逐份核对" in send("找找我之前聊天里的凭证", trip)["content"]["zh"]
+    assert not jo.get(f"/api/trips/{trip}/hub").json()["documents"]
+    msg = send(prompt, trip)
+    assert len(msg["meta"]["archived_trip_docs"]) == 2
+    assert "legacy-boarding-pass" in msg["content"]["zh"]
+    assert {d["original_name"] for d in maya.get(f"/api/trips/{trip}/hub").json()["documents"]} == {"flight-ticket.pdf"}
+    assert not send(prompt, trip)["meta"].get("archived_trip_docs")
+    with db_mod.get_db() as db:
+        assert {r[0] for r in db.execute("SELECT attachment_id FROM chat_trip_archives")} == {ticket, hotel}
+
+
+def test_old_hotel_image_matched_by_booking_and_existing_stay_stays_for_review(case_data):
+    maya, jo, trip = case_data
+    maya.post(f"/api/trips/{trip}/items", {"kind":"stay", "title":"札幌站南口JR酒店"})
+    hotel = historical_turn(jo, "jodemo", "IMG_001.png", reply="从这份酒店确认单读到：札幌站南口JR酒店，12 月 11 日入住。")
+    historical_turn(jo, "jodemo", "IMG_002.pdf", reply="札幌站南口JR酒店附近有什么好吃的？")
+    assert [(r["id"], r["match"]) for r in candidates(jo, trip)] == [(hotel, "suggested")]
+    response = jo.post("/api/chat/send", {"cabin":"trips", "project_id":trip, "message":"把我之前聊天里的凭证补到这趟行程"})
+    assert response.status_code == 200 and not response.json()["messages"][-1]["meta"].get("archived_trip_docs")
+    assert candidates(maya, trip) == []

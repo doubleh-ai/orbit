@@ -1,0 +1,52 @@
+.trip-visibility-preference {
+  display: grid;
+  gap: 5px;
+  justify-items: start;
+}
+.trip-visibility-choice {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.trip-visibility-choice legend {
+  max-inline-size: 100%;
+  margin-bottom: 2px;
+  padding: 0;
+  font-weight: 600;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.trip-visibility-options {
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  max-inline-size: 100%;
+}
+.trip-visibility-options label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 4px 0;
+  border-radius: 4px;
+  color: var(--text2);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.trip-visibility-options label[data-selected="true"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.trip-visibility-options input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+.trip-vault-filters .chip { gap: 5px; }
+.trip-vault-filters .tnum { color: var(--text3); }

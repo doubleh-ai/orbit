@@ -101,6 +101,13 @@ html.dark .companion-perch {
   flex: none;
 }
 
+.perch-size-option {
+  min-height: 44px;
+  padding-inline: 4px;
+  cursor: pointer;
+}
+.perch-size-option input { width: auto; margin: 0; }
+
 .perch-acts {
   margin-left: auto;
   display: inline-flex;
@@ -158,30 +165,6 @@ html.dark .perch-mini-btn.is-pat {
   pointer-events: auto;
   display: grid;
   place-items: center;
-}
-
-.perch-expand-btn {
-  position: absolute;
-  top: -2px;
-  left: -4px;
-  z-index: 4;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border-radius: 999px;
-  border: 1px solid var(--border2);
-  background: var(--surface);
-  color: var(--text2);
-  display: grid;
-  place-items: center;
-  box-shadow: 0 3px 10px rgba(18, 32, 24, 0.12);
-  transition: transform 0.16s var(--spring), color 0.14s ease, border-color 0.14s ease;
-}
-
-.perch-expand-btn:hover {
-  transform: scale(1.1);
-  color: var(--accent);
-  border-color: var(--accent);
 }
 
 .perch-stage {

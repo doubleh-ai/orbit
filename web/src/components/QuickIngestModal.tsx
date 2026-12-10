@@ -3,7 +3,8 @@ import { Camera, ClipboardPaste, ImagePlus, Sparkles, X } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
 import type { Cabin, DocumentVisibility } from "../types";
-import { Modal, Select, Switch } from "../ui";
+import { Modal, Select } from "../ui";
+import { TripVisibilityChoice } from "./TripFileVisibility";
 import { VoiceMicButton } from "./VoiceMicButton";
 
 export interface QuickIngestInitial {
@@ -64,7 +65,7 @@ export function QuickIngestModal({
     return String(selected?.id ?? trips[0]?.id ?? "");
   });
   const [imageVisibility, setImageVisibility] = useState<DocumentVisibility | null>(null);
-  const shareImage = (imageVisibility ?? state.user.trip_document_visibility) === "shared";
+  const effectiveVisibility = imageVisibility ?? state.user.trip_document_visibility ?? "private";
   const [text, setText] = useState(initial?.text || "");
   const [shotName, setShotName] = useState(initial?.filename || "");
   const [shotData, setShotData] = useState(initial?.imageDataUrl || "");
@@ -78,12 +79,13 @@ export function QuickIngestModal({
       toast(t("chatImageFormat"));
       return;
     }
-    setShotName(file.name || "capture.png");
     const dataUrl = await compressImage(file);
     if (!dataUrl) {
       toast(t("chatImageInvalid"));
       return;
     }
+    setImageVisibility(null);
+    setShotName(file.name || "capture.png");
     setShotData(dataUrl);
   }
 
@@ -154,7 +156,7 @@ export function QuickIngestModal({
             filename: shotName,
             target,
             trip_id: tripId ? Number(tripId) : null,
-            visibility: canChooseSharing && shareImage ? "shared" : "private",
+            visibility: canChooseSharing ? effectiveVisibility : "private",
           },
         ),
       );
@@ -210,11 +212,7 @@ export function QuickIngestModal({
           </div>
         )}
         {canChooseSharing && (
-          <label className="row-gap wrap">
-            <span>{t("pwaShareTripImage")}</span>
-            <Switch checked={shareImage} onChange={(shared) => setImageVisibility(shared ? "shared" : "private")} label={t("pwaShareTripImage")} />
-            <span className="muted small">{t(shareImage ? "tripDocSharedBadge" : "tripDocPrivateBadge")}</span>
-          </label>
+          <TripVisibilityChoice label={t("tripFileVisibility")} value={effectiveVisibility} onChange={setImageVisibility} />
         )}
         <textarea
           className="area"
