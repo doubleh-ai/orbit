@@ -2,8 +2,8 @@ import { useState, type ClipboardEvent } from "react";
 import { Camera, ClipboardPaste, ImagePlus, Sparkles, X } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
-import type { Cabin } from "../types";
-import { Modal, Select } from "../ui";
+import type { Cabin, DocumentVisibility } from "../types";
+import { Modal, Select, Switch } from "../ui";
 import { VoiceMicButton } from "./VoiceMicButton";
 
 export interface QuickIngestInitial {
@@ -54,14 +54,23 @@ export function QuickIngestModal({
   initial?: QuickIngestInitial | null;
   onClose: () => void;
 }) {
-  const { state, locale, t, b, run, go, toast } = useApp();
+  const { agentPage, state, cabin, locale, t, b, run, go, toast } = useApp();
   const trips = state.projects.filter((p) => p.domain === "trip" && p.role !== "viewer");
   const [target, setTarget] = useState<IngestTarget>("auto");
-  const [tripId, setTripId] = useState<string>(trips[0] ? String(trips[0].id) : "");
+  const [tripId, setTripId] = useState<string>(() => {
+    const page = agentPage.current;
+    const selected = cabin === "trips" && page?.userId === state.user.id && page.cabin === cabin
+      ? trips.find((trip) => trip.id === page.selection.project_id) : undefined;
+    return String(selected?.id ?? trips[0]?.id ?? "");
+  });
+  const [imageVisibility, setImageVisibility] = useState<DocumentVisibility | null>(null);
+  const shareImage = (imageVisibility ?? state.user.trip_document_visibility) === "shared";
   const [text, setText] = useState(initial?.text || "");
   const [shotName, setShotName] = useState(initial?.filename || "");
   const [shotData, setShotData] = useState(initial?.imageDataUrl || "");
   const [submitting, setSubmitting] = useState(false);
+  const canChooseSharing = !!shotData && (target === "auto" || target === "booking")
+    && trips.some((trip) => String(trip.id) === tripId);
 
   async function onPickFile(file: File | undefined) {
     if (!file) return;
@@ -136,7 +145,7 @@ export function QuickIngestModal({
     setSubmitting(true);
     try {
       const res = await run(() =>
-        api<{ ok: boolean; kind: string; cabin: Cabin; summary: string; trip_id?: number }>(
+        api<{ ok: boolean; kind: string; cabin: Cabin; summary: string; trip_id?: number; document_id?: string | null; ids?: number[] }>(
           "/api/pwa/quick-ingest",
           "POST",
           {
@@ -145,6 +154,7 @@ export function QuickIngestModal({
             filename: shotName,
             target,
             trip_id: tripId ? Number(tripId) : null,
+            visibility: canChooseSharing && shareImage ? "shared" : "private",
           },
         ),
       );
@@ -152,7 +162,9 @@ export function QuickIngestModal({
         if (res.trip_id) {
           try { sessionStorage.setItem("orbit.focus_trip_id", String(res.trip_id)); } catch { /* ignore */ }
         }
-        toast(t("pwaIngestSuccess", { summary: res.summary }));
+        toast(res.document_id && res.ids?.length === 0
+          ? t("pwaTripImageArchived")
+          : t("pwaIngestSuccess", { summary: res.summary }));
         onClose();
         if (res.cabin) go(res.cabin);
       }
@@ -192,10 +204,17 @@ export function QuickIngestModal({
             <Select
               ariaLabel={t("pwaTargetTrip")}
               value={tripId}
-              onChange={setTripId}
+              onChange={(id) => { setTripId(id); setImageVisibility(null); }}
               options={trips.map((p) => ({ value: String(p.id), label: b(p.name) }))}
             />
           </div>
+        )}
+        {canChooseSharing && (
+          <label className="row-gap wrap">
+            <span>{t("pwaShareTripImage")}</span>
+            <Switch checked={shareImage} onChange={(shared) => setImageVisibility(shared ? "shared" : "private")} label={t("pwaShareTripImage")} />
+            <span className="muted small">{t(shareImage ? "tripDocSharedBadge" : "tripDocPrivateBadge")}</span>
+          </label>
         )}
         <textarea
           className="area"

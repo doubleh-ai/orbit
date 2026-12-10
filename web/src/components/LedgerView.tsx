@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
-import { useApp } from "../ctx";
+import { useAgentPage, useApp } from "../ctx";
 import type {
   LedgerBook,
   LedgerDraft,
@@ -13,6 +13,7 @@ import { useUiState } from "../uiCache";
 import { CloseIcon, CopyIcon, PlusIcon, RefreshIcon, UsersIcon } from "./Icons";
 import { TrashButton } from "./TrashModal";
 import { VoiceMicButton } from "./VoiceMicButton";
+import { DebtConversion, DebtLedger } from "./DebtLedger";
 import "../styles/ledger.css";
 
 const CURRENCIES = [
@@ -37,7 +38,7 @@ function CatIcon({ cat }: { cat: string }) {
 }
 
 const SPLIT_MODES: LedgerSplitMode[] = ["equal", "shares", "exact", "reimburse"];
-const LEDGER_KINDS: LedgerKind[] = ["personal", "shared", "household", "work"];
+const LEDGER_KINDS: LedgerKind[] = ["personal", "shared", "debt", "household", "work"];
 
 function computeCross(fromCur: string, toCur: string, rates?: Record<string, number>): number {
   const fc = (fromCur || "CNY").toUpperCase();
@@ -79,16 +80,12 @@ export function LedgerView() {
     }
   }, [setActiveId]);
 
-  useEffect(() => {
-    if (!books.some((b) => b.id === activeId) && books.length > 0) {
-      setActiveId(books[0].id);
-    }
-  }, [books, activeId]);
-
   const book: LedgerBook | undefined = useMemo(
     () => books.find((b) => b.id === activeId) ?? books[0],
     [books, activeId],
   );
+
+  useAgentPage({ ledger_id: book?.id });
 
   // Entry form state
   const [title, setTitle] = useState("");
@@ -115,6 +112,7 @@ export function LedgerView() {
   const [newBookKind, setNewBookKind] = useState<LedgerKind>("shared");
   const [newBookBaseCur, setNewBookBaseCur] = useState("CNY");
   const [newBookBudget, setNewBookBudget] = useState("0");
+  const [converting, setConverting] = useState<number | null>(null);
 
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [virtualName, setVirtualName] = useState("");
@@ -263,13 +261,13 @@ export function LedgerView() {
       name: newBookName.trim(),
       kind: newBookKind,
       base_currency: newBookBaseCur,
-      monthly_budget: Math.max(0, Number(newBookBudget) || 0),
+      monthly_budget: newBookKind === "debt" ? 0 : Math.max(0, Number(newBookBudget) || 0),
     });
     setNewBookName("");
     setNewBookBudget("0");
     setNewBookOpen(false);
-    setActiveId(res.id);
     await reload();
+    setActiveId(res.id);
   };
 
   const handleDeleteBook = async () => {
@@ -353,6 +351,7 @@ export function LedgerView() {
   }
 
   const nativePairs = Object.entries(book.by_currency);
+  const canEditMembers = book.is_owner || book.participants.some((p) => p.user_id === uid && p.role === "editor");
 
   return (
     <section className="ledger-cabin">
@@ -397,6 +396,10 @@ export function LedgerView() {
         <TrashButton cabin="ledger" compact />
       </div>
 
+      {book.kind === "debt" ? <DebtLedger key={book.id} book={book} onMembers={() => setShareModalOpen(true)} /> : <>
+      {book.kind === "shared" && book.is_owner && !book.project_id && (
+        <div><button type="button" className="btn sm" onClick={() => setConverting(book.id)}>{t("debtConvert")}</button></div>
+      )}
       <div className="ledger-kpi-grid">
         <div className="ledger-kpi-card">
           <div className="ledger-kpi-label">
@@ -820,6 +823,9 @@ export function LedgerView() {
         </div>
       </div>
 
+      </>}
+      {converting === book.id && book.kind === "shared" && book.is_owner && !book.project_id &&
+        <DebtConversion book={book} onClose={() => setConverting(null)} />}
       {newBookOpen && (
         <Modal title={t("ledgerNewBook")} closeLabel={t("close")} onClose={() => setNewBookOpen(false)}>
           <form className="stack" onSubmit={(e) => void handleCreateBook(e)}>
@@ -856,7 +862,7 @@ export function LedgerView() {
                 ))}
               </div>
             </div>
-            <div className="ledger-field">
+            {newBookKind !== "debt" && <div className="ledger-field">
               <label>{t("ledgerMonthlyBudgetOpt")}</label>
               <input
                 className="tnum"
@@ -866,7 +872,7 @@ export function LedgerView() {
                 value={newBookBudget}
                 onChange={(e) => setNewBookBudget(e.target.value)}
               />
-            </div>
+            </div>}
             <div className="row-gap end">
               <button type="button" className="btn" onClick={() => setNewBookOpen(false)}>{t("voiceCancel")}</button>
               <button type="submit" className="btn primary">{t("ledgerNewBook")}</button>
@@ -878,7 +884,7 @@ export function LedgerView() {
       {shareModalOpen && (
         <Modal title={`${t("ledgerMembersShare")} · ${book.name[locale]}`} closeLabel={t("close")} onClose={() => setShareModalOpen(false)}>
           <div className="stack">
-            <form className="stack" onSubmit={(e) => void handleAddParticipant(e)}>
+            {canEditMembers && <form className="stack" onSubmit={(e) => void handleAddParticipant(e)}>
               <input
                 value={virtualName}
                 onChange={(e) => setVirtualName(e.target.value)}
@@ -892,7 +898,7 @@ export function LedgerView() {
                 />
                 <button type="submit" className="btn primary" style={{ flex: "none" }}>{t("ledgerAddMemberBtn")}</button>
               </div>
-            </form>
+            </form>}
 
             {(() => {
               const existingKeys = new Set(book.participants.map((p) => p.member_key.toLowerCase()));
@@ -903,7 +909,7 @@ export function LedgerView() {
               const availExternal = (state.connections?.external_contacts ?? []).filter(
                 (c) => !existingNames.has(c.display_name.toLowerCase()),
               );
-              if (!availFriends.length && !availExternal.length) return null;
+              if (!canEditMembers || (!availFriends.length && !availExternal.length)) return null;
               return (
                 <div className="conn-quick-picker">
                   <span className="conn-quick-picker-lbl">{t("connQuickPickFriends")}</span>
@@ -942,7 +948,9 @@ export function LedgerView() {
                 <div key={p.member_key} className="ledger-balance-row">
                   <span>{p.display_name} {p.is_virtual ? "(Guest)" : `(@${p.member_key})`}</span>
                   {book.is_owner && p.role !== "owner" && (
-                    <button type="button" className="icon-btn" onClick={() => void handleRemoveParticipant(p.member_key)} aria-label={t("close")}>
+                    <button type="button" className="icon-btn" onClick={() => void handleRemoveParticipant(p.member_key)}
+                      disabled={book.debt_summary?.pairs.some((pair) => pair.debtor_key === p.member_key || pair.creditor_key === p.member_key)}
+                      aria-label={t("ledgerRemoveMember", { name: p.display_name })}>
                       <CloseIcon size={13} />
                     </button>
                   )}
@@ -961,13 +969,13 @@ export function LedgerView() {
                   >
                     {t("ledgerShareEnable")}: {book.share_enabled ? "ON" : "OFF"}
                   </button>
-                  <button
+                  {book.kind !== "debt" && <button
                     type="button"
                     className={`ledger-chip${book.share_allow_write ? " is-active" : ""}`}
                     onClick={() => void handlePatchShare({ share_allow_write: !book.share_allow_write })}
                   >
                     {t("ledgerShareAllowWrite")}: {book.share_allow_write ? "ON" : "OFF"}
-                  </button>
+                  </button>}
                 </div>
                 <div className="row-gap">
                   <input

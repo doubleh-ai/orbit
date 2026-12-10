@@ -29,13 +29,13 @@ import { TriageView } from "./components/TriageView";
 import { TripsView } from "./components/TripsView";
 import { WorkView } from "./components/WorkView";
 import { AgentsView } from "./components/AgentsView";
-import { AppContext, type Ctx, type ToastOpts } from "./ctx";
+import { AppContext, type ActiveAgentPage, type Ctx, type ToastOpts } from "./ctx";
 import { makeT } from "./i18n/dictionary";
 import { clearAllOfflineCaches, saveApiJsonSnapshot } from "./offlineVault";
 import { CURRENT_VERSION, SEEN_RELEASE_KEY } from "./releases";
 import { applySkinDom, getDeviceSkinPin, syncThemeChrome, useDeviceSkinPin, useMinimalTone, useSkin, writeDeviceSkinPin } from "./skin";
 import { isInsideHorizontalScroller } from "./swipeBack";
-import { dateIn, liveTzSnap, tzCity, useNowTick } from "./time";
+import { liveTravelShield, tripStatusLabel, dateIn, liveTzSnap, tzCity, useNowTick } from "./time";
 import type { AppState, Bi, BookingDraft, Cabin, Locale, MinimalTone, Skin, Theme, UserInfo } from "./types";
 import { Modal, TzDot } from "./ui";
 import { useUiState } from "./uiCache";
@@ -70,6 +70,7 @@ export default function App() {
   const friendInviteCode = query.get("invite") || "";
   const [boot, setBoot] = useState<"loading" | "login" | "ready">("loading");
   const [state, setState] = useState<AppState | null>(null);
+  const agentPage = useRef<ActiveAgentPage | null>(null);
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
   const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("orbit.theme") as Theme) || "light");
   const skin = useSkin();
@@ -109,6 +110,7 @@ export default function App() {
   const pendingSkinRef = useRef<Skin | null>(null);
   const schedDateRef = useRef("");
   const cabinHistoryRef = useRef<Cabin[]>([]);
+  const endedTripRef = useRef<string>("");
   const lastReloadAtRef = useRef<number>(Date.now());
   const midnightReloadRef = useRef<string>("");
   const [edgeDragPx, setEdgeDragPx] = useState(0);
@@ -434,6 +436,7 @@ export default function App() {
       : state.connections;
     return {
       ...state,
+      travel_shield: liveTravelShield(state.travel_shield, nowMs),
       timezones: { ...state.timezones, home, secondary, team },
       projects,
       delegation,
@@ -443,6 +446,12 @@ export default function App() {
 
   useEffect(() => {
     if (boot !== "ready" || !state) return;
+    const end = state.travel_shield?.ends_at;
+    if (end && nowMs >= Date.parse(end) && endedTripRef.current !== end) {
+      endedTripRef.current = end;
+      void reload();
+      return;
+    }
     const realToday = dateIn(nowMs, state.timezones.home.tz);
     if (realToday !== state.today && midnightReloadRef.current !== realToday) {
       midnightReloadRef.current = realToday;
@@ -704,10 +713,17 @@ export default function App() {
       if (!text || text.length < 10) return;
       const looksBooking = /\b([A-Z]{2}\d{2,4}|[GD]\d{2,4})\b/.test(text.toUpperCase()) && /(→|->|\d{1,2}:\d{2}|确认|booking)/i.test(text);
       if (!looksBooking) return;
-      const trip = state.projects.find((p) => p.domain === "trip" && p.role !== "viewer");
+      const writableTrips = state.projects.filter((p) => p.domain === "trip" && p.role !== "viewer");
+      const page = agentPage.current;
+      const selected = page?.userId === state.user.id && page.cabin === "trips" ? page.selection : undefined;
+      const trip = selected?.project_id ? writableTrips.find((p) => p.id === selected.project_id) : writableTrips[0];
       if (!trip) return;
       void api<{ draft: BookingDraft }>(`/api/trips/${trip.id}/ingest/parse`, "POST", { text })
-        .then((res) => setPasteDraft({ tripId: trip.id, draft: res.draft }))
+        .then(({ draft }) => {
+          if (userId.current !== state.user.id) return;
+          const travelers = draft.travelers ?? (draft.kind === "transit" ? [selected?.traveler || state.user.username] : []);
+          setPasteDraft({ tripId: trip.id, draft: { ...draft, travelers } });
+        })
         .catch(() => undefined);
     };
     window.addEventListener("paste", onPaste);
@@ -767,7 +783,7 @@ export default function App() {
     return <LoginView t={t} locale={locale} theme={theme} skin={skin} toggleLang={toggleLang} toggleTheme={toggleTheme} toggleSkin={toggleSkin} onAuthed={enter} />;
   }
 
-  const ctx: Ctx = { locale, t, b, state: liveState, reload, run, go, cabin, scheduleDate: scheduleDate || liveState.schedule_date || liveState.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, openTrash, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin, dockMode, offline };
+  const ctx: Ctx = { agentPage, locale, t, b, state: liveState, reload, run, go, cabin, scheduleDate: scheduleDate || liveState.schedule_date || liveState.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, openTrash, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin, dockMode, offline };
   const trashTotal = liveState.trash_summary?.total ?? 0;
   const lead = liveState.agents.find((a) => a.slug === LEAD[cabin]) ?? liveState.agents[0];
   const perchAgent = dockMode === "direct" ? (liveState.agents.find((a) => a.slug === dockTarget) ?? lead) : lead;
@@ -847,7 +863,7 @@ export default function App() {
                   <span className="clock-seg"><TzDot state={tz.home.state} /><b>{tzCity(tz.home, locale)}</b><span className="tnum">{tz.home.local_time}</span></span>
                   <span className="clock-seg sec"><TzDot state={tz.secondary.state} /><b>{tzCity(tz.secondary, locale)}</b><span className="tnum">{tz.secondary.local_time}</span></span>
                 </span>
-                {shield && <button type="button" className="clock-shield" onClick={() => go("trips")}>{shield.active ? t("shieldActive") : t("shieldIn", { n: shield.days_until })}</button>}
+                {shield && <button type="button" className="clock-shield" onClick={() => go("trips")}>{t(tripStatusLabel(shield), { n: shield.days_until })}</button>}
                 {offline && <span className="badge pin">{t("offlineBadge")}</span>}
               </div>
               <div className="grow" />
@@ -1009,13 +1025,13 @@ export default function App() {
           <Modal title={t("pasteDetectedTitle")} closeLabel={t("close")} onClose={() => setPasteDraft(null)}>
             <div className="stack">
               <strong>{pasteDraft.draft.badge} · {locale === "en" ? pasteDraft.draft.title_en : pasteDraft.draft.title_zh}</strong>
-              <p className="muted small tnum">{pasteDraft.draft.start_time}–{pasteDraft.draft.end_time} · {locale === "en" ? pasteDraft.draft.meta_en : pasteDraft.draft.meta_zh}</p>
+              <p className="muted small tnum">{pasteDraft.draft.date && `${pasteDraft.draft.date} · `}{pasteDraft.draft.start_time}–{pasteDraft.draft.end_time} · {locale === "en" ? pasteDraft.draft.meta_en : pasteDraft.draft.meta_zh}</p>
               <div className="row-gap end">
                 <button type="button" className="btn" onClick={() => setPasteDraft(null)}>{t("cancel")}</button>
                 <button type="button" className="btn primary" onClick={async () => {
                   const d = pasteDraft.draft;
                   const ok = await run(() => api(`/api/trips/${pasteDraft.tripId}/ingest/commit`, "POST", {
-                    kind: d.kind, day_index: d.day_index, badge: d.badge, title_zh: d.title_zh, title_en: d.title_en || d.title_zh,
+                    kind: d.kind, day_index: d.day_index, date: d.date || undefined, travelers: d.travelers, badge: d.badge, title_zh: d.title_zh, title_en: d.title_en || d.title_zh,
                     start_time: d.start_time, end_time: d.end_time, origin_tz: d.origin_tz, dest_tz: d.dest_tz, day_offset: d.day_offset,
                     meta_zh: d.meta_zh, meta_en: d.meta_en || d.meta_zh,
                   }));

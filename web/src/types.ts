@@ -87,16 +87,22 @@ export interface TripItem {
   start: string; end: string; origin_tz: string; dest_tz: string; day_offset: number; badge: string;
   origin_code?: string; dest_code?: string;
   title: Bi; meta: Bi; checked: boolean; assignee: string; date: string; duration_min: number | null;
+  address?: string;
+  location_note?: Bi;
   packing_category: string;
   packing_scope?: "shared" | "personal";
   travelers?: string[];
   home_hint: { time: string; day_delta: number; city: string } | null;
   linked_doc?: TripLinkedDoc | null;
+  linked_docs?: TripLinkedDoc[];
 }
+export type DocumentVisibility = "private" | "shared";
+
 export interface TripDocument {
   id: string;
   project_id: number;
   trip_item_id: number | null;
+  trip_item_ids?: number[];
   uploader_user_id?: number | null;
   visibility?: "shared" | "private";
   uploader_name: string;
@@ -156,10 +162,16 @@ export interface TripStorageStats {
   server_free_bytes: number;
   trip_doc_count: number;
   trip_used_bytes: number;
-  account_used_bytes: number;
-  gdrive: TripGDriveConfig;
+  account_used_bytes?: number;
+  gdrive: Pick<TripGDriveConfig, "configured"> & Partial<TripGDriveConfig>;
 }
+export interface RecoverableTripAttachment {
+  match: "confirmed" | "suggested";
+  id: string; original_name: string; mime_type: string; byte_size: number; created_at: number;
+}
+
 export interface TripHubState {
+  recoverable_attachments?: RecoverableTripAttachment[];
   project_id: number;
   documents: TripDocument[];
   todos: TripTodo[];
@@ -170,6 +182,8 @@ export interface TripHubState {
 }
 export interface PublicTripCoopItem {
   id: number;
+  location_note?: Bi;
+  address?: string;
   day: number;
   end_day?: number;
   kind: "transit" | "stay" | "activity";
@@ -266,7 +280,7 @@ export interface AutopilotRun {
 }
 export interface Channel { id: number; provider: string; label: string; enabled: boolean; min_tier: string; respect_focus_dnd: boolean; webhook_url?: string }
 export interface ManifestStep { kind: string; title: string; title_en?: string; start?: string; end?: string; date?: string; [k: string]: unknown }
-export type ChatActionKind = "create_trip" | "create_task" | "update_task" | "create_trip_item" | "update_trip_item" | "delete_trip_item" | "create_trip_todo" | "update_trip_memo" | "add_trip_expense" | "add_ledger_expense" | "create_booking" | "create_block" | "move_block" | "delete_block" | "toggle_habit" | "create_vault_item" | "update_vault_item" | "create_contact" | "save_memory" | "manifest";
+export type ChatActionKind = "create_trip" | "create_task" | "update_task" | "move_task" | "create_trip_item" | "update_trip_item" | "delete_trip_item" | "create_trip_todo" | "update_trip_memo" | "add_trip_expense" | "add_ledger_expense" | "create_booking" | "create_block" | "move_block" | "delete_block" | "toggle_habit" | "create_vault_item" | "update_vault_item" | "create_contact" | "save_memory" | "manifest";
 export interface ChatAction { kind: ChatActionKind; title: string; steps?: ManifestStep[]; [k: string]: unknown }
 export interface ChatActionResult {
   type: ChatActionKind; status: "applied" | "queued" | "observed" | "skipped" | "undone"; id?: string | number; title?: string;
@@ -289,7 +303,7 @@ export interface JournalEntry {
 }
 export interface TripExpenseItem { id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi; can_delete: boolean; beneficiaries?: string[] }
 export interface ExpenseSummary { total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
-export type LedgerKind = "personal" | "shared" | "trip" | "household" | "work";
+export type LedgerKind = "personal" | "shared" | "trip" | "household" | "work" | "debt";
 export type LedgerSplitMode = "equal" | "shares" | "exact" | "reimburse";
 export interface LedgerParticipant {
   id: number;
@@ -330,6 +344,14 @@ export interface LedgerSettlement {
   to_name: string;
   amount_base: number;
 }
+export interface DebtAmounts {
+  advanced_base: number;
+  repaid_base: number;
+  outstanding_base: number;
+}
+export interface DebtSummary extends DebtAmounts {
+  pairs: (DebtAmounts & { debtor_key: string; creditor_key: string })[];
+}
 export interface LedgerBook {
   id: number;
   owner_id: number;
@@ -351,6 +373,7 @@ export interface LedgerBook {
   share_has_passcode: boolean;
   share_token: string;
   is_owner: boolean;
+  debt_summary?: DebtSummary;
 }
 export interface LedgerDraft {
   title: string;
@@ -377,10 +400,12 @@ export interface GeoBbox {
   min_lat: number; max_lat: number; min_lon: number; max_lon: number;
   cos_lat: number; pad_x: number; pad_y: number; width: number; height: number;
 }
-export interface RouteStop { id: number; day: number; end_day?: number; kind: string; time: string; badge: string; travelers?: string[]; title: Bi; meta: Bi; lat: number; lon: number; x: number; y: number; gx?: number; gy?: number; local_name: string; local_address: string; local_note: string }
+export interface RouteStop { id: number; day: number; end_day?: number; kind: string; time: string; badge: string; travelers?: string[]; title: Bi; meta: Bi; lat: number; lon: number; x: number; y: number; gx?: number; gy?: number; local_name: string; local_address: string; local_note: string; address?: string; position_source?: string }
+export interface UnlocatedRouteStop { id: number; day: number; kind: string; title: Bi; meta: Bi; address: string; badge?: string }
 export interface RouteLeg { seq?: number; day: number; from_id: number; to_id: number; from_code?: string; to_code?: string; from_title: Bi; to_title: Bi; x1: number; y1: number; x2: number; y2: number; distance_km: number; transit_min: number; badge?: string; kind?: string; travelers?: string[] }
 export interface RouteMapData {
   city: Bi; mode?: "local" | "transit" | "empty"; stops: RouteStop[]; legs: RouteLeg[];
+  unlocated_stops?: UnlocatedRouteStop[];
   warnings: { day: number; severity: string; title: Bi; detail: Bi }[]; total_km: number;
   bbox?: GeoBbox;
   transit_stops?: RouteStop[]; transit_legs?: RouteLeg[]; transit_km?: number;
@@ -392,6 +417,8 @@ export interface LedgerEntry { id: number; agent_slug: string; model: string; mo
 export interface NotifLog { id: number; provider: string; title: string; status: string; detail: string; created_at: number }
 export interface TzJump { badge: string; title: Bi; start: string; end: string; origin_tz: string; origin_city: string; origin_offset: string; dest_tz: string; dest_city: string; dest_offset: string }
 export interface BookingDraft {
+  date?: string;
+  address?: string;
   kind: "transit" | "stay" | "activity"; day_index: number; end_day?: number; badge: string; title_zh: string; title_en: string;
   start_time: string; end_time: string; origin_tz: string; dest_tz: string; day_offset: number;
   meta_zh: string; meta_en: string; engine: string;
@@ -422,6 +449,7 @@ export interface FlightSearchResult {
   links: { google_flights: string; trip_com: string };
 }
 export interface ChatAttachment {
+  visibility?: DocumentVisibility;
   id: string; url: string; mime_type: string; filename: string;
   byte_size: number; width: number; height: number;
 }
@@ -449,6 +477,7 @@ export interface Message {
     engine?: ChatEngineMeta;
     reply_kind?: string;
     citations?: string[];
+    evidence?: { tool: string; label: string; document_id?: string }[];
     bullets?: string[];
     ui_intents?: OrbitUiIntent[];
     archived_trip_docs?: { id: string; project_id: number; title: string; ext: string; file_url: string }[];
@@ -461,13 +490,14 @@ export type ChatStreamPacket =
   | { type: "routed"; seat: string; seats: string[] }
   | { type: "grounded"; history_turns: number }
   | { type: "seat_thinking"; seats: string[] }
-  | { type: "web_searching"; seat: string }
+  | { type: "workspace_read" | "web_searching"; seat: string }
   | { type: "delta"; seat: string; text: string }
   | { type: "seat_message"; seat: string; message: Message }
   | { type: "error"; status: number; detail: string }
   | ChatStreamDone;
 export interface Overlap { start: string; end: string }
 export interface UserInfo {
+  trip_document_visibility?: DocumentVisibility;
   id: number; username: string; display_name: string; locale: Locale; theme: Theme; skin?: Skin; minimal_tone?: MinimalTone;
   trash_retention_days?: number; focus_dnd: boolean;
   daily_capacity_hours: number; home_timezone: string; secondary_timezone: string; quiet_hours: string; ics_path: string;
@@ -552,7 +582,7 @@ export interface PublicProjectPortalData {
 }
 export interface Shield {
   project_id: number; name: Bi; destination: Bi; timezone: string; start_date: string; end_date: string;
-  active: boolean; days_until: number;
+  active: boolean; days_until: number; starts_at?: string; ends_at?: string; departure_tz?: string;
 }
 export interface DelegationSettings {
   link_enabled: boolean;

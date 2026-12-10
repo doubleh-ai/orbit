@@ -566,6 +566,39 @@ CREATE TABLE IF NOT EXISTS trip_documents (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS trip_documents_proj ON trip_documents(project_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS trip_documents_id_project ON trip_documents(id, project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS trip_items_id_project ON trip_items(id, project_id);
+CREATE TABLE IF NOT EXISTS trip_document_items (
+  project_id INTEGER NOT NULL,
+  document_id TEXT NOT NULL,
+  trip_item_id INTEGER NOT NULL,
+  PRIMARY KEY(document_id, trip_item_id),
+  FOREIGN KEY(document_id, project_id) REFERENCES trip_documents(id, project_id)
+    ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY(trip_item_id, project_id) REFERENCES trip_items(id, project_id)
+    ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS trip_document_items_project_item ON trip_document_items(project_id, trip_item_id);
+CREATE TRIGGER IF NOT EXISTS trip_documents_insert_primary AFTER INSERT ON trip_documents
+WHEN NEW.trip_item_id IS NOT NULL BEGIN
+  INSERT INTO trip_document_items(project_id,document_id,trip_item_id) VALUES(NEW.project_id,NEW.id,NEW.trip_item_id);
+END;
+CREATE TRIGGER IF NOT EXISTS trip_documents_update_primary AFTER UPDATE OF trip_item_id ON trip_documents
+WHEN NEW.trip_item_id IS NOT NULL AND NEW.trip_item_id IS NOT OLD.trip_item_id BEGIN
+  INSERT OR IGNORE INTO trip_document_items(project_id,document_id,trip_item_id) VALUES(NEW.project_id,NEW.id,NEW.trip_item_id);
+END;
+CREATE TRIGGER IF NOT EXISTS trip_items_promote_document_primary BEFORE DELETE ON trip_items BEGIN
+  UPDATE trip_documents SET trip_item_id=(
+    SELECT MIN(l.trip_item_id) FROM trip_document_items l
+    WHERE l.document_id=trip_documents.id AND l.trip_item_id!=OLD.id
+  ) WHERE trip_item_id=OLD.id;
+END;
+CREATE TABLE IF NOT EXISTS chat_trip_archives (
+  attachment_id TEXT NOT NULL REFERENCES chat_attachments(id) ON DELETE CASCADE,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  document_id TEXT NOT NULL,
+  PRIMARY KEY (attachment_id, project_id)
+);
 CREATE TABLE IF NOT EXISTS trip_todos (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -741,7 +774,13 @@ def _allow_connections_trash_cabin(db) -> None:
 
 def init_db() -> None:
     with get_db() as db:
-        db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+        db.executescript(
+            "BEGIN IMMEDIATE;\n"
+            "CREATE TEMP TABLE legacy_trip_vault AS SELECT "
+            "(EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='trip_documents') "
+            "AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='trip_document_items')) AS needs_upgrade;\n"
+            + SCHEMA
+        )
         _ensure_column(db, "notification_channels", "webhook_url", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "agent_messages", "applied_refs_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(db, "agent_messages", "attachments_json", "TEXT NOT NULL DEFAULT '[]'")
@@ -751,6 +790,13 @@ def init_db() -> None:
         _ensure_column(db, "users", "skin", "TEXT NOT NULL DEFAULT 'companion'")
         _ensure_column(db, "users", "minimal_tone", "TEXT NOT NULL DEFAULT 'graphite'")
         _ensure_column(db, "users", "trash_retention_days", "INTEGER NOT NULL DEFAULT 30")
+        _ensure_column(db, "ledger_entries", "request_id", "TEXT")
+        _ensure_column(db, "ledger_entries", "request_digest", "TEXT")
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS ledger_entry_request ON ledger_entries(ledger_id,created_by_user_id,request_id) "
+                   "WHERE request_id IS NOT NULL")
+        _ensure_column(db, "ledgers", "purpose", "TEXT NOT NULL DEFAULT '' CHECK(purpose IN ('','debt'))")
+        _ensure_column(db, "users", "trip_document_visibility", "TEXT NOT NULL DEFAULT 'shared' CHECK(trip_document_visibility IN ('shared','private'))")
+        _ensure_column(db, "chat_attachments", "visibility", "TEXT CHECK(visibility IN ('shared','private'))")
         _ensure_column(db, "project_milestones", "description_zh", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "project_milestones", "description_en", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "autopilot_runs", "title_zh", "TEXT")
@@ -821,6 +867,18 @@ def init_db() -> None:
         _ensure_column(db, "projects", "companions_json", "TEXT NOT NULL DEFAULT '[]'")
         if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='trip_documents'").fetchone():
             _ensure_column(db, "trip_documents", "visibility", "TEXT NOT NULL DEFAULT 'shared'")
+        if db.execute("INSERT OR IGNORE INTO system_settings(key,value,updated_at) "
+                      "VALUES('trip_document_legacy_links_v1','1',strftime('%s','now'))").rowcount:
+            db.execute("UPDATE trip_documents SET trip_item_id=NULL WHERE trip_item_id IS NOT NULL AND NOT EXISTS "
+                       "(SELECT 1 FROM trip_items i WHERE i.id=trip_documents.trip_item_id AND i.project_id=trip_documents.project_id)")
+            db.execute("INSERT OR IGNORE INTO trip_document_items(project_id,document_id,trip_item_id) "
+                       "SELECT project_id,id,trip_item_id FROM trip_documents WHERE trip_item_id IS NOT NULL")
+        if _ensure_column(db, "trip_items", "address", "TEXT NOT NULL DEFAULT ''"):
+            from .trip_locations import legacy_address
+            for row in db.execute("SELECT id,meta_zh,meta_en FROM trip_items WHERE kind IN ('stay','activity')"):
+                address = legacy_address(row["meta_zh"], row["meta_en"])
+                if address:
+                    db.execute("UPDATE trip_items SET address=? WHERE id=?", (address, row["id"]))
         _ensure_column(db, "trip_items", "packing_category", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "trip_items", "packing_user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL")
         _ensure_column(db, "trip_items", "travelers_json", "TEXT NOT NULL DEFAULT '[]'")
@@ -828,6 +886,9 @@ def init_db() -> None:
         added_packing_scope = _ensure_column(db, "trip_items", "packing_scope", "TEXT NOT NULL DEFAULT 'personal'")
         if added_packing_scope:
             db.execute("UPDATE trip_items SET packing_scope='shared' WHERE kind='checklist' AND packing_category=''")
+        if db.execute("SELECT needs_upgrade FROM legacy_trip_vault").fetchone()[0]:
+            from .trip_link_manifest import import_verified_manifest
+            import_verified_manifest(db)
         added_expense_owner = _ensure_column(db, "trip_expenses", "user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL")
         _ensure_column(db, "trip_expenses", "beneficiaries_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(db, "life_vault", "amount", "REAL NOT NULL DEFAULT 0")

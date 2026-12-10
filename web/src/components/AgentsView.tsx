@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Download, Pencil } from "lucide-react";
 import { api } from "../api";
-import { useApp } from "../ctx";
+import { useAgentPage, useApp } from "../ctx";
+import { TripVisibilityPreference } from "./TripFileVisibility";
 import { tzCity } from "../time";
 import type { Agent } from "../types";
 import { Modal, Seg, Select } from "../ui";
@@ -75,6 +76,7 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
 export function AgentsView() {
   const { state, t, b, locale, run, setHome, setSecondary, openQuickImport, toast, skin, setSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin } = useApp();
   const [tab, setTab] = useUiState<Tab>(state.user.id, "agents.tab", "seats");
+  useAgentPage({ tab });
   const [openSeat, setOpenSeat] = useState<number | null>(null);
   const [editRouteSeat, setEditRouteSeat] = useState<Agent | null>(null);
   const [webhooks, setWebhooks] = useState<Record<number, string>>({});
@@ -254,6 +256,7 @@ export function AgentsView() {
             </section>
             <section className="card pad stack">
               <h3>{t("dataSovereignty")}</h3>
+              <TripVisibilityPreference />
               <div>
                 <a className="btn" href="/api/me/export.json" download>
                   <Download size={16} strokeWidth={1.65} aria-hidden="true" /> {t("exportMyData")}

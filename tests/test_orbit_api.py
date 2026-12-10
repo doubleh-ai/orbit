@@ -639,3 +639,31 @@ def test_llm_key_alias_matches_route(monkeypatch, environment, expected):
         monkeypatch.setenv(name, value)
     config = ops.get_llm_config()
     assert (config["provider"], config["base_url"], config["api_key"], config["model"]) == expected
+
+
+def test_state_refresh_during_a_concurrent_edit(owner, monkeypatch):
+    import sqlite3
+
+    from server import db, schedule
+
+    original_focus_summary = schedule.focus_summary
+    attempts = []
+
+    def concurrent_edit(*args, **kwargs):
+        with db.get_db() as other:
+            other.execute("PRAGMA busy_timeout=0")
+            try:
+                other.execute("UPDATE users SET theme='dark' WHERE username='avery'")
+            except sqlite3.OperationalError as exc:
+                assert exc.sqlite_errorcode == sqlite3.SQLITE_BUSY
+                attempts.append("waiting")
+            else:
+                attempts.append("committed")
+        return original_focus_summary(*args, **kwargs)
+
+    monkeypatch.setattr(schedule, "focus_summary", concurrent_edit)
+    assert owner.get("/api/state").status_code == 200
+    assert len(attempts) == 1
+    if attempts == ["waiting"]:
+        assert owner.patch("/api/me/preferences", {"theme": "dark"}).status_code == 200
+    assert owner.get("/api/state").json()["user"]["theme"] == "dark"

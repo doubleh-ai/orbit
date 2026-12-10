@@ -14,6 +14,7 @@ def _run_row(row) -> dict:
     run = dict(row)
     run.pop("duty_key", None)
     run["undo_payload"] = json.loads(run["undo_payload"])
+    run["undo_payload"].pop("_document_links", None)  # Internal restore metadata may include another traveler's private file.
     return run
 
 
@@ -391,9 +392,28 @@ def _check_block_version(row, payload) -> None:
         raise ValueError("schedule block changed after the run")
 
 
+def _restore_trip_address(db, uid, payload):
+    return db.execute(
+        f"UPDATE trip_items SET address=? WHERE id=? AND project_id=? AND address=? AND {_MEMBER_SCOPE}",
+        (payload["address"], payload["item_id"], payload["project_id"], payload["applied_address"], uid),
+    ).rowcount == 1
+
+
 def reverse_run_action(db, user_id: int, payload: dict) -> None:
     """Reverse one recorded change with the same access checks as its forward action."""
     kind = payload.get("kind")
+    if kind == "delete_ledger_entry":
+        from . import ledger
+        entry = db.execute("SELECT * FROM ledger_entries WHERE id=? AND created_by_user_id=?",
+                           (payload["entry_id"], user_id)).fetchone()
+        row = ledger.member_book(db, entry["ledger_id"], user_id) if entry else None
+        if not ledger.can_write(row):
+            raise ValueError("ledger entry is no longer available")
+        if ledger.debt.is_debt(row):
+            ledger.debt.check_change(db, entry["ledger_id"], excluding=entry["id"])
+        ledger.delete_ledger_entry_from_trip_expense(db, entry)
+        db.execute("DELETE FROM ledger_entries WHERE id=?", (entry["id"],))
+        return
     if kind in _DELETE_TARGETS:
         table, id_key, scope = _DELETE_TARGETS[kind]
         args = (payload.get(id_key), user_id, user_id) if kind == "delete_task" else (payload.get(id_key), user_id)
@@ -424,6 +444,24 @@ def reverse_run_action(db, user_id: int, payload: dict) -> None:
                    (*previous_slot, *args))
         for day in {block["date"], payload["prev_date"]}:
             schedule.recompute_conflicts(db, user_id, day)
+    elif kind == "restore_task_project":
+        tid, src, dest = payload["task_id"], payload["from_project"], payload["to_project"]
+        task = db.execute(f"SELECT project_id,milestone_id FROM tasks WHERE id=? AND {_TASK_SCOPE}",
+                          (tid, user_id, user_id)).fetchone()
+        if not task or task["project_id"] != dest or task["milestone_id"] is not None:
+            raise ValueError("task project changed after the move")
+        if src is not None and not db.execute(
+            "SELECT 1 FROM project_members m JOIN projects p ON p.id=m.project_id WHERE p.id=? "
+            "AND p.owner_id=? AND m.user_id=? AND m.role IN ('owner','editor')", (src, user_id, user_id)
+        ).fetchone():
+            raise ValueError("original project is no longer writable")
+        milestone = payload.get("from_milestone")
+        if milestone is not None and not db.execute(
+            "SELECT 1 FROM project_milestones WHERE id=? AND project_id=?", (milestone, src)
+        ).fetchone():
+            raise ValueError("original milestone is no longer available")
+        db.execute("UPDATE tasks SET project_id=?,owner_id=?,milestone_id=?,updated_at=? WHERE id=?",
+                   (src, user_id, milestone, int(datetime.now(UTC).timestamp()), tid))
     elif kind == "restore_task_fields":
         scope = f"id=? AND {_TASK_SCOPE}"
         args = (payload.get("task_id"), user_id, user_id)
@@ -436,37 +474,40 @@ def reverse_run_action(db, user_id: int, payload: dict) -> None:
             (prev["status"], prev["priority"], prev["due_date"], prev["estimate_min"],
              int(datetime.now(UTC).timestamp()), *args),
         )
+    elif kind == "restore_trip_address":
+        if not _restore_trip_address(db, user_id, payload):
+            raise ValueError("address or trip access changed; refresh before undoing")
     elif kind == "restore_trip_item":
         item_id = payload.get("item_id")
         prev = payload.get("prev") or {}
+        if "applied_address" in payload and not _restore_trip_address(db, user_id, payload):
+            raise ValueError("address or trip access changed; refresh before undoing")
+        old_day = prev["day_index"]
+        if prev.get("date"):
+            project = db.execute(f"SELECT project_id FROM trip_items WHERE id=? AND {_MEMBER_SCOPE}",
+                                 (item_id, user_id)).fetchone()
+            if not project:
+                raise ValueError("trip item is no longer available to undo")
+            old_day = travel.ensure_trip_date(db, project["project_id"], prev["date"],
+                                              duration_days=max(0, prev.get("end_day", 0) - prev["day_index"])
+                                              if prev.get("kind") == "stay" else prev.get("day_offset", 0))
         if db.execute(
             f"UPDATE trip_items SET day_index=?, start_time=?, end_time=?, title_zh=?, title_en=?, "
             f"meta_zh=?, meta_en=?, code_badge=? WHERE id=? AND {_MEMBER_SCOPE}",
-            (prev["day_index"], prev["start_time"], prev["end_time"], prev["title_zh"], prev["title_en"],
+            (old_day, prev["start_time"], prev["end_time"], prev["title_zh"], prev["title_en"],
              prev["meta_zh"], prev["meta_en"], prev.get("code_badge", ""), item_id, user_id),
         ).rowcount != 1:
             raise ValueError("trip item is no longer available to undo")
+        if prev.get("end_day"):
+            db.execute("UPDATE trip_items SET end_day=? WHERE id=?",
+                       (old_day + prev["end_day"] - prev["day_index"], item_id))
         if "travelers_json" in prev:
             db.execute("UPDATE trip_items SET travelers_json=? WHERE id=?", (prev["travelers_json"] or "[]", item_id))
     elif kind == "restore_deleted_trip_item":
-        snap = payload.get("snapshot") or {}
-        pid = snap.get("project_id")
-        allowed = db.execute(
-            "SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role IN ('owner','editor')",
-            (pid, user_id),
-        ).fetchone()
-        if not allowed:
-            raise ValueError("trip is no longer writable to undo")
-        db.execute(
-            "INSERT INTO trip_items(id,project_id,day_index,kind,start_time,end_time,origin_tz,dest_tz,day_offset,"
-            "code_badge,title_zh,title_en,meta_zh,meta_en,checked,assignee,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (snap.get("id"), pid, snap.get("day_index", 1), snap.get("kind", "activity"), snap.get("start_time", ""),
-             snap.get("end_time", ""), snap.get("origin_tz", ""), snap.get("dest_tz", ""),
-             snap.get("day_offset", 0), snap.get("code_badge", ""), snap.get("title_zh", ""),
-             snap.get("title_en", ""), snap.get("meta_zh", ""), snap.get("meta_en", ""),
-             snap.get("checked", 0), snap.get("assignee", ""),
-             snap.get("created_at") or int(datetime.now(UTC).timestamp())),
-        )
+        from . import trash
+
+        trash.restore_trip_item(db, user_id, payload["snapshot"], original_date=payload.get("departure_date"),
+                                document_links=payload.get("_document_links", []))
     elif kind == "restore_deleted_block":
         snap = payload.get("snapshot") or {}
         if snap.get("user_id") != user_id:
@@ -532,7 +573,7 @@ def undo_autopilot_run(db, user_id: int, run_id: str) -> dict:
         raise LookupError("run not found")
     if row["status"] != "completed":
         raise ValueError("run has already been undone or skipped")
-    reverse_run_action(db, user_id, _run_row(row)["undo_payload"])
+    reverse_run_action(db, user_id, json.loads(row["undo_payload"]))
     db.execute("UPDATE autopilot_runs SET status='undone', undone_at=? WHERE id=? AND user_id=?",
                (datetime.now(UTC).isoformat(), run_id, user_id))
     return _run_row(db.execute("SELECT * FROM autopilot_runs WHERE id=? AND user_id=?", (run_id, user_id)).fetchone())

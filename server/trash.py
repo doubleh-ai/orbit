@@ -7,7 +7,7 @@ import secrets
 import time
 from typing import Any
 
-from . import ledger
+from . import ledger, trip_calendar, trip_document_links as links
 
 VALID_RETENTION_DAYS = (7, 14, 30, 90)
 VALID_CABINS = ("triage", "schedule", "work", "trips", "ledger", "life", "connections", "agents")
@@ -145,6 +145,9 @@ def _table_columns(db, table: str) -> set[str]:
 def _insert_row(db, table: str, row_dict: dict[str, Any], *, keep_id: bool = True) -> int | str:
     cols_allowed = _table_columns(db, table)
     data = {k: v for k, v in row_dict.items() if k in cols_allowed}
+    if table == "trip_items" and "address" not in data and data.get("kind") in ("stay", "activity"):
+        from .trip_locations import legacy_address
+        data["address"] = legacy_address(data.get("meta_zh"), data.get("meta_en"))
     if not keep_id:
         data.pop("id", None)
     keys = list(data.keys())
@@ -158,6 +161,87 @@ def _id_available(db, table: str, row_id: Any) -> bool:
     if row_id is None:
         return False
     return db.execute(f"SELECT 1 FROM {table} WHERE id=?", (row_id,)).fetchone() is None
+
+
+def snapshot_trip_item(db, row):
+    item = dict(row)
+    original_date = None if item["kind"] == "checklist" or item["day_index"] < 1 else db.execute(
+        "SELECT date(start_date, ?) FROM projects WHERE id=?", (f"+{item['day_index'] - 1} days", item["project_id"]),
+    ).fetchone()[0]
+    refs = [dict(r) for r in db.execute(
+        "SELECT l.document_id,d.trip_item_id=l.trip_item_id AS was_primary FROM trip_document_items l "
+        "JOIN trip_documents d ON d.id=l.document_id AND d.project_id=l.project_id "
+        "WHERE l.project_id=? AND l.trip_item_id=?", (item["project_id"], item["id"]))]
+    return {"trip_item": item, "departure_date": original_date, "_document_links": refs}
+
+
+def restore_trip_item(db, uid, item, *, original_date=None, document_links=()):
+    item = dict(item)
+    pid = item["project_id"]
+    if not db.execute("SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role IN ('owner','editor')",
+                      (pid, uid)).fetchone():
+        raise ValueError("parent trip is no longer writable")
+    if item.get("packing_user_id") and not db.execute("SELECT 1 FROM users WHERE id=?", (item["packing_user_id"],)).fetchone():
+        item["packing_user_id"] = None
+    if original_date and item["kind"] != "checklist":
+        nights = max(0, (item.get("end_day") or 0) - item["day_index"])
+        item["day_index"] = trip_calendar.ensure_trip_date(
+            db, pid, original_date, duration_days=nights if item["kind"] == "stay" else item.get("day_offset", 0))
+        if item.get("end_day"):
+            item["end_day"] = item["day_index"] + nights
+    iid = _insert_row(db, "trip_items", item, keep_id=_id_available(db, "trip_items", item.get("id")))
+    for ref in document_links:
+        if db.execute("SELECT 1 FROM trip_documents WHERE id=? AND project_id=?", (ref["document_id"], pid)).fetchone():
+            links.append_items(db, pid, ref["document_id"], [iid])
+            if ref["was_primary"]:
+                db.execute("UPDATE trip_documents SET trip_item_id=? WHERE id=?", (iid, ref["document_id"]))
+    return iid
+
+
+def snapshot_trip_documents(db, pid):
+    return {
+        "trip_documents": [dict(r) for r in db.execute("SELECT * FROM trip_documents WHERE project_id=?", (pid,))],
+        "trip_document_items": [dict(r) for r in db.execute("SELECT * FROM trip_document_items WHERE project_id=?", (pid,))],
+        "chat_trip_archives": [dict(r) for r in db.execute("SELECT * FROM chat_trip_archives WHERE project_id=?", (pid,))],
+    }
+
+
+def _restore_document(db, pid, doc, item_ids):
+    row = {**doc, "project_id": pid}
+    available = {r[0] for r in db.execute("SELECT id FROM trip_items WHERE project_id=?", (pid,))}
+    ids = [i for i in item_ids if i in available]
+    row["trip_item_id"] = ids[0] if ids else None
+    if row.get("uploader_user_id") and not db.execute("SELECT 1 FROM users WHERE id=?", (row["uploader_user_id"],)).fetchone():
+        if row.get("visibility") == "private":
+            return None
+        row["uploader_user_id"] = None
+    if not _id_available(db, "trip_documents", row["id"]):
+        row["id"] = secrets.token_hex(16)
+    doc_id = _insert_row(db, "trip_documents", row)
+    links.append_items(db, pid, doc_id, ids)
+    return doc_id
+
+
+def _restore_trip_documents(db, old_pid, new_pid, item_map, payload):
+    refs = {}
+    for ref in payload.get("trip_document_items", []):
+        if ref["project_id"] == old_pid and ref["trip_item_id"] in item_map:
+            refs.setdefault(ref["document_id"], []).append(item_map[ref["trip_item_id"]])
+    restored = {}
+    for doc in payload.get("trip_documents", []):
+        if doc["project_id"] != old_pid:
+            continue
+        primary = item_map.get(doc["trip_item_id"])
+        ids = ([primary] if primary is not None else []) + refs.get(doc["id"], [])
+        doc_id = _restore_document(db, new_pid, doc, ids)
+        if doc_id:
+            restored[doc["id"]] = doc_id
+    for ar in payload.get("chat_trip_archives", []):
+        doc_id = restored.get(ar["document_id"])
+        if ar["project_id"] == old_pid and doc_id:
+            db.execute("INSERT OR IGNORE INTO chat_trip_archives(attachment_id,project_id,document_id) "
+                       "SELECT a.id,d.project_id,d.id FROM chat_attachments a JOIN trip_documents d ON d.uploader_user_id=a.user_id "
+                       "WHERE a.id=? AND d.project_id=? AND d.id=?", (ar["attachment_id"], new_pid, doc_id))
 
 
 def restore_trash_item(db, user_id: int, trash_id: int) -> dict[str, Any]:
@@ -219,12 +303,16 @@ def restore_trash_item(db, user_id: int, trash_id: int) -> dict[str, Any]:
                     (new_pid, mapped_ms, now, tid, user_id),
                 )
         else:
+            item_map = {}
             for ti in payload.get("trip_items") or []:
+                if ti["project_id"] != proj["id"]:
+                    continue
                 ti_copy = dict(ti)
                 ti_copy["project_id"] = new_pid
                 if ti_copy.get("packing_user_id") and not db.execute("SELECT 1 FROM users WHERE id=?", (ti_copy["packing_user_id"],)).fetchone():
                     ti_copy["packing_user_id"] = None
-                _insert_row(db, "trip_items", ti_copy, keep_id=_id_available(db, "trip_items", ti_copy.get("id")))
+                item_map[ti["id"]] = _insert_row(db, "trip_items", ti_copy, keep_id=_id_available(db, "trip_items", ti_copy.get("id")))
+            _restore_trip_documents(db, proj["id"], new_pid, item_map, payload)
             for te in payload.get("trip_expenses") or []:
                 te_copy = dict(te)
                 te_copy["project_id"] = new_pid
@@ -274,16 +362,15 @@ def restore_trash_item(db, user_id: int, trash_id: int) -> dict[str, Any]:
 
     elif kind == "trip_item":
         ti = dict(payload.get("trip_item") or {})
-        pid = ti.get("project_id")
-        if not pid or not db.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone():
-            raise ValueError("parent trip no longer exists")
-        restored_id = _insert_row(db, "trip_items", ti, keep_id=_id_available(db, "trip_items", ti.get("id")))
+        restored_id = restore_trip_item(db, user_id, ti, original_date=payload.get("departure_date"),
+                                        document_links=payload.get("_document_links", []))
 
     elif kind == "trip_expense":
         te = dict(payload.get("trip_expense") or {})
         pid = te.get("project_id")
-        if not pid or not db.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone():
-            raise ValueError("parent trip no longer exists")
+        if not db.execute("SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role IN ('owner','editor')",
+                          (pid, user_id)).fetchone():
+            raise ValueError("parent trip is no longer writable")
         new_eid = int(_insert_row(db, "trip_expenses", te, keep_id=_id_available(db, "trip_expenses", te.get("id"))))
         restored_id = new_eid
         user_row = db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
@@ -293,13 +380,12 @@ def restore_trash_item(db, user_id: int, trash_id: int) -> dict[str, Any]:
     elif kind == "trip_document":
         td = dict(payload.get("trip_document") or {})
         pid = td.get("project_id")
-        if not pid or not db.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone():
-            raise ValueError("parent trip no longer exists")
-        if td.get("trip_item_id") and not db.execute("SELECT 1 FROM trip_items WHERE id=?", (td["trip_item_id"],)).fetchone():
-            td["trip_item_id"] = None
-        if not _id_available(db, "trip_documents", td.get("id")):
-            td["id"] = secrets.token_hex(16)
-        restored_id = _insert_row(db, "trip_documents", td, keep_id=True)
+        if not db.execute("SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role IN ('owner','editor')",
+                          (pid, user_id)).fetchone():
+            raise ValueError("parent trip is no longer writable")
+        restored_id = _restore_document(db, pid, td, payload.get("trip_item_ids", [td.get("trip_item_id")]))
+        if not restored_id:
+            raise ValueError("original uploader no longer exists")
 
     elif kind == "trip_todo":
         tt = dict(payload.get("trip_todo") or {})
@@ -355,10 +441,22 @@ def restore_trash_item(db, user_id: int, trash_id: int) -> dict[str, Any]:
     elif kind == "ledger_entry":
         e = dict(payload.get("entry") or {})
         lid = e.get("ledger_id")
-        if not lid or not db.execute("SELECT 1 FROM ledgers WHERE id=?", (lid,)).fetchone():
+        book = ledger.member_book(db, lid, user_id)
+        if not book:
             raise ValueError("parent ledger no longer exists")
         if e.get("created_by_user_id") and not db.execute("SELECT 1 FROM users WHERE id=?", (e["created_by_user_id"],)).fetchone():
             e["created_by_user_id"] = user_id
+        if not ledger.can_write(book):
+            raise ValueError("ledger is no longer writable")
+        if payload.get("base_currency") and book["base_currency"] != payload["base_currency"]:
+            raise ValueError("The ledger currency changed after this entry was deleted.")
+        if ledger.debt.is_debt(book):
+            if not payload.get("debt_entry") or not payload.get("base_currency") or e.get("split_mode") != "reimburse":
+                raise ValueError("Record this entry again using its debt direction and original currency.")
+            parties = ledger.debt.party_identities(db, lid, e)
+            if len(parties) != 2 or parties != payload.get("parties"):
+                raise ValueError("The original debt participants must still belong to the ledger.")
+            ledger.debt.check_change(db, lid, adding=e)
         restored_id = _insert_row(db, "ledger_entries", e, keep_id=_id_available(db, "ledger_entries", e.get("id")))
 
     elif kind == "vault_item":

@@ -669,6 +669,8 @@ html.dark .orbit-plan-card {
   .dock-exec-pills {
     display: none;
   }
+  .orbit-receipt-replay[data-address="true"] { display: inline-flex; }
+  .agent-cursor-stage[data-address="true"]:not([hidden]) { display: block; }
 }
 
 @media (prefers-reduced-motion: reduce) {

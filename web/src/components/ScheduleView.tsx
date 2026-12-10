@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowUpRight, CalendarSync, ChevronLeft, ChevronRight, Play, ShieldCheck, Timer, Trash2, Users } from "lucide-react";
 import { api } from "../api";
-import { useApp } from "../ctx";
+import { useAgentPage, useApp } from "../ctx";
 import { convert, localizeTzHint, toMinutes, tzCity } from "../time";
 import type { Block, Overlap, ScheduleMonth, ScheduleWeek } from "../types";
 import { Empty, Modal, Seg, Select, TzDot } from "../ui";
@@ -60,6 +60,11 @@ function MonthMatrix({ month, onDay, onBlock, onTrip }: {
   }, [month, revision, attempt]);
 
   const data = result?.month === month ? result : null;
+  const selDay = data && !("failed" in data) ? (
+    data.days.find((d) => d.date === pickedDate) ?? data.days.find((d) => d.date === today)
+    ?? data.days.find((d) => d.in_month) ?? data.days[0]
+  ) : undefined;
+  useAgentPage({ tab: "month", date: selDay?.date });
   if (!data) return <section className="card pad" role="status">{t("monthLoading")}</section>;
   if ("failed" in data) {
     return (
@@ -75,7 +80,6 @@ function MonthMatrix({ month, onDay, onBlock, onTrip }: {
     const d = new Date(Date.UTC(2026, 0, 5 + idx)); // 2026-01-05 is Monday
     return { full: weekdayShortFmt.format(d), narrow: weekdayNarrowFmt.format(d) };
   });
-  const selDay = data.days.find((d) => d.date === pickedDate) ?? data.days.find((d) => d.date === today) ?? data.days.find((d) => d.in_month) ?? data.days[0];
   const fullDayFmt = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", weekday: "short", timeZone: "UTC" });
 
   function handleDaySelect(date: string) {
@@ -358,6 +362,7 @@ export function ScheduleView() {
   const viewDate = state.schedule_date || scheduleDate || state.today;
   const activeWeek = weekStart || mondayOf(viewDate);
   const activeMonth = monthCursor || viewDate.slice(0, 7);
+  useAgentPage(view === "month" ? null : { tab: view, date: view === "week" ? activeWeek : viewDate });
   const firstHour = useMemo(() => {
     let minH = FIRST;
     for (const s of state.schedule) {

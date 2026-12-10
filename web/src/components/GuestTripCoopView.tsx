@@ -6,11 +6,12 @@ import {
 import { ApiError } from "../api";
 import { readApiJsonSnapshot, saveApiJsonSnapshot } from "../offlineVault";
 import { shortDate } from "../time";
+import { tripDocumentsByItem } from "../tripDocuments";
 import type { Bi, Locale, PublicTripCoopData, PublicTripCoopItem, Theme, TripDocKind, TripDocument, TripTodo, TripTodoStage } from "../types";
 import { Empty, Seg, Select, Switch } from "../ui";
 import { copyTripPassLink } from "./GuestTripView";
 import { Monogram } from "./MascotAvatar";
-import { DOC_KIND_FILTERS, formatBytes, readFileAsDataUrl, TODO_STAGE_FILTERS, TripDocPreviewModal, TripMemoMarkdown } from "./TripHubPanels";
+import { DOC_KIND_FILTERS, formatBytes, readFileAsDataUrl, TODO_STAGE_FILTERS, TripDocPreviewModal, TripDocumentSummary, TripMemoMarkdown, TripStubButtons } from "./TripHubPanels";
 import "../styles/trip-hub.css";
 
 async function coopFetch<T>(path: string, code: string, method = "GET", body?: unknown): Promise<T> {
@@ -297,10 +298,8 @@ export function GuestTripCoopView({
   const docs = data.documents ?? [];
   const todos = data.todos ?? [];
   const memo = data.memo ?? { body_md: "", updated_by: "", updated_at: 0 };
-  const docByItem = new Map<number, TripDocument>();
-  for (const d of docs) {
-    if (d.trip_item_id && !docByItem.has(d.trip_item_id)) docByItem.set(d.trip_item_id, d);
-  }
+  const docByItem = tripDocumentsByItem(docs);
+  const itemById = new Map(allItems.map((item) => [item.id, item]));
 
   const daySet = new Set<number>();
   for (const it of items) {
@@ -482,7 +481,7 @@ export function GuestTripCoopView({
                   ))}
                   <ol>
                     {dItems.map((it: PublicTripCoopItem) => {
-                      const stub = docByItem.get(it.id);
+                      const note = it.location_note?.[locale] ?? bi(it.meta);
                       const KindIcon = it.kind === "transit" ? Plane : (it.kind === "stay" ? BedDouble : MapPin);
                       const whenLabel = it.start && it.end && it.kind === "transit" ? `${it.start}–${it.end}` : (it.start || "—");
                       const assigned = it.travelers ?? [];
@@ -510,13 +509,10 @@ export function GuestTripCoopView({
                               )}
                               <strong>{bi(it.title)}</strong>
                             </span>
-                            {bi(it.meta) && <small className="day-row-sub">{bi(it.meta)}</small>}
+                            {it.address && <small className="day-row-sub">{it.address}</small>}
+                            {note && <small className="day-row-sub">{note}</small>}
                           </span>
-                          {stub && (
-                            <button type="button" className="trip-stub-chip" onClick={() => setPreviewDoc(stub)}>
-                              <FileText size={12} /> {t("tripStubBtn")}
-                            </button>
-                          )}
+                          <TripStubButtons docs={docByItem.get(it.id) ?? []} label={t("tripStubBtn")} onOpen={setPreviewDoc} />
                         </li>
                       );
                     })}
@@ -634,7 +630,7 @@ export function GuestTripCoopView({
                             </div>
                           </div>
                         </div>
-                        {doc.parsed_summary && <div className="trip-doc-summary">{doc.parsed_summary}</div>}
+                        <TripDocumentSummary doc={doc} itemById={itemById} b={bi} />
                         <div className="trip-doc-badges">
                           <span className="badge">{t(`tripDocKind_${doc.doc_kind}`)}</span>
                         </div>
@@ -771,7 +767,7 @@ export function GuestTripCoopView({
           </div>
         )}
 
-        <TripDocPreviewModal doc={previewDoc} codeParam={passcode} t={t} onClose={() => setPreviewDoc(null)} />
+        <TripDocPreviewModal doc={docs.find((d) => d.id === previewDoc?.id) ?? null} codeParam={passcode} t={t} onClose={() => setPreviewDoc(null)} />
       </div>
     </div>
   );

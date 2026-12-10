@@ -1,11 +1,29 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, useLayoutEffect, type MutableRefObject } from "react";
 import type { AppState, Bi, Cabin, Locale, MinimalTone, Skin } from "./types";
 
 export interface ToastOpts {
   undoTrashId?: number;
 }
 
+export interface AgentPageSelection {
+  tab?: string;
+  scope?: string;
+  project_id?: number;
+  ledger_id?: number;
+  task_id?: number;
+  date?: string;
+  traveler?: string;
+  document_id?: string;
+}
+
+export interface ActiveAgentPage {
+  userId: number;
+  cabin: Cabin;
+  selection: AgentPageSelection;
+}
+
 export interface Ctx {
+  agentPage: MutableRefObject<ActiveAgentPage | null>;
   locale: Locale;
   t: (key: string, vars?: Record<string, string | number>) => string;
   b: (value: Bi) => string;
@@ -42,4 +60,17 @@ export function useApp(): Ctx {
   const ctx = useContext(AppContext);
   if (!ctx) throw new Error("AppContext missing");
   return ctx;
+}
+
+/** Publish committed UI selections only while their owner is mounted. */
+export function useAgentPage(selection: AgentPageSelection | null) {
+  const { agentPage, cabin, state } = useApp();
+  useLayoutEffect(() => {
+    if (!selection) return;
+    const entry = { userId: state.user.id, cabin, selection };
+    agentPage.current = entry;
+    return () => {
+      if (agentPage.current === entry) agentPage.current = null;
+    };
+  }, [agentPage, cabin, selection, state.user.id]);
 }

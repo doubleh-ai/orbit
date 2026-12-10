@@ -1,4 +1,4 @@
-import { isCacheableApiGet, readApiJsonSnapshot, saveApiJsonSnapshot } from "./offlineVault";
+import { clearAllOfflineCaches, currentOfflineEpoch, forgetDeniedSnapshot, isCacheableApiGet, readApiJsonSnapshot, saveApiJsonSnapshot } from "./offlineVault";
 import type { ChatStreamDone, ChatStreamPacket } from "./types";
 
 export class ApiError extends Error {
@@ -18,6 +18,7 @@ export async function api<T = unknown>(
   body?: unknown,
   extraHeaders?: Record<string, string>,
 ): Promise<T> {
+  const epoch = currentOfflineEpoch();
   const canOfflineCache = method === "GET" && isCacheableApiGet(path);
   let response: Response;
   try {
@@ -28,13 +29,14 @@ export async function api<T = unknown>(
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch (networkErr) {
-    if (canOfflineCache) {
+    if (canOfflineCache && currentOfflineEpoch() === epoch) {
       const cached = await readApiJsonSnapshot<T>(path);
       if (cached !== undefined) return cached;
     }
     throw networkErr;
   }
   if (!response.ok) {
+    if (canOfflineCache && epoch === currentOfflineEpoch()) await forgetDeniedSnapshot(path, response.status).catch(() => undefined);
     let detail = response.statusText;
     try {
       const data = await response.json();
@@ -45,7 +47,10 @@ export async function api<T = unknown>(
     throw new ApiError(response.status, detail);
   }
   const data = (await response.json()) as T;
-  if (canOfflineCache) {
+  if (method === "POST" && /^\/api\/auth\/(login|register|demo)$/.test(path)) {
+    await clearAllOfflineCaches(false);
+  }
+  if (canOfflineCache && epoch === currentOfflineEpoch()) {
     if (response.headers.get("X-Orbit-Offline") === "1") {
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("orbit:offline-served", { detail: { path } }));

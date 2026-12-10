@@ -18,7 +18,7 @@ import re
 import sys
 from pathlib import Path
 
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -128,7 +128,7 @@ def run_suite() -> dict:
 
                 page.evaluate("""async () => {
                     await fetch('/api/auth/demo', { method: 'POST' });
-                    localStorage.setItem('orbit.seen_release', 'v0.17.2');
+                    localStorage.setItem('orbit.seen_release', 'v0.18.0');
                 }""")
                 page.reload(wait_until="networkidle")
                 page.wait_for_timeout(160)
@@ -309,8 +309,9 @@ def run_suite() -> dict:
                     page.wait_for_timeout(140)
                     page.locator(".life-view input:visible").first.fill("E2E 冥想")
                     page.get_by_role("button", name="添加习惯").click()
-                    page.wait_for_timeout(220)
-                    if "E2E 冥想" not in (page.locator(".life-view").text_content() or ""):
+                    try:
+                        page.locator(".life-view").get_by_text("E2E 冥想", exact=True).first.wait_for(timeout=5000)
+                    except PlaywrightTimeoutError:
                         findings.append("[desktop:life] added habit not visible")
 
                     # Agents Minimal + Warm Stone persistence + English mode check

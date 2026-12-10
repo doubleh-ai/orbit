@@ -20,7 +20,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { api, ApiError } from "../api";
-import { useApp } from "../ctx";
+import { useAgentPage, useApp } from "../ctx";
 import { shortDate, tzCity } from "../time";
 import type { ProjectHealth, Task } from "../types";
 import { Empty, Modal, Seg, Select } from "../ui";
@@ -136,6 +136,12 @@ export function WorkView() {
   const focusMinTotal = cycleTasks.reduce((sum, tk) => sum + (tk.actual_focus_min ?? 0), 0);
 
   const activeTask = state.tasks.find((task) => task.id === taskId);
+  useAgentPage({
+    tab: viewMode,
+    scope: scope === "all" || scope === "unassigned" ? scope : "project",
+    project_id: activeTask ? activeTask.project_id ?? undefined : project?.id,
+    task_id: activeTask?.id,
+  });
   const hasFilters = priorityFilter !== "" || search !== "" || activeMsFilter !== "";
   const agents = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
   const canWrite = (task: Task) => task.project_id == null || state.projects.some((p) => p.id === task.project_id && p.role !== "viewer");

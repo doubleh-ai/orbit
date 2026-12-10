@@ -13,7 +13,8 @@ import unicodedata
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import geo_catalog, ops, timezones
+from . import geo_catalog, ops, timezones, trip_locations
+from .trip_calendar import ensure_trip_date as ensure_trip_date
 
 AIRPORTS: dict[str, dict] = {
     "PVG": {"city_zh": "上海浦东", "city_en": "Shanghai Pudong", "tz": "Asia/Shanghai", "lat": 31.1443, "lon": 121.8083},
@@ -500,6 +501,7 @@ def parse_booking(
     use_gateway: bool = True,
 ) -> dict:
     combined = f"{text or ''}\n{filename or ''}".strip()
+    booking_date = _extract_iso_date_hint(text or "", trip_start)
     llm = _try_gemini_booking(text, image_data_url, trip_tz) if use_gateway else None
     if llm:
         llm.setdefault("day_index", 1)
@@ -539,6 +541,7 @@ def parse_booking(
         end_day = _infer_stay_end_day(combined, day_index, trip_start, trip_days)
         return {
             "kind": "stay",
+            "date": booking_date,
             "day_index": day_index,
             "end_day": end_day,
             "badge": badge,
@@ -589,6 +592,7 @@ def parse_booking(
 
     return {
         "kind": "transit",
+        "date": booking_date,
         "day_index": day_index,
         "badge": badge,
         "title_zh": f"{orig_info['city_zh']} {orig_code} → {dest_info['city_zh']} {dest_code}",
@@ -862,6 +866,8 @@ def normalize_booking_draft(
 
     return {
         "kind": kind,
+        "address": str(raw.get("address") or "")[:400],
+        "date": str(raw.get("date") or "").strip(),
         "day_index": day_index,
         "end_day": end_day if kind == "stay" else 0,
         "badge": badge,
@@ -1105,7 +1111,19 @@ def local_packing(context: dict) -> list[dict]:
     ]
 
 
+_TOKYO_GRAND = "東京グランドホテル"
+_TOKYO_GRAND_ADDRESSES = ("〒105-0014 東京都港区芝2丁目5-2", "2-5-2 Shiba, Minato-ku, Tokyo",
+                         "2-5-2 Shiba, Minato City, Tokyo", "2-5-2 Shiba, Minato, Tokyo")
 SPOT_COORDS: list[tuple[str, float, float, str, str, str]] = [
+    # Hotel postal address: https://www.tokyogrand.gr.jp/access/
+    # Facility pin: https://www.mapion.co.jp/phonebook/M05001/13103/ILSP0000629782_ipclm/
+    ("東京グランドホテル|东京大酒店|東京大酒店|tokyo grand hotel", 35.65274065, 139.75114537,
+     _TOKYO_GRAND, _TOKYO_GRAND_ADDRESSES[0], "都営三田線・芝公園駅 A1"),
+    # Official address: https://www.jrhotels.co.jp/tower/english/contact/
+    # Facility location: https://www.openstreetmap.org/way/1107957976
+    ("jr tower hotel nikko sapporo|札幌\\s*jr\\s*(?:tower|大厦)\\s*日航酒店|jrタワーホテル日航札幌",
+     43.06822, 141.35238, "JRタワーホテル日航札幌", "〒060-0005 北海道札幌市中央区北5条西2丁目5",
+     "JR札幌駅 東改札・南口"),
     ("柊家|hiiragiya", 35.0098, 135.7662, "柊家旅館", "〒604-8094 京都市中京区麩屋町通姉小路上ル中白山町277", "请出示给司机：京都中京区 麸屋町通 柊家旅馆"),
     ("祇园|gion", 35.0037, 135.7786, "祇園・花見小路", "〒605-0074 京都市東山区祇園町南側", "花见小路附近，傍晚步行游览"),
     ("哲学之道|philosopher", 35.0268, 135.7955, "哲学の道", "〒606-8406 京都市左京区浄土寺石橋町〜若王子町", "银阁寺南侧起沿疏水步行"),
@@ -1159,38 +1177,42 @@ FX_TO_CNY: dict[str, float] = {
 }
 
 
-def resolve_spot_and_card(item: dict, base_lat: float, base_lon: float, city_zh: str, city_en: str) -> dict:
-    hay = f"{item.get('title_zh', '')} {item.get('title_en', '')} {item.get('meta_zh', '')}".lower()
-    for pat, lat, lon, local_name, local_addr, local_note in SPOT_COORDS:
-        if re.search(pat, hay, re.I):
-            return {
-                "lat": lat, "lon": lon,
-                "local_name": local_name,
-                "local_address": local_addr,
-                "local_note": local_note,
-            }
-    raw_title = (item.get("title_zh") or item.get("title_en") or "").strip()
-    if raw_title:
-        hit = geo_catalog.geocode_place(raw_title, hint_lat=base_lat, hint_lon=base_lon)
-        if hit and _haversine_km(base_lat, base_lon, hit["lat"], hit["lon"]) <= 250.0:
-            return {
-                "lat": hit["lat"],
-                "lon": hit["lon"],
-                "local_name": item.get("title_en") or item.get("title_zh") or hit["name_en"],
-                "local_address": hit["address"] or f"{city_en} / {city_zh}",
-                "local_note": item.get("meta_zh") or item.get("meta_en") or f"{city_zh} · {item.get('start_time') or ''}".strip(" ·"),
-            }
-    # Deterministic offset near city center so user-added stops plot cleanly without overlapping
-    seed_val = sum(ord(ch) for ch in hay) or 17
-    dlat = ((seed_val % 19) - 9) * 0.0042
-    dlon = (((seed_val // 7) % 19) - 9) * 0.0048
-    return {
-        "lat": round(base_lat + dlat, 4),
-        "lon": round(base_lon + dlon, 4),
-        "local_name": item.get("title_en") or item.get("title_zh") or city_en,
-        "local_address": f"{city_en} / {city_zh}",
-        "local_note": item.get("meta_zh") or item.get("meta_en") or f"{city_zh} · {item.get('start_time') or ''}".strip(" ·"),
-    }
+def resolve_spot_and_card(item: dict) -> dict:
+    title = (item.get("title_zh") or item.get("title_en") or "").strip()
+    names = f"{title} {item.get('title_en') or ''}"
+    note = item.get("meta_zh") or item.get("meta_en") or ""
+    address = (item["address"] if "address" in item else trip_locations.legacy_address(note)) or ""
+    address = address.strip()
+    location_note = {"zh": trip_locations.location_note(item.get("meta_zh")), "en": trip_locations.location_note(item.get("meta_en"))}
+    note = location_note["zh"] or location_note["en"]
+    card = {"address": address, "local_name": title, "local_address": address, "local_note": note, "location_note": location_note}
+    coords = trip_locations.explicit_coordinates(address)
+    if coords is not None:
+        return {**card, "lat": coords[0], "lon": coords[1], "position_source": "coordinates"}
+    for pat, lat, lon, name, addr, hint in SPOT_COORDS:
+        if address:
+            variants = _TOKYO_GRAND_ADDRESSES if name == _TOKYO_GRAND else (addr,)
+            if not trip_locations.same_address(address, variants):
+                continue
+        else:
+            # District and airport aliases are useful for activities, but cannot locate a hotel in that district.
+            if item["kind"] == "stay" and name != _TOKYO_GRAND and not re.search("旅館|ホテル", name):
+                continue
+            if not re.search(pat, names, re.I):
+                continue
+            if name == _TOKYO_GRAND:
+                # A similarly named annex or a different city's hotel needs its own evidence.
+                extra = re.sub(pat + "|酒店入住|入住|住宿|check[ -]?in", "", names, flags=re.I)
+                if re.search(r"\w", extra):
+                    continue
+        return {**card, "lat": lat, "lon": lon, "local_name": name, "local_address": address or addr,
+                "local_note": note or hint, "position_source": "catalog"}
+    if title and not address:
+        hit = geo_catalog.geocode_place(title, exact_venue=True)
+        if hit and -90 <= hit["lat"] <= 90 and -180 <= hit["lon"] <= 180:
+            return {**card, "lat": hit["lat"], "lon": hit["lon"], "local_address": hit["address"],
+                    "position_source": "geocoder"}
+    return {**card, "position_source": "unresolved"}
 
 
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -1471,10 +1493,12 @@ def build_route_map(project: dict, items: list[dict]) -> dict:
     )
 
     stops: list[dict] = []
+    unlocated = []
+    stops_by_day = {}
     for it in local_items:
-        geo = resolve_spot_and_card(it, base_lat, base_lon, city_zh, city_en)
+        geo = resolve_spot_and_card(it)
         it_travelers = parse_travelers_json(it.get("travelers") if "travelers" in it else it.get("travelers_json"))
-        stops.append({
+        stop = {
             "id": it["id"],
             "day": int(it["day_index"] or 1),
             "end_day": int(it.get("end_day") or 0),
@@ -1485,13 +1509,15 @@ def build_route_map(project: dict, items: list[dict]) -> dict:
             "title": {"zh": it["title_zh"], "en": it["title_en"]},
             "meta": {"zh": it.get("meta_zh", ""), "en": it.get("meta_en", "")},
             **geo,
-        })
+        }
+        (unlocated if geo["position_source"] == "unresolved" else stops).append(stop)
+        stops_by_day.setdefault(stop["day"], []).append(stop)
 
     if not stops:
         if transit_stops:
             return {
                 "city": {"zh": city_zh, "en": city_en},
-                "mode": "transit",
+                "mode": "transit", "unlocated_stops": unlocated,
                 "stops": transit_stops,
                 "legs": transit_legs,
                 "warnings": [],
@@ -1499,21 +1525,20 @@ def build_route_map(project: dict, items: list[dict]) -> dict:
                 "bbox": transit_bbox,
                 "transit_bbox": transit_bbox,
             }
-        return {"city": {"zh": city_zh, "en": city_en}, "mode": "empty", "stops": [], "legs": [], "warnings": [], "total_km": 0.0}
+        return {"city": {"zh": city_zh, "en": city_en}, "mode": "empty", "unlocated_stops": unlocated, "stops": [], "legs": [], "warnings": [], "total_km": 0.0}
 
     local_bbox = _project_coords(stops, pad_x=96.0, pad_y=68.0, min_sep=64.0)
 
     legs: list[dict] = []
     warnings: list[dict] = []
-    by_day: dict[int, list[dict]] = {}
-    for s in stops:
-        by_day.setdefault(s["day"], []).append(s)
 
     total_km = 0.0
-    for day_num in sorted(by_day):
-        day_stops = by_day[day_num]
+    for day_num in sorted(stops_by_day):
+        day_stops = stops_by_day[day_num]
         day_km = 0.0
         for a, b in zip(day_stops, day_stops[1:]):
+            if "lat" not in a or "lat" not in b:
+                continue
             km = _haversine_km(a["lat"], a["lon"], b["lat"], b["lon"])
             mins = max(6, int(round(km * 3.8 + 6)))
             total_km += km
@@ -1537,6 +1562,7 @@ def build_route_map(project: dict, items: list[dict]) -> dict:
     out = {
         "city": {"zh": city_zh, "en": city_en},
         "mode": "local",
+        "unlocated_stops": unlocated,
         "stops": stops,
         "legs": legs,
         "warnings": warnings,

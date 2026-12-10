@@ -1,7 +1,7 @@
 import { Archive, ArchiveRestore, Check, Moon, Pencil, Plus, Shield, Sparkles, Sunrise, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../api";
-import { useApp } from "../ctx";
+import { useAgentPage, useApp } from "../ctx";
 import type { Habit, JournalEntry, VaultItem } from "../types";
 import { Empty, Modal, Seg, Select } from "../ui";
 import { useUiState } from "../uiCache";
@@ -15,6 +15,7 @@ const MOODS: JournalEntry["mood"][] = ["energized", "calm", "focused", "tired", 
 export function LifeView() {
   const { state, t } = useApp();
   const [tab, setTab] = useUiState<"routines" | "habits" | "vault">(state.user.id, "life.tab", "routines");
+  useAgentPage({ tab });
 
   useEffect(() => {
     try {

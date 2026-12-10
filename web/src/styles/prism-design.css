@@ -471,7 +471,11 @@ input.plain:focus-visible { outline: none; }
 .pass-foot-info { flex: 1 1 180px; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .pass-foot-info strong { font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .pass-actions, .day-item-acts, .trip-head-acts { display: inline-flex; align-items: center; gap: 2px; flex: none; }
-.stay { display: flex; align-items: center; gap: 12px; }
+.stay { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px 12px; }
+.stay-info { min-width: 0; overflow-wrap: anywhere; }
+.stay-footer { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.stay-actions { display: flex; flex: none; align-items: center; gap: 8px; margin-inline-start: auto; }
+.stay-actions > .icon-btn { width: 44px; height: 44px; }
 .day header { display: flex; justify-content: space-between; padding: 12px 16px 0; align-items: baseline; } .day ol { list-style: none; margin: 0; padding: 8px 16px 14px; display: grid; gap: 2px; } .day form { padding: 0 16px 14px; }
 .day li { display: flex; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--border); min-width: 0; } .day li:last-child { border-bottom: 0; } .day .when { width: 46px; font-family: var(--mono); font-size: 12.5px; color: var(--accent); font-weight: 600; flex: none; } .day .hint { color: var(--amber); font-family: var(--mono); font-size: 11.5px; white-space: nowrap; flex: none; }
 .check { cursor: pointer; position: relative; } .check input { position: absolute; opacity: 0; } .box { width: 19px; height: 19px; border-radius: 6px; border: 1.5px solid var(--border2); display: grid; place-items: center; color: transparent; flex: none; transition: all 0.15s; background: var(--surface); }
@@ -647,6 +651,9 @@ html:not(.dark):not([data-skin="minimal"]) .memory-duty { --memory-paper: #faf9f
 .chat-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .chat-thumb > span { padding: 2px; font-size: 9px; line-height: 1.1; white-space: normal; overflow-wrap: anywhere; }
 .chat-bullets { padding-inline-start: 17px; margin: 6px 0 0; font-size: 12.5px; }
+.chat-workspace-sources { margin-top: 8px; }
+.chat-workspace-sources > small { color: var(--text2); font-weight: 550; }
+.chat-workspace-sources .chat-citations { margin-top: 3px; }
 .chat-citations { display: flex; flex-wrap: wrap; gap: 5px; list-style: none; padding: 0; margin: 7px 0 0; }
 .chat-citations li {
   max-width: 100%; padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border);
@@ -730,7 +737,9 @@ html.dark .dock-composer-box {
 .dock-file-overlay { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 0; }
 .dock-composer .icon-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .dock-attachments { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 2px 4px; margin: 0; }
-.dock-attachments li { position: relative; }
+.dock-attachments li { position: relative; display: grid; justify-items: start; gap: 3px; }
+.chat-attachment-visibility { appearance: none; padding: 3px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg2); color: var(--text2); font: inherit; font-size: 11px; cursor: pointer; }
+.chat-attachment-visibility[aria-pressed="true"] { color: var(--accent); }
 .dock-attachments .chat-thumb { width: 46px; height: 46px; border-radius: 10px; }
 .chat-remove.icon-btn {
   position: absolute; inset: -5px -5px auto auto; width: 18px; height: 18px; border-radius: 50%;
@@ -830,8 +839,7 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
 /* life vault & channels webhook */
 .vault-form { display: grid; grid-template-columns: minmax(0, 1.4fr) 128px 144px auto; gap: 8px; align-items: center; }
 .vault-row { flex-wrap: wrap; }
-.vault-row > .grow, .row-gap.wrap > .grow, .stay > .grow { flex: 1 1 200px; min-width: 160px; }
-.stay { flex-wrap: wrap; }
+.vault-row > .grow, .row-gap.wrap > .grow { flex: 1 1 200px; min-width: 160px; }
 .webhook-in { flex: 1 1 200px; min-width: 140px; max-width: 320px; font-size: 12.5px; }
 
 /* finops responsive table & driver actions */

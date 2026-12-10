@@ -1,17 +1,18 @@
-import { useCallback, useEffect, useState, type ClipboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent } from "react";
 import { AlertTriangle, Check, Download, FileText, GitBranch, GitMerge, HardDrive, PackageCheck, Pencil, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
 import { api } from "../api";
-import { useApp } from "../ctx";
+import { useAgentPage, useApp } from "../ctx";
 import { cacheFileUrl, cacheTripOfflinePack, canonicalFileCacheUrl, useOfflineVaultStats } from "../offlineVault";
-import { clockIn, fmtDuration, offsetLabel, shortDate, tzCity, zonedInstant } from "../time";
-import { buildExternalMapLinks } from "../geo/worldLand";
+import { fmtDuration, offsetLabel, tzCity, zonedInstant } from "../time";
+import { itemStubs, linkedTripItemIds, tripDocumentsByItem } from "../tripDocuments";
+import { buildExternalMapLinks, searchExternalMapLinks } from "../geo/worldLand";
 import { RouteMapCanvas, type MapStyleMode } from "./RouteMapCanvas";
-import type { BookingDraft, BookingParseResponse, ChatEngineMeta, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripDocument, TripExpenseItem, TripHubState, TripItem, TripLinkedDoc, TripTraveler } from "../types";
+import type { BookingDraft, BookingParseResponse, ChatEngineMeta, DocumentVisibility, FlightOption, FlightSearchResult, RadarData, RouteMapData, RouteStop, TripDocument, TripExpenseItem, TripHubState, TripItem, TripLinkedDoc, TripTraveler, UnlocatedRouteStop } from "../types";
 import { Empty, Modal, Seg, Select, Switch, TzDot } from "../ui";
 import { useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { TrashButton } from "./TrashModal";
-import { readFileAsDataUrl, TripCoopShareModal, TripDocPreviewModal, TripTodosMemoPanel, TripVaultPanel } from "./TripHubPanels";
+import { readFileAsDataUrl, TripCoopShareModal, TripDocPreviewModal, TripStubButtons, TripTodosMemoPanel, TripVaultPanel } from "./TripHubPanels";
 import {
   BedIcon, CheckIcon, CloudIcon, CopyIcon, ExternalIcon, MapPinIcon, PaperclipIcon, PlusIcon, RadarIcon, SearchIcon, ShieldIcon, TripIcon,
 } from "./Icons";
@@ -112,27 +113,51 @@ function TravelerAssignPicker({
   );
 }
 
+function calendarDay(start: string | undefined, day: number) {
+  if (!start || !Number.isInteger(day) || day < 1) return "";
+  return new Date(Date.parse(start) + (day - 1) * 86400000).toISOString().slice(0, 10);
+}
+
+function dayIndexForDate(start: string | undefined, date: string, fallback: number) {
+  if (!start || !date) return fallback;
+  return Math.max(1, Math.min(60, 1 + Math.round((Date.parse(date) - Date.parse(start)) / 86400000)));
+}
+
+type MapStop = RouteStop | UnlocatedRouteStop;
+
+function consistentLocalStops(map: RouteMapData, items: TripItem[]) {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const locals: MapStop[] = [...map.stops.filter((s) => s.kind !== "transit"), ...(map.unlocated_stops ?? [])];
+  return locals.length === items.filter((i) => i.kind === "stay" || i.kind === "activity").length && locals.every((stop) => {
+    const item = byId.get(stop.id);
+    if (!item || stop.day !== item.day || stop.title.zh !== item.title.zh || stop.title.en !== item.title.en) return false;
+    if (item.address) return item.address === stop.address;
+    return !stop.address || [item.meta.zh, item.meta.en].some((note) => note.includes(stop.address!));
+  });
+}
+
 function Transit({
   item, date, canWrite, roster, onEdit, onDelete, onOpenStub,
 }: {
   item: TripItem; date: string; canWrite: boolean; roster: TripTraveler[]; onEdit: () => void; onDelete: () => void; onOpenStub?: (doc: TripLinkedDoc) => void;
 }) {
-  const { b, t, locale } = useApp();
+  const { b, t } = useApp();
   const codes = `${item.title.en} ${item.title.zh}`.match(/\b[A-Z]{3}\b/g) ?? [];
   const originCode = item.origin_code || codes[0] || "—";
   const destCode = item.dest_code || codes[1] || "—";
-  const depart = zonedInstant(date, item.start, item.origin_tz);
-  const arriveDate = item.day_offset ? new Date(Date.parse(date) + item.day_offset * 86400000).toISOString().slice(0, 10) : date;
-  const arrive = zonedInstant(arriveDate, item.end, item.dest_tz);
-  const metaLine = [b(item.meta), shortDate(date, locale), t("localTimes")].filter(Boolean).join(" · ");
+  const depart = date && item.start && item.origin_tz ? zonedInstant(date, item.start, item.origin_tz) : null;
+  const arriveDate = calendarDay(date, 1 + item.day_offset);
+  const arrive = arriveDate && item.end && item.dest_tz ? zonedInstant(arriveDate, item.end, item.dest_tz) : null;
+  const metaLine = [b(item.meta), t("localTimes")].filter(Boolean).join(" · ");
   return (
     <article className="pass card" data-trip-item-id={item.id} aria-label={b(item.title)}>
       <div className="pass-main">
         <div className="pass-end">
           <small>{item.origin_tz.split("/").pop()?.replace("_", " ")}</small>
           <strong className="tnum">{originCode}</strong>
-          <span className="tnum big">{clockIn(depart, item.origin_tz)}</span>
-          <small className="tnum">{offsetLabel(depart, item.origin_tz)}</small>
+          <span className="tnum big">{item.start || "—"}</span>
+          {date && <time className="small tnum" dateTime={date}>{date}</time>}
+          <small className="tnum">{depart !== null && offsetLabel(depart, item.origin_tz)}</small>
         </div>
         <div className="pass-mid">
           <span className="badge tnum">{item.badge}</span>
@@ -142,8 +167,9 @@ function Transit({
         <div className="pass-end right">
           <small>{item.dest_tz.split("/").pop()?.replace("_", " ")}</small>
           <strong className="tnum">{destCode}</strong>
-          <span className="tnum big">{clockIn(arrive, item.dest_tz)}{item.day_offset > 0 && <sup>+{item.day_offset}d</sup>}</span>
-          <small className="tnum">{offsetLabel(arrive, item.dest_tz)}</small>
+          <span className="tnum big">{item.end || "—"}{item.day_offset > 0 && <sup>+{item.day_offset}d</sup>}</span>
+          {arriveDate && <time className="small tnum" dateTime={arriveDate}>{arriveDate}</time>}
+          <small className="tnum">{arrive !== null && offsetLabel(arrive, item.dest_tz)}</small>
         </div>
       </div>
       <footer>
@@ -155,11 +181,7 @@ function Transit({
           <span className="muted">{metaLine}</span>
         </div>
         <div className="row-gap">
-          {item.linked_doc && onOpenStub && (
-            <button type="button" className="trip-stub-chip" onClick={() => onOpenStub(item.linked_doc!)}>
-              <FileText size={12} strokeWidth={1.8} /> {t("tripStubBtn")}
-            </button>
-          )}
+          {onOpenStub && <TripStubButtons docs={itemStubs(item)} label={t("tripStubBtn")} onOpen={onOpenStub} />}
           {canWrite && (
             <div className="pass-actions">
               <button type="button" className="icon-btn sm" onClick={onEdit} aria-label={t("editBooking")} title={t("editBooking")}>
@@ -218,6 +240,8 @@ export function TripsView() {
   const [pid, setPid] = useUiState<number | null>(uid, "trips.pid", null);
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importVisibility, setImportVisibility] = useState<DocumentVisibility | null>(null);
+  const bookingVisibility = importVisibility ?? state.user.trip_document_visibility ?? "private";
   const [rawText, setRawText] = useState("");
   const [shotName, setShotName] = useState("");
   const [shotData, setShotData] = useState("");
@@ -228,8 +252,11 @@ export function TripsView() {
   const [committing, setCommitting] = useState(false);
 
   const [radar, setRadar] = useState<RadarData | null>(null);
-  const [routeMap, setRouteMap] = useState<RouteMapData | null>(null);
-  const [hub, setHub] = useState<TripHubState | null>(null);
+  const [routeSnapshot, setRouteSnapshot] = useState<{ key: string; map: RouteMapData | null } | null>(null);
+  const [routeAttempt, setRouteAttempt] = useState(0);
+  const [hubSnapshot, setHub] = useState<TripHubState | null>(null);
+  const [hubFailedFor, setHubFailedFor] = useState<number | null>(null);
+  const hubRequest = useRef(0);
   const [coopOpen, setCoopOpen] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<(TripDocument | TripLinkedDoc) | null>(null);
   const [subTab, setSubTab] = useUiState<"overview" | "vault" | "memo" | "map" | "ledger">(uid, "trips.subTab", "overview");
@@ -243,7 +270,8 @@ export function TripsView() {
     return "real";
   });
   const [activeLegSeq, setActiveLegSeq] = useState<number | null>(null);
-  const [driverStop, setDriverStop] = useState<RouteStop | null>(null);
+  const [driverSelection, setDriverSelection] = useState<{ tripId: number; id: number; kind: string } | null>(null);
+  const [focusAddressId, setFocusAddressId] = useState<number | null>(null);
   const [expTitle, setExpTitle] = useState("");
   const [expAmt, setExpAmt] = useState("");
   const [expCur, setExpCur] = useState("JPY");
@@ -266,9 +294,9 @@ export function TripsView() {
   const [expenseToDelete, setExpenseToDelete] = useState<TripExpenseItem | null>(null);
   const [deletingExpense, setDeletingExpense] = useState(false);
   const [editingItem, setEditingItem] = useState<{
-    id: number; kind: TripItem["kind"]; day: number; end_day: number; badge: string; title: string;
+    id: number; kind: TripItem["kind"]; day: number; date: string; end_day: number; badge: string; title: string;
     start: string; end: string; origin_tz: string; dest_tz: string; day_offset: number; meta: string;
-    travelers: string[];
+    travelers: string[]; address: string; initialAddress: string;
   } | null>(null);
   const [savingItem, setSavingItem] = useState(false);
   const [itemToDelete, setItemToDelete] = useState<TripItem | null>(null);
@@ -292,15 +320,104 @@ export function TripsView() {
   const offlineVault = useOfflineVaultStats();
 
   const trip = trips.find((p) => p.id === pid) ?? trips[0];
-  const items = trip ? state.trip_items.filter((i) => i.project_id === trip.id) : [];
+  const hub = hubSnapshot?.project_id === trip?.id ? hubSnapshot : null;
+  const tripItems = trip ? state.trip_items.filter((i) => i.project_id === trip.id) : [];
+  const routeItems = tripItems.filter((i) => !i.packing_category && i.kind !== "checklist" && (activeTrack === "all" || !i.travelers?.length || i.travelers.includes(activeTrack)));
+  const routeKey = JSON.stringify([uid, trip?.id, activeTrack, trip?.name, trip?.destination, trip?.timezone, routeItems.map((i) =>
+    [i.id, i.kind, i.day, i.end_day, i.title, i.meta, i.address, i.badge, i.start, i.end, i.origin_code, i.dest_code])]);
+  const routeMap = routeSnapshot?.key === routeKey ? routeSnapshot.map : null;
+  const driverStop: MapStop | null = routeMap && driverSelection?.tripId === trip?.id
+    ? [...routeMap.stops, ...(routeMap.transit_stops ?? []), ...(routeMap.unlocated_stops ?? [])]
+      .find((s) => s.id === driverSelection?.id && s.kind === driverSelection.kind) ?? null : null;
+  function setDriverStop(stop: MapStop | null) {
+    setDriverSelection(stop && trip ? { tripId: trip.id, id: stop.id, kind: stop.kind } : null);
+  }
+  const visibleStubs = hub ? tripDocumentsByItem(hub.documents) : null;
+  const items = visibleStubs
+    ? tripItems.map((item) => ({ ...item, linked_docs: visibleStubs.get(item.id) ?? [] }))
+    : tripItems;
   const canWrite = trip ? trip.role !== "viewer" : false;
+  const bookingsRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const list = bookingsRef.current;
+    const perch = document.querySelector<HTMLElement>(".companion-perch");
+    if (!list || !perch || !canWrite || subTab !== "overview") return;
+    const actions = list.querySelectorAll<HTMLElement>(".stay-actions");
+    if (!actions.length) return;
+    const touch = window.matchMedia("(pointer: coarse), (max-width: 767px)");
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const anchor = perch.getBoundingClientRect();
+      let bottom = anchor.bottom;
+      if (touch.matches) {
+        // The fixed anchor stays put. Only its children lift above an overlapping touch target.
+        for (let i = actions.length - 1; i >= 0; i--) {
+          const r = actions[i].getBoundingClientRect();
+          if (r.right >= anchor.left - 6 && r.left <= anchor.right + 6 &&
+              r.top < bottom + 6 && r.bottom > bottom - anchor.height - 6) {
+            bottom = r.top - 6;
+          }
+        }
+      }
+      perch.style.setProperty("--stay-perch-offset", `${Math.round(bottom - anchor.bottom)}px`);
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+    const resize = new ResizeObserver(schedule);
+    resize.observe(list);
+    resize.observe(perch);
+    document.addEventListener("scroll", schedule, { capture: true, passive: true });
+    window.addEventListener("resize", schedule);
+    touch.addEventListener("change", schedule);
+    update();
+    return () => {
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+      document.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
+      touch.removeEventListener("change", schedule);
+      perch.style.removeProperty("--stay-perch-offset");
+    };
+  }, [canWrite, trip?.id, activeTrack, subTab, state.trip_items]);
+
   const roster: TripTraveler[] = trip
     ? (trip.travelers && trip.travelers.length > 0
       ? trip.travelers
       : trip.members.map((m) => ({ username: m.username.toLowerCase(), display_name: m.display_name, role: m.role })))
     : [];
   const myUsername = state.user.username.toLowerCase();
+  const previewBelongsToTrip = previewDoc && (hub
+    ? hub.documents.some((doc) => doc.id === previewDoc.id)
+    : hubFailedFor !== trip?.id && items.some((item) => itemStubs(item).some((doc) => doc.id === previewDoc.id)));
+  useAgentPage({
+    project_id: trip?.id,
+    tab: subTab,
+    traveler: roster.find((member) => member.username === activeTrack)?.username,
+    document_id: previewBelongsToTrip ? previewDoc.id : undefined,
+  });
 
+  useEffect(() => { setPreviewDoc(null); }, [uid, trip?.id]);
+  useEffect(() => {
+    const focusAddress = (event: Event) => {
+      const id = (event as CustomEvent<number>).detail;
+      if (Number.isSafeInteger(id) && id > 0) setFocusAddressId(id);
+    };
+    window.addEventListener("orbit:focus-trip-address", focusAddress);
+    return () => window.removeEventListener("orbit:focus-trip-address", focusAddress);
+  }, []);
+  useEffect(() => {
+    if (focusAddressId === null) return;
+    const item = state.trip_items.find((it) => it.id === focusAddressId && (it.kind === "stay" || it.kind === "activity"));
+    if (!item) return;
+    setPid(item.project_id);
+    setActiveTrack((track) => !item.travelers?.length || item.travelers.includes(track) ? track : "all");
+    setMapDay(item.day);
+    setMapScope("local");
+    setActiveLegSeq(null);
+    setDriverSelection(null);
+    setSubTab("map");
+    setFocusAddressId(null);
+  }, [focusAddressId, state.trip_items, setPid, setMapDay, setMapScope, setSubTab]);
   useEffect(() => {
     if (activeTrack !== "all" && !roster.some((tv) => tv.username === activeTrack)) {
       setActiveTrack("all");
@@ -344,14 +461,22 @@ export function TripsView() {
 
   const refreshHub = useCallback(async () => {
     if (!trip) return;
+    const request = ++hubRequest.current;
     try {
       const nextHub = await api<TripHubState>(`/api/trips/${trip.id}/hub`);
+      if (request !== hubRequest.current) return;
       setHub(nextHub);
-    } catch { /* ignore */ }
-  }, [trip?.id]);
+      setHubFailedFor(null);
+    } catch {
+      if (request !== hubRequest.current) return;
+      setHub(null);
+      setHubFailedFor(trip.id);
+    }
+  }, [uid, trip?.id]);
 
   useEffect(() => {
     void refreshHub();
+    return () => { hubRequest.current++; };
   }, [refreshHub, state.revision]);
 
   useEffect(() => {
@@ -363,38 +488,22 @@ export function TripsView() {
   useEffect(() => {
     if (!trip) return;
     let alive = true;
-    const mapQs = activeTrack !== "all" ? `?traveler=${encodeURIComponent(activeTrack)}` : "";
-    const cacheKey = `orbit.trip_pack.${state.user.id}.${trip.id}.${activeTrack}`;
+    setRadar(null);
     setFlightDate(trip.end_date || trip.start_date || state.today);
-    Promise.allSettled([
-      api<RadarData>(`/api/trips/${trip.id}/radar`),
-      api<RouteMapData>(`/api/trips/${trip.id}/route-map${mapQs}`),
-    ]).then(([rRes, mRes]) => {
-      if (!alive) return;
-      const nextRadar = rRes.status === "fulfilled" ? rRes.value : null;
-      const nextMap = mRes.status === "fulfilled" ? mRes.value : null;
-      if (nextRadar || nextMap) {
-        if (nextRadar) setRadar(nextRadar);
-        if (nextMap) setRouteMap(nextMap);
-        try {
-          sessionStorage.setItem(cacheKey, JSON.stringify({ radar: nextRadar, routeMap: nextMap }));
-        } catch { /* ignore */ }
-      } else {
-        try {
-          const cached = sessionStorage.getItem(cacheKey);
-          if (cached) {
-            const parsed = JSON.parse(cached) as { radar?: RadarData | null; routeMap?: RouteMapData | null };
-            setRadar(parsed.radar ?? null);
-            setRouteMap(parsed.routeMap ?? null);
-            return;
-          }
-        } catch { /* ignore */ }
-        setRadar(null);
-        setRouteMap(null);
-      }
-    });
+    api<RadarData>(`/api/trips/${trip.id}/radar`).then((next) => { if (alive) setRadar(next); }).catch(() => {});
     return () => { alive = false; };
-  }, [trip?.id, items.length, state.today, state.user.id, activeTrack, state.revision]);
+  }, [trip?.id, state.today, uid, state.revision]);
+
+  useEffect(() => {
+    if (!trip) return;
+    let alive = true;
+    const qs = new URLSearchParams({ location_schema: "2" });
+    if (activeTrack !== "all") qs.set("traveler", activeTrack);
+    api<RouteMapData>(`/api/trips/${trip.id}/route-map?${qs}`).then((next) => {
+      if (alive) setRouteSnapshot({ key: routeKey, map: consistentLocalStops(next, routeItems) ? next : null });
+    }).catch(() => { if (alive) setRouteSnapshot({ key: routeKey, map: null }); });
+    return () => { alive = false; };
+  }, [routeKey, state.revision, routeAttempt]);
 
   async function create(form: HTMLFormElement) {
     const d = new FormData(form);
@@ -410,6 +519,7 @@ export function TripsView() {
 
   function resetImportModal() {
     setImporting(false);
+    setImportVisibility(null);
     setDrafts([]);
     setParsedVaultDocId("");
     setParseEngine(null);
@@ -443,16 +553,16 @@ export function TripsView() {
     setParsing(true);
     try {
       const res = await api<BookingParseResponse>(`/api/trips/${trip.id}/ingest/parse`, "POST", {
-        text: textVal, filename: fileVal, image_data_url: imgVal,
+        text: textVal, filename: fileVal, image_data_url: imgVal, visibility: bookingVisibility,
       });
       const rawList = Array.isArray(res.drafts) && res.drafts.length > 0 ? res.drafts : (res.draft ? [res.draft] : []);
-      const hasSplitTracks = items.some((i) => i.kind !== "checklist" && (i.travelers?.length ?? 0) > 0);
       const list = rawList.map((d) => ({
         ...d,
+        date: d.date || calendarDay(trip.start_date, d.day_index),
         end_day: d.kind === "stay" ? (d.end_day || 0) : 0,
         travelers: d.travelers ?? (
           d.kind === "transit"
-            ? (activeTrack !== "all" ? [activeTrack] : (roster.length >= 2 && hasSplitTracks ? [myUsername] : []))
+            ? (activeTrack !== "all" ? [activeTrack] : (roster.length >= 2 ? [myUsername] : []))
             : []
         ),
       }));
@@ -480,6 +590,7 @@ export function TripsView() {
           await api(`/api/trips/${trip.id}/ingest/commit`, "POST", {
             kind: d.kind,
             day_index: Math.max(1, Math.min(60, d.day_index || 1)),
+            date: d.date || undefined,
             end_day: d.kind === "stay" ? Math.max(0, Math.min(60, d.end_day || 0)) : 0,
             badge: d.badge,
             title_zh: d.title_zh, title_en: d.title_en || d.title_zh,
@@ -488,6 +599,7 @@ export function TripsView() {
             dest_tz: d.dest_tz || trip.timezone,
             day_offset: d.kind === "transit" ? Math.max(0, Math.min(3, d.day_offset || 0)) : 0,
             meta_zh: d.meta_zh, meta_en: d.meta_en || d.meta_zh,
+            address: d.kind !== "transit" ? d.address?.trim() || undefined : undefined,
             vault_doc_id: parsedVaultDocId,
             travelers: d.travelers ?? [],
           });
@@ -570,7 +682,7 @@ export function TripsView() {
       if (diff >= 1 && diff <= 60) dayIdx = diff;
     }
     const ok = await run(() => api(`/api/trips/${trip.id}/ingest/commit`, "POST", {
-      kind: "transit", day_index: dayIdx, badge: f.badge,
+      kind: "transit", day_index: dayIdx, date: flightRes?.date || undefined, badge: f.badge,
       title_zh: f.title_zh, title_en: f.title_en,
       start_time: f.start_time, end_time: f.end_time,
       origin_tz: f.origin_tz, dest_tz: f.dest_tz, day_offset: f.day_offset,
@@ -634,6 +746,7 @@ export function TripsView() {
       id: item.id,
       kind: item.kind,
       day: item.day || 1,
+      date: item.date,
       end_day: item.end_day || 0,
       badge: item.badge || "",
       title: b(item.title),
@@ -643,6 +756,8 @@ export function TripsView() {
       dest_tz: item.dest_tz || (trip?.timezone ?? "Asia/Tokyo"),
       day_offset: item.day_offset || 0,
       meta: b(item.meta),
+      address: item.address || "",
+      initialAddress: item.address || "",
       travelers: item.travelers ?? [],
     });
   }
@@ -653,6 +768,7 @@ export function TripsView() {
     try {
       const payload: Record<string, unknown> = {
         day_index: Math.max(1, Math.min(60, editingItem.day || 1)),
+        date: editingItem.kind === "transit" ? editingItem.date || undefined : undefined,
         end_day: editingItem.kind === "stay" ? Math.max(0, Math.min(60, editingItem.end_day || 0)) : 0,
         badge: editingItem.badge.trim(),
         title: editingItem.title.trim(),
@@ -666,10 +782,13 @@ export function TripsView() {
         payload.dest_tz = editingItem.dest_tz;
         payload.day_offset = Math.max(0, Math.min(3, editingItem.day_offset || 0));
       }
+      const addressChanged = editingItem.address.trim() !== editingItem.initialAddress;
+      if (addressChanged) payload.address = editingItem.address.trim();
       const ok = await run(() => api(`/api/trips/items/${editingItem.id}`, "PATCH", payload));
       if (ok) {
         setEditingItem(null);
-        toast(t("bookingUpdated"));
+        toast(addressChanged && editingItem.address.trim()
+          ? t("mapAddressSaved", { address: editingItem.address.trim() }) : t("bookingUpdated"));
       }
     } finally {
       setSavingItem(false);
@@ -781,6 +900,11 @@ export function TripsView() {
     <Modal title={t("importBooking")} closeLabel={t("close")} onClose={resetImportModal}>
       <div className="stack">
         <p className="muted small">{t("importHint")}</p>
+        <label className="row-gap wrap">
+          <span>{t("tripVaultUploadPrivate")}</span>
+          <Switch label={t("tripVaultUploadPrivate")} checked={bookingVisibility === "private"} disabled={parsing || !!parsedVaultDocId}
+            onChange={(next) => setImportVisibility(next ? "private" : "shared")} />
+        </label>
         <div className="chips">
           <button type="button" className="chip pick" onClick={() => {
             const s = "返程预订确认：NH959 大阪关西 KIX 14:10 → 上海浦东 PVG 16:00 经济舱 23A 行李 23kg";
@@ -901,6 +1025,9 @@ export function TripsView() {
                   <label className="field">{t("bookingTitle")}
                     <input value={locale === "en" ? item.title_en : item.title_zh} onChange={(e) => updateDraft(idx, { title_zh: e.target.value, title_en: e.target.value })} />
                   </label>
+                  {item.kind !== "transit" && <label className="field">{t("mapAddress")}
+                    <input value={item.address || ""} maxLength={400} onChange={(e) => updateDraft(idx, { address: e.target.value })} />
+                  </label>}
                   <div className="grid-2">
                     <label className="field">{t("start")}<input type="time" value={item.start_time} onChange={(e) => updateDraft(idx, { start_time: e.target.value })} /></label>
                     <label className="field">{t("end")}<input type="time" value={item.end_time} onChange={(e) => updateDraft(idx, { end_time: e.target.value })} /></label>
@@ -916,7 +1043,14 @@ export function TripsView() {
                     </div>
                   )}
                   <div className="grid-2">
-                    <label className="field">{t("dayIndexLabel")}<input type="number" min={1} max={60} value={item.day_index} onChange={(e) => updateDraft(idx, { day_index: Number(e.target.value) || 1 })} /></label>
+                    {item.kind === "transit" && (trip.start_date || item.date) ? (
+                      <label className="field">{t("tripLocalDepartureDate")}<input type="date" required value={item.date || ""} onChange={(e) => updateDraft(idx, { date: e.target.value, day_index: dayIndexForDate(trip.start_date, e.target.value, item.day_index) })} /></label>
+                    ) : (
+                      <label className="field">{t("dayIndexLabel")}<input type="number" min={1} max={60} value={item.day_index} onChange={(e) => {
+                        const day = Number(e.target.value) || 1;
+                        updateDraft(idx, { day_index: day, date: calendarDay(trip.start_date, day) });
+                      }} /></label>
+                    )}
                     {item.kind === "transit" ? (
                       <label className="field">{t("dayOffsetLabel")}<input type="number" min={0} max={3} value={item.day_offset} onChange={(e) => updateDraft(idx, { day_offset: Math.max(0, Math.min(3, Number(e.target.value) || 0)) })} /></label>
                     ) : item.kind === "stay" ? (
@@ -934,7 +1068,7 @@ export function TripsView() {
 
             <div className="row-gap end">
               <button type="button" className="btn" onClick={() => { setDrafts([]); setParseEngine(null); }}>{t("cancel")}</button>
-              <button type="button" className="btn primary" disabled={committing} onClick={() => void commitDrafts()}>
+              <button type="button" className="btn primary" disabled={committing || drafts.some((draft) => draft.kind === "transit" && !!trip.start_date && !draft.date)} onClick={() => void commitDrafts()}>
                 {committing
                   ? t("committingBooking")
                   : (drafts.length > 1 ? t("commitBookingsCount", { n: drafts.length }) : t("commitBooking"))}
@@ -969,7 +1103,18 @@ export function TripsView() {
     }
   }
   const days = Array.from(daySet).sort((a, c) => a - c);
-  const dayDate = (n: number) => (trip.start_date ? new Date(Date.parse(trip.start_date) + (n - 1) * 86400000).toISOString().slice(0, 10) : "");
+  const dayDate = (n: number) => calendarDay(trip.start_date, n);
+  const firstDepartures = new Map<string, string>();
+  const flightDocuments = new Set(hub?.documents.filter((doc) => doc.doc_kind === "flight").flatMap(linkedTripItemIds));
+  for (const segment of transit) {
+    if (!segment.date || !segment.travelers?.length) continue;
+    const hasFlightNumber = /^(?:[A-Z][A-Z0-9]|[0-9][A-Z])\s*\d{1,4}[A-Z]?$/i.test(segment.badge.trim());
+    if (!flightDocuments.has(segment.id) && !hasFlightNumber && !/航班|机票|\bflight\b/i.test(segment.title.zh + " " + segment.title.en)) continue;
+    for (const traveler of segment.travelers) {
+      const previous = firstDepartures.get(traveler);
+      if (!previous || segment.date < previous) firstDepartures.set(traveler, segment.date);
+    }
+  }
   const shield = state.travel_shield?.project_id === trip.id ? state.travel_shield : null;
   const home = state.timezones.home.city;
 
@@ -1041,10 +1186,22 @@ export function TripsView() {
               </div>
             )}
           </div>
-          <p className="muted"><MapPinIcon size={14} /> {b(trip.destination)} · <span className="tnum">{shortDate(trip.start_date, locale)} – {shortDate(trip.end_date, locale)}</span></p>
+          <p className="muted"><MapPinIcon size={14} /> {b(trip.destination)}{(trip.start_date || trip.end_date) && (
+            <> · {t(roster.length > 1 ? "tripGroupDates" : "tripDates")} <span className="tnum">{[trip.start_date, trip.end_date].filter(Boolean).join(" – ")}</span></>
+          )}</p>
+          {roster.length > 1 && (
+            <div className="trip-departure-summary">
+              <span>{t("tripFirstDeparture")}</span>
+              {roster.filter((member) => activeTrack === "all" || activeTrack === member.username).map((member) => (
+                <span key={member.username}>{member.display_name} · {firstDepartures.has(member.username)
+                  ? <time className="tnum" dateTime={firstDepartures.get(member.username)}>{firstDepartures.get(member.username)}</time>
+                  : t("tripNoAssignedDeparture")}</span>
+              ))}
+            </div>
+          )}
           <div className="row-gap wrap trip-head-badges">
             <span className="badge pin">{t("pinned")} {trip.timezone} · {offsetLabel(Date.now(), trip.timezone)}</span>
-            {shield && <span className="badge shield"><ShieldIcon size={13} /> {t("shieldOn")}</span>}
+            {shield?.active && <span className="badge shield"><ShieldIcon size={13} /> {t("shieldOn")}</span>}
             {trip.visibility === "shared" && <span className="badge">{t("sharedLive")}</span>}
             <a className="btn sm" href={`/api/trips/${trip.id}/itinerary.ics`} download>
               <Download size={13} strokeWidth={1.65} aria-hidden="true" /> {t("exportTripIcs")}
@@ -1205,6 +1362,8 @@ export function TripsView() {
 
       {subTab === "vault" && (
         <TripVaultPanel
+          key={trip.id}
+          loadFailed={hubFailedFor === trip.id}
           trip={trip}
           hub={hub}
           items={items}
@@ -1232,9 +1391,14 @@ export function TripsView() {
         />
       )}
 
+      {subTab === "map" && !routeMap && <section className="card pad stack" role="status">
+        {routeSnapshot?.key === routeKey ? <><p>{t("mapRefreshFailed")}</p>
+          <button type="button" className="btn sm" onClick={() => setRouteAttempt((n) => n + 1)}>{t("weekRetry")}</button></> : t("loading")}
+      </section>}
       {subTab === "map" && routeMap && (() => {
         const hasDual = routeMap.mode === "local" && Boolean(routeMap.transit_stops?.length);
-        const dayHasLocal = mapDay === 0 || routeMap.stops.some((st) => st.day === mapDay);
+        const unlocated = (routeMap.unlocated_stops ?? []).filter((st) => mapDay === 0 || st.day === mapDay);
+        const dayHasLocal = mapDay === 0 || unlocated.length > 0 || routeMap.stops.some((st) => st.day === mapDay);
         const dayHasTransit = Boolean(routeMap.transit_stops?.some((st) => mapDay === 0 || st.day === mapDay));
         const useTransit = routeMap.mode === "transit" || (hasDual && (mapScope === "transit" || (!dayHasLocal && dayHasTransit)));
         const activeStops = useTransit && routeMap.transit_stops ? routeMap.transit_stops : routeMap.stops;
@@ -1270,7 +1434,7 @@ export function TripsView() {
         <section className="card pad stack">
           <div className="row-gap wrap">
             <div className="grow">
-              <h3>{b(routeMap.city)} · {useTransit ? t("mapScopeTransit") : t("tripTabMap")}</h3>
+              <h3>{t(useTransit ? "mapScopeTransit" : "mapScopeLocal")}</h3>
               <small className="muted tnum">
                 {t("totalDist", { km: activeKm })}
                 {visibleLegs.length > 0 ? ` · ${t("mapLegFocusHint")}` : ""}
@@ -1350,14 +1514,18 @@ export function TripsView() {
             </div>
           )}
           <div className="list">
-            {listStops.map(({ stop: st, days: stopDays }, idx) => {
-              const ext = buildExternalMapLinks(st);
+            {([...listStops, ...unlocated.map((stop) => ({ stop, days: [stop.day] }))]).map(({ stop: st, days: stopDays }, idx) => {
+              const located = "lat" in st;
+              const address = located ? st.local_address : st.address;
+              const ext = located ? buildExternalMapLinks(st) : searchExternalMapLinks(address || b(st.title));
+              const item = st.kind !== "transit" ? items.find((i) => i.id === st.id) : null;
               return (
-                <div key={st.id} className="list-row vault-row">
+                <div key={`${st.kind}-${st.id}`} className="list-row vault-row" data-route-stop-id={st.id} data-route-item-id={item?.id} data-located={located}>
                   <span className="badge tnum">D{stopDays.join("/")} · {st.kind === "transit" && st.badge ? st.badge : `#${idx + 1}`}</span>
                   <div className="grow">
                     <strong>{b(st.title)}</strong>
-                    <div className="small muted">{st.local_address}</div>
+                    <div className="small muted">{address}</div>
+                    {!located && <small className="badge">{t("mapNotLocated")}</small>}
                   </div>
                   <div className="row-gap wrap">
                     <a className="btn sm" href={ext.googleUrl} target="_blank" rel="noopener noreferrer">
@@ -1367,6 +1535,7 @@ export function TripsView() {
                       <ExternalIcon size={12} /> {t("openAmap")}
                     </a>
                     <button type="button" className="btn sm" onClick={() => setDriverStop(st)}>{t("driverCard")}</button>
+                    {item && canWrite && <button type="button" className="btn sm" onClick={() => startEditItem(item)}>{t("mapEditAddress")}</button>}
                   </div>
                 </div>
               );
@@ -1619,13 +1788,13 @@ export function TripsView() {
 
       {subTab === "overview" && (
       <div className="grid-2 trip-grid">
-        <section className="stack">
+        <section className="stack" ref={bookingsRef}>
           <div className="sec-hd"><h3>{t("flightsStays")}</h3></div>
           {transit.map((i) => (
             <Transit
               key={i.id}
               item={i}
-              date={dayDate(i.day)}
+              date={i.date || dayDate(i.day)}
               canWrite={canWrite}
               roster={roster}
               onEdit={() => startEditItem(i)}
@@ -1634,38 +1803,42 @@ export function TripsView() {
             />
           ))}
           {stays.map((i) => {
-            const stop = routeMap?.stops.find((st) => st.id === i.id);
+            const stop = routeMap?.stops.find((st) => st.kind === i.kind && st.id === i.id)
+              ?? routeMap?.unlocated_stops?.find((st) => st.id === i.id);
             const stayEnd = i.end_day && i.end_day > i.day ? i.end_day : 0;
             const stayNights = stayEnd ? stayEnd - i.day : 0;
+            const stubs = itemStubs(i);
+            const note = b(i.location_note ?? i.meta);
             return (
               <article key={i.id} className="card pad stay" data-trip-item-id={i.id}>
                 <span className="kpi-ic"><BedIcon size={18} /></span>
-                <div className="grow">
+                <div className="stay-info">
                   <div className="row-gap wrap">
                     <strong>{b(i.title)}</strong>
+                    {i.badge && <span className="badge tnum">{i.badge}</span>}
                     {stayEnd > 0 && (
                       <span className="badge tnum">{t("tripStaySpanBadge", { from: i.day, to: stayEnd, nights: stayNights })}</span>
                     )}
                     <TravelerTrackChips assigned={i.travelers} roster={roster} sharedLabel={t("tripTrackSharedBadge")} />
                   </div>
-                  <p className="muted">{b(i.meta)}</p>
+                  {note && <p className="muted">{note}</p>}
+                  {i.address && <p className="small">{i.address}</p>}
                 </div>
-                {i.badge && <span className="badge tnum">{i.badge}</span>}
-                {i.linked_doc && (
-                  <button type="button" className="trip-stub-chip" onClick={() => setPreviewDoc(i.linked_doc!)}>
-                    <FileText size={12} strokeWidth={1.8} /> {t("tripStubBtn")}
-                  </button>
-                )}
-                {stop && <button type="button" className="btn sm" onClick={() => setDriverStop(stop)}>{t("driverCard")}</button>}
-                {canWrite && (
-                  <div className="pass-actions">
-                    <button type="button" className="icon-btn sm" onClick={() => startEditItem(i)} aria-label={t("editBooking")} title={t("editBooking")}>
-                      <Pencil size={14} strokeWidth={1.65} />
-                    </button>
-                    <button type="button" className="icon-btn sm trip-del-btn" onClick={() => setItemToDelete(i)} aria-label={t("deleteBooking")} title={t("deleteBooking")}>
-                      <Trash2 size={14} strokeWidth={1.65} />
-                    </button>
-                  </div>
+                {(stop || stubs.length > 0 || canWrite) && (
+                  <footer className="stay-footer">
+                    <TripStubButtons docs={stubs} label={t("tripStubBtn")} onOpen={setPreviewDoc} />
+                    {stop && <button type="button" className="btn sm" onClick={() => setDriverStop(stop)}>{t("driverCard")}</button>}
+                    {canWrite && (
+                      <div className="stay-actions">
+                        <button type="button" className="icon-btn" onClick={() => startEditItem(i)} aria-label={t("editBooking")} title={t("editBooking")}>
+                          <Pencil size={16} strokeWidth={1.65} />
+                        </button>
+                        <button type="button" className="icon-btn trip-del-btn" onClick={() => setItemToDelete(i)} aria-label={t("deleteBooking")} title={t("deleteBooking")}>
+                          <Trash2 size={16} strokeWidth={1.65} />
+                        </button>
+                      </div>
+                    )}
+                  </footer>
                 )}
               </article>
             );
@@ -1795,7 +1968,7 @@ export function TripsView() {
             const checkoutStays = stays.filter((s) => (s.end_day || 0) > s.day && s.end_day === n);
             return (
             <div key={n} className="card day">
-              <header><strong>{t("dayN", { n })}</strong><small className="tnum">{shortDate(dayDate(n), locale)}</small></header>
+              <header><strong>{t("dayN", { n })}</strong><small className="tnum">{dayDate(n)}</small></header>
               {dayConvergences.map((cv, cIdx) => (
                 <div key={cIdx} className="trip-converge-banner" data-kind={cv.kind}>
                   <div className="trip-converge-top">
@@ -1828,6 +2001,7 @@ export function TripsView() {
               <ol>
                 {visibleItems.filter((i) => i.day === n && i.kind !== "checklist").map((i) => {
                   const whenLabel = i.start && i.end && i.kind === "transit" ? `${i.start}–${i.end}` : (i.start || "—");
+                  const note = i.location_note?.[locale] ?? b(i.meta);
                   return (
                   <li key={i.id} data-trip-item-id={i.id} data-kind={i.kind}>
                     <span className={`tnum when${whenLabel.includes("–") ? " when-range" : ""}`}>{whenLabel}</span>
@@ -1837,13 +2011,10 @@ export function TripsView() {
                         <TravelerTrackChips assigned={i.travelers} roster={roster} sharedLabel={t("tripTrackSharedBadge")} />
                         <strong>{b(i.title)}</strong>
                       </span>
-                      {(i.meta.zh || i.meta.en) && <small className="day-row-sub">{b(i.meta)}</small>}
+                      {i.address && <small className="day-row-sub">{i.address}</small>}
+                      {note && <small className="day-row-sub">{note}</small>}
                     </span>
-                    {i.linked_doc && (
-                      <button type="button" className="trip-stub-chip" onClick={() => setPreviewDoc(i.linked_doc!)}>
-                        <FileText size={11} strokeWidth={1.8} /> {t("tripStubBtn")}
-                      </button>
-                    )}
+                    <TripStubButtons docs={itemStubs(i)} label={t("tripStubBtn")} onOpen={setPreviewDoc} />
                     {i.home_hint && <small className="tnum hint">{i.home_hint.time} {tzCity({ city: i.home_hint.city }, locale)}{i.home_hint.day_delta !== 0 && ` ${i.home_hint.day_delta > 0 ? "+" : ""}${i.home_hint.day_delta}d`}</small>}
                     {canWrite && (
                       <span className="day-item-acts">
@@ -1875,13 +2046,16 @@ export function TripsView() {
       </div>
       )}
       {driverStop && (() => {
-        const ext = buildExternalMapLinks(driverStop);
+        const located = "lat" in driverStop;
+        const label = located ? driverStop.local_name : b(driverStop.title);
+        const address = located ? driverStop.local_address : driverStop.address;
+        const ext = located ? buildExternalMapLinks(driverStop) : searchExternalMapLinks(address || label);
         return (
           <Modal title={t("driverCardTitle")} closeLabel={t("close")} onClose={() => setDriverStop(null)}>
             <div className="driver-card stack">
-              <div className="driver-big">{driverStop.local_name}</div>
-              <div className="driver-addr">{driverStop.local_address}</div>
-              <p className="muted small">{driverStop.local_note}{driverStop.badge ? ` · ${driverStop.badge}` : ""}</p>
+              <div className="driver-big">{label}</div>
+              <div className="driver-addr">{address}</div>
+              <p className="muted small">{located ? driverStop.local_note : t("mapNotLocated")}{driverStop.badge ? ` · ${driverStop.badge}` : ""}</p>
               <div className="row-gap wrap end driver-actions">
                 <a className="btn sm" href={ext.googleUrl} target="_blank" rel="noopener noreferrer">
                   <ExternalIcon size={13} /> {t("openGoogleMaps")}
@@ -1892,7 +2066,7 @@ export function TripsView() {
                 <a className="btn sm" href={ext.appleUrl} target="_blank" rel="noopener noreferrer">
                   <ExternalIcon size={13} /> {t("openAppleMaps")}
                 </a>
-                <button type="button" className="btn primary" onClick={() => { navigator.clipboard?.writeText(`${driverStop.local_name}\n${driverStop.local_address}`).catch(() => undefined); toast(t("copied")); }}>
+                <button type="button" className="btn primary" onClick={() => { navigator.clipboard?.writeText(`${label}\n${address}`).then(() => toast(t("copied"))).catch(() => toast(t("actionFailed"))); }}>
                   <CopyIcon size={14} /> {t("copyAddress")}
                 </button>
               </div>
@@ -1915,7 +2089,7 @@ export function TripsView() {
           onRevokeLegacyPass={revokeShare}
         />
       )}
-      <TripDocPreviewModal doc={previewDoc} t={t} onClose={() => setPreviewDoc(null)} />
+      <TripDocPreviewModal doc={previewBelongsToTrip ? previewDoc : null} t={t} onClose={() => setPreviewDoc(null)} />
       {expenseToDelete?.project_id === trip.id && (
         <Modal title={t("deleteExpense")} closeLabel={t("close")} onClose={() => { if (!deletingExpense) setExpenseToDelete(null); }}>
           <p className="trip-expense-confirm">{t("confirmDeleteExpense", { title: b(expenseToDelete.title) })}</p>
@@ -1934,9 +2108,15 @@ export function TripsView() {
               <label className="field">{t("bookingCode")}
                 <input value={editingItem.badge} maxLength={24} onChange={(e) => setEditingItem({ ...editingItem, badge: e.target.value })} />
               </label>
-              <label className="field">{t("dayIndexLabel")}
-                <input type="number" min={1} max={60} value={editingItem.day} onChange={(e) => setEditingItem({ ...editingItem, day: Number(e.target.value) || 1 })} />
-              </label>
+              {editingItem.kind === "transit" && (trip.start_date || editingItem.date) ? (
+                <label className="field">{t("tripLocalDepartureDate")}
+                  <input type="date" required value={editingItem.date} onChange={(e) => setEditingItem({ ...editingItem, date: e.target.value, day: dayIndexForDate(trip.start_date, e.target.value, editingItem.day) })} />
+                </label>
+              ) : (
+                <label className="field">{t("dayIndexLabel")}
+                  <input type="number" min={1} max={60} value={editingItem.day} onChange={(e) => setEditingItem({ ...editingItem, day: Number(e.target.value) || 1 })} />
+                </label>
+              )}
             </div>
             <TravelerAssignPicker
               value={editingItem.travelers}
@@ -1953,6 +2133,9 @@ export function TripsView() {
             <label className="field">{t("bookingTitle")}
               <input value={editingItem.title} required maxLength={120} onChange={(e) => setEditingItem({ ...editingItem, title: e.target.value })} />
             </label>
+            {(editingItem.kind === "stay" || editingItem.kind === "activity") && <label className="field">{t("mapAddress")}
+              <input value={editingItem.address} maxLength={400} onChange={(e) => setEditingItem({ ...editingItem, address: e.target.value })} />
+            </label>}
             <div className="grid-2">
               <label className="field">{t("start")}
                 <input type="time" value={editingItem.start} onChange={(e) => setEditingItem({ ...editingItem, start: e.target.value })} />

@@ -421,3 +421,12 @@ export function buildExternalMapLinks(stop: { lat: number; lon: number; local_na
     appleUrl: `https://maps.apple.com/?ll=${stop.lat.toFixed(6)},${stop.lon.toFixed(6)}&q=${label}`,
   };
 }
+
+export function searchExternalMapLinks(address: string) {
+  const query = encodeURIComponent(address);
+  return {
+    googleUrl: `https://www.google.com/maps/search/?api=1&query=${query}`,
+    amapUrl: `https://uri.amap.com/search?keyword=${query}&callnative=1`,
+    appleUrl: `https://maps.apple.com/?q=${query}`,
+  };
+}

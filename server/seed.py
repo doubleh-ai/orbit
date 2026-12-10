@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from .schedule import add_focus_session, recompute_conflicts, utc_stamp
 from .security import hash_password
 from .timezones import convert_hhmm, today_in
+from .trip_calendar import ensure_trip_date
 
 # slug, name, animal, role_zh, role_en, gear, primary, fallback, connectors, cost, budget, charter_zh, charter_en
 AGENTS = [
@@ -93,12 +94,21 @@ def add_task(db, pid, zh, en, status="backlog", prio="P2", kind="human", who="",
 
 
 def add_trip_item(db, pid, kind, zh, en, day=1, start="", end="", origin_tz="", dest_tz="", offset=0, badge="",
-                  mz="", me="", checked=0, who="", travelers_json="[]", end_day=0, packing_scope="personal") -> int:
+                  mz="", me="", checked=0, who="", travelers_json="[]", end_day=0, packing_scope="personal",
+                  *, departure_date="", address=None) -> int:
+    if address is None:
+        from .trip_locations import legacy_address
+        address = legacy_address(mz, me) if kind in ("stay", "activity") else ""
+    if departure_date and kind != "checklist":
+        nights = max(0, end_day - day) if end_day and kind == "stay" else 0
+        day = ensure_trip_date(db, pid, departure_date, duration_days=nights if kind == "stay" else offset)
+        if end_day:
+            end_day = day + nights
     cur = db.execute(
         "INSERT INTO trip_items(project_id,day_index,kind,start_time,end_time,origin_tz,dest_tz,day_offset,code_badge,title_zh,title_en,"
-        "meta_zh,meta_en,checked,assignee,travelers_json,end_day,packing_scope,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "meta_zh,meta_en,checked,assignee,travelers_json,end_day,packing_scope,address,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (pid, day, kind, start, end, origin_tz, dest_tz, offset, badge, zh, en, mz, me, checked, who,
-         travelers_json or "[]", int(end_day or 0), packing_scope or "personal", _now()),
+         travelers_json or "[]", int(end_day or 0), packing_scope or "personal", address, _now()),
     )
     return cur.lastrowid
 

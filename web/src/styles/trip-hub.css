@@ -128,6 +128,20 @@
   white-space: nowrap;
   cursor: pointer;
 }
+.trip-stub-buttons {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+}
+.trip-stub-buttons button {
+  max-width: 100%;
+}
+.trip-stub-buttons button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .trip-stub-chip:hover {
   border-color: var(--accent);
 }
@@ -307,6 +321,16 @@
   flex-wrap: wrap;
   gap: 5px;
   margin-top: 7px;
+}
+.trip-doc-links {
+  margin-bottom: 0;
+  list-style: none;
+}
+.trip-doc-links li + li {
+  margin-top: 3px;
+}
+.driver-addr, [data-route-stop-id] > .grow {
+  overflow-wrap: anywhere;
 }
 .trip-doc-foot {
   display: flex;
@@ -936,3 +960,7 @@
   gap: 8px;
   font-size: 12px;
 }
+
+.trip-departure-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; font-size: 12px; }
+.trip-departure-summary > span:first-child { color: var(--text2); }
+.trip-departure-summary > span { overflow-wrap: anywhere; }
