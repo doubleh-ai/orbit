@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo
 
 from . import timezones
 
+INACTIVE_STATUSES = frozenset({"completed", "archived", "cancelled", "canceled"})
+
 
 @dataclass(frozen=True)
 class TripWindow:
@@ -23,6 +25,51 @@ class TripWindow:
 
 def _instant(day, clock, zone):
     return datetime.combine(day, time.fromisoformat(clock) if clock else time.min, tzinfo=zone)
+
+
+def scheduled_local(day: date, clock: str, zone_name: str) -> datetime | None:
+    """Resolve a wall clock only when its IANA zone gives one valid instant."""
+    if not clock or not timezones.valid_tz(zone_name):
+        return None
+    try:
+        wall_time = time.fromisoformat(clock)
+        if wall_time.tzinfo is not None:
+            return None
+        wall = datetime.combine(day, wall_time)
+        zone = ZoneInfo(zone_name)
+        local = wall.replace(tzinfo=zone)
+        if local.utcoffset() != local.replace(fold=1).utcoffset():
+            return None
+        if local.astimezone(UTC).astimezone(zone).replace(tzinfo=None) == wall:
+            return local
+    except (ValueError, OverflowError):
+        return None
+    return None
+
+
+def scheduled_transit(project, item) -> tuple[datetime | None, datetime | None]:
+    """Use booked endpoint zones or the local airport catalog; keep unknown times unknown."""
+    from . import travel
+
+    try:
+        if item["day_index"] < 1:
+            return None, None
+        day = date.fromisoformat(project["start_date"]) + timedelta(days=item["day_index"] - 1)
+        arrival_day = day + timedelta(days=item["day_offset"])
+    except (ValueError, TypeError, OverflowError):
+        return None, None
+    origin_tz, dest_tz = item["origin_tz"], item["dest_tz"]
+    if not timezones.valid_tz(origin_tz) or not timezones.valid_tz(dest_tz):
+        origin, dest = travel.infer_transit_codes(item["title_zh"], item["title_en"], item["meta_zh"])
+        if not timezones.valid_tz(origin_tz):
+            origin_tz = travel.AIRPORTS.get(origin, {}).get("tz", "")
+        if not timezones.valid_tz(dest_tz):
+            dest_tz = travel.AIRPORTS.get(dest, {}).get("tz", "")
+    depart = scheduled_local(day, item["start_time"], origin_tz)
+    arrive = scheduled_local(arrival_day, item["end_time"], dest_tz)
+    if depart is not None and arrive is not None and arrive.astimezone(UTC) <= depart.astimezone(UTC):
+        arrive = None
+    return depart, arrive
 
 
 def _after_day(day, zone):
@@ -59,8 +106,9 @@ def personal_window(db, project, username, home_tz):
         origin = ZoneInfo(item["origin_tz"]) if timezones.valid_tz(item["origin_tz"]) else zone
         dest = ZoneInfo(item["dest_tz"]) if timezones.valid_tz(item["dest_tz"]) else origin
         arrival_day = local_day + timedelta(days=item["day_offset"])
-        depart = _instant(local_day, item["start_time"], origin)
-        arrive = _instant(arrival_day, item["end_time"], dest) if item["end_time"] else _after_day(arrival_day, dest)
+        departure, arrival = scheduled_transit(project, item)
+        depart = departure or _instant(local_day, "", origin)
+        arrive = arrival or _after_day(arrival_day, dest)
         codes = travel.infer_transit_codes(item["title_zh"], item["title_en"], item["meta_zh"])
         flights.append((depart, arrive, arrival_day, codes))
 
@@ -85,7 +133,7 @@ def personal_window(db, project, username, home_tz):
 def current_shield(db, projects, user, now):
     candidates = []
     for project in projects:
-        if project["domain"] != "trip" or not project["end_date"]:
+        if project["domain"] != "trip" or project["status"] in INACTIVE_STATUSES or not project["end_date"]:
             continue
         window = personal_window(db, project, user["username"], user["home_timezone"])
         if window and now < window.until:

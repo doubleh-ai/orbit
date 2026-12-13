@@ -44,6 +44,7 @@ export interface ProjectShareConfig {
   show_metrics: boolean;
 }
 export interface Project {
+  version?: string;
   id: number; slug: string; domain: "work" | "trip" | "life"; name: Bi; description: Bi;
   visibility: "private" | "shared"; cycle: string; timezone: string; start_date: string; end_date: string;
   created_at?: number;
@@ -84,6 +85,7 @@ export interface TripLinkedDoc {
   file_url: string;
 }
 export interface TripItem {
+  version?: string;
   id: number; project_id: number; day: number; end_day?: number; kind: "transit" | "stay" | "activity" | "checklist";
   start: string; end: string; origin_tz: string; dest_tz: string; day_offset: number; badge: string;
   origin_code?: string; dest_code?: string;
@@ -123,6 +125,7 @@ export interface TripDocument {
   file_url: string;
 }
 export interface TripTodo {
+  version?: string;
   id: number;
   project_id: number;
   title: string;
@@ -136,6 +139,7 @@ export interface TripTodo {
   updated_at: number;
 }
 export interface TripMemo {
+  version?: string;
   body_md: string;
   updated_by: string;
   updated_at: number;
@@ -236,6 +240,7 @@ export interface PublicTripCoopData {
   memo?: TripMemo;
 }
 export interface Block {
+  is_sample?: boolean;
   id: number; date?: string; start: string; end: string; task_id?: number | null; title: Bi; track: "human" | "agent";
   kind: "focus" | "meeting" | "external_cal" | "agent_duty" | "trip"; source: string; agent: string; conflict: boolean;
   trip_id?: number; trip_item_id?: number; badge?: string; local_hint?: string;
@@ -258,7 +263,20 @@ export interface FocusSession {
   started_at: string; ended_at: string; created_at: string;
 }
 export interface FocusSummary { today_focus_min: number; week_focus_min: number; recent_sessions: FocusSession[] }
+export interface Followup {
+  id: number; title: Bi; detail: Bi; agent: string; kind: string;
+  status: "waiting" | "done" | "cancelled" | "failed"; check_at: number | null; version: number;
+  choices: { value: string; label: Bi }[];
+  message_id?: number;
+  cabin?: Cabin;
+  mode?: Message["mode"];
+  target?: string;
+  ledger_id?: number;
+  stale?: boolean;
+}
 export interface TriageItem {
+  is_sample?: boolean; stale?: boolean; missed?: boolean; wake_on_focus?: boolean; wake_at?: number | null;
+  task_id?: number | null; old_due?: string; new_due?: string;
   id: number; tier: "action" | "briefing" | "pulse"; agent: string; kind: string; project_id: number | null;
   title: Bi; bullets: { zh: string[]; en: string[] }; repeat: number;
 }
@@ -269,7 +287,9 @@ export interface Agent {
   connectors: string[]; today_cost_cny: number; monthly_budget_cny: number;
 }
 export type MemoryCategory = "preference" | "schedule_rule" | "fact" | "style";
+export type MemoryScope = "global" | "trip" | "project" | "once";
 export interface CompanionMemory {
+  scope?: MemoryScope; project_id?: number | null; expires_at?: number | null; exception?: boolean; expired?: boolean;
   id: string; user_id: string; agent_key: string; category: MemoryCategory; content: string;
   rule_json: { blocked_weekdays?: number[]; start_min?: number; end_min?: number; after_hour?: number };
   importance: number; source: "user" | "chat" | "autopilot"; active: boolean; created_at: string; updated_at: string;
@@ -318,6 +338,9 @@ export interface LedgerParticipant {
   net_base: number;
 }
 export interface LedgerEntryItem {
+  can_refund?: boolean;
+  refunded?: number;
+  refund_of?: number | null;
   id: number;
   ledger_id: number;
   entry_type: "expense" | "settlement";
@@ -479,6 +502,7 @@ export interface Message {
   action_results?: ChatActionResult[];
   attachments?: ChatAttachment[];
   meta?: {
+    direct_target?: string;
     engine?: ChatEngineMeta;
     reply_kind?: string;
     citations?: string[];
@@ -759,6 +783,12 @@ export interface PublicFriendLinkData {
   registration_mode: "open" | "invite_only" | "closed" | "bootstrap";
 }
 export interface OrbitState {
+  recommendation?: { is_sample?: boolean; title: Bi; reason: Bi; minutes: number; task_id?: number; triage_id?: number } | null;
+  followups?: Followup[];
+  notification_policy?: { summary_only: boolean; urgent: "all" | "travel" | "none" };
+  snoozed?: (TriageItem & { wake_at: number | null })[];
+  today_schedule?: Block[];
+  today_capacity?: { planned: number; limit: number };
   user: UserInfo; today: string; schedule_date: string; version?: string; projects: Project[]; tasks: Task[]; trip_items: TripItem[];
   trip_expenses: Record<number, ExpenseSummary>; schedule: Block[]; tz_jump: TzJump | null; free_slots: Overlap[];
   focus_summary?: FocusSummary;

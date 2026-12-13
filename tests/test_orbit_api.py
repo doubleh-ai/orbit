@@ -68,6 +68,30 @@ def project_ids(state):
     return {p["slug"]: p["id"] for p in state["projects"]}
 
 
+def test_only_versioned_public_bundles_are_immutable():
+    import asyncio
+    from fastapi import Request, Response
+    from server.app import security_headers
+
+    def cache_policy(path, mime, code=200):
+        async def respond(_):
+            return Response(status_code=code, media_type=mime)
+
+        request = Request({"type": "http", "path": path, "headers": []})
+        response = asyncio.run(security_headers(request, respond))
+        return response.headers.get("cache-control", "")
+
+    expected = "public, max-age=31536000, immutable"
+    assert cache_policy("/assets/index-abc_12XZ.js", "text/javascript") == expected
+    assert cache_policy("/assets/index-abc_12XZ.css", "text/css") == expected
+    assert cache_policy("/assets/index-abc_12XZ.js", None, 304) == expected
+    assert not cache_policy("/assets/index-abc_12XZ.js", "text/html")
+    assert not cache_policy("/assets/index-abc_12XZ.js", "text/javascript", 404)
+    assert not cache_policy("/assets/index.js", "text/javascript")
+    assert not cache_policy("/sw.js", "text/javascript")
+    assert cache_policy("/api/assets/index-abc_12XZ.js", "text/javascript") == "no-store"
+
+
 def test_auth_csrf_and_preferences(owner):
     assert owner.c.post("/api/schedule/reflow").status_code == 403
     assert owner.post("/api/schedule/reflow").status_code == 200
@@ -127,7 +151,7 @@ def test_task_patch_requires_write_role(app, owner):
     eve.close()
 
 
-def test_triage_approval_side_effects(owner):
+def test_triage_approval_side_effects(owner, morning_calendar):
     st = owner.get("/api/state").json()
     actions = {t["kind"]: t for t in st["triage"] if t["tier"] == "action"}
     before = st["capacity"]["planned"]
@@ -141,7 +165,15 @@ def test_triage_approval_side_effects(owner):
     assert owner.post(f"/api/triage/{actions['milestone_approval']['id']}/decide", {"action": "approve"}).status_code == 404
 
 
-def test_reflow_resolves_conflict(owner):
+@pytest.fixture()
+def morning_calendar(monkeypatch):
+    """Tests that book a slot today must also run after the working day is over."""
+    from server import schedule
+    clock = schedule._local_now
+    monkeypatch.setattr(schedule, "_local_now", lambda db, uid: clock(db, uid).replace(hour=8, minute=0))
+
+
+def test_reflow_resolves_conflict(owner, morning_calendar):
     st = owner.get("/api/state").json()
     assert any(b["conflict"] for b in st["schedule"])
     result = owner.post("/api/schedule/reflow").json()
@@ -290,23 +322,55 @@ def test_project_domains_are_validated(owner):
     assert owner.post("/api/projects", {"name": "x", "start_date": "tomorrow"}).status_code == 422
 
 
-def test_chat_converts_peer_time_and_undoes(owner):
-    from datetime import date
+def test_chat_converts_peer_time_and_undoes(app, monkeypatch, request):
+    from server import app as orbit_app
 
-    from server import timezones
+    # Use a Friday with known offsets and a user without the demo's Friday scheduling rule.
+    today = "2026-12-11"
+    monkeypatch.setattr(orbit_app, "_today", lambda _user: today)
+    from datetime import datetime
+    monkeypatch.setattr("server.schedule._local_now", lambda *_: datetime.fromisoformat(today + "T08:00:00"))
+    session = register(app, "chat-schedule-user")
+    request.addfinalizer(session.close)
+    existing = session.post("/api/schedule/blocks", {
+        "title": "Existing focus block", "date": today, "start": "09:00", "end": "10:00",
+    })
+    assert existing.status_code == 201, existing.text
 
-    st = owner.get("/api/state").json()
-    expected, delta = timezones.convert_hhmm("10:00", "Europe/London", "Asia/Shanghai", date.fromisoformat(st["today"]))
-    msgs = owner.post("/api/chat/send", {"message": "Sync with Alex at 10:00 to review the API", "cabin": "schedule"}).json()["messages"]
-    reply = next(m for m in reversed(msgs) if m["sender"] == "agent")
-    assert reply["speaker"] == "tempo" and reply["action"]["kind"] == "create_block"
-    assert reply["action"]["start"] == expected and reply["action"]["peer_tz"] == "Europe/London"
-    before = len(owner.get("/api/state").json()["schedule"])
-    assert owner.post(f"/api/chat/messages/{reply['id']}/action", {"action": "approve"}).json()["action_state"] == "applied"
-    after = owner.get("/api/state").json()["schedule"]
-    assert len(after) == before + (1 if delta == 0 else 0)
-    assert owner.post(f"/api/chat/messages/{reply['id']}/action", {"action": "dismiss"}).json()["action_state"] == "undone"
-    assert len(owner.get("/api/state").json()["schedule"]) == before
+    message = "Sync with Alex at 10:00 to review the API"
+    sent = session.post("/api/chat/send", {"message": message, "cabin": "schedule"})
+    assert sent.status_code == 200, sent.text
+    reply = next(m for m in reversed(sent.json()["messages"]) if m["sender"] == "agent")
+    assert reply["speaker"] == "tempo"
+    assert reply["action"] == {
+        "kind": "create_block", "title": message, "date": today, "start": "18:00", "end": "18:45",
+        "peer_time": "10:00", "peer_tz": "Europe/London",
+    }
+
+    state_url = f"/api/state?schedule_date={today}"
+    before = {block["id"]: block for block in session.get(state_url).json()["schedule"]}
+    assert existing.json()["id"] in before
+    action_url = f"/api/chat/messages/{reply['id']}/action"
+    approved = session.post(action_url, {"action": "approve"})
+    assert approved.status_code == 200, approved.text
+    applied = approved.json()
+    assert applied["action_state"] == "applied"
+    intent, = applied["ui_intents"]
+    block_id = intent["target_id"]
+    assert block_id not in before
+
+    after = {block["id"]: block for block in session.get(state_url).json()["schedule"]}
+    block = after.pop(block_id)
+    assert (block["date"], block["start"], block["end"], block["kind"], block["source"]) == (
+        today, "18:00", "18:45", "meeting", "tempo",
+    )
+    assert block["title"] == {"zh": message, "en": message}
+    assert after == before
+
+    dismissed = session.post(action_url, {"action": "dismiss"})
+    assert dismissed.status_code == 200, dismissed.text
+    assert dismissed.json()["action_state"] == "undone"
+    assert {block["id"]: block for block in session.get(state_url).json()["schedule"]} == before
 
 
 def test_chat_routes_by_cabin_and_applies_trip_items(owner):
@@ -330,7 +394,7 @@ def test_chat_routes_by_cabin_and_applies_trip_items(owner):
     assert {m["speaker"] for m in life_rt[-3:]} == {"navi", "tempo", "iggy"}
 
 
-def test_meeting_proposal_approval_adds_meeting_block(owner):
+def test_meeting_proposal_approval_adds_meeting_block(owner, morning_calendar):
     st = owner.get("/api/state").json()
     item = next(t for t in st["triage"] if t["kind"] == "meeting_proposal")
     assert "UTC" not in item["title"]["en"] and "18:00" in item["title"]["en"]
@@ -385,9 +449,10 @@ def test_travel_ingest_flights_and_radar(owner):
 def test_chat_travel_flight_search_and_booking_paste(owner):
     msgs = owner.post("/api/chat/send", {"message": "帮我查大阪 KIX 飞上海 PVG 的返程航班", "cabin": "trips"}).json()["messages"]
     reply = next(m for m in reversed(msgs) if m["sender"] == "agent")
-    assert reply["speaker"] == "roam" and reply["action"]["kind"] == "create_booking"
-    assert owner.post(f"/api/chat/messages/{reply['id']}/action", {"action": "approve"}).json()["action_state"] == "applied"
-    assert owner.post(f"/api/chat/messages/{reply['id']}/action", {"action": "dismiss"}).json()["action_state"] == "undone"
+    assert reply["speaker"] == "roam" and reply["action"] is None
+    assert "参考班次" in reply["content"]["zh"]
+    missing = owner.post("/api/chat/send", {"message":"帮我查大阪 KIX 的返程航班","cabin":"trips"}).json()["messages"][-1]
+    assert not missing["action"] and "机场" in missing["content"]["zh"]
 
 
 def test_no_legacy_muliao_copy_in_frontend():
@@ -407,7 +472,7 @@ def test_ui_hygiene_and_css_invariants():
     assert mod.run_checks() == []
 
 
-def test_phase2_multistep_manifest_and_finops(owner):
+def test_phase2_multistep_manifest_and_finops(owner, morning_calendar):
     st0 = owner.get("/api/state").json()
     tasks0 = len(st0["tasks"])
     blocks0 = len(st0["schedule"])
@@ -431,7 +496,7 @@ def test_phase2_multistep_manifest_and_finops(owner):
     assert len(st2["tasks"]) == tasks0 and len(st2["schedule"]) == blocks0
 
 
-def test_phase2_timeboxing_block_edit_and_departure_tz_jump(owner):
+def test_phase2_timeboxing_block_edit_and_departure_tz_jump(owner, morning_calendar):
     st = owner.get("/api/state").json()
     todo = next(t for t in st["tasks"] if t["status"] != "done")
     tb = owner.post("/api/schedule/timebox", {"task_id": todo["id"], "duration_min": 60})
@@ -448,7 +513,7 @@ def test_phase2_timeboxing_block_edit_and_departure_tz_jump(owner):
     assert dep["tz_jump"] is not None and dep["tz_jump"]["dest_tz"] == "Asia/Tokyo"
 
 
-def test_phase2_ics_sync_and_public_guest_booking(owner, app):
+def test_phase2_ics_sync_and_public_guest_booking(owner, app, morning_calendar):
     ics_body = (
         "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\n"
         "DTSTART:20261207T100000\nDTEND:20261207T110000\nSUMMARY:External Sync\n"

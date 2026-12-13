@@ -111,7 +111,7 @@ SEARCHES = {
         "c.title || ' ' || c.handle", "c.title, c.kind, c.id", "c.id",
     ),
     "triage": Search(
-        ("分诊台", "Triage"),
+        ("今天", "Today"),
         """SELECT t.id, t.title_{lang} AS title, t.status, t.tier, t.source_agent
            FROM triage_items t WHERE t.user_id=:uid AND (t.project_id IS NULL OR EXISTS (
              SELECT 1 FROM project_members m WHERE m.project_id=t.project_id AND m.user_id=:uid))""",
@@ -130,7 +130,7 @@ READ_PROTOCOL = (
     'A short workspace snapshot is incomplete. Look up records missing from it before claiming absence. '
     'Use IDs from successful reads when preparing proposals. Report truncation and errors accurately. '
     'For location changes, find the itinerary item by title and actual date in trip_items; use its address field. '
-    'For specific flight dates, read trip_items: date is the actual departure date, day_offset is the arrival offset. '
+    'For scheduled flight dates, read trip_items: date is the planned local departure date, day_offset is the arrival offset. '
     'Use debt_balances for the full ledger balance by debtor and creditor. Read ledger_entries for individual advances and repayments. '
     'Only cite sources the service returned. '
     'Only describe records visible to the caller. Never infer the contents of another person’s private chats or files. '

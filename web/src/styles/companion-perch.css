@@ -166,9 +166,11 @@ html.dark .perch-mini-btn.is-pat {
 }
 
 .perch-stage {
+  --perch-figure-size: clamp(86px, 9vw, 120px);
   position: relative;
-  width: 118px;
-  height: 118px;
+  --perch-width: calc(var(--perch-figure-size) * var(--perch-ratio, 1));
+  width: calc(var(--perch-width) + 4px);
+  height: calc(var(--perch-figure-size) + 4px);
   padding: 0;
   border: 0;
   background: none;
@@ -178,8 +180,12 @@ html.dark .perch-mini-btn.is-pat {
 }
 
 .companion-perch[data-compact="true"] .perch-stage {
-  width: 72px;
-  height: 72px;
+  --perch-figure-size: 76px;
+}
+
+.perch-stage > .mascot-host {
+  width: var(--perch-width) !important;
+  height: var(--perch-figure-size) !important;
 }
 
 @keyframes perchEnter {
@@ -250,31 +256,11 @@ html.dark .perch-shadow {
   }
 
   .perch-stage {
-    width: 82px;
-    height: 82px;
-  }
-
-  .perch-stage .mascot-host {
-    width: 78px !important;
-    height: 78px !important;
+    --perch-figure-size: 78px;
   }
 
   .perch-stage dh-companion {
-    --dh-size: 78px !important;
-  }
-
-  .companion-perch[data-compact="true"] .perch-stage {
-    width: 62px;
-    height: 62px;
-  }
-
-  .companion-perch[data-compact="true"] .perch-stage .mascot-host {
-    width: 58px !important;
-    height: 58px !important;
-  }
-
-  .companion-perch[data-compact="true"] .perch-stage dh-companion {
-    --dh-size: 58px !important;
+    --dh-size: var(--perch-figure-size) !important;
   }
 
   .perch-card {
@@ -286,18 +272,51 @@ html.dark .perch-shadow {
 
 @media (max-width: 767px) {
   .companion-perch[data-compact="true"] .perch-stage {
-    width: 56px;
-    height: 56px;
-  }
-
-  .companion-perch[data-compact="true"] .perch-stage .mascot-host {
-    width: 52px !important;
-    height: 52px !important;
+    --perch-figure-size: 52px;
   }
 
   .companion-perch[data-compact="true"] .perch-stage dh-companion {
-    --dh-size: 52px !important;
+    --dh-size: var(--perch-figure-size) !important;
   }
+}
+
+/* Keep one optical centre across static and animated poses. Ratios describe
+   source canvases; the halo and shadow use the size of the animal inside. */
+.perch-stage[data-edition="classic"][data-animal="devon"] { --perch-ratio: 1.3617; }
+.perch-stage[data-edition="classic"][data-animal="schnauzer"] { --perch-ratio: 1.2308; --ground: .437; }
+.perch-stage[data-edition="classic"]:is([data-animal="aby"], [data-animal="cheetahcub"], [data-animal="bluegold"]) {
+  --perch-ratio: 1.3333;
+}
+.perch-stage[data-edition="classic"][data-animal="bluegold"] { --ground: .295; }
+.perch-stage[data-edition="classic"][data-animal="aby"] { --ground: .356; }
+.perch-stage > .perch-halo {
+  inset: auto;
+  place-self: center;
+  width: var(--perch-figure-size);
+  aspect-ratio: 1;
+}
+.perch-stage > .perch-shadow {
+  bottom: auto;
+  width: calc(var(--perch-figure-size) * .7);
+  height: calc(var(--perch-figure-size) * .1);
+  top: calc(50% + var(--perch-figure-size) * var(--ground, .405));
+  translate: 0 -50%;
+}
+.mascot-host[data-shape="floating"] .companion-motion > :is(video, img[data-fallback="false"]) {
+  transform: var(--figure-fit, none);
+}
+.mascot-host[data-shape="floating"][data-animal="westie"] { --figure-fit: translate(-.5%, 3%) scale(1.25); }
+.mascot-host[data-shape="floating"][data-animal="schnauzer"] { --figure-fit: translateX(-2.5%); }
+.mascot-host[data-shape="floating"][data-animal="devon"] { --figure-fit: translateX(.6%); }
+.mascot-host[data-shape="floating"][data-animal="cheetahcub"] { --figure-fit: translate(1%, -1.6%); }
+.mascot-host[data-shape="floating"][data-animal="aby"] { --figure-fit: translate(9%, -6%); }
+.mascot-host[data-shape="floating"][data-animal="bluegold"] { --figure-fit: translate(2.8%, -16%) scale(1.12); }
+.perch-stage .companion-motion { pointer-events: none; }
+.companion-perch .perch-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.companion-perch .perch-acts { flex: none; }
+.companion-perch[data-compact="true"] .perch-card { max-width: min(207px, 54vw); }
+@media (max-width: 767px) {
+  .companion-perch[data-compact="true"] .perch-whisper { display: none; }
 }
 
 @media (max-width: 639px) {
@@ -314,15 +333,15 @@ html.dark .perch-shadow {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .perch-stage {
+  .perch-stage[data-edition="classic"] {
     transition: translate var(--motion-base) var(--ease-out), scale 100ms var(--ease-spring);
     animation: perchEnter 420ms var(--ease-spring) backwards;
   }
-  .perch-stage[data-awake="true"] { translate: 0 -2px; }
-  .perch-stage[data-celebrate="true"] { animation: perchHop 580ms var(--ease-spring); }
-  .perch-stage:active { scale: 0.98; }
+  .perch-stage[data-edition="classic"][data-awake="true"] { translate: 0 -2px; }
+  .perch-stage[data-edition="classic"][data-celebrate="true"] { animation: perchHop 580ms var(--ease-spring); }
+  .perch-stage[data-edition="classic"]:active { scale: 0.98; }
   @media (hover: hover) and (pointer: fine) {
-    .perch-stage:hover { translate: 0 -4px; }
+    .perch-stage[data-edition="classic"]:hover { translate: 0 -4px; }
   }
 }
 
@@ -374,4 +393,27 @@ html.dark .companion-perch.is-minimal .perch-minimal-btn {
     right: max(12px, calc(10px + var(--safe-right)));
     bottom: calc(74px + var(--safe-bottom));
   }
+}
+
+/* On phones the companion owns a small slot in the fixed navigation bar. */
+@media (max-width: 639px) {
+  .companion-perch[data-compact="true"],
+  .companion-perch.is-minimal[data-compact="true"] {
+    right: max(5px, var(--safe-right));
+    bottom: calc(3px + var(--safe-bottom));
+    z-index: 51;
+    gap: 0;
+  }
+  .companion-perch[data-compact="true"] .perch-card,
+  #root[data-trip-footer-layout] .companion-perch[data-compact="true"] .perch-card { display: none; }
+  .companion-perch[data-compact="true"] .perch-stage { --perch-figure-size: 40px; }
+  .companion-perch.is-minimal[data-compact="true"] .perch-minimal-btn { width: 44px; height: 44px; }
+}
+
+.perch-stage[data-edition="story"] { --ground: .43; }
+.perch-stage[data-edition="story"]:is(:hover, :focus-visible, [data-celebrate="true"]) .perch-halo {
+  background: radial-gradient(circle, var(--accent-soft), transparent 72%);
+}
+@media (max-width: 639px) {
+  .companion-perch[data-compact="true"] .perch-stage[data-edition="story"] { --perch-figure-size: 48px; }
 }

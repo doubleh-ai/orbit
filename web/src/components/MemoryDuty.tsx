@@ -1,19 +1,43 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { BookOpen, CalendarClock, Plus, Radar, Trash2, Undo2 } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
-import type { AutopilotRun, CompanionMemory, MemoryCategory } from "../types";
-import { Empty, Select } from "../ui";
+import type { AutopilotRun, CompanionMemory, MemoryCategory, MemoryScope } from "../types";
+import { wallTimeField, wallTimeSeconds } from "../time";
+import { Empty, Select, Switch } from "../ui";
 
 const CATEGORIES: MemoryCategory[] = ["preference", "schedule_rule", "fact", "style"];
 const AGENT_SLUGS: Record<string, string> = { orbit: "navi", atlas: "tempo", voyager: "roam", pace: "iggy", hearth: "scout" };
 
 export function MemoryDuty() {
-  const { state, locale, t, run, toast } = useApp();
+  const { state, locale, t, b, run, toast } = useApp();
   const [agentKey, setAgentKey] = useState(state.agents[0]?.slug ?? "orbit");
   const [category, setCategory] = useState<MemoryCategory>("preference");
   const [content, setContent] = useState("");
   const [pending, setPending] = useState("");
+  const [scope, setScope] = useState<MemoryScope>("global");
+  const [project, setProject] = useState("");
+  const [expires, setExpires] = useState("");
+  const [exception, setException] = useState(false);
+  const [editing, setEditing] = useState("");
+  const form = useRef<HTMLFormElement>(null);
+  const tz = state.user.home_timezone;
+  const targets = state.projects.filter((p) => scope === "trip" ? p.domain === "trip" && p.start_date && p.end_date : p.domain !== "trip");
+  const needsTarget = scope === "trip" || scope === "project";
+  function editMemory(memory?: CompanionMemory) {
+    setEditing(memory?.id ?? "");
+    setScope(memory?.scope ?? "global");
+    setExpires(memory?.expires_at ? wallTimeField(memory.expires_at, tz) : "");
+    setException(!!memory?.exception);
+    setProject(memory?.project_id ? String(memory.project_id) : "");
+    setContent(memory?.content ?? "");
+    if (memory) {
+      setAgentKey(AGENT_SLUGS[memory.agent_key] ?? memory.agent_key);
+      setCategory(memory.category);
+      form.current?.scrollIntoView({ block:"center" });
+      form.current?.querySelector<HTMLInputElement>('input[type="text"]')?.focus();
+    }
+  }
   const memories = state.memories ?? [];
   const runs = state.autopilot_runs ?? [];
   const dateFormat = new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
@@ -34,10 +58,13 @@ export function MemoryDuty() {
   async function addMemory() {
     const value = content.trim();
     if (!value) return;
-    const saved = await mutate("add", () => api<CompanionMemory>("/api/memories", "POST", {
-      agent_key: agentKey, category, content: value,
+    const expiry = expires ? wallTimeSeconds(expires,tz) : null;
+    if (expires && (!expiry || expiry <= Date.now()/1000)) { toast(t("todayNextTime")); return; }
+    const saved = await mutate("add", () => api<CompanionMemory>(editing ? "/api/memories/" + editing : "/api/memories", editing ? "PATCH" : "POST", {
+      agent_key: agentKey, category, content: value, scope, project_id: needsTarget ? Number(project) : null,
+      expires_at: expiry, exception: category === "schedule_rule" && exception,
     }));
-    if (saved) setContent((current) => current.trim() === value ? "" : current);
+    if (saved) editMemory();
   }
 
   async function runDuty() {
@@ -52,7 +79,7 @@ export function MemoryDuty() {
           <BookOpen size={18} strokeWidth={1.65} aria-hidden="true" />
           <h2 id="memory-bank-title">{t("memoryBank")}</h2>
         </header>
-        <form className="memory-form" onSubmit={(event) => { event.preventDefault(); void addMemory(); }}>
+        <form ref={form} className="memory-form" onSubmit={(event) => { event.preventDefault(); void addMemory(); }}>
           <div className="memory-options">
             <div className="field">
               <span>{t("memoryCompanion")}</span>
@@ -65,14 +92,30 @@ export function MemoryDuty() {
                 options={CATEGORIES.map((value) => ({ value, label: t(`memoryCategory_${value}`) }))} />
             </div>
           </div>
+          <div className="memory-options">
+            <div className="field">
+              <span>{t("rememberScope")}</span>
+              <Select ariaLabel={t("rememberScope")} value={scope} onChange={(v) => {setScope(v as MemoryScope);setProject("");}}
+                options={["global", "once", "project", "trip"].map((value) => ({value, label:t(`remember_${value}`)}))} />
+            </div>
+            {needsTarget && <div className="field"><span>{t("rememberWhere")}</span>
+              <Select ariaLabel={t("rememberWhere")} value={project} onChange={setProject}
+                options={[{value:"",label:t("rememberWhere")}, ...targets.map((p) => ({value: String(p.id), label:b(p.name)}))]} /></div>}
+            <label className="field care-wide"><span>{t("rememberExpires")} · {tz}</span>
+              <input type="datetime-local" value={expires} onChange={(event) => setExpires(event.target.value)} />
+            </label>
+            {category === "schedule_rule" && <label className="switch care-wide"><Switch label={t("rememberExcept")} checked={exception} onChange={setException} /> {t("rememberExcept")}</label>}
+            {category === "schedule_rule" && exception && <p className="muted small care-wide">{t("rememberExHint")}</p>}
+          </div>
           <label className="field">
             <span>{t("memoryContent")}</span>
-            <input value={content} onChange={(event) => setContent(event.target.value)} maxLength={2000}
+            <input type="text" value={content} onChange={(event) => setContent(event.target.value)} maxLength={2000}
               placeholder={t("memoryContentPh")} required />
           </label>
-          <button className="btn primary memory-add" disabled={Boolean(pending) || !content.trim()}>
-            <Plus size={15} strokeWidth={1.65} aria-hidden="true" /> {t("add")}
+          <button className="btn primary memory-add" disabled={Boolean(pending) || !content.trim() || (needsTarget && !targets.some((p) => String(p.id) === project))}>
+            {!editing && <Plus size={15} strokeWidth={1.65} aria-hidden="true" />} {t(editing ? "save" : "add")}
           </button>
+          {editing && <button type="button" className="btn sm" onClick={() => editMemory()}>{t("cancel")}</button>}
         </form>
 
         {memories.length === 0 && <Empty>{t("memoryEmpty")}</Empty>}
@@ -83,18 +126,22 @@ export function MemoryDuty() {
                 <div className="chips">
                   <span className="badge">{agentName(memory.agent_key)}</span>
                   <span className="badge">{t(`memoryCategory_${memory.category}`)}</span>
-                  {memory.active && Object.keys(memory.rule_json).length > 0 && (
+                  {memory.active && !memory.expired && Object.keys(memory.rule_json).length > 0 && (
                     <span className="badge shield"><CalendarClock size={13} strokeWidth={1.65} aria-hidden="true" /> {t("memoryRuleActive")}</span>
                   )}
                 </div>
+                <small className="muted">{t(`remember_source_${memory.source}`)} · {t(`remember_${memory.scope ?? "global"}`)}
+                  {state.projects.filter((p) => p.id === memory.project_id).map((p) => " · " + b(p.name))}
+                  {memory.expires_at ? " · " + dateFormat.format(memory.expires_at * 1000) : ""}
+                  {memory.expired && " · " + t("rememberExpired")}
+                  {memory.exception && " · " + t("rememberExcept")}
+                </small>
                 <p>{memory.content}</p>
                 <div className="memory-actions">
+                  <button type="button" className="btn ghost sm" disabled={!!pending} onClick={() => editMemory(memory)}>{t("rememberChange")}</button>
                   <label className="switch">
-                    <input type="checkbox" role="switch" aria-label={t("memoryActive")} checked={memory.active} disabled={Boolean(pending)}
-                      onChange={(event) => {
-                        const active = event.target.checked;
-                        void mutate(memory.id, () => api(`/api/memories/${memory.id}`, "PATCH", { active }));
-                      }} />
+                    <Switch label={t("memoryActive")} checked={memory.active} disabled={Boolean(pending)}
+                      onChange={(active) => void mutate(memory.id, () => api(`/api/memories/${memory.id}`, "PATCH", { active }))} />
                     {t(memory.active ? "memoryActive" : "memoryPaused")}
                   </label>
                   <button

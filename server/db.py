@@ -158,6 +158,28 @@ CREATE TABLE IF NOT EXISTS triage_items (
   status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','snoozed','dismissed')),
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS assistant_followups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    origin INTEGER REFERENCES agent_messages(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+    agent TEXT NOT NULL, scope TEXT NOT NULL, payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'waiting', version INTEGER NOT NULL DEFAULT 1,
+    check_at INTEGER, notified INTEGER REFERENCES triage_items(id) ON DELETE SET NULL,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS followups_uid ON assistant_followups(user_id,status,updated_at);
+CREATE INDEX IF NOT EXISTS followups_due ON assistant_followups(check_at) WHERE check_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS assistant_pauses (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, day TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_requests (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  request_id TEXT NOT NULL,
+  digest TEXT NOT NULL DEFAULT '',
+  message_id INTEGER,
+  last_id INTEGER,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY(user_id,request_id)
+);
 CREATE TABLE IF NOT EXISTS personal_agents (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -242,6 +264,13 @@ CREATE TABLE IF NOT EXISTS notification_logs (
   status TEXT NOT NULL,
   detail TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trip_notification_claims (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  item_id INTEGER NOT NULL REFERENCES trip_items(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  scheduled_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, item_id, kind, scheduled_at)
 );
 CREATE TABLE IF NOT EXISTS booking_links (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -573,6 +602,29 @@ CREATE TABLE IF NOT EXISTS trip_documents (
 );
 CREATE INDEX IF NOT EXISTS trip_documents_proj ON trip_documents(project_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS trip_documents_id_project ON trip_documents(id, project_id);
+CREATE TABLE IF NOT EXISTS trip_upload_receipts (
+  project_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  request_id TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  document_id TEXT NOT NULL,
+  committed_ids TEXT NOT NULL,
+  PRIMARY KEY(project_id,user_id,request_id),
+  FOREIGN KEY(document_id,project_id) REFERENCES trip_documents(id,project_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS resumable_upload_receipts (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope_id INTEGER NOT NULL,
+  request_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  PRIMARY KEY(user_id,scope_id,request_id)
+);
+CREATE INDEX IF NOT EXISTS trip_upload_receipts_document ON trip_upload_receipts(document_id,project_id);
+CREATE TRIGGER IF NOT EXISTS trip_upload_receipts_scope_on_document_move
+BEFORE UPDATE OF project_id ON trip_documents
+WHEN NEW.project_id <> OLD.project_id BEGIN
+  DELETE FROM trip_upload_receipts WHERE document_id=OLD.id AND project_id=OLD.project_id;
+END;
 CREATE UNIQUE INDEX IF NOT EXISTS trip_items_id_project ON trip_items(id, project_id);
 CREATE TABLE IF NOT EXISTS trip_document_items (
   project_id INTEGER NOT NULL,
@@ -778,6 +830,33 @@ def _allow_connections_trash_cabin(db) -> None:
         raise RuntimeError("trash_items cabin constraint migration failed integrity check")
 
 
+def _care_schema(db):
+    """Add optional scopes without changing the meaning of existing accounts or chat history."""
+    _ensure_column(db, "companion_memories", "scope", "TEXT NOT NULL DEFAULT 'global'")
+    _ensure_column(db, "companion_memories", "project_id", "INTEGER REFERENCES projects(id) ON DELETE CASCADE")
+    _ensure_column(db, "companion_memories", "expires_at", "INTEGER")
+    _ensure_column(db, "companion_memories", "exception", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(db, "triage_items", "focus_after", "INTEGER")
+    _ensure_column(db, "triage_items", "missed", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(db, "users", "notify_summary", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(db, "users", "notify_urgent", "TEXT NOT NULL DEFAULT 'all'")
+    db.execute("""CREATE TABLE IF NOT EXISTS notification_holds(
+        id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        topic TEXT NOT NULL, project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+        due_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
+        UNIQUE(user_id,topic))""")
+    db.execute("CREATE INDEX IF NOT EXISTS holds_due ON notification_holds(due_at,user_id)")
+    _ensure_column(db, "tasks", "due_date", "TEXT NOT NULL DEFAULT ''")
+    # Capture the proposed task's state at creation, never at approval. Cover old cards once.
+    baseline = """UPDATE triage_items SET payload_json=json_set(payload_json,
+                  '$.old_due', COALESCE((SELECT due_date FROM tasks WHERE id=json_extract(payload_json,'$.task_id')),''))
+                  WHERE kind='milestone_approval' AND status IN ('pending','snoozed')
+                  AND json_valid(payload_json) AND json_extract(payload_json,'$.old_due') IS NULL"""
+    db.execute(baseline)
+    db.execute("CREATE TRIGGER IF NOT EXISTS triage_baseline AFTER INSERT ON triage_items "
+               "WHEN NEW.kind='milestone_approval' BEGIN " + baseline + " AND id=NEW.id; END")
+
+
 def init_db() -> None:
     with get_db() as db:
         db.executescript(
@@ -787,10 +866,18 @@ def init_db() -> None:
             "AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='trip_document_items')) AS needs_upgrade;\n"
             + SCHEMA
         )
+        _ensure_column(db, "tasks", "is_sample", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(db, "triage_items", "is_sample", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(db, "schedule_blocks", "is_sample", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(db, "ledger_entries", "refund_of", "INTEGER")
+        db.execute("CREATE INDEX IF NOT EXISTS ledger_refunds ON ledger_entries(refund_of) WHERE refund_of IS NOT NULL")
         _ensure_column(db, "notification_channels", "webhook_url", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "agent_messages", "applied_refs_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(db, "agent_messages", "attachments_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(db, "agent_messages", "meta_json", "TEXT NOT NULL DEFAULT '{}'")
+        _ensure_column(db, "triage_items", "wake_at", "INTEGER")
+        _care_schema(db)
+        db.execute("CREATE INDEX IF NOT EXISTS triage_wake ON triage_items(wake_at,user_id) WHERE status='snoozed'")
         _ensure_column(db, "users", "is_owner", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "users", "is_active", "INTEGER NOT NULL DEFAULT 1")
         _ensure_column(db, "users", "skin", "TEXT NOT NULL DEFAULT 'companion'")
@@ -803,6 +890,9 @@ def init_db() -> None:
         _ensure_column(db, "ledgers", "purpose", "TEXT NOT NULL DEFAULT '' CHECK(purpose IN ('','debt'))")
         _ensure_column(db, "users", "trip_document_visibility", "TEXT NOT NULL DEFAULT 'shared' CHECK(trip_document_visibility IN ('shared','private'))")
         _ensure_column(db, "chat_attachments", "visibility", "TEXT CHECK(visibility IN ('shared','private'))")
+        _ensure_column(db, "chat_attachments", "upload_id", "TEXT")
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS chat_attachment_upload ON chat_attachments(user_id,upload_id) "
+                   "WHERE upload_id IS NOT NULL")
         _ensure_column(db, "project_milestones", "description_zh", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "project_milestones", "description_en", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "autopilot_runs", "title_zh", "TEXT")

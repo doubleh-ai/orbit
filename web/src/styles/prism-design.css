@@ -1,5 +1,6 @@
 /* doubleh Orbit — Prism family editorial design system (botanical paper / obsidian glass) */
 :root {
+  --muted: var(--text3);
   --bg: #faf8f3; --bg2: #f1f3ec; --bg3: #e6ebe0; --surface: #ffffff;
   --border: #e1e6dc; --border2: #c5d4c1;
   --text: #223229; --text2: #4b5e52; --text3: #647569;
@@ -562,7 +563,23 @@ input.plain:focus-visible { outline: none; }
 .animal { padding: 2px; border-radius: 50%; border: 2px solid transparent; background: none; line-height: 0; transition: transform 0.2s var(--spring), border-color 0.15s; } .animal img { width: 100%; height: auto; border-radius: 50%; object-fit: cover; background: var(--accent-bg); aspect-ratio: 1; } .animal:hover { transform: scale(1.08); } .animal[data-on="true"] { border-color: var(--accent); }
 .copy-row { display: flex; gap: 8px; align-items: center; min-width: 0; max-width: 100%; } .copy-row code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 8px 10px; border-radius: 8px; background: var(--bg2); border: 1px solid var(--border); font-family: var(--mono); font-size: 11.5px; } .copy-row .btn { flex: none; }
 .switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text2); white-space: nowrap; flex: none; } .switch input { accent-color: var(--accent); }
-.channels-card > .list-row > .grow { flex-basis: 140px; }
+.channels-card { container: channels / inline-size; }
+.channels-card .channel-policy { padding:12px; background:var(--bg2); border-radius:var(--r-sm); }
+.channels-card .channel-policy .switch { justify-content:space-between; gap:12px; font-weight:600; white-space:normal; }
+.channels-card .channel-policy small { color:var(--amber); }
+.channels-card > .list-row { padding:10px 0; display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:10px 14px; }
+.channels-card .switch, .memory-duty .switch { cursor:pointer; min-height:30px; }
+.channels-card .list-row .webhook-in { grid-column:1/-1; width:100%; min-width:0; max-width:none; }
+.channels-card .notice { overflow-wrap:anywhere; }
+@container channels (max-width:310px) {
+  .channels-card > .list-row { grid-template-columns:minmax(0,1fr) auto; gap:6px; }
+  .channels-card > .list-row .switch:last-of-type { grid-column:1/-1; justify-self:end; }
+}
+@container main-area (max-width:560px) {
+  .life-rituals.toolbar { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .life-rituals.toolbar .btn { min-width:0; min-height:36px; padding-inline:6px; white-space:normal; }
+}
+
 .agents-nav .seg { vertical-align: top; }
 .memory-duty { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
 html:not(.dark):not([data-skin="minimal"]) .memory-duty { --memory-paper: #faf9f6; --memory-row: #f3f1ec; }
@@ -1447,3 +1464,15 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
 .chat-archive-prompt { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 10px; padding: 10px; border: 1px solid var(--border2); border-radius: 10px; background: var(--surface); font-size: 12px; overflow-wrap: anywhere; }
 .chat-archive-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .chat-archive-options [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); }
+.dock-upload-jobs { display:grid; gap:6px; max-height:120px; overflow:auto; padding:2px 4px; }
+.dock-upload-jobs:has(> :only-child) { max-height:none; }
+.dock-upload-job { display:flex; align-items:center; flex-wrap:wrap; gap:6px; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
+.dock-upload-job span { min-width:0; }
+.dock-upload-job progress { width:80px; accent-color:var(--accent); }
+.upload-job-thumb { position:relative; width:48px; height:48px; border-radius:11px; overflow:hidden; display:grid; place-items:center; flex:none; background:var(--surface); border:1px solid var(--border2); }
+.upload-job-thumb img { width:100%; height:100%; object-fit:cover; }
+.upload-job-thumb .upload-ring { position:absolute; inset:0; width:100%; height:100%; transform:rotate(-90deg); pointer-events:none; }
+.upload-job-thumb circle { fill:none; stroke-width:3; }
+.upload-ring-track { stroke:rgba(255,255,255,.8); }
+.upload-ring-value { stroke:var(--accent); stroke-linecap:round; transition:stroke-dasharray .15s; }
+.upload-job-thumb[data-failed="true"] { border-color:var(--danger, #bc493e); }

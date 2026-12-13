@@ -431,12 +431,15 @@ def restore_trash_item(db, user_id: int, trash_id: int) -> dict[str, Any]:
             if p_copy.get("user_id") and not db.execute("SELECT 1 FROM users WHERE id=?", (p_copy["user_id"],)).fetchone():
                 p_copy["user_id"] = None
             _insert_row(db, "ledger_participants", p_copy, keep_id=False)
-        for e in payload.get("entries") or []:
+        restored_entries = {}
+        for e in sorted(payload.get("entries") or [], key=lambda entry: bool(entry.get("refund_of"))):
             e_copy = dict(e)
+            if e.get("refund_of"):
+                e_copy["refund_of"] = restored_entries[e["refund_of"]]
             e_copy["ledger_id"] = new_lid
             if e_copy.get("created_by_user_id") and not db.execute("SELECT 1 FROM users WHERE id=?", (e_copy["created_by_user_id"],)).fetchone():
                 e_copy["created_by_user_id"] = None
-            _insert_row(db, "ledger_entries", e_copy, keep_id=False)
+            restored_entries[e["id"]] = _insert_row(db, "ledger_entries", e_copy, keep_id=False)
 
     elif kind == "ledger_entry":
         e = dict(payload.get("entry") or {})
@@ -457,7 +460,19 @@ def restore_trash_item(db, user_id: int, trash_id: int) -> dict[str, Any]:
             if len(parties) != 2 or parties != payload.get("parties"):
                 raise ValueError("The original debt participants must still belong to the ledger.")
             ledger.debt.check_change(db, lid, adding=e)
+        if e.get("refund_of"):
+            remaining = db.execute(
+                "SELECT amount + COALESCE((SELECT SUM(amount) FROM ledger_entries WHERE refund_of=o.id),0) "
+                "FROM ledger_entries o WHERE o.id=? AND o.ledger_id=? AND o.currency=? AND o.amount>0",
+                (e["refund_of"], lid, e["currency"]),
+            ).fetchone()
+            if not remaining or round(remaining[0]+e["amount"], 2) < 0:
+                raise ValueError("The original expense is missing or its refundable balance changed.")
+        if book["project_id"] and e.get("source_trip_expense_id"):
+            e["source_trip_expense_id"] = None
         restored_id = _insert_row(db, "ledger_entries", e, keep_id=_id_available(db, "ledger_entries", e.get("id")))
+        new_entry = db.execute("SELECT * FROM ledger_entries WHERE id=?", (restored_id,)).fetchone()
+        ledger.sync_ledger_entry_to_trip_expense(db, book, new_entry, user_id)
 
     elif kind == "vault_item":
         v = dict(payload.get("vault_item") or {})
@@ -517,12 +532,15 @@ def restore_trash_item(db, user_id: int, trash_id: int) -> dict[str, Any]:
     elif kind == "triage_item":
         ti = dict(payload.get("triage_item") or {})
         tid = ti.get("id")
+        wake_at = ti.get("wake_at") if ti.get("status") == "snoozed" else None
+        ti["status"] = "snoozed" if wake_at and wake_at > time.time() else "pending"
+        ti["wake_at"] = wake_at if ti["status"] == "snoozed" else None
         if tid is not None and db.execute("SELECT 1 FROM triage_items WHERE id=? AND user_id=?", (tid, user_id)).fetchone():
-            db.execute("UPDATE triage_items SET status='pending' WHERE id=? AND user_id=?", (tid, user_id))
+            db.execute("UPDATE triage_items SET status=?,wake_at=? WHERE id=? AND user_id=?",
+                       (ti["status"], ti["wake_at"], tid, user_id))
             restored_id = tid
         else:
             ti["user_id"] = user_id
-            ti["status"] = "pending"
             if ti.get("project_id") and not db.execute("SELECT 1 FROM projects WHERE id=?", (ti["project_id"],)).fetchone():
                 ti["project_id"] = None
             restored_id = _insert_row(db, "triage_items", ti, keep_id=_id_available(db, "triage_items", tid))

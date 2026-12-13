@@ -12,7 +12,7 @@ import type { Bi, Locale, PublicTripCoopData, PublicTripCoopItem, Theme, TripDoc
 import { Empty, Seg, Select, Switch } from "../ui";
 import { copyTripPassLink } from "./GuestTripView";
 import { Monogram } from "./MascotAvatar";
-import { TripVaultFilters, formatBytes, readFileAsDataUrl, TODO_STAGE_FILTERS, TripDocPreviewModal, TripDocumentSummary, TripMemoMarkdown, TripStubButtons, TripTodoEditModal } from "./TripHubPanels";
+import { TripConflict, TripVaultFilters, formatBytes, readFileAsDataUrl, TODO_STAGE_FILTERS, TripDocPreviewModal, TripDocumentSummary, TripMemoMarkdown, TripStubButtons, TripTodoEditModal } from "./TripHubPanels";
 import { OrbitMark } from "./Icons";
 import "../styles/trip-hub.css";
 
@@ -102,6 +102,8 @@ export function GuestTripCoopView({
   const [editingTodo, setEditingTodo] = useState<TripTodo | null>(null);
   const [editingMemo, setEditingMemo] = useState(false);
   const [memoDraft, setMemoDraft] = useState("");
+  const [memoBase, setMemoBase] = useState<string>();
+  const [updateError, setUpdateError] = useState("");
   const [savingMemo, setSavingMemo] = useState(false);
 
   const bi = useCallback((val?: Bi) => {
@@ -242,21 +244,33 @@ export function GuestTripCoopView({
 
   async function handleToggleTodo(td: TripTodo) {
     if (!data?.allow_write) return;
-    await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/todos/${td.id}`, passcode, "PATCH", {
-      done: !td.done,
-    });
-    await loadCoop(passcode);
+    setUpdateError("");
+    try {
+      await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/todos/${td.id}`, passcode, "PATCH", {
+        done: !td.done, base_version: td.version,
+      });
+      await loadCoop(passcode);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        await loadCoop(passcode);
+        setUpdateError(t("tripVersionConflict"));
+      } else setUpdateError(t("actionFailed"));
+    }
   }
 
   async function handleSaveMemo() {
+    setUpdateError("");
     setSavingMemo(true);
     try {
       await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/memo`, passcode, "PUT", {
-        body_md: memoDraft,
+        body_md: memoDraft, base_version: memoBase,
         guest_name: effectiveGuest,
       });
       setEditingMemo(false);
       await loadCoop(passcode);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) await loadCoop(passcode);
+      else setUpdateError(t("tripDraftNotStored"));
     } finally {
       setSavingMemo(false);
     }
@@ -340,6 +354,7 @@ export function GuestTripCoopView({
   const convergences = data.convergences ?? [];
   const docs = data.documents ?? [];
   const todos = data.todos ?? [];
+  const memoConflict = !!memoBase && memoBase !== data.memo?.version;
   const memo = data.memo ?? { body_md: "", updated_by: "", updated_at: 0 };
   const docByItem = tripDocumentsByItem(docs);
   const itemById = new Map(allItems.map((item) => [item.id, item]));
@@ -708,6 +723,7 @@ export function GuestTripCoopView({
 
         {tab === "memo" && data.include_memo && (
           <div className="trip-todos-memo-grid">
+            {updateError && <p className="notice warn" role="alert">{updateError}</p>}
             <section className="card pad stack">
               <div className="row-gap wrap">
                 <div className="grow">
@@ -773,8 +789,9 @@ export function GuestTripCoopView({
                   ))
                 )}
               </div>
-              {editingTodo && canEdit && <TripTodoEditModal todo={editingTodo} t={t} onClose={() => setEditingTodo(null)} onSave={async (changes) => {
-                await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/todos/${editingTodo.id}`, passcode, "PATCH", changes);
+              {editingTodo && canEdit && <TripTodoEditModal todo={editingTodo} latest={todos.find(td => td.id === editingTodo.id)} t={t} onClose={() => setEditingTodo(null)} onSave={async (changes) => {
+                try { await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/todos/${editingTodo.id}`, passcode, "PATCH", changes); }
+                catch (err) { if (err instanceof ApiError && err.status === 409) await loadCoop(passcode); throw err; }
                 await loadCoop(passcode);
               }} />}
             </section>
@@ -792,6 +809,7 @@ export function GuestTripCoopView({
                     type="button"
                     className="btn sm"
                     onClick={() => {
+                      setMemoBase(data.memo?.version);
                       setMemoDraft(memo.body_md);
                       setEditingMemo(true);
                     }}
@@ -802,6 +820,8 @@ export function GuestTripCoopView({
               </div>
               {editingMemo ? (
                 <div className="stack">
+                  {memoConflict && <TripConflict t={t} latest={memo.body_md} retain={() => setMemoBase(data.memo?.version)}
+                    adopt={() => { setMemoDraft(memo.body_md); setMemoBase(data.memo?.version); }} />}
                   <textarea
                     className="area trip-memo-area"
                     rows={8}
@@ -811,7 +831,7 @@ export function GuestTripCoopView({
                   />
                   <div className="row-gap end">
                     <button type="button" className="btn sm" onClick={() => setEditingMemo(false)} disabled={savingMemo}>{t("cancel")}</button>
-                    <button type="button" className="btn primary sm" onClick={() => void handleSaveMemo()} disabled={savingMemo}>
+                    <button type="button" className="btn primary sm" onClick={() => void handleSaveMemo()} disabled={savingMemo || memoConflict}>
                       <Check size={14} /> {t("tripMemoSaveBtn")}
                     </button>
                   </div>

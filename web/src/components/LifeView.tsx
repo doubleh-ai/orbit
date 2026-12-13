@@ -7,7 +7,6 @@ import type { Habit, JournalEntry, VaultItem } from "../types";
 import { Empty, Modal, Seg, Select } from "../ui";
 import { useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
-import { TrashButton } from "./TrashModal";
 import "../styles/life.css";
 
 const ICON_STROKE = 1.65;
@@ -44,7 +43,6 @@ export function LifeView() {
           ]}
         /></CabinSectionNav>
         <div className="grow" />
-        <TrashButton cabin="life" compact />
       </div>
       <div role="tabpanel" aria-label={t("lifeTabRoutines")} hidden={tab !== "routines"}><Rhythm /></div>
       <div role="tabpanel" aria-label={t("lifeTabHabits")} hidden={tab !== "habits"}><HabitMatrix /></div>
@@ -82,7 +80,7 @@ function Rhythm() {
 
   return (
     <div className="stack-lg">
-      <div className="toolbar">
+      <div className="toolbar life-rituals">
         <button type="button" className="btn" onClick={() => openRitual("kickoff")}>
           <Sunrise size={15} strokeWidth={ICON_STROKE} aria-hidden="true" /> {t("morningKickoff")}
         </button>

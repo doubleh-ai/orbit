@@ -1,9 +1,10 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.18.2";
+export const CURRENT_VERSION = "v0.19.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "resume_pdf"
   | "phone_trip_navigation"
   | "companion_record_lookup"
   | "debt_repayments"
@@ -84,6 +85,62 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.19.0",
+    date: "2026-12-13",
+    headline: { zh: "会动的伙伴和全新的「今天」", en: "Animated companions and a new Today" },
+    intro: { zh: "挑一只喜欢的伙伴，从今天能完成的一件事开始。出行时，聊天草稿和上传进度也能接着用。", en: "Choose a companion and start with one doable task. Pick up drafts and uploads after a connection drops." },
+    features: [
+      {
+        id: "illustrated-companions",
+        tag: { zh: "伙伴", en: "Companions" },
+        title: { zh: "20 只伙伴，各有小动作", en: "20 companions with distinct gestures" },
+        summary: { zh: "蓝金枕着爪子打盹，德文转耳听声，西高地歪头摇尾。到设置里点头像，选好再确认。", en: "Bluegold dozes on her paws, Devon perks up an ear and Westie tilts his head. Tap a portrait in Settings to preview your choice." },
+        points: { zh: ["手绘版和经典版可以随时切换，选择保存在这台设备上。", "开启减少动态效果后显示静态原画。"], en: ["Switch between illustrated and classic art on each device.", "Reduced motion keeps the still illustration."] },
+        visual: "companions_cast", animated: false, jumpCabin: "agents",
+      },
+      {
+        id: "today-next-action",
+        tag: { zh: "今天", en: "Today" },
+        title: { zh: "先看眼前最合适的一件事", en: "Start with one task that fits" },
+        summary: { zh: "确认事项和后续跟进分开看。可以直接开始专注，或把提醒推迟到专注结束。", en: "See pending decisions separately from follow-ups. Start a focus session or hold reminders until it ends." },
+        points: { zh: ["一句话可以同时安排提醒、记账和报备行程。", "从原对话更正或撤销操作，断线后先核对执行结果。"], en: ["Combine a reminder, an expense and a trip update in one message.", "Correct actions in context. Orbit checks for completed work before retrying."] },
+        visual: "triage_current_duties", animated: false, jumpCabin: "triage",
+      },
+      {
+        id: "recover-files-and-drafts",
+        tag: { zh: "聊天与存根", en: "Chat and vault" },
+        title: { zh: "找回草稿，接着传文件", en: "Recover drafts and resume uploads" },
+        summary: { zh: "未发出的文字按账号和对话留在本机。传输、识别和保存的进度分开显示。", en: "Unsent text stays on this device for the right account and thread. Uploads show separate transfer, recognition and save steps." },
+        points: { zh: ["大于 1 MiB 的文件分块上传，失败后可单独重试。", "24 小时内，在同一浏览器登录原账号，回到原对话或行程，按原选项重选文件即可续传。"], en: ["Files over 1 MiB upload in chunks and can be retried individually.", "Within 24 hours, use the same browser and account to reselect the file with the same options in the original chat or trip."] },
+        visual: "resume_pdf", animated: false, jumpCabin: "trips",
+      },
+      {
+        id: "trip-stages-and-check-ins",
+        tag: { zh: "出行", en: "Trips" },
+        title: { zh: "先看下一程，随时更新进度", en: "See the next trip and check in" },
+        summary: { zh: "即将出发的行程排在前面，过去的行程可以展开或搜索。告诉伙伴「我到札幌了」就能报备抵达。", en: "Upcoming trips appear first. Expand or search past trips, and tell your companion when you arrive." },
+        points: { zh: ["起降和汇合提醒按当地时间发送，区分预计到达与本人报备。", "按旅客准备入境信息，改签时核对受影响的接驳。"], en: ["Local-time alerts distinguish scheduled arrivals from traveler check-ins.", "Prepare entry details per traveler and review connections after a change."] },
+        visual: "phone_trip_navigation", animated: false, jumpCabin: "trips",
+      },
+      {
+        id: "calendar-focus-review",
+        tag: { zh: "日程", en: "Schedule" },
+        title: { zh: "重排之前先看冲突", en: "Check conflicts before rescheduling" },
+        summary: { zh: "日程先展示个人时间线，重叠安排分栏显示。双时区、共享和外部日历可从工具中打开。", en: "The personal timeline separates overlapping events. Open calendar tools for a second time zone, sharing and external calendars." },
+        points: { zh: ["排期会检查时间限制和剩余专注时长。", "可以暂停当天的习惯提醒，确认后再顺延私人安排。"], en: ["Planning checks time constraints and available focus time.", "Pause habit reminders for the day and confirm before moving personal plans."] },
+        visual: "schedule_month_zh", animated: false, jumpCabin: "schedule",
+      },
+      {
+        id: "private-context-and-receipts",
+        tag: { zh: "隐私", en: "Privacy" },
+        title: { zh: "决定哪些内容可以记住和分享", en: "Control what gets remembered and shared" },
+        summary: { zh: "可设置私人记忆的范围和有效期。快捷导入先存到私人收件箱，分享前可预览内容。", en: "Set the scope and expiry of private memories. Save imports to your private inbox and preview what others will see." },
+        points: { zh: ["私聊按会话隔离，附件保留在原对话。", "账本支持关联原单退款，断线重试会核对是否已入账。"], en: ["Private conversations keep their own history and attachments.", "Link refunds to purchases and check for saved entries before retrying."] },
+        visual: "vault_visibility_toggle", animated: false, jumpCabin: "agents",
+      },
+    ],
+  },
   {
     version: "v0.18.2",
     date: "2026-12-10",

@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 
+import { isTemporaryDevice } from "./devicePrivacy";
+
+const volatileUi = new Map<string,unknown>();
+export function clearPrivateUi() { volatileUi.clear(); }
 const PREFIX = "orbit.ui.";
 
 function storageKey(userId: number | string | undefined, key: string): string {
@@ -9,6 +13,10 @@ function storageKey(userId: number | string | undefined, key: string): string {
 export function readUiCache<T>(userId: number | string | undefined, key: string, fallback: T): T {
   if (typeof window === "undefined") return fallback;
   try {
+    if (isTemporaryDevice()) {
+      const k = storageKey(userId, key);
+      return volatileUi.has(k) ? volatileUi.get(k) as T : fallback;
+    }
     const raw = window.localStorage.getItem(storageKey(userId, key));
     if (raw === null) return fallback;
     return JSON.parse(raw) as T;
@@ -20,6 +28,7 @@ export function readUiCache<T>(userId: number | string | undefined, key: string,
 export function writeUiCache<T>(userId: number | string | undefined, key: string, value: T): void {
   if (typeof window === "undefined") return;
   try {
+    if (isTemporaryDevice()) { volatileUi.set(storageKey(userId,key), value); return; }
     window.localStorage.setItem(storageKey(userId, key), JSON.stringify(value));
   } catch {
     /* ignore storage quota errors */

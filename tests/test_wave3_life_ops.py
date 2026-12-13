@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from server import config, db, llm, ops, travel
-from test_orbit_api import app, owner, register
+from test_orbit_api import app, morning_calendar, owner, register
 from test_wave1_brain import _mock_live_gateway
 
 
@@ -248,7 +248,7 @@ def test_smart_packing_owns_generated_items_and_limits_model_input(owner, member
     }
 
 
-def test_guest_booking_and_calendar_use_public_projections(app, member):
+def test_guest_booking_and_calendar_use_public_projections(app, member, morning_calendar):
     assert member.post("/api/schedule/booking-links", {"target_date": "2026-02-30"}).status_code == 422
     info = result(member.get("/api/me"))["user"]
     result(member.post("/api/schedule/blocks", {"title": "Personal calendar event", "start": "06:30", "end": "07:00"}), 201)

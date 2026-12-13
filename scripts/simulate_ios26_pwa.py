@@ -529,9 +529,9 @@ def run_simulator(out_dir: Path | None) -> dict:
                 setup_ios26_env(page)
                 record("ledger_dark", page, [".topbar .page-title h1", ".topbar .topbar-more-btn"], dark_status=True)
 
-                # 3c. Schedule Symmetric 6-Column Grid Dark
+                # 3c. Schedule Calendar Actions Dark
                 page.goto(f"{base_url}/#schedule", wait_until="networkidle")
-                page.locator(".schedule-tools").wait_for(state="visible", timeout=10000)
+                page.locator(".calendar-actions").wait_for(state="visible", timeout=10000)
                 page.evaluate("() => { document.documentElement.classList.add('dark'); }")
                 setup_ios26_env(page)
                 record("schedule_grid_dark", page, [".topbar .page-title h1", ".topbar .topbar-more-btn"], dark_status=True)

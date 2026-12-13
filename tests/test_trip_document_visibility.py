@@ -184,3 +184,32 @@ def test_distinct_files_can_be_toggled_independently_and_guest_links_only_offer_
         assert guest.post(path, json={**payload, "visibility": "private"}).status_code == 422
         guest_doc = guest.post(path, json=payload).json()["document"]
         assert guest_doc["visibility"] == "shared" and guest_doc["uploader_user_id"] is None
+
+
+@pytest.mark.parametrize("visibility", ["private", "shared"])
+def test_parse_saved_booking_requires_own_document_in_writable_trip(travel_pair, visibility):
+    maya, jo, trip = travel_pair
+    base = f"/api/trips/{trip}"
+    path = base + "/ingest/parse"
+    src = "data:application/pdf;base64," + pdf("2031-04-12 NH959 ITM 14:10 -> NKG 16:00")
+    doc = jo.post(base + "/documents", {
+        "filename": "legs.pdf", "mime_type": "application/pdf", "data_url": src,
+        "auto_parse": False, "auto_commit": False, "visibility": visibility,
+    }).json()["document"]
+    request = {"vault_doc_id": doc["id"], "visibility": "shared", "text": "Flight"}
+    assert maya.post(path, request).status_code == 404
+    assert jo.post(path, {**request, "image_data_url": src}).status_code == 422
+    other = jo.post("/api/projects", {"name": "Other", "domain": "trip", "timezone": "Asia/Tokyo"}).json()["id"]
+    assert jo.post(f"/api/trips/{other}/ingest/parse", request).status_code == 404
+    for _ in range(2):
+        parsed = jo.post(path, request)
+        assert parsed.status_code == 200, parsed.text
+        result = parsed.json()
+        assert result["vault_doc"]["id"] == doc["id"]
+        assert result["vault_doc"]["visibility"] == visibility
+        assert any(row["badge"] == "NH959" for row in result["drafts"])
+    assert len(jo.get(base + "/hub").json()["documents"]) == 1
+    assert not any(row["project_id"] == trip for row in jo.get("/api/state").json()["trip_items"])
+    with db_mod.get_db() as db:
+        db.execute("UPDATE project_members SET role='viewer' WHERE project_id=? AND role='editor'", (trip,))
+    assert jo.post(path, request).status_code == 403

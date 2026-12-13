@@ -23,17 +23,22 @@ export function DailyRitualModal({ initialMode, onClose }: { initialMode: "kicko
   }
 
   async function submitKickoff() {
-    const ok = await run(() => api("/api/rituals/kickoff", "POST", { task_ids: selected, capacity_hours: cap }));
+    const ok = await run(() => api<{ slotted: number; skipped: { id: number; reason: "no_slot" | "capacity" | "unavailable" }[] }>("/api/rituals/kickoff", "POST", { task_ids: selected, capacity_hours: cap }));
     if (ok) {
-      toast(t("kickoffDone"));
+      const skipped = ok.skipped;
+      const reasons = (["no_slot", "capacity", "unavailable"] as const)
+        .map((reason) => ({ reason, count: skipped.filter((item) => item.reason === reason).length }))
+        .filter((entry) => entry.count > 0)
+        .map((entry) => t(`todayKickoffSkip_${entry.reason}`, { n: entry.count }));
+      toast(t("todayKickoffResult", { n: ok.slotted }) + (reasons.length ? ` · ${reasons.join(" · ")}` : ""));
       onClose();
     }
   }
 
   async function submitShutdown() {
-    const ok = await run(() => api("/api/rituals/shutdown", "POST", { roll_unfinished: roll, enable_dnd: dnd, note }));
+    const ok = await run(() => api<{ rolled: number; remaining: number; focus_dnd: boolean }>("/api/rituals/shutdown", "POST", { roll_unfinished: roll, enable_dnd: dnd, note }));
     if (ok) {
-      toast(t("shutdownDone"));
+      toast(t("todayShutdownResult", { rolled: ok.rolled, remaining: ok.remaining }) + ` · ${t(ok.focus_dnd ? "todayQuietOn" : "todayQuietOff")}`);
       onClose();
     }
   }

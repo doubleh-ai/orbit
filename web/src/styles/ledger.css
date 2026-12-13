@@ -339,6 +339,7 @@
 }
 
 .ledger-entry-main {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -364,6 +365,9 @@
 }
 
 .ledger-entry-amt {
+  max-width: 48%;
+  text-align: end;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -527,3 +531,22 @@
 .ledger-book-pill { flex: none; max-width: min(360px, 82vw); white-space: nowrap; }
 .ledger-book-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ledger-book-kind, .ledger-book-pill > .tnum { flex: none; }
+
+.ledger-refund-order, .ledger-share-preview {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg2);
+}
+.ledger-refund-order .tnum { color: var(--accent); font-weight: 600; }
+.ledger-share-preview p { margin: 0; color: var(--text2); }
+.ledger-entry-actions { display: flex; justify-content: end; flex-wrap: wrap; align-items: center; max-width: 100%; }
+.ledger-entry-actions:empty { display: none; }
+.ledger-refund-actions > :first-child { margin-inline-end: auto; }
+@media (max-width: 440px) {
+  .ledger-refund-actions > :first-child { flex-basis: 100%; }
+  .ledger-refund-actions > .btn { flex-grow: 1; }
+}

@@ -1357,3 +1357,29 @@ html.dark:root .trip-desktop-sections .seg button.is-on {
   .trip-map-actions > .btn { min-width: 0; justify-content: center; white-space: nowrap; }
 }
 @media (prefers-reduced-motion: reduce) { .trip-track-expand { transition: none; } }
+.entity-group-label { display:block; padding:10px 10px 5px; color:var(--muted); font-size:12px; }
+.entity-results > div { min-width:0; }
+.entity-results > div > .entity-result { width:100%; }
+.entity-group summary { cursor:pointer; display:flex; justify-content:space-between; gap:8px; }
+.entity-group > .entity-result { width:100%; }
+.entity-result > span { min-width:0; overflow-wrap:anywhere; }
+.entity-result time { flex-shrink:0; }
+.entity-group summary::before { content:"›"; display:inline-block; color:var(--accent); font-size:16px; line-height:1; transition:transform .15s; }
+.entity-group[open] summary::before { transform:rotate(90deg); }
+.entity-group summary > span { margin-inline-start:auto; }
+.entry-helper { display:grid; gap:12px; }
+.entry-helper-head { display:flex; justify-content:space-between; align-items:start; gap:12px; }
+.entry-helper-head p { margin:4px 0 0; }
+.entry-helper-content { display:grid; gap:12px; min-width:0; max-width:720px; }
+.entry-helper-content h4,.entry-helper-content p { margin:4px 0 0; }
+.entry-fields { display:grid; gap:14px 20px; grid-template-columns: minmax(0, 1fr); align-items:start; }
+.entry-helper-content { container-type: inline-size; }
+@container (min-width:590px) { .entry-fields { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+.entry-field { display:grid; gap:5px; min-width:0; font-size:13px; }
+.entry-field > span:first-child { color:var(--text2); font-weight:600; }
+.entry-field small { font-size:12px; overflow-wrap:anywhere; }
+.entry-field-row { display:flex; gap:6px; min-width:0; }
+.entry-field input,.entry-field select { min-width:0; width:100%; padding:9px 10px; border:1px solid var(--border2); border-radius:9px; background:var(--surface); color:var(--text); }
+.entry-field-row .btn { flex:none; }
+.entry-helper-content > a { justify-self:start; }
+.entry-reset { justify-self:start; }

@@ -269,6 +269,18 @@ def ensure_ledgers_synced(db, user: dict) -> None:
         ensure_trip_ledger(db, int(tr["id"]), uid)
 
 
+def trip_expense_rows(db, project_id):
+    """Use the same locked conversion, split and refund rounding as the linked book."""
+    return [dict(row) for row in db.execute(
+        """SELECT t.*, CASE WHEN b.base_currency='CNY' THEN e.amount_base END AS locked_cny,
+           e.split_mode, e.splits_json,
+           (e.refund_of IS NOT NULL OR EXISTS (SELECT 1 FROM ledger_entries r WHERE r.refund_of=e.id)) AS linked_refund
+           FROM trip_expenses t LEFT JOIN ledgers b ON b.project_id=t.project_id
+           LEFT JOIN ledger_entries e ON e.ledger_id=b.id AND e.source_trip_expense_id=t.id
+           WHERE t.project_id=? ORDER BY t.id DESC""",(project_id,),
+    )]
+
+
 def sync_trip_expense_to_ledger(db, project_id: int, expense_id: int, fallback_uid: int) -> None:
     ensure_trip_ledger(db, project_id, fallback_uid)
 
@@ -358,12 +370,17 @@ def summarize_ledger(
     by_currency: dict[str, float] = {}
     by_category: dict[str, float] = {}
     enriched_entries: list[dict] = []
+    refunds: dict[int, float] = {}
+    for e in entries:
+        original = e["refund_of"] if "refund_of" in e.keys() else None
+        if original:
+            refunds[original] = round(refunds.get(original, 0.0) - e["amount"], 2)
 
     for e in entries:
         amt = float(e["amount"] or 0.0)
         cur = str(e["currency"] or base_currency).upper()
         rate = float(e["fx_rate_to_base"] or 1.0)
-        amt_base = float(e["amount_base"] or round(amt * rate, 2))
+        amt_base = float(e["amount_base"] if e["amount_base"] is not None else round(amt * rate, 2))
         etype = e["entry_type"] or "expense"
         split_mode = e["split_mode"] or "equal"
         payer = e["payer_key"]
@@ -444,7 +461,11 @@ def summarize_ledger(
             "spent_date": e["spent_date"] or "",
             "created_by_label": e["created_by_label"] or p_map[payer]["display_name"],
             "created_at": e["created_at"],
-            "can_delete": can_delete,
+            "refund_of": e["refund_of"] if "refund_of" in e.keys() else None,
+            "refunded": refunds.get(e["id"], 0.0),
+            "can_refund": can_delete and etype == "expense" and amt > refunds.get(e["id"], 0.0)
+                          and not debt.is_debt(ledger_row),
+            "can_delete": can_delete and e["id"] not in refunds,
         })
 
     for p in p_map.values():
@@ -461,15 +482,15 @@ def summarize_ledger(
                                     "to_key": tk, "to_name": p_map.get(tk, {}).get("display_name", tk),
                                     "amount_base": pair["outstanding_base"]})
     else:
-        debtors = [[k, -p["net_base"]] for k, p in p_map.items() if p["net_base"] < -0.5]
-        creditors = [[k, p["net_base"]] for k, p in p_map.items() if p["net_base"] > 0.5]
+        debtors = [[k, -p["net_base"]] for k, p in p_map.items() if p["net_base"] <= -0.01]
+        creditors = [[k, p["net_base"]] for k, p in p_map.items() if p["net_base"] >= 0.01]
         debtors.sort(key=lambda x: -x[1])
         creditors.sort(key=lambda x: -x[1])
         settlements: list[dict] = []
         i = j = 0
         while i < len(debtors) and j < len(creditors):
             amt = round(min(debtors[i][1], creditors[j][1]), 2)
-            if amt >= 0.5:
+            if amt >= 0.01:
                 fk, tk = debtors[i][0], creditors[j][0]
                 settlements.append({
                     "from_key": fk,
@@ -480,9 +501,9 @@ def summarize_ledger(
                 })
             debtors[i][1] -= amt
             creditors[j][1] -= amt
-            if debtors[i][1] < 0.5:
+            if debtors[i][1] < 0.005:
                 i += 1
-            if creditors[j][1] < 0.5:
+            if creditors[j][1] < 0.005:
                 j += 1
 
     budget = float(ledger_row["monthly_budget"] or 0.0)

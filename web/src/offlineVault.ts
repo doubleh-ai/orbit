@@ -10,6 +10,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { isTemporaryDevice, temporaryHeaders } from "./devicePrivacy";
 import type { TripHubState } from "./types";
 
 export const OFFLINE_DATA_CACHE = "orbit-offline-data-v1";
@@ -25,7 +26,7 @@ export function currentOfflineEpoch(): string {
 }
 
 function hasCacheApi(): boolean {
-  return typeof window !== "undefined" && "caches" in window;
+  return !isTemporaryDevice() && typeof window !== "undefined" && "caches" in window;
 }
 
 function requestPersistentStorageOnce(): void {
@@ -194,7 +195,7 @@ export async function readApiJsonSnapshot<T>(path: string): Promise<T | undefine
     if (!hit) return undefined;
     const data = (await hit.json()) as T;
     if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("orbit:offline-served", { detail: { path } }));
+      window.dispatchEvent(new CustomEvent("orbit:offline-served", { detail: { path, at: Number(hit.headers.get("X-Orbit-Cached-At")) } }));
     }
     return data;
   } catch {
@@ -258,11 +259,12 @@ export async function isFileCachedOffline(fileUrl: string): Promise<boolean> {
   }
 }
 
-async function storeFile(fileUrl: string, blob: Blob, mimeOverride?: string): Promise<void> {
-  if (!hasCacheApi() || !fileUrl || blob.size === 0) return;
+export async function cacheBlobDirect(fileUrl: string, blob: Blob, mimeOverride: string, epoch: string): Promise<void> {
+  if (!hasCacheApi() || !fileUrl || blob.size === 0 || epoch !== currentOfflineEpoch()) return;
   requestPersistentStorageOnce();
   try {
     const cache = await caches.open(OFFLINE_FILES_CACHE);
+    if (epoch !== currentOfflineEpoch()) return;
     const mime = mimeOverride || blob.type || "application/octet-stream";
     const res = new Response(blob, {
       status: 200,
@@ -287,7 +289,7 @@ async function fetchAuthorizedFile(fileUrl: string): Promise<{ blob: Blob; fromC
   const recoveryPreview = url.pathname.startsWith("/api/chat/attachments/") && url.searchParams.get("recovery") === "1";
   let res: Response;
   try {
-    res = await fetch(fileUrl, { credentials: "same-origin", cache: "no-store" });
+    res = await fetch(fileUrl, { headers:temporaryHeaders(), credentials: "same-origin", cache: "no-store" });
   } catch (networkError) {
     if (!recoveryPreview && hasCacheApi() && epoch === currentOfflineEpoch()) {
       const cache = await caches.open(OFFLINE_FILES_CACHE);
@@ -307,17 +309,8 @@ async function fetchAuthorizedFile(fileUrl: string): Promise<{ blob: Blob; fromC
   const raw = await res.blob();
   const blob = raw.type === mime ? raw : new Blob([raw], { type: mime });
   const fromCache = res.headers.get("X-Orbit-Offline") === "1";
-  if (!recoveryPreview && epoch === currentOfflineEpoch() && !fromCache) await storeFile(fileUrl, blob, mime);
+  if (!recoveryPreview && !fromCache) await cacheBlobDirect(fileUrl, blob, mime, epoch);
   return { blob, fromCache };
-}
-
-export async function cacheBlobDirect(fileUrl: string, blob: Blob, mimeOverride?: string): Promise<void> {
-  if (/^\/api\/chat\/attachments\//.test(fileUrl)) {
-    // A pending upload can resolve after another tab has switched accounts.
-    await fetchAuthorizedFile(fileUrl).catch(() => undefined);
-    return;
-  }
-  await storeFile(fileUrl, blob, mimeOverride);
 }
 
 export async function cacheFileUrl(fileUrl: string): Promise<Blob> {
@@ -375,7 +368,7 @@ export async function clearOfflineFilesOnly(): Promise<void> {
 export async function clearAllOfflineCaches(notifyWorker = true): Promise<void> {
   snapshotEpoch += 1;
   try { localStorage.setItem(ACCOUNT_EPOCH, crypto.randomUUID()); } catch { /* private-mode storage */ }
-  if (!hasCacheApi()) return;
+  if (typeof window === "undefined" || !("caches" in window)) return;
   try {
     await Promise.all([
       caches.delete(OFFLINE_FILES_CACHE),

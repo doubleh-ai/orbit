@@ -1,9 +1,13 @@
-import { ApiError } from "./api";
+import { uploadFailureReason } from "./uploadUi";
 
 export interface TripVaultUploadFailure { name: string; reason: string }
 
 export function tripVaultFileFailure(file: File): TripVaultUploadFailure | null {
-  const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+  const isPdf = isTripPdf(file);
+  if (!isPdf && !/^image\/(png|jpe?g|webp)$/i.test(file.type) &&
+    !((!file.type || file.type === "application/octet-stream") && /\.(png|jpe?g|webp)$/i.test(file.name))) {
+    return { name: file.name, reason: "chatFileFormat" };
+  }
   if (!file.size) return { name: file.name, reason: "tripVaultErrorEmpty" };
   if (file.size > (isPdf ? 15 : 8) * 1024 * 1024) {
     return { name: file.name, reason: isPdf ? "tripVaultErrorPdfSize" : "tripVaultErrorImageSize" };
@@ -12,11 +16,11 @@ export function tripVaultFileFailure(file: File): TripVaultUploadFailure | null 
 }
 
 export function tripVaultRequestFailure(file: File, error: unknown): TripVaultUploadFailure {
-  let reason = "tripVaultErrorRetry";
-  if (error instanceof ApiError) {
-    if (error.status === 413) reason = "tripVaultErrorRequestSize";
-    else if (error.status === 422 || error.status === 400) reason = "tripVaultErrorValidation";
-    else if (error.status === 401 || error.status === 403) reason = "tripVaultErrorPermission";
-  } else if (error instanceof TypeError) reason = "tripVaultErrorNetwork";
-  return { name: file.name, reason };
+  return { name: file.name, reason: uploadFailureReason(error) };
 }
+
+export function isTripPdf(file: File) {
+  return file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+}
+
+export const TRIP_FILE_ACCEPT = "image/png,image/jpeg,image/webp,application/pdf,.pdf";

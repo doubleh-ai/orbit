@@ -179,6 +179,81 @@ def test_offline_question_can_offer_an_archive_without_itinerary_edits(tmp_path,
     assert not doc["trip_item_ids"] and doc["doc_kind"] == "flight"
 
 
+def test_chat_stream_can_archive_an_explicitly_selected_non_voucher(tmp_path, monkeypatch):
+    owner, guest, trip = _setup(tmp_path, monkeypatch)
+
+    def unexpected_model(*args, **kwargs):
+        raise AssertionError("explicit attachment archiving must resolve locally")
+
+    monkeypatch.setattr(app_mod.llm, "try_live_plan", unexpected_model)
+    source = upload(guest, "ordinary-photo.png", visibility="shared")
+    response = guest.post("/api/chat/stream", {
+        "message": "把这张图片归档到当前行程", "attachment_ids": [source],
+        "cabin": "trips", "page_context": {"project_id": trip},
+    })
+    assert response.status_code == 200, response.text
+    packet = next(json.loads(line[6:]) for line in reversed(response.text.splitlines()) if line.startswith("data: "))
+    reply = packet["messages"][-1]
+    assert [p["attachment_id"] for p in proposals(reply)] == [source]
+    assert proposals(reply)[0]["requested"] is True
+    assert reply["action"] is None and not visible(guest, trip)
+    assert archive(guest, reply, source, trip).status_code == 422
+    assert archive(owner, reply, source, trip, visibility="shared").status_code == 404
+    saved = archive(guest, reply, source, trip, visibility="private")
+    assert saved.status_code == 201, saved.text
+    document = saved.json()["document"]
+    assert document["doc_kind"] == "other" and not document["trip_item_ids"]
+    assert guest.get(document["file_url"]).content == guest.get(f"/api/chat/attachments/{source}").content
+    replay = archive(guest, reply, source, trip, visibility="shared").json()["document"]
+    assert (replay["id"], replay["visibility"]) == (document["id"], "private")
+    receipt = send(guest, "Archive the uploaded attachment to this trip", [], cabin="trips", project_id=trip)
+    assert [p["archived_doc"]["id"] for p in proposals(receipt)] == [document["id"]]
+    assert not visible(owner, trip)
+
+
+def test_direct_chat_archive_stays_with_recipient_even_when_roam_answers(tmp_path, monkeypatch):
+    _, guest, trip = _setup(tmp_path, monkeypatch)
+    gateway(monkeypatch)
+    ctx = {"cabin": "trips", "project_id": trip, "mode": "direct"}
+    original = upload(guest, "navi-note.png")
+    send(guest, "Look at this", [original], target="navi", **ctx)
+    assert not proposals(send(guest, "Archive navi-note.png to this trip", [], target="forge", **ctx))
+    second = upload(guest, "forge-note.png")
+    send(guest, "Look at this", [second], target="forge", **ctx)
+    for target, expected in (("navi", original), ("forge", second)):
+        reply = send(guest, "Archive the last attachment to this trip", [], target=target, **ctx)
+        assert reply["speaker"] == "roam" and reply["meta"]["direct_target"] == target
+        assert [p["attachment_id"] for p in proposals(reply)] == [expected]
+    assert not visible(guest, trip)
+
+
+def test_archive_named_visible_chat_file_rechecks_source_access(tmp_path, monkeypatch):
+    owner, guest, trip = _setup(tmp_path, monkeypatch)
+    gateway(monkeypatch)
+    source_trip = owner.post("/api/projects", {"name": "Original chat trip", "domain": "trip"}).json()["id"]
+    membership = f"/api/projects/{source_trip}/members"
+    assert owner.post(membership, {"username": "jodemo", "role": "editor"}).status_code == 201
+    ours = upload(guest, "written-note.png")
+    second = upload(guest, "other-photo.png")
+    theirs = upload(owner, "owner-photo.png")
+    send(owner, "Look at this picture", [theirs], cabin="trips", project_id=source_trip)
+    send(guest, "Look at these pictures", [ours, second], cabin="trips", project_id=source_trip)
+
+    def request(message):
+        return send(guest, message, [], cabin="trips", project_id=trip)
+
+    assert not proposals(request("Archive the last attachment to this trip"))
+    assert not proposals(request("Archive owner-photo.png to this trip"))
+    assert not proposals(request("Archive written-note.png to Original chat trip"))
+    reply = request("Please archive written-note.png to this trip")
+    assert [p["attachment_id"] for p in proposals(reply)] == [ours]
+    assert archive(guest, reply, second, trip, visibility="shared").status_code == 404
+    assert owner.client.delete(f"{membership}/jodemo", headers={"X-Orbit-CSRF": owner.csrf}).status_code == 200
+    assert archive(guest, reply, ours, trip, visibility="shared").status_code == 404
+    assert not proposals(request("Archive written-note.png to this trip"))
+    assert not visible(owner, trip) and not visible(guest, trip)
+
+
 def test_one_chat_image_can_link_every_verified_leg_after_confirmation(tmp_path, monkeypatch):
     owner, guest, trip = _setup(tmp_path, monkeypatch)
     ids = [commit(guest, trip, leg).json()["id"] for leg in LEGS]

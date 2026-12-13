@@ -17,7 +17,9 @@ import urllib.parse
 import urllib.request
 import zlib
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+from . import trip_changes
 
 from . import agent_brain, chat_vouchers, config, ops, timezones, travel, trip_document_links as links
 from .security import hash_password, verify_password
@@ -467,6 +469,7 @@ def save_vault_document(
     extracted_text: str = "",
     parsed_summary: str = "",
     visibility: str | None = None,
+    on_new_file: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     ids = links.validate_items(db, project_id, ([trip_item_id] if trip_item_id is not None else []) + list(trip_item_ids))
     visibility = document_visibility(db, uploader_user_id, visibility)
@@ -488,7 +491,10 @@ def save_vault_document(
     rel_path = f"trip_vault/{int(project_id)}/{doc_id}.{ext}"
     folder = _vault_project_dir(project_id, create=True)
     file_path = folder / f"{doc_id}.{ext}"
-    file_path.write_bytes(raw)
+    with file_path.open("xb") as file:
+        if on_new_file is not None:
+            on_new_file(rel_path)
+        file.write(raw)
     try:
         os.chmod(file_path, 0o600)
     except OSError:
@@ -865,6 +871,7 @@ def ensure_coop_token(db, project_id: int) -> str:
 
 def serialize_todo(row) -> dict[str, Any]:
     return {
+        "version": trip_changes.version(dict(row)),
         "id": int(row["id"]),
         "project_id": int(row["project_id"]),
         "title": row["title"],
@@ -934,6 +941,22 @@ def _attachment_still_present(row):
             return stat.S_ISREG(info.st_mode) and info.st_size == row["byte_size"]
     except OSError:
         return False
+
+
+def visible_chat_archive_source(db, uid, mode, before_message_id, text, attached, lead):
+    rows = attached or db.execute(
+        "WITH recent_messages AS (SELECT id,project_id,mode,sender_kind,speaker_slug FROM agent_messages "
+        "WHERE user_id=? AND id<? ORDER BY id DESC LIMIT 60) "
+        "SELECT a.* FROM recent_messages m JOIN chat_attachments a ON a.message_id=m.id AND a.user_id=? "
+        "WHERE m.mode=? AND (m.mode!='direct' OR m.speaker_slug=?) AND m.sender_kind='user' AND (m.project_id IS NULL OR EXISTS "
+        "(SELECT 1 FROM project_members pm WHERE pm.project_id=m.project_id AND pm.user_id=a.user_id)) "
+        "ORDER BY m.id DESC,a.id",
+        (uid, before_message_id, uid, mode, lead),
+    ).fetchall()
+    source = chat_vouchers.select_archive_source(text, rows, current=bool(attached))
+    if source and source["purged_at"] is None and _attachment_still_present(source):
+        return source
+    return None
 
 
 def recoverable_trip_attachments(db, pid, uid):
@@ -1090,6 +1113,7 @@ def build_trip_hub_state(db, project_row, *, viewer_is_owner: bool = False, view
         "recoverable_attachments": recoverable_trip_attachments(db, pid, viewer_uid),
         "todos": todos,
         "memo": {
+            "version": trip_changes.version(refreshed["trip_memo_md"] or ""),
             "body_md": refreshed["trip_memo_md"] if "trip_memo_md" in keys else "",
             "updated_by": refreshed["trip_memo_updated_by"] if "trip_memo_updated_by" in keys else "",
             "updated_at": int(refreshed["trip_memo_updated_at"] or 0) if "trip_memo_updated_at" in keys else 0,
@@ -1228,6 +1252,7 @@ def build_public_trip_coop_payload(db, project_row, token: str) -> dict[str, Any
     )
     memo = (
         {
+            "version": trip_changes.version(project_row["trip_memo_md"] or ""),
             "body_md": project_row["trip_memo_md"] or "",
             "updated_by": project_row["trip_memo_updated_by"] or "",
             "updated_at": int(project_row["trip_memo_updated_at"] or 0),

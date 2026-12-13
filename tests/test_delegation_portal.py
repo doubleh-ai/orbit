@@ -122,7 +122,10 @@ def test_public_portal_disabled_passcode_and_token_rotation(app):
     assert guest.get(f"/api/public/portal/{new_token}").status_code == 200
 
 
-def test_public_portal_proposals_require_host_confirmation_in_triage(app):
+def test_public_portal_proposals_require_host_confirmation_in_triage(app, monkeypatch):
+    from server import schedule
+    clock = schedule._local_now
+    monkeypatch.setattr(schedule, "_local_now", lambda db, uid: clock(db, uid).replace(hour=8, minute=0))
     host = _demo_session(app)
     state = host.get("/api/state").json()
     today = state["today"]

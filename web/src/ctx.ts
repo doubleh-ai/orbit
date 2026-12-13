@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, type MutableRefObject } from "react";
+import { createContext, useContext, useLayoutEffect, useSyncExternalStore, type MutableRefObject } from "react";
 import type { AppState, Bi, Cabin, Locale, MinimalTone, Skin } from "./types";
 
 export interface ToastOpts {
@@ -34,7 +34,7 @@ export interface Ctx {
   cabin: Cabin;
   scheduleDate: string;
   setScheduleDate: (d: string) => void;
-  openDock: (mode?: "router" | "direct" | "roundtable", target?: string) => void;
+  openDock: (mode?: "router" | "direct" | "roundtable", target?: string, messageId?: number) => void;
   openRitual: (mode: "kickoff" | "shutdown") => void;
   openQuickImport: () => void;
   openTrash: (cabin?: Cabin | "all") => void;
@@ -52,6 +52,8 @@ export interface Ctx {
   setDeviceSkinPin: (pin: Skin | null) => void;
   dockMode: "router" | "direct" | "roundtable";
   offline: boolean;
+  hideSamples: boolean;
+  setHideSamples: (value: boolean) => void;
 }
 
 export const AppContext = createContext<Ctx | null>(null);
@@ -69,8 +71,27 @@ export function useAgentPage(selection: AgentPageSelection | null) {
     if (!selection) return;
     const entry = { userId: state.user.id, cabin, selection };
     agentPage.current = entry;
+    window.dispatchEvent(new Event("orbit:selection"));
     return () => {
-      if (agentPage.current === entry) agentPage.current = null;
+      if (agentPage.current === entry) {
+        agentPage.current = null;
+        window.dispatchEvent(new Event("orbit:selection"));
+      }
     };
   }, [agentPage, cabin, selection, state.user.id]);
+}
+
+function subscribeSelection(onChange: () => void) {
+  window.addEventListener("orbit:selection", onChange);
+  return () => window.removeEventListener("orbit:selection", onChange);
+}
+// useAgentPage publishes a new object each render. A primitive snapshot avoids
+// rerendering the dock for unrelated clock ticks or transient ref identities.
+export function useChatSelection(): AgentPageSelection {
+  const {agentPage, cabin, state} = useApp();
+  const key = useSyncExternalStore(subscribeSelection, () => {
+    const page = agentPage.current;
+    return page?.userId === state.user.id && page.cabin === cabin ? JSON.stringify(page.selection) : "{}";
+  });
+  return JSON.parse(key);
 }

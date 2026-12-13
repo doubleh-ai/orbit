@@ -20,22 +20,26 @@ import time
 import unicodedata
 import urllib.parse
 import urllib.request
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
 
 from . import agent_brain, agent_documents, config, connections, heartbeat, ledger, llm, map_tiles, mascots, notify, ops, schedule, seed, timezones, trash, travel, trip_hub, webpush, work
-from . import chat_vouchers, trip_calendar, trip_document_links as voucher_links, trip_locations, trip_pass, trip_status
+from . import chat_vouchers, trip_calendar, trip_document_links as voucher_links, trip_locations, trip_notifications, trip_pass, trip_status
 from .db import get_db, init_db
+from . import resumable_upload
+from . import personal_requests, trip_progress, assistant_queries, followups
+from . import upload_trace, trip_changes
 from .security import hash_password, new_token, throttled, token_hash, verify_password
 
 ROLES_WRITE = ("owner", "editor")
@@ -134,6 +138,7 @@ class ProjectCreate(Body):
 
 
 class ProjectPatch(Body):
+    base_version: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
     name: str | None = Field(default=None, min_length=1, max_length=60)
     summary: str | None = Field(default=None, max_length=2000)
     description: str | None = Field(default=None, max_length=2000)
@@ -267,6 +272,12 @@ class FocusSessionCreate(Body):
     ended_at: datetime | None = None
 
 
+def _check_booking_badge(value):
+    if travel.is_flight_estimate(value):
+        raise ValueError("Estimated flight windows are not bookings")
+    return value
+
+
 class TripItemCreate(Body):
     address: str = Field(default="", max_length=400)
     date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
@@ -284,8 +295,11 @@ class TripItemCreate(Body):
     packing_scope: Literal["shared", "personal"] = "shared"
     assignee: str = Field(default="", max_length=60)
 
+    _reject_estimate = field_validator("badge")(_check_booking_badge)
+
 
 class TripItemPatch(Body):
+    base_version: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
     address: str | None = Field(default=None, max_length=400)
     date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     _check_date = field_validator("date")(_optional_day)
@@ -312,6 +326,8 @@ class TripItemPatch(Body):
             raise ValueError("unknown timezone")
         return value
 
+    _reject_estimate = field_validator("badge")(_check_booking_badge)
+
 
 class TripCompanionCreateReq(Body):
     display_name: str = Field(min_length=1, max_length=48)
@@ -325,6 +341,7 @@ _BOOKING_FILE_DATA_URL_RE = re.compile(
 
 
 class BookingParseReq(Body):
+    vault_doc_id: str = Field(default="", max_length=64)
     visibility: Literal["shared", "private"] | None = None
     text: str = Field(default="", max_length=12000)
     filename: str = Field(default="", max_length=160)
@@ -372,12 +389,13 @@ class BookingCommitReq(Body):
             raise ValueError("unknown timezone")
         return value
 
+    _reject_estimate = field_validator("badge")(_check_booking_badge)
 
-class TripDocUploadReq(Body):
+
+class TripDocMetadata(Body):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
     filename: str = Field(min_length=1, max_length=160)
     mime_type: str = Field(default="", max_length=80)
-    data_url: str = Field(min_length=16, max_length=22_000_000)
     title: str = Field(default="", max_length=120)
     doc_kind: str = Field(default="", max_length=24)
     trip_item_id: int | None = None
@@ -389,9 +407,21 @@ class TripDocUploadReq(Body):
     visibility: Literal["shared"] = "shared"
 
 
-class TripVaultUploadReq(TripDocUploadReq):
+class TripFileContents(Body):
+    data_url: str = Field(min_length=16, max_length=22_000_000)
+
+
+class TripDocUploadReq(TripFileContents, TripDocMetadata):
+    pass
+
+
+class TripVaultMetadata(TripDocMetadata):
     visibility: Literal["shared", "private"] | None = None
     transit_traveler: str | None = Field(default=None, max_length=32)
+
+
+class TripVaultUploadReq(TripFileContents, TripVaultMetadata):
+    pass
 
 
 class TripDocPatchReq(Body):
@@ -420,6 +450,7 @@ class TripTodoCreateReq(Body):
 
 
 class TripTodoPatchReq(Body):
+    base_version: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
     title: str | None = Field(default=None, min_length=1, max_length=160)
     stage: str | None = Field(default=None, pattern="^(pre_trip|booking|on_trip|return)$")
     assignee: str | None = Field(default=None, max_length=60)
@@ -429,6 +460,7 @@ class TripTodoPatchReq(Body):
 
 
 class TripMemoPutReq(Body):
+    base_version: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
     body_md: str = Field(default="", max_length=16_000)
     guest_name: str = Field(default="", max_length=60)
@@ -488,6 +520,13 @@ class FlightSearchReq(Body):
 
 class Decision(Body):
     action: str = Field(pattern="^(approve|snooze|dismiss)$")
+
+
+class TriageDecision(Decision):
+    wake_at: int | None = Field(default=None, gt=0, le=253402214399)
+    wake_on_focus: bool = False
+    new_due: str | None = Field(default=None, pattern=r"^\d{4}-\d\d-\d\d$")
+    snooze_minutes: int = Field(default=60, ge=1, le=10080)
 
 
 class BlockCreate(Body):
@@ -713,14 +752,21 @@ class AgentPatch(Body):
         return value
 
 
-class MemoryCreate(Body):
+class MemoryScope(Body):
+    scope: Literal["global", "once", "project", "trip"] = "global"
+    project_id: int | None = Field(default=None, gt=0)
+    expires_at: int | None = Field(default=None, ge=1, le=253402214399)
+    exception: bool = False
+
+
+class MemoryCreate(MemoryScope):
     agent_key: str = Field(default="orbit", min_length=1, max_length=40)
     category: str = Field(default="preference", pattern=MEMORY_CATEGORY_RE)
     content: str = Field(min_length=1, max_length=2000)
     importance: int = Field(default=3, ge=1, le=5)
 
 
-class MemoryPatch(Body):
+class MemoryPatch(MemoryScope):
     agent_key: str | None = Field(default=None, min_length=1, max_length=40)
     category: str | None = Field(default=None, pattern=MEMORY_CATEGORY_RE)
     content: str | None = Field(default=None, min_length=1, max_length=2000)
@@ -730,6 +776,11 @@ class MemoryPatch(Body):
 
 class DutyRequest(Body):
     agent_key: str | None = Field(default=None, min_length=1, max_length=40)
+
+
+class NotificationPolicy(Body):
+    summary_only: bool
+    urgent: Literal["all", "travel", "none"]
 
 
 class ChannelPatch(Body):
@@ -750,6 +801,8 @@ class ChatPageContext(Body):
 
 
 class ChatSend(Body):
+    temporary: bool = False
+    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     page_context: ChatPageContext | None = None
     message: str = Field(default="", max_length=2000)
     mode: str = Field(default="router", pattern="^(router|direct|roundtable)$")
@@ -762,13 +815,32 @@ class ChatSend(Body):
     web_search: bool | None = None
 
 
-class AttachmentUpload(Body):
+class AttachmentMetadata(Body):
     visibility: Literal["shared", "private"] | None = None
     model_config = ConfigDict(str_strip_whitespace=False)
 
     filename: str = Field(max_length=255)
     mime_type: str = Field(max_length=40)
+
+
+class AttachmentUpload(AttachmentMetadata):
     data_base64: str
+
+
+def _file_upload_metadata(request, metadata_model):
+    try:
+        request_id = UUID(request.headers.get("X-Orbit-Upload-Id", "")).hex
+        metadata = metadata_model.model_validate_json(
+            urllib.parse.unquote(request.headers.get("X-Orbit-Upload-Meta", ""))
+        )
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(422, "invalid file metadata or upload ID") from exc
+    return metadata, request_id
+
+
+async def _read_file_upload(request, metadata_model, size_limit):
+    metadata, request_id = _file_upload_metadata(request, metadata_model)
+    return metadata, await resumable_upload.read_binary(request, size_limit), request_id
 
 
 # ---------- auth plumbing ----------
@@ -925,10 +997,38 @@ def _sync_ics_subscription(db, uid: int, home_tz: str, label: str, url: str, raw
 
 
 # ---------- app ----------
+def _trip_notification_pass() -> bool:
+    with get_db() as db:
+        users = db.execute(
+            "SELECT id FROM users WHERE is_active=1 AND "
+            "(EXISTS (SELECT 1 FROM notification_channels WHERE user_id=users.id AND enabled=1) "
+            "OR EXISTS (SELECT 1 FROM push_subscriptions WHERE user_id=users.id))"
+        ).fetchall()
+        due = db.execute(
+            "SELECT DISTINCT u.id, u.home_timezone FROM triage_items t JOIN users u ON t.user_id=u.id "
+            "WHERE u.is_active=1 AND t.status='snoozed' AND t.wake_at<=unixepoch()"
+        ).fetchall()
+        changed = followups.due(db)
+        for account in db.execute("SELECT * FROM users WHERE is_active=1 AND id IN "
+                                  "(SELECT user_id FROM notification_holds WHERE due_at<=unixepoch())").fetchall():
+            changed = notify.flush_holds(db, dict(account)) or changed
+        for account in due:
+            if heartbeat.wake_due_items(db, account["id"]):
+                heartbeat.expire_pending_duties(db, account["id"], _today(account))
+                changed = True
+    now = datetime.now(UTC)
+    for user in users:
+        try:
+            changed = bool(trip_notifications.deliver_due(user["id"], now)) or changed
+        except Exception:
+            logger.exception("Could not check a user's scheduled trip reminders")
+    return changed
+
+
 def _heartbeat_pass() -> bool:
+    changed = _trip_notification_pass()
     with get_db() as db:
         users = db.execute("SELECT * FROM users WHERE is_active=1").fetchall()
-    changed = False
     now_ts = int(time.time())
     for user in users:
         uid = user["id"]
@@ -988,7 +1088,7 @@ def _heartbeat_pass() -> bool:
     return changed
 
 
-async def _heartbeat_loop(interval: int, stopped: asyncio.Event) -> None:
+async def _heartbeat_loop(interval: int, stopped: asyncio.Event, run_pass=_heartbeat_pass) -> None:
     while not stopped.is_set():
         try:
             await asyncio.wait_for(stopped.wait(), timeout=interval)
@@ -996,10 +1096,22 @@ async def _heartbeat_loop(interval: int, stopped: asyncio.Event) -> None:
         except TimeoutError:
             pass
         try:
-            if await asyncio.to_thread(_heartbeat_pass):
+            if await asyncio.to_thread(run_pass):
                 bump()
         except Exception:
             logger.exception("Could not start the scheduled duty check")
+
+
+async def _expire_uploads_loop(stopped: asyncio.Event) -> None:
+    while not stopped.is_set():
+        try:
+            await asyncio.to_thread(resumable_upload.expire_staging)
+        except Exception:
+            logger.exception("Could not expire upload staging")
+        try:
+            await asyncio.wait_for(stopped.wait(), timeout=600)
+        except TimeoutError:
+            pass
 
 
 @asynccontextmanager
@@ -1010,17 +1122,25 @@ async def lifespan(_app):
             seed.seed_demo(db)
         for user in db.execute("SELECT id, home_timezone FROM users WHERE is_active=1"):
             heartbeat.expire_pending_duties(db, user["id"], _today(user))
+    configured_interval = os.getenv("ORBIT_HEARTBEAT_SEC")
     try:
-        interval = int(os.getenv("ORBIT_HEARTBEAT_SEC", "0"))
+        interval = int(configured_interval or 0)
     except ValueError:
         interval = 0
     stopped = asyncio.Event()
     task = asyncio.create_task(_heartbeat_loop(interval, stopped)) if interval > 0 else None
+    # Keep time-sensitive reminders on a short cadence without changing the other duties' schedule.
+    trip_task = (asyncio.create_task(_heartbeat_loop(60, stopped, _trip_notification_pass))
+                 if configured_interval is None or interval > 60 else None)
+    upload_cleanup = asyncio.create_task(_expire_uploads_loop(stopped))
     try:
         yield
     finally:
+        stopped.set()
+        await upload_cleanup
+        if trip_task:
+            await trip_task
         if task:
-            stopped.set()
             await task
 
 
@@ -1040,7 +1160,13 @@ async def trip_calendar_error(_request, exc):
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    response = await call_next(request)
+    trace = request.headers.get("x-orbit-upload-trace", "")
+    token = upload_trace.request_id.set(trace) if trace and upload_trace.valid_id(trace) else None
+    try:
+        response = await call_next(request)
+    finally:
+        if token is not None:
+            upload_trace.request_id.reset(token)
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
@@ -1052,6 +1178,12 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault("Accept-CH", "Sec-CH-UA-Model, Sec-CH-UA-Platform-Version")
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
+    elif (response.status_code in (200, 304)
+          and re.fullmatch(r"/assets/[\w-]+-[a-zA-Z0-9_-]{8,}\.(?:js|css)", request.url.path)
+          and (response.status_code == 304 or response.headers.get("content-type", "").partition(";")[0]
+               in {"application/javascript", "text/javascript", "text/css"})):
+        # Vite changes the URL when the content changes. Never pin the HTML fallback or service worker.
+        response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
     return response
 
 
@@ -1270,6 +1402,7 @@ def _trip_row(r, project, home_tz: str) -> dict:
         "shared" if (r["kind"] == "checklist" and not r["packing_category"]) else "personal"
     )
     item = {"id": r["id"], "project_id": r["project_id"], "day": r["day_index"],
+            "version": trip_changes.item_version(r, project),
             "end_day": int(r["end_day"] or 0) if "end_day" in r_keys else 0,
             "kind": r["kind"], "start": r["start_time"], "address": r["address"],
             "end": r["end_time"], "origin_tz": r["origin_tz"], "dest_tz": r["dest_tz"], "day_offset": r["day_offset"],
@@ -1337,7 +1470,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                 if p["domain"] == "trip" else []
             )
             trip_travelers = travel.merge_trip_travelers(members, companions_list) if p["domain"] == "trip" else []
-            projects.append({"id": p["id"], "slug": p["slug"], "domain": p["domain"], "name": {"zh": p["name_zh"], "en": p["name_en"]},
+            projects.append({"id": p["id"], "version": trip_changes.project_version(p), "slug": p["slug"], "domain": p["domain"], "name": {"zh": p["name_zh"], "en": p["name_en"]},
                              "description": {"zh": p["description_zh"], "en": p["description_en"]},
                              "visibility": "shared" if len(members) > 1 else "private", "cycle": p["cycle_label"],
                              "timezone": p["timezone"], "start_date": p["start_date"], "end_date": p["end_date"], "created_at": p["created_at"],
@@ -1376,22 +1509,45 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                         row_dict["linked_doc"] = row_dict["linked_docs"][0]
                     trip_items.append(row_dict)
                 for tid in trip_ids:
-                    exps = [dict(r) for r in db.execute("SELECT * FROM trip_expenses WHERE project_id=? ORDER BY id DESC", (tid,)).fetchall()]
+                    exps = ledger.trip_expense_rows(db, tid)
                     mnames = [tv["username"] for tv in (proj_by_id[tid].get("travelers") or proj_by_id[tid]["members"])]
                     expense_summaries[tid] = travel.summarize_expenses(exps, mnames)
                     for item, expense in zip(expense_summaries[tid]["items"], exps):
-                        item["can_delete"] = expense["user_id"] == uid
-        blocks = [schedule.block_row(b) for b in db.execute(
-            "SELECT * FROM schedule_blocks WHERE user_id=? AND date=? ORDER BY start_time,id", (uid, view_date),
-        )]
-        blocks.extend(schedule.trip_schedule_blocks(db, uid, view_date, view_date, home))
-        blocks.sort(key=lambda b: (schedule.minutes(b["start"]), 0 if b["id"] < 0 else 1, abs(b["id"])))
+                        item["can_delete"] = expense["user_id"] == uid and not expense["linked_refund"]
+        blocks = schedule.blocks_for_day(db, uid, view_date, home)
+        today_blocks = blocks if view_date == today else schedule.blocks_for_day(db, uid, today, home)
         focus_summary = schedule.focus_summary(db, uid, home, now_utc)
-        triage = []
-        for t in db.execute("SELECT * FROM triage_items WHERE user_id=? AND status='pending' ORDER BY id", (uid,)):
-            triage.append({"id": t["id"], "tier": t["tier"], "agent": t["source_agent"], "kind": t["kind"],
-                           "project_id": t["project_id"], "title": {"zh": t["title_zh"], "en": t["title_en"]},
-                           "bullets": json.loads(t["bullets_json"]), "repeat": t["repeat_count"]})
+        if heartbeat.wake_due_items(db, uid):
+            heartbeat.expire_pending_duties(db, uid, today)
+        notify.flush_holds(db, user)
+        followups.due(db,uid)
+        next_item = assistant_queries.recommendation(db,user)
+        user_followups = followups.for_today(db, uid)
+        triage, snoozed = [], []
+        for t in db.execute(
+            "SELECT * FROM triage_items WHERE user_id=? AND status IN ('pending','snoozed') ORDER BY id", (uid,),
+        ):
+            if t["project_id"] and not _role(db, t["project_id"], uid):
+                continue
+            details = json.loads(t["payload_json"])
+            stale = False
+            if t["kind"] == "milestone_approval":
+                stale = not assistant_queries.current_approval(db, uid, details)
+            if t["kind"] in ("schedule_proposal", "meeting_proposal", "delegated_schedule") and details.get("start") and details.get("end"):
+                stale = bool(schedule.placement_error(
+                    db, uid, details.get("date", today), details["start"], details["end"],
+                    project_id=t["project_id"], focus=t["kind"] != "delegated_schedule" and details.get("block_kind","focus") == "focus",
+                ))
+            card = {"stale": stale, "is_sample": bool(t["is_sample"]), "task_id": details.get("task_id"), "new_due": details.get("new_due", ""),
+                    "old_due": details.get("old_due", ""), "missed": bool(t["missed"]),
+                    "wake_on_focus": t["focus_after"] is not None, "wake_at": t["wake_at"],
+                    "id": t["id"], "tier": t["tier"], "agent": t["source_agent"], "kind": t["kind"],
+                    "project_id": t["project_id"], "title": {"zh": t["title_zh"], "en": t["title_en"]},
+                    "bullets": json.loads(t["bullets_json"]), "repeat": t["repeat_count"]}
+            if t["status"] == "pending":
+                triage.append(card)
+            else:
+                snoozed.append(card)
         local_midnight = now_utc.astimezone(ZoneInfo(home)).replace(hour=0, minute=0, second=0, microsecond=0)
         costs_today = dict(db.execute(
             "SELECT agent_slug,ROUND(SUM(cost_cny),4) FROM llm_ledger WHERE user_id=? "
@@ -1411,10 +1567,12 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                      "min_tier": c["min_tier"], "respect_focus_dnd": bool(c["respect_focus_dnd"]), "webhook_url": c["webhook_url"]}
                     for c in db.execute("SELECT * FROM notification_channels WHERE user_id=? ORDER BY id", (uid,))]
         messages = [_message_row(m) for m in reversed(db.execute(
-            "SELECT * FROM agent_messages WHERE user_id=? ORDER BY id DESC LIMIT 60", (uid,)).fetchall())]
+            "SELECT * FROM agent_messages WHERE user_id=? ORDER BY id DESC LIMIT 60", (uid,)).fetchall())
+                    if followups.readable_chat(db, uid, m)]
         planned = schedule.planned_hours(db, uid, view_date)
+        today_planned = planned if view_date == today else schedule.planned_hours(db, uid, today)
         tz_jump = schedule.day_timezone_jump(db, uid, view_date)
-        free_slots = schedule.find_free_slots(db, uid, view_date, duration_min=60)
+        free_slots = schedule.upcoming_slots(db, uid, view_date, 60)
         booking_links = [
             {"id": bl["id"], "token": bl["token"], "title": {"zh": bl["title_zh"], "en": bl["title_en"]},
              "duration_min": bl["duration_min"], "peer_tz": bl["peer_tz"], "target_date": bl["target_date"]}
@@ -1454,6 +1612,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
         ]
         gw_status = llm.gateway_status(db)
         memories = _user_memories(db, uid)
+        notification_policy = notify.policy(db, uid)
         autopilot_runs = heartbeat.list_autopilot_runs(db, uid)
         habits = _habits(db, uid, ref_today)
         journal_entries = _journal_entries(db, uid, limit=30)
@@ -1479,8 +1638,13 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                           "overlap_team": timezones.golden_overlap(home, peers, ref) if peers else [],
                           "team": list(team.values())},
             "travel_shield": shield, "mascots": mascots.catalog(),
-            "triage": triage, "agents": agents, "channels": channels, "messages": messages, "revision": _revision["n"],
-            "memories": memories, "autopilot_runs": autopilot_runs, "focus_summary": focus_summary,
+            "recommendation": next_item,
+            "followups": user_followups,
+            "today_schedule": today_blocks,
+            "today_capacity": {"planned": today_planned,
+                               "limit": user["daily_capacity_hours"]},
+            "snoozed": snoozed, "triage": triage, "agents": agents, "channels": channels, "messages": messages, "revision": _revision["n"],
+            "memories": memories, "notification_policy": notification_policy, "autopilot_runs": autopilot_runs, "focus_summary": focus_summary,
             "habits": habits, "journal_entries": journal_entries, "delegation": delegation,
             "ledgers": ledger_books, "fx_rates": {"rates": fx_map, "source": fx_source, "updated_at": fx_updated_at},
             "trash_summary": trash_sum, "connections": connections_state}
@@ -1520,6 +1684,10 @@ def patch_project(project_id: int, body: ProjectPatch, ctx=Depends(auth)):
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         _need_role(db, project_id, uid, write=True)
+        if body.base_version is not None:
+            current = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+            if trip_changes.project_version(current) != body.base_version:
+                raise HTTPException(409, "project changed; compare before saving")
         if "start_date" in changes or "end_date" in changes:
             project = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
             dates = (changes.get("start_date", project["start_date"]), changes.get("end_date", project["end_date"]))
@@ -2046,7 +2214,7 @@ def public_expense_summary(token: str):
         if not project:
             raise HTTPException(404, "shared summary not found", headers=PUBLIC_LINK_HEADERS)
         roster = _trip_traveler_roster(db, project["id"], project)
-        rows = [dict(row) for row in db.execute("SELECT * FROM trip_expenses WHERE project_id=? ORDER BY id", (project["id"],))]
+        rows = ledger.trip_expense_rows(db, project["id"])
         summary = travel.summarize_expenses(rows, [member["username"] for member in roster])
         names = {member["username"]: member["display_name"] for member in roster}
         payload = {"title": {"zh": project["name_zh"], "en": project["name_en"]},
@@ -2364,13 +2532,15 @@ def patch_trip_item(item_id: int, body: TripItemPatch, ctx=Depends(auth)):
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         item = db.execute(
-            "SELECT t.project_id,t.kind,t.day_index,t.end_day,t.day_offset FROM trip_items t JOIN projects p ON p.id=t.project_id WHERE t.id=? "
+            "SELECT t.* FROM trip_items t JOIN projects p ON p.id=t.project_id WHERE t.id=? "
             "AND (t.kind != 'checklist' OR t.packing_scope = 'shared' OR COALESCE(t.packing_user_id,p.owner_id)=?)",
             (item_id, uid),
         ).fetchone()
         if not item:
             raise HTTPException(404, "item not found")
-        _need_trip(db, item["project_id"], uid, write=True)
+        project = _need_trip(db, item["project_id"], uid, write=True)
+        if body.base_version is not None and trip_changes.item_version(item, project) != body.base_version:
+            raise HTTPException(409, "itinerary changed; compare before saving")
         if body.date and item["kind"] != "checklist":
             old_day = changes.get("day_index", item["day_index"]) if "end_day" in changes else item["day_index"]
             end_day = changes.get("end_day", item["end_day"])
@@ -2382,6 +2552,7 @@ def patch_trip_item(item_id: int, body: TripItemPatch, ctx=Depends(auth)):
         for key, value in changes.items():
             if key in _TRIP_ITEM_PATCH_COLS:
                 db.execute(f"UPDATE trip_items SET {key}=? WHERE id=?", (value, item_id))
+        trip_changes.after_edit(db, item, project)
     bump()
     return {"ok": True}
 
@@ -2406,6 +2577,7 @@ def delete_trip_item(item_id: int, ctx=Depends(auth)):
             subtitle_en=f"Day {item['day_index']} · {item['code_badge'] or item['kind']}",
             payload=trash.snapshot_trip_item(db, item),
         )
+        trip_changes.supersede_alerts(db, item["project_id"], item_id)
         db.execute("DELETE FROM trip_items WHERE id=?", (item_id,))
     bump()
     return {"ok": True, "trash_id": trash_id}
@@ -2419,9 +2591,10 @@ def _parse_trip_file_or_text(
     text: str = "",
     filename: str = "",
     file_data_url: str = "",
+    pdf_bytes: bytes | None = None,
+    pdf_text: str | None = None,
 ) -> tuple[list[dict], dict, str]:
     """Parse booking drafts from text, image data URL, or PDF data URL."""
-    agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='roam'", (owner_uid,)).fetchone()
     trip_days = 5
     if project["start_date"] and project["end_date"]:
         try:
@@ -2430,16 +2603,18 @@ def _parse_trip_file_or_text(
             pass
     extracted_pdf_text = ""
     images = [file_data_url] if file_data_url else []
-    if file_data_url.startswith("data:application/pdf"):
-        _, raw_pdf = trip_hub.parse_data_url(file_data_url, "application/pdf")
-        extracted_pdf_text = trip_hub.extract_pdf_text(raw_pdf)
-        images = trip_hub.extract_pdf_jpegs(raw_pdf)
+    if pdf_bytes is None and file_data_url.startswith("data:application/pdf"):
+        _, pdf_bytes = trip_hub.parse_data_url(file_data_url, "application/pdf")
+    if pdf_bytes is not None:
+        extracted_pdf_text = pdf_text if pdf_text is not None else trip_hub.extract_pdf_text(pdf_bytes)
+        images = trip_hub.extract_pdf_jpegs(pdf_bytes)
     vision_url = images[0] if images else ""
     combined_text = "\n\n".join(part for part in (text.strip(), extracted_pdf_text.strip()) if part).strip()[:10000]
     pdf_flights = agent_documents.text_flights(extracted_pdf_text, project)
     llm.reset_call_diagnostic()
     live = None
     if combined_text or vision_url:
+        agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='roam'", (owner_uid,)).fetchone()
         live = llm.try_live_booking_parse(
             db,
             owner_uid,
@@ -2479,20 +2654,50 @@ def _parse_trip_file_or_text(
 @app.post("/api/trips/{project_id}/ingest/parse")
 def parse_trip_booking(project_id: int, body: BookingParseReq, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
-    if not body.text and not body.image_data_url:
+    if body.vault_doc_id and body.image_data_url:
+        raise HTTPException(422, "supply a saved document or a new file, not both")
+    if not body.text and not body.image_data_url and not body.vault_doc_id:
         raise HTTPException(422, "provide booking text, image, or PDF")
     vault_doc = None
     with get_db() as db:
         project = dict(_need_trip(db, project_id, uid, write=True))
         owner_uid = int(project["owner_id"])
+        filename, data_url = body.filename, body.image_data_url
+        pdf_bytes = pdf_text = None
+        if body.vault_doc_id:
+            # A readable shared file does not grant the right to submit someone else's original to recognition.
+            row = db.execute("SELECT * FROM trip_documents WHERE id=? AND project_id=? AND uploader_user_id=?",
+                             (body.vault_doc_id, project_id, uid)).fetchone()
+            if not row:
+                raise HTTPException(404, "document not found")
+            try:
+                raw, _ = trip_hub.read_vault_document_bytes(row)
+            except FileNotFoundError as exc:
+                raise HTTPException(410, "document file unavailable") from exc
+            filename = row["original_name"]
+            if row["mime_type"] == "application/pdf":
+                pdf_bytes, pdf_text = raw, row["extracted_text"]
+            else:
+                data_url = f"data:{row['mime_type']};base64,{base64.b64encode(raw).decode('ascii')}"
+            upload_trace.mark("recognition_started")
         drafts, engine_meta, extracted_pdf_text = _parse_trip_file_or_text(
             db,
             owner_uid,
             project,
             text=body.text,
-            filename=body.filename,
-            file_data_url=body.image_data_url,
+            filename=filename,
+            file_data_url=data_url,
+            pdf_bytes=pdf_bytes,
+            pdf_text=pdf_text,
         )
+        if body.vault_doc_id:
+            upload_trace.mark("recognition_finished")
+            _need_trip(db, project_id, uid, write=True)
+            row = db.execute("SELECT * FROM trip_documents WHERE id=? AND project_id=? AND uploader_user_id=?",
+                             (body.vault_doc_id, project_id, uid)).fetchone()
+            if not row:
+                raise HTTPException(404, "document not found")
+            vault_doc = _visible_document_links(db, trip_hub.serialize_document(row, db=db), uid)
         if body.image_data_url and body.save_to_vault:
             try:
                 declared_mime, raw_bytes = trip_hub.parse_data_url(body.image_data_url)
@@ -2520,7 +2725,7 @@ def parse_trip_booking(project_id: int, body: BookingParseReq, ctx=Depends(auth)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
     bump()
-    return {"draft": drafts[0], "drafts": drafts, "engine": engine_meta, "vault_doc": vault_doc}
+    return {"draft": drafts[0] if drafts else None, "drafts": drafts, "engine": engine_meta, "vault_doc": vault_doc}
 
 
 def _visible_document_links(db, doc, uid):
@@ -2556,15 +2761,17 @@ def _record_booking(db, project, draft, travelers, who, doc_id=None):
     end = draft.get("end_time") or ""
     end_day = max(0, int(draft.get("end_day") or 0)) if kind == "stay" else 0
     iid = None
-    if doc_id:
+    if kind == "transit" and travel.is_flight_estimate(badge):
+        raise HTTPException(422, "reference times are not bookings")
+    strong_flight = kind == "transit" and start and re.fullmatch(r"[A-Z0-9]{2,3} *\d{1,4}[A-Z]?", badge.upper().strip())
+    if doc_id or (strong_flight and len(travel._extract_ordered_airports(title)) == 2):
         same_day = ("date(p.start_date,printf('%+d days',t.day_index-1))=?" if departure_date else "t.day_index=?")
         matches = db.execute(
             "SELECT t.* FROM trip_items t JOIN projects p ON p.id=t.project_id WHERE t.project_id=? AND t.kind=? "
             "AND replace(upper(t.code_badge),' ','')=replace(upper(?),' ','') AND t.start_time=? AND " + same_day,
             (pid, kind, badge, start, departure_date or day),
         )
-        linked = set(voucher_links.item_ids(db, pid, doc_id))
-        strong_flight = kind == "transit" and start and re.fullmatch(r"[A-Z0-9]{2,3} *\d{1,4}[A-Z]?", badge.upper().strip())
+        linked = set(voucher_links.item_ids(db, pid, doc_id)) if doc_id else set()
         matches = [row["id"] for row in matches
                    if set(travel.parse_travelers_json(row["travelers_json"])) == set(travelers)
                    and (not end or not row["end_time"] or row["end_time"] == end)
@@ -2650,31 +2857,158 @@ def get_trip_hub(project_id: int, ctx=Depends(auth)):
 
 @app.post("/api/trips/{project_id}/documents", status_code=201)
 def upload_trip_document(project_id: int, body: TripVaultUploadReq, ctx=Depends(auth)):
-    uid = ctx["user"]["id"]
     try:
         declared_mime, raw_bytes = trip_hub.parse_data_url(body.data_url, body.mime_type)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return _store_trip_document(project_id, body, ctx, raw_bytes, declared_mime)
+
+
+def _authorize_trip_upload(project_id, uid):
+    with get_db() as db:
+        _need_trip(db, project_id, uid, write=True)
+
+
+@app.put("/api/trips/{project_id}/documents", status_code=201)
+async def upload_trip_file(project_id: int, request: Request, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    await run_in_threadpool(_authorize_trip_upload, project_id, uid)
+    body, raw, request_id = await _read_file_upload(request, TripVaultMetadata, trip_hub.MAX_PDF_BYTES)
+
+    def store():
+        binding = resumable_upload.UploadBinding.from_bytes(request_id, raw, body.model_dump_json())
+        return resumable_upload.direct_upload(
+            uid, project_id, binding,
+            lambda: _store_trip_document(project_id, body, ctx, raw, body.mime_type, binding),
+        )
+
+    return await run_in_threadpool(store)
+
+
+@app.post("/api/trips/{project_id}/documents/resumable")
+@app.put("/api/trips/{project_id}/documents/resumable")
+@app.post("/api/trips/{project_id}/documents/resumable/complete")
+async def transfer_trip_document(project_id: int, request: Request, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    await run_in_threadpool(_authorize_trip_upload, project_id, uid)
+    body, request_id = _file_upload_metadata(request, TripVaultMetadata)
+    mime = body.mime_type.strip().lower()
+    if mime not in ("", "application/octet-stream") and mime not in trip_hub.ALLOWED_VAULT_MIMES:
+        raise HTTPException(422, "unsupported file format")
+    if body.filename.strip().lower().endswith(".pdf"):
+        mime = "application/pdf"
+    elif mime == "application/octet-stream":
+        mime = ""
+    size_limit = trip_hub.MAX_VAULT_IMAGE_BYTES if mime in agent_brain.ALLOWED_IMAGE_MIMES else trip_hub.MAX_PDF_BYTES
+    binding = resumable_upload.UploadBinding.from_request(request, request_id, body.model_dump_json(), size_limit)
+
+    def lookup():
+        with get_db() as db:
+            _session(request, db)
+            _need_trip(db, project_id, uid, write=True)
+            result = _trip_upload_result(db, project_id, uid, binding)
+            if result is not None:
+                return result, None
+            _requested_document_items(db, project_id, body, uid)
+            return None, trip_hub.document_visibility(db, uid, body.visibility)
+
+    def save(raw, visibility):
+        return _store_trip_document(
+            project_id, body, ctx, raw, mime, binding,
+            transfer_request=request, staged_visibility=visibility,
+        )
+
+    def validate_prefix(raw):
+        resumable_upload.verify_prefix(raw, mime, binding.size, trip_hub.MAX_PDF_BYTES, trip_hub.MAX_VAULT_IMAGE_BYTES)
+
+    return await resumable_upload.transfer(request, uid, project_id, binding, lookup, save, validate_prefix)
+
+
+def _trip_upload_result(db, project_id, uid, binding, digest=None):
+    bound = resumable_upload.check_receipt(db, uid, project_id, binding)
+    if not bound and digest is None:
+        return None
+    receipt = db.execute(
+        "SELECT * FROM trip_upload_receipts WHERE project_id=? AND user_id=? AND request_id=?",
+        (project_id, uid, binding.request_id),
+    ).fetchone()
+    if receipt is None:
+        if bound:
+            raise HTTPException(410, "uploaded document is no longer available")
+        return None
+    if digest is not None and receipt["digest"] != digest:
+        raise HTTPException(409, "upload ID already used for a different file or options")
+    row = db.execute("SELECT * FROM trip_documents WHERE id=?", (receipt["document_id"],)).fetchone()
+    if not row or not _doc_visible_to(row, uid):
+        raise HTTPException(410, "uploaded document is no longer available")
+    doc = _visible_document_links(db, trip_hub.serialize_document(row, db=db), uid)
+    return {"document": doc, "committed_ids": json.loads(receipt["committed_ids"]), "drafts": [], "engine": None}
+
+
+@contextmanager
+def _trip_upload_transaction():
+    new_files = []
+    try:
+        with get_db() as db:
+            yield db, new_files.append
+    except Exception:
+        for path in new_files:
+            try:
+                trip_hub.delete_vault_file_on_disk(path)
+            except OSError:
+                logger.exception("Could not remove an uncommitted vault upload")
+        raise
+
+
+def _store_trip_document(project_id, body, ctx, raw_bytes, declared_mime, binding=None, *,
+                         transfer_request=None, staged_visibility=None):
+    upload_trace.mark("vault_file_received")
+    uid = ctx["user"]["id"]
+    try:
         mime, ext = trip_hub.verify_vault_bytes(raw_bytes, declared_mime, body.filename)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
-    extracted_text = trip_hub.extract_pdf_text(raw_bytes) if mime == "application/pdf" else ""
     drafts: list[dict] = []
     engine_meta = None
     committed_ids: list[int] = []
+    resumed = transfer_request is not None
 
-    with get_db() as db:
+    with _trip_upload_transaction() as (db, track_new_file):
         project = dict(_need_trip(db, project_id, uid, write=True))
+        if binding:
+            signature = hashlib.sha256(raw_bytes)
+            signature.update(body.model_dump_json().encode())
+            digest = signature.hexdigest()
+            previous = _trip_upload_result(db, project_id, uid, binding, digest)
+            if previous:
+                resumable_upload.record_receipt(db, uid, project_id, binding)
+                return previous
         owner_uid = int(project["owner_id"])
+        if mime == "application/pdf" or body.auto_parse:
+            upload_trace.mark("recognition_started")
+        extracted_text = trip_hub.extract_pdf_text(raw_bytes) if mime == "application/pdf" else ""
         if body.auto_parse:
-            clean_data_url = f"data:{mime};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+            is_pdf = mime == "application/pdf"
             drafts, engine_meta, _ = _parse_trip_file_or_text(
-                db, owner_uid, project, filename=body.filename, file_data_url=clean_data_url,
+                db, owner_uid, project, filename=body.filename,
+                pdf_bytes=raw_bytes if is_pdf else None, pdf_text=extracted_text,
+                file_data_url="" if is_pdf else f"data:{mime};base64,{base64.b64encode(raw_bytes).decode('ascii')}",
             )
             # Filter out placeholder image-fallback empty draft when auto-parsing into vault
             drafts = [d for d in drafts if d.get("engine") != "image-fallback" and (d.get("title_zh") or "").strip()]
+        if mime == "application/pdf" or body.auto_parse:
+            upload_trace.mark("recognition_finished")
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
+        if resumed:
+            _session(transfer_request, db)
         project = dict(_need_trip(db, project_id, uid, write=True))
+        if binding:
+            previous = _trip_upload_result(db, project_id, uid, binding, digest)
+            if previous:
+                resumable_upload.record_receipt(db, uid, project_id, binding)
+                return previous
         explicit_items = _requested_document_items(db, project_id, body, uid)
         if body.auto_commit and drafts:
             roster = _trip_traveler_roster(db, project_id, project)
@@ -2703,21 +3037,29 @@ def upload_trip_document(project_id: int, body: TripVaultUploadReq, ctx=Depends(
             uploader_name=ctx["user"]["display_name"] or ctx["user"]["username"],
             extracted_text=extracted_text,
             parsed_summary=summary_str,
-            visibility=body.visibility,
+            visibility=staged_visibility if resumed else body.visibility,
+            on_new_file=track_new_file,
         )
         if body.auto_commit and drafts:
             for d in drafts:
                 track = transit_travelers if d["kind"] == "transit" else travelers
                 committed_ids.append(_record_booking(db, project, d, track, ctx["user"]["username"], doc["id"]))
             doc = trip_hub.serialize_document(db.execute("SELECT * FROM trip_documents WHERE id=?", (doc["id"],)).fetchone(), db=db)
-        gd_cfg = trip_hub.get_gdrive_config_public(db, owner_uid)
-        if doc["visibility"] == "shared" and gd_cfg["configured"] and gd_cfg["auto_sync"]:
-            doc_row = db.execute("SELECT * FROM trip_documents WHERE id=?", (doc["id"],)).fetchone()
-            try:
-                doc = trip_hub.sync_doc_to_gdrive(db, owner_uid, doc_row)
-            except RuntimeError:
-                pass
+        if doc["visibility"] == "shared":
+            gd_cfg = trip_hub.get_gdrive_config_public(db, owner_uid)
+            if gd_cfg["configured"] and gd_cfg["auto_sync"]:
+                doc_row = db.execute("SELECT * FROM trip_documents WHERE id=?", (doc["id"],)).fetchone()
+                try:
+                    doc = trip_hub.sync_doc_to_gdrive(db, owner_uid, doc_row)
+                except RuntimeError:
+                    pass
         doc = _visible_document_links(db, doc, uid)
+        if binding:
+            db.execute("INSERT INTO trip_upload_receipts(project_id,user_id,request_id,digest,document_id,committed_ids) "
+                       "VALUES(?,?,?,?,?,?)",
+                       (project_id, uid, binding.request_id, digest, doc["id"], json.dumps(committed_ids)))
+            resumable_upload.record_receipt(db, uid, project_id, binding)
+    upload_trace.mark("vault_saved")
     bump()
     return {"document": doc, "drafts": drafts, "committed_ids": committed_ids, "engine": engine_meta}
 
@@ -2893,13 +3235,15 @@ def create_trip_todo(project_id: int, body: TripTodoCreateReq, ctx=Depends(auth)
 @app.patch("/api/trips/{project_id}/todos/{todo_id}")
 def patch_trip_todo(project_id: int, todo_id: int, body: TripTodoPatchReq, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
-    changes = body.model_dump(exclude_none=True)
+    changes = body.model_dump(exclude_none=True, exclude={"base_version"})
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         _need_trip(db, project_id, uid, write=True)
         row = db.execute("SELECT * FROM trip_todos WHERE id=? AND project_id=?", (todo_id, project_id)).fetchone()
         if not row:
             raise HTTPException(404, "todo not found")
+        if body.base_version is not None and body.base_version != trip_changes.version(dict(row)):
+            raise HTTPException(409, "to-do changed; compare before saving")
         if changes:
             if "done" in changes:
                 changes["done"] = int(bool(changes["done"]))
@@ -2944,7 +3288,9 @@ def put_trip_memo(project_id: int, body: TripMemoPutReq, ctx=Depends(auth)):
     updater = ctx["user"]["display_name"] or ctx["user"]["username"]
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
-        _need_trip(db, project_id, uid, write=True)
+        project = _need_trip(db, project_id, uid, write=True)
+        if body.base_version is not None and body.base_version != trip_changes.version(project["trip_memo_md"] or ""):
+            raise HTTPException(409, "memo changed; compare before saving")
         clean_md = body.body_md.replace("\r\n", "\n").strip()[:16000]
         db.execute(
             "UPDATE projects SET trip_memo_md=?, trip_memo_updated_by=?, trip_memo_updated_at=?, updated_at=? WHERE id=?",
@@ -3142,7 +3488,9 @@ def patch_public_trip_coop_todo(token: str, todo_id: int, body: TripTodoPatchReq
         row = db.execute("SELECT * FROM trip_todos WHERE id=? AND project_id=?", (todo_id, pid)).fetchone()
         if not row:
             raise HTTPException(404, "todo not found", headers=PUBLIC_LINK_HEADERS)
-        changes = body.model_dump(exclude_none=True)
+        changes = body.model_dump(exclude_none=True, exclude={"base_version"})
+        if body.base_version is not None and body.base_version != trip_changes.version(dict(row)):
+            raise HTTPException(409, "to-do changed; compare before saving")
         if changes:
             if "done" in changes:
                 changes["done"] = int(bool(changes["done"]))
@@ -3168,6 +3516,8 @@ def put_public_trip_coop_memo(token: str, body: TripMemoPutReq, request: Request
         if not bool(proj["coop_include_memo"]):
             raise HTTPException(403, "memo not enabled on this link", headers=PUBLIC_LINK_HEADERS)
         pid = int(proj["id"])
+        if body.base_version is not None and body.base_version != trip_changes.version(proj["trip_memo_md"] or ""):
+            raise HTTPException(409, "memo changed; compare before saving")
         clean_md = body.body_md.replace("\r\n", "\n").strip()[:16000]
         db.execute(
             "UPDATE projects SET trip_memo_md=?, trip_memo_updated_by=?, trip_memo_updated_at=?, updated_at=? WHERE id=?",
@@ -3388,6 +3738,10 @@ def delete_trip_expense_api(project_id: int, expense_id: int, ctx=Depends(auth))
         exp = db.execute("SELECT * FROM trip_expenses WHERE id=? AND project_id=? AND user_id=?", (expense_id, project_id, uid)).fetchone()
         if not exp:
             raise HTTPException(404, "expense not found")
+        if db.execute("SELECT 1 FROM ledger_entries e WHERE e.source_trip_expense_id=? AND "
+                      "(e.refund_of IS NOT NULL OR EXISTS (SELECT 1 FROM ledger_entries r WHERE r.refund_of=e.id))",
+                      (expense_id,)).fetchone():
+            raise HTTPException(409, "Review linked refunds in Ledger first.")
         trash_id = trash.archive_item(
             db, user_id=uid, cabin="trips", entity_kind="trip_expense", original_id=expense_id,
             title_zh=exp["title_zh"], title_en=exp["title_en"],
@@ -3433,34 +3787,67 @@ def search_trip_flights(project_id: int, body: FlightSearchReq, ctx=Depends(auth
         db.execute("BEGIN")
         project = _need_trip(db, project_id, uid)
     d = body.date or project["end_date"] or project["start_date"] or _today(ctx["user"])
-    return travel.search_flights(body.origin, body.destination, d)
+    try:
+        return travel.search_flights(body.origin, body.destination, d)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 # ---- triage ----
+@app.post("/api/triage/{item_id}/wake")
+def wake_triage(item_id: int, ctx=Depends(auth)):
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = db.execute("SELECT id FROM triage_items WHERE id=? AND user_id=? AND status='snoozed'",
+                             (item_id, ctx["user"]["id"])).fetchone()
+        if not current:
+            raise HTTPException(404, "item not found")
+        heartbeat.retire_stale_snoozes(db, ctx["user"]["id"])
+        db.execute(
+            "UPDATE triage_items SET status='pending',wake_at=NULL,focus_after=NULL,missed=0 "
+            "WHERE id=? AND user_id=? AND status='snoozed'",
+            (item_id, ctx["user"]["id"]),
+        )
+        heartbeat.expire_pending_duties(db, ctx["user"]["id"], _today(ctx["user"]))
+        status = db.execute("SELECT status FROM triage_items WHERE id=?", (item_id,)).fetchone()[0]
+    bump()
+    return {"status": status}
+
+
 @app.post("/api/triage/{item_id}/decide")
-def decide(item_id: int, body: Decision, ctx=Depends(auth)):
+def decide(item_id: int, body: TriageDecision, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     today = _today(ctx["user"])
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         item = db.execute("SELECT * FROM triage_items WHERE id=? AND user_id=?", (item_id, uid)).fetchone()
-        if not item or item["status"] != "pending":
+        if not item or (item["status"] != "pending" and not (
+            item["status"] == "snoozed" and body.action == "dismiss"
+        )):
             raise HTTPException(404, "item not found")
         status = {"approve": "approved", "snooze": "snoozed", "dismiss": "dismissed"}[body.action]
         if body.action == "approve":
             payload = json.loads(item["payload_json"])
+            if item["project_id"] is not None:
+                _need_role(db, item["project_id"], uid, write=False)
+            if body.new_due and item["kind"] != "milestone_approval":
+                raise HTTPException(422, "only a milestone can change its due date")
             if item["kind"] in ("schedule_proposal", "meeting_proposal"):
                 day, task_id = payload.get("date", today), payload.get("task_id")
                 if payload.get("duty_key"):
-                    available = heartbeat.duty_slot_available(db, ctx["user"], day, payload["start"], payload["end"])
+                    available = heartbeat.duty_slot_available(db, ctx["user"], day, payload["start"], payload["end"],
+                                                               project_id=item["project_id"])
                 else:
-                    available = "date" not in payload or schedule.is_slot_free(db, uid, day, payload["start"], payload["end"])
+                    available = not schedule.placement_error(
+                        db, uid, day, payload["start"], payload["end"], project_id=item["project_id"],
+                        focus=payload.get("block_kind", "focus") == "focus",
+                    )
                 if not available:
                     raise HTTPException(409, "slot no longer available")
                 if task_id is not None:
                     task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
                     role = _task_role(db, task, uid)
-                    if role is None:
+                    if role is None or task["status"] == "done":
                         raise HTTPException(409, "proposal task is no longer available")
                 if payload.get("duty_key") and task_id is not None:
                     scheduled = db.execute(
@@ -3474,6 +3861,8 @@ def decide(item_id: int, body: Decision, ctx=Depends(auth)):
                 schedule.recompute_conflicts(db, uid, day)
             elif item["kind"] == "delegated_schedule":
                 day = payload.get("date", today)
+                if schedule.placement_error(db, uid, day, payload["start"], payload["end"], focus=False):
+                    raise HTTPException(409, "slot no longer available")
                 seed.add_block(
                     db, uid, day, payload["start"], payload["end"],
                     payload["title_zh"], payload["title_en"],
@@ -3500,9 +3889,19 @@ def decide(item_id: int, body: Decision, ctx=Depends(auth)):
                     (uid, title, title, priority, ctx["user"]["username"], appetite, estimate_min, due_date, notes_md, now_ts, now_ts),
                 )
             elif item["kind"] == "milestone_approval":
-                _need_task(db, payload["task_id"], uid, write=True)
+                task = _need_task(db, payload["task_id"], uid, write=True)
+                if task["status"] == "done" or task["due_date"] != payload.get("old_due"):
+                    raise HTTPException(409, "milestone already changed")
+                new_due = body.new_due or payload["new_due"]
+                try:
+                    if date.fromisoformat(new_due).isoformat() < today:
+                        raise ValueError()
+                except ValueError:
+                    raise HTTPException(422, "invalid due date")
                 db.execute("UPDATE tasks SET due_date=?, updated_at=? WHERE id=?",
-                           (payload["new_due"], int(time.time()), payload["task_id"]))
+                           (new_due, int(time.time()), payload["task_id"]))
+                db.execute("UPDATE triage_items SET payload_json=json_set(payload_json,'$.new_due',?) WHERE id=?",
+                           (new_due, item_id))
             elif item["kind"] == "friend_request":
                 fid = int(payload.get("friendship_id") or 0)
                 if fid:
@@ -3526,7 +3925,18 @@ def decide(item_id: int, body: Decision, ctx=Depends(auth)):
                 subtitle_zh=item["tier"], subtitle_en=item["tier"],
                 payload={"triage_item": dict(item)},
             )
-        db.execute("UPDATE triage_items SET status=? WHERE id=?", (status, item_id))
+        wake_at = focus_after = None
+        if body.action == "snooze":
+            now_ts = int(time.time())
+            if body.wake_on_focus:
+                focus_after = now_ts
+                wake_at = body.wake_at
+            else:
+                wake_at = body.wake_at or now_ts + body.snooze_minutes * 60
+            if wake_at is not None and wake_at <= now_ts:
+                raise HTTPException(422, "choose a future reminder time")
+        db.execute("UPDATE triage_items SET status=?,wake_at=?,focus_after=?,missed=0 WHERE id=?",
+                   (status, wake_at, focus_after, item_id))
     bump()
     return {"status": status, **({"trash_id": trash_id} if trash_id is not None else {})}
 
@@ -3611,6 +4021,8 @@ def create_focus_session(body: FocusSessionCreate, ctx=Depends(auth)):
                 task_id = None
         session = schedule.add_focus_session(db, uid, body.title, body.planned_min, body.actual_min, body.status,
                                              start, end, body.block_id, task_id, now)
+        if body.status == "completed" and end <= now:
+            heartbeat.wake_due_items(db, uid, int(end.timestamp()))
         summary = schedule.focus_summary(db, uid, tz, now)
     bump()
     return {"session": session, "today_focus_min": summary["today_focus_min"], "week_focus_min": summary["week_focus_min"]}
@@ -3686,8 +4098,12 @@ def timebox_task(body: TimeboxReq, ctx=Depends(auth)):
             if not body.start or not body.end or body.end <= body.start:
                 raise HTTPException(422, "explicit timebox requires a valid start and end")
             start_s, end_s = body.start, body.end
+            problem = schedule.placement_error(db, uid, day, start_s, end_s, project_id=task["project_id"])
+            if problem:
+                raise HTTPException(409, f"timebox unavailable ({problem}); shorten, split or choose another day")
         else:
-            slots = schedule.find_free_slots(db, uid, day, duration_min=body.duration_min)
+            slots = schedule.upcoming_slots(db, uid, day, body.duration_min, capacity=ctx["user"]["daily_capacity_hours"],
+                                            project_id=task["project_id"])
             if not slots:
                 raise HTTPException(409, "no free slot is available for this timebox")
             start_s, end_s = slots[0]["start"], slots[0]["end"]
@@ -3805,7 +4221,7 @@ def public_meet_info(token: str, guest_tz: str | None = None):
         link, ref_date = _public_booking_link(db, token)
         gtz = guest_tz if (guest_tz and timezones.valid_tz(guest_tz)) else link["peer_tz"]
         host_tz = link["home_timezone"]
-        free = schedule.find_free_slots(db, link["user_id"], link["target_date"], duration_min=link["duration_min"])
+        free = schedule.upcoming_slots(db, link["user_id"], link["target_date"], link["duration_min"])
         golden = timezones.golden_overlap(host_tz, [gtz], ref_date)
     slots = []
     for sl in free[:8]:
@@ -3816,7 +4232,8 @@ def public_meet_info(token: str, guest_tz: str | None = None):
             "host_start": sl["start"], "host_end": sl["end"],
             "guest_start": g_start, "guest_end": g_end, "day_delta": delta, "golden": in_gold,
         })
-    slots.sort(key=lambda s: (not s["golden"], s["host_start"]))
+    # Preserve the schedule engine's preference order within equal golden-window groups.
+    slots.sort(key=lambda s: not s["golden"])
     catalog_time = datetime(ref_date.year, ref_date.month, ref_date.day, 12, tzinfo=UTC)
     return JSONResponse({
         "host_city": timezones.city_code(host_tz),
@@ -3841,7 +4258,7 @@ def public_meet_book(token: str, body: GuestBookReq):
         if throttled("meet:" + token):
             raise HTTPException(429, "too many attempts", headers=PUBLIC_LINK_HEADERS)
         day, uid, host_tz = link["target_date"], link["user_id"], link["home_timezone"]
-        free = schedule.find_free_slots(db, uid, day, duration_min=link["duration_min"])
+        free = schedule.upcoming_slots(db, uid, day, link["duration_min"])
         slot = next((slot for slot in free[:8] if slot["start"] == body.slot_start), None)
         if slot is None:
             raise HTTPException(409, "slot no longer available", headers=PUBLIC_LINK_HEADERS)
@@ -4223,6 +4640,9 @@ def _habits(db, uid: int, today: date, habit_id: str | None = None) -> list[dict
     habits = {row["id"]: {**dict(row), "logs": []} for row in db.execute(
         f"SELECT * FROM habits WHERE {habit_scope} ORDER BY active DESC, created_at, id", params,
     )}
+    if db.execute("SELECT 1 FROM assistant_pauses WHERE user_id=? AND day=?", (uid,today.isoformat())).fetchone():
+        for habit in habits.values():
+            habit["paused_today"]=True
     completed: dict[str, list[date]] = {hid: [] for hid in habits}
     for row in db.execute(
         f"SELECT * FROM habit_logs WHERE {log_scope} AND log_date<=:today "
@@ -4498,30 +4918,48 @@ def ritual_kickoff(body: KickoffReq, ctx=Depends(auth)):
     slotted = 0
     with get_db() as db:
         db.execute("UPDATE users SET daily_capacity_hours=? WHERE id=?", (body.capacity_hours, uid))
-        for tid in body.task_ids:
+        skipped = []
+        for tid in dict.fromkeys(body.task_ids):
             task = db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
-            if _task_role(db, task, uid) is None:
+            role = _task_role(db, task, uid)
+            if role is None or task["status"] == "done":
+                skipped.append({"id": tid, "reason": "unavailable"})
                 continue
-            if task["status"] == "backlog":
+            if db.execute("SELECT 1 FROM schedule_blocks WHERE user_id=? AND date=? AND task_id=?",
+                          (uid, today, tid)).fetchone():
+                continue
+            dur = max(15, min(120, int(task["estimate_min"] or (task["appetite_blocks"] or 1) * 45)))
+            slots = schedule.upcoming_slots(db, uid, today, dur, capacity=body.capacity_hours, project_id=task["project_id"])
+            if not slots:
+                reason = "capacity" if round(schedule.planned_hours(db, uid, today) * 60) + dur > round(body.capacity_hours * 60) else "no_slot"
+                alternatives = []
+                if dur > 15:
+                    short = schedule.upcoming_slots(db, uid, today, 15, capacity=body.capacity_hours,
+                                                    project_id=task["project_id"])
+                    if short:
+                        alternatives.append({"date": today, "duration_min": 15, **short[0]})
+                tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
+                later = schedule.upcoming_slots(db, uid, tomorrow, dur, capacity=body.capacity_hours,
+                                                project_id=task["project_id"])
+                if later:
+                    alternatives.append({"date": tomorrow, "duration_min": dur, **later[0]})
+                skipped.append({"id": tid, "reason": reason, "alternatives": alternatives})
+                continue
+            seed.add_block(db, uid, today, slots[0]["start"], slots[0]["end"], task["title_zh"], task["title_en"],
+                           "human", "focus", source="kickoff", task_id=tid)
+            slotted += 1
+            if task["status"] == "backlog" and role in ROLES_WRITE:
                 db.execute("UPDATE tasks SET status='in_progress', updated_at=? WHERE id=?", (int(time.time()), tid))
-            existing = db.execute(
-                "SELECT 1 FROM schedule_blocks WHERE user_id=? AND date=? AND task_id=?", (uid, today, tid)
-            ).fetchone()
-            if not existing:
-                dur = max(45, min(120, int(task["appetite_blocks"] or 1) * 45))
-                slots = schedule.find_free_slots(db, uid, today, duration_min=dur)
-                if slots:
-                    seed.add_block(db, uid, today, slots[0]["start"], slots[0]["end"], task["title_zh"], task["title_en"],
-                                   "human", "focus", source="kickoff", task_id=tid)
-                    slotted += 1
         schedule.recompute_conflicts(db, uid, today)
+        extra_zh = f" 另有 {len(skipped)} 项未排入，剩余容量或空档不足。可缩短、拆分或改天安排。" if skipped else ""
+        extra_en = f" {len(skipped)} unscheduled due to capacity or availability. Shorten, split or pick another day." if skipped else ""
         seed.add_triage(
             db, uid, "briefing", "navi", "kickoff",
-            f"晨间开舱完成：今日容量锁为 {body.capacity_hours:.1f} 小时，已自动排入 {slotted} 个专注块。",
-            f"Morning kickoff complete: capacity set to {body.capacity_hours:.1f}h, auto-slotted {slotted} focus block(s).",
+            f"晨间开舱完成：今日容量锁为 {body.capacity_hours:.1f} 小时，已自动排入 {slotted} 个专注块。{extra_zh}",
+            f"Morning kickoff complete: capacity set to {body.capacity_hours:.1f}h, auto-slotted {slotted} focus block(s).{extra_en}",
         )
     bump()
-    return {"ok": True, "slotted": slotted, "capacity_hours": body.capacity_hours}
+    return {"ok": True, "slotted": slotted, "skipped": skipped, "capacity_hours": body.capacity_hours}
 
 
 @app.post("/api/rituals/shutdown")
@@ -4531,15 +4969,26 @@ def ritual_shutdown(body: ShutdownReq, ctx=Depends(auth)):
     tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
     rolled = 0
     with get_db() as db:
-        if body.enable_dnd:
-            db.execute("UPDATE users SET focus_dnd=1 WHERE id=?", (uid,))
+        db.execute("UPDATE users SET focus_dnd=? WHERE id=?", (int(body.enable_dnd), uid))
+        remaining = 0
         if body.roll_unfinished:
             rows = db.execute(
-                "SELECT id FROM schedule_blocks WHERE user_id=? AND date=? AND track='human' AND kind='focus' AND conflict=1",
+                "SELECT b.id,b.start_time,b.end_time,t.project_id FROM schedule_blocks b LEFT JOIN tasks t ON b.task_id=t.id "
+                "WHERE b.user_id=? AND b.date=? AND track='human' AND kind='focus' AND conflict=1 ORDER BY b.start_time,b.id",
                 (uid, today),
             ).fetchall()
             for r in rows:
-                db.execute("UPDATE schedule_blocks SET date=?, conflict=0 WHERE id=?", (tomorrow, r["id"]))
+                duration = schedule.minutes(r["end_time"]) - schedule.minutes(r["start_time"])
+                slots = schedule.upcoming_slots(db, uid, tomorrow, duration, capacity=user["daily_capacity_hours"],
+                                                project_id=r["project_id"])
+                if not slots:
+                    remaining += 1
+                    continue
+                start, end = r["start_time"], r["end_time"]
+                if not schedule.is_slot_free(db, uid, tomorrow, start, end, project_id=r["project_id"]):
+                    start, end = slots[0]["start"], slots[0]["end"]
+                db.execute("UPDATE schedule_blocks SET date=?,start_time=?,end_time=?,conflict=0 WHERE id=?",
+                           (tomorrow, start, end, r["id"]))
                 rolled += 1
             schedule.recompute_conflicts(db, uid, today)
             schedule.recompute_conflicts(db, uid, tomorrow)
@@ -4554,13 +5003,16 @@ def ritual_shutdown(body: ShutdownReq, ctx=Depends(auth)):
             )
         note_zh = f" 复盘：{body.note}" if body.note else ""
         note_en = f" Reflection: {body.note}" if body.note else ""
+        dnd_zh, dnd_en = ("已开启", "enabled") if body.enable_dnd else ("已关闭", "disabled")
+        extra_zh = f" 明天没有足够空档，{remaining} 项仍在今天。" if remaining else ""
+        extra_en = f" {remaining} left today, no room tomorrow." if remaining else ""
         seed.add_triage(
             db, uid, "briefing", "navi", "shutdown",
-            f"晚间关舱完成：已顺延 {rolled} 个未排冲突专注块至明日，专注静默已开启。{note_zh}".strip(),
-            f"Evening shutdown complete: rolled {rolled} conflicting focus block(s) to tomorrow; Focus DND enabled.{note_en}".strip(),
+            f"晚间关舱完成：已顺延 {rolled} 个冲突专注块至明日，专注静默{dnd_zh}。{extra_zh}{note_zh}".strip(),
+            f"Evening shutdown complete: rolled {rolled} conflicting focus block(s) to tomorrow; Focus DND {dnd_en}.{extra_en}{note_en}".strip(),
         )
     bump()
-    return {"ok": True, "rolled": rolled, "focus_dnd": body.enable_dnd}
+    return {"ok": True, "rolled": rolled, "remaining": remaining, "focus_dnd": body.enable_dnd}
 
 
 # ---- Prism ecosystem bridge ----
@@ -4590,7 +5042,7 @@ def bridge_prism_event(body: PrismBridgeReq, request: Request):
                 f"Prism event: {title_en} ({body.event_time})",
                 [f"摘要：{sum_zh}", f"建议锁入今日 {body.event_time}–{end_s} 复盘时间块"],
                 [f"Summary: {sum_en}", f"Suggested review block: {body.event_time}–{end_s} today"],
-                payload={"start": body.event_time, "end": end_s, "title_zh": body.title_zh, "title_en": title_en, "block_kind": "focus"},
+                payload={"date": today, "start": body.event_time, "end": end_s, "title_zh": body.title_zh, "title_en": title_en, "block_kind": "focus"},
             )
         else:
             tid = seed.add_triage(
@@ -4648,10 +5100,18 @@ def bridge_prism_sync(ctx=Depends(auth)):
 
 
 @app.post("/api/schedule/reflow")
-def reflow(dry_run: bool = False, ctx=Depends(auth)):
+def reflow(dry_run: bool = False, date: str | None = None, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     with get_db() as db:
-        result = schedule.reflow(db, uid, _today(ctx["user"]), dry_run=dry_run)
+        day = _today(ctx["user"]) if date is None else date
+        try:
+            if not re.fullmatch(DATE_RE, day):
+                raise ValueError
+            datetime.strptime(day, "%Y-%m-%d")
+        except ValueError as exc:
+            raise HTTPException(422, "invalid schedule date") from exc
+        db.execute("BEGIN" if dry_run else "BEGIN IMMEDIATE")
+        result = schedule.reflow(db, uid, day, dry_run=dry_run)
     if not dry_run:
         bump()
     return result
@@ -4674,9 +5134,20 @@ def calendar_feed(token: str):
 
 # ---- agents & channels ----
 def _user_memories(db, uid: int) -> list[dict]:
-    return [agent_brain.memory_row(row) for row in db.execute(
-        "SELECT * FROM companion_memories WHERE user_id=? ORDER BY created_at DESC, id DESC", (uid,)
-    )]
+    today = timezones.today_in(db.execute("SELECT home_timezone FROM users WHERE id=?", (uid,)).fetchone()[0])
+    result = []
+    for row in db.execute(
+        "SELECT c.*,p.end_date AS trip_end FROM companion_memories c LEFT JOIN projects p ON p.id=c.project_id "
+        "WHERE c.user_id=? ORDER BY c.created_at DESC,c.id DESC", (uid,)
+    ):
+        memory = agent_brain.memory_row(row)
+        end = memory.pop("trip_end")
+        if memory["scope"] == "trip" and (not end or end < today):
+            memory["expired"] = True
+        if memory["rule_json"].get("valid_until", "9999-12-31") < today:
+            memory["expired"] = True
+        result.append(memory)
+    return result
 
 
 def _validate_agent_key(db, uid: int, key: str) -> None:
@@ -4691,12 +5162,35 @@ def memories_list(ctx=Depends(auth)):
         return _user_memories(db, ctx["user"]["id"])
 
 
+def _check_memory_scope(db, user, fields):
+    uid = user["id"]
+    scoped = fields["scope"] in ("project", "trip")
+    project = fields["project_id"]
+    if scoped != (project is not None):
+        raise HTTPException(422, "select a project for a scoped memory only")
+    if scoped:
+        _need_role(db, project, uid, write=False)
+        if fields["scope"] == "trip" and not db.execute(
+            "SELECT 1 FROM projects WHERE id=? AND domain='trip' AND start_date!='' AND end_date>=start_date", (project,)
+        ).fetchone():
+            raise HTTPException(422, "select a trip with known start and end dates")
+    if fields["scope"] == "once" and not fields["expires_at"]:
+        tomorrow = date.fromisoformat(_today(user)) + timedelta(days=1)
+        fields["expires_at"] = int(datetime.combine(tomorrow, datetime.min.time(), ZoneInfo(user["home_timezone"])).timestamp())
+    if fields["exception"]:
+        rule = json.loads(agent_brain.memory_rule_json(fields["category"], fields["content"], db, uid, True))
+        if not rule or not (rule.get("valid_until") or fields["expires_at"] or fields["scope"] == "trip"):
+            raise HTTPException(422, "an exception needs a specific date and time window")
+
+
 @app.post("/api/memories", status_code=201)
 def memory_create(body: MemoryCreate, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     with get_db() as db:
         _validate_agent_key(db, uid, body.agent_key)
-        memory = agent_brain.create_memory(db, uid, **body.model_dump())
+        fields = body.model_dump()
+        _check_memory_scope(db, ctx["user"], fields)
+        memory = agent_brain.create_memory(db, uid, **fields)
     bump()
     return memory
 
@@ -4704,7 +5198,8 @@ def memory_create(body: MemoryCreate, ctx=Depends(auth)):
 @app.patch("/api/memories/{memory_id}")
 def memory_patch(memory_id: str, body: MemoryPatch, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
-    changes = body.model_dump(exclude_none=True)
+    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items()
+               if v is not None or k in ("project_id", "expires_at")}
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM companion_memories WHERE id=? AND user_id=?", (memory_id, uid)).fetchone()
@@ -4714,9 +5209,12 @@ def memory_patch(memory_id: str, body: MemoryPatch, ctx=Depends(auth)):
             return agent_brain.memory_row(row)
         if "agent_key" in changes:
             _validate_agent_key(db, uid, changes["agent_key"])
-        if "category" in changes or "content" in changes:
+        fields = {**dict(row), **changes}
+        _check_memory_scope(db, ctx["user"], fields)
+        changes["expires_at"] = fields["expires_at"]
+        if {"category", "content", "exception"} & changes.keys():
             changes["rule_json"] = agent_brain.memory_rule_json(
-                changes.get("category", row["category"]), changes.get("content", row["content"]),
+                fields["category"], fields["content"], db, uid, fields["exception"],
             )
         changes["updated_at"] = timezones.datetime.now(timezones.UTC).isoformat()
         fields = ",".join(f"{column}=?" for column in changes)
@@ -4795,6 +5293,14 @@ def patch_agent(agent_id: int, body: AgentPatch, ctx=Depends(auth)):
         agent = db.execute("SELECT * FROM personal_agents WHERE id=?", (agent_id,)).fetchone()
     bump()
     return {"ok": True, "avatar_url": mascots.avatar_url(agent["animal_id"], agent["avatar_style"])}
+
+
+@app.patch("/api/notifications/policy")
+def notification_policy_update(body: NotificationPolicy, ctx=Depends(auth)):
+    with get_db() as db:
+        result = notify.set_policy(db, ctx["user"]["id"], **body.model_dump())
+    bump()
+    return result
 
 
 @app.patch("/api/channels/{channel_id}")
@@ -5175,7 +5681,7 @@ def pwa_quick_ingest(body: QuickIngestReq, request: Request):
                 summary += f" 等 {len(drafts)} 项"
             if via_token:
                 notify.dispatch_notification(
-                    db, user, "Roam 快捷导入成功", f"已录入行程：{summary}", tier="action", force=True, url="/#trips",
+                    db, user, "Roam 快捷导入成功", f"已录入行程：{summary}", tier="briefing", force=False, url="/#trips",
                 )
         bump()
         return {"ok": True, "kind": "booking", "cabin": "trips", "trip_id": chosen_trip["id"], "ids": created_ids, "summary": summary,
@@ -5195,7 +5701,7 @@ def pwa_quick_ingest(body: QuickIngestReq, request: Request):
             summary = f"{parsed['title']} · {parsed['currency']} {parsed['amount']:g}"
             if via_token:
                 notify.dispatch_notification(
-                    db, user, "Roam 已记入同行账本", summary, tier="action", force=True, url="/#trips",
+                    db, user, "Roam 已记入同行账本", summary, tier="briefing", force=False, url="/#trips",
                 )
         bump()
         return {"ok": True, "kind": "expense", "cabin": "trips", "trip_id": chosen_trip["id"], "id": eid, "summary": summary}
@@ -5215,7 +5721,7 @@ def pwa_quick_ingest(body: QuickIngestReq, request: Request):
             summary = f"{parsed['title_zh']}（到期 {parsed['expiry_date']}）"
             if via_token:
                 notify.dispatch_notification(
-                    db, user, "Iggy 已录入生活金库", summary, tier="action", force=True, url="/#life",
+                    db, user, "Iggy 已录入生活金库", summary, tier="briefing", force=False, url="/#life",
                 )
         bump()
         return {"ok": True, "kind": "vault", "cabin": "life", "id": vid, "summary": summary}
@@ -5235,7 +5741,7 @@ def pwa_quick_ingest(body: QuickIngestReq, request: Request):
         tid = int(cur.lastrowid)
         if via_token:
             notify.dispatch_notification(
-                db, user, "Forge 已收入新待办", title, tier="action", force=True, url="/#work",
+                db, user, "Forge 已收入新待办", title, tier="briefing", force=False, url="/#work",
             )
     bump()
     return {"ok": True, "kind": "task", "cabin": "work", "id": tid, "summary": title}
@@ -5258,14 +5764,23 @@ def _attachment_row(row) -> dict:
     }
 
 
-@app.post("/api/chat/attachments", status_code=201)
-def upload_chat_attachment(body: AttachmentUpload, ctx: Annotated[dict, Depends(auth)]):
-    uid = ctx["user"]["id"]
+def _check_chat_upload_rate(uid):
     if throttled(f"chat_upload:{uid}", limit=20, window=60):
         raise HTTPException(429, "too many image uploads", headers={"Retry-After": "60"})
+
+
+def _attachment_mime(body):
     mime = body.mime_type.strip().lower()
     if not mime and body.filename.lower().strip().endswith(".pdf"):
         mime = "application/pdf"
+    return mime
+
+
+@app.post("/api/chat/attachments", status_code=201)
+def upload_chat_attachment(body: AttachmentUpload, ctx: Annotated[dict, Depends(auth)]):
+    uid = ctx["user"]["id"]
+    _check_chat_upload_rate(uid)
+    mime = _attachment_mime(body)
     max_bytes = (
         agent_brain.MAX_PDF_ATTACHMENT_BYTES
         if mime == "application/pdf"
@@ -5275,22 +5790,103 @@ def upload_chat_attachment(body: AttachmentUpload, ctx: Annotated[dict, Depends(
         raise HTTPException(422, "attachment exceeds size limit")
     try:
         raw = base64.b64decode(body.data_base64, validate=True)
-        ext, width, height = agent_brain.verify_attachment_bytes(raw, mime)
     except (binascii.Error, ValueError) as exc:
+        raise HTTPException(422, "invalid attachment data, format, or dimensions") from exc
+    return _store_chat_attachment(body, uid, mime, raw)
+
+
+@app.put("/api/chat/attachments", status_code=201)
+async def upload_chat_file(request: Request, ctx=Depends(auth)):
+    body, raw, request_id = await _read_file_upload(request, AttachmentMetadata, agent_brain.MAX_PDF_ATTACHMENT_BYTES)
+    uid = ctx["user"]["id"]
+
+    def store():
+        binding = resumable_upload.UploadBinding.from_bytes(request_id, raw, body.model_dump_json())
+        return resumable_upload.direct_upload(
+            uid, 0, binding, lambda: _store_chat_attachment(body, uid, _attachment_mime(body), raw, binding),
+        )
+
+    return await run_in_threadpool(store)
+
+
+@app.post("/api/chat/attachments/resumable")
+@app.put("/api/chat/attachments/resumable")
+@app.post("/api/chat/attachments/resumable/complete")
+async def transfer_chat_attachment(request: Request, ctx=Depends(auth)):
+    body, request_id = _file_upload_metadata(request, AttachmentMetadata)
+    uid = ctx["user"]["id"]
+    mime = _attachment_mime(body)
+    if mime not in agent_brain.ALLOWED_ATTACHMENT_MIMES:
+        raise HTTPException(422, "unsupported attachment format")
+    pdf_limit, image_limit = agent_brain.MAX_PDF_ATTACHMENT_BYTES, agent_brain.MAX_ATTACHMENT_BYTES
+    binding = resumable_upload.UploadBinding.from_request(
+        request, request_id, body.model_dump_json(), pdf_limit if mime == "application/pdf" else image_limit,
+    )
+
+    def lookup():
+        with get_db() as db:
+            _session(request, db)
+            existing = _existing_chat_upload(db, uid, binding)
+            return (_attachment_row(existing) if existing else None), None
+
+    def save(raw, _visibility):
+        return _store_chat_attachment(body, uid, mime, raw, binding, transfer_request=request)
+
+    def validate_prefix(raw):
+        resumable_upload.verify_prefix(raw, mime, binding.size, pdf_limit, image_limit)
+
+    return await resumable_upload.transfer(request, uid, 0, binding, lookup, save, validate_prefix)
+
+
+def _existing_chat_upload(db, uid, binding, legacy_options=None):
+    bound = resumable_upload.check_receipt(db, uid, 0, binding)
+    if not bound and legacy_options is None:
+        return None
+    row = db.execute(
+        "SELECT * FROM chat_attachments WHERE user_id=? AND upload_id=?",
+        (uid, binding.request_id),
+    ).fetchone()
+    if not row:
+        if bound:
+            raise HTTPException(410, "attachment expired")
+        return None
+    if not bound and (row["sha256"], row["original_name"], row["mime_type"], row["visibility"]) != legacy_options:
+        raise HTTPException(409, "upload ID already used for a different attachment")
+    if row["purged_at"] is not None:
+        raise HTTPException(410, "attachment expired")
+    return row
+
+
+def _store_chat_attachment(body, uid, mime, raw, binding=None, *, transfer_request=None):
+    upload_trace.mark("chat_file_received")
+    try:
+        ext, width, height = agent_brain.verify_attachment_bytes(raw, mime)
+    except ValueError as exc:
         raise HTTPException(422, "invalid attachment data, format, or dimensions") from exc
     att_id = uuid4().hex
     basename = re.split(r"[/\\]", body.filename)[-1]
     original_name = "".join(ch for ch in basename if ch.isprintable()).strip() or f"attachment.{ext}"
-    digest = hashlib.sha256(raw).hexdigest()
-    agent_brain.write_chat_attachment(uid, att_id, ext, raw)
+    digest = binding.sha256 if binding else hashlib.sha256(raw).hexdigest()
     try:
         with get_db() as db:
+            if binding:
+                db.execute("BEGIN IMMEDIATE")
+                if transfer_request is not None:
+                    _session(transfer_request, db)
+                existing = _existing_chat_upload(db, uid, binding, (digest, original_name, mime, body.visibility))
+                if existing:
+                    resumable_upload.record_receipt(db, uid, 0, binding)
+                    return _attachment_row(existing)
+                _check_chat_upload_rate(uid)
+            agent_brain.write_chat_attachment(uid, att_id, ext, raw)
             row = db.execute(
-                "INSERT INTO chat_attachments(id,user_id,mime_type,ext,original_name,byte_size,width,height,sha256,created_at,visibility) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
+                "INSERT INTO chat_attachments(id,user_id,mime_type,ext,original_name,byte_size,width,height,sha256,created_at,visibility,upload_id) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
                 (att_id, uid, mime, ext, original_name, len(raw), width, height, digest, int(time.time()),
-                 body.visibility),
+                 body.visibility, binding.request_id if binding else None),
             ).fetchone()
+            if binding:
+                resumable_upload.record_receipt(db, uid, 0, binding)
     except Exception:
         agent_brain.remove_chat_attachment(uid, att_id, ext)
         raise
@@ -5299,6 +5895,7 @@ def upload_chat_attachment(body: AttachmentUpload, ctx: Annotated[dict, Depends(
             agent_brain.prune_chat_attachments(db, uid)
     except Exception:
         logger.exception("Could not prune chat attachments after upload")
+    upload_trace.mark("chat_saved")
     return _attachment_row(row)
 
 
@@ -5339,7 +5936,7 @@ def archive_chat_attachment_to_trip(att_id: str, body: ChatArchiveToTripReq, ctx
         row = db.execute(
             "SELECT a.* FROM chat_attachments a LEFT JOIN agent_messages m ON m.id=a.message_id AND m.user_id=a.user_id "
             "WHERE a.id=? AND a.user_id=? AND a.purged_at IS NULL AND (a.message_id IS NULL OR "
-            "(m.id IS NOT NULL AND (m.project_id IS NULL OR EXISTS (SELECT 1 FROM project_members pm "
+            "(m.sender_kind='user' AND (m.project_id IS NULL OR EXISTS (SELECT 1 FROM project_members pm "
             "WHERE pm.project_id=m.project_id AND pm.user_id=a.user_id))))",
             (att_id, uid),
         ).fetchone()
@@ -5355,7 +5952,9 @@ def archive_chat_attachment_to_trip(att_id: str, body: ChatArchiveToTripReq, ctx
             if body.project_id is None or body.visibility is None:
                 raise HTTPException(422, "select a trip and visibility")
             message = db.execute(
-                "SELECT meta_json FROM agent_messages WHERE id=? AND user_id=? AND sender_kind='agent'",
+                "SELECT m.meta_json FROM agent_messages m WHERE m.id=? AND m.user_id=? AND m.sender_kind='agent' "
+                "AND (m.project_id IS NULL OR EXISTS (SELECT 1 FROM project_members pm "
+                "WHERE pm.project_id=m.project_id AND pm.user_id=m.user_id))",
                 (body.message_id, uid),
             ).fetchone()
             if message:
@@ -5379,10 +5978,11 @@ def archive_chat_attachment_to_trip(att_id: str, body: ChatArchiveToTripReq, ctx
         else:
             item_ids = _requested_document_items(db, target_pid, body, uid)
         extracted = trip_hub.extract_pdf_text(raw) if row["mime_type"] == "application/pdf" else ""
+        doc_kind = archive_candidate.get("doc_kind") if archive_candidate else None
         doc = trip_hub.archive_chat_original(
             db, target_pid, row, raw, extracted, ctx["user"]["display_name"] or ctx["user"]["username"],
             visibility=body.visibility or "private", manual=archive_candidate is None, trip_item_ids=item_ids,
-            doc_kind=archive_candidate.get("doc_kind") if archive_candidate else None,
+            doc_kind=doc_kind if doc_kind != "other" else None,
         )
         if not doc:
             raise HTTPException(409, "the archived file has been removed")
@@ -5619,6 +6219,7 @@ def _local_chat_tool(db, user: dict, turn: _ChatTurn) -> _ChatReply | None:
     today = date.fromisoformat(_today(user))
     tool = agent_brain.chat_tool(text)
     if tool == "timezone":
+        today = agent_brain.requested_day(text, today)
         peer, peer_time = agent_brain.chat_peer_time(text)
         home_time, delta = timezones.convert_hhmm(peer_time, peer, user["home_timezone"], today)
         block_date = (today + timedelta(days=delta)).isoformat()
@@ -5660,26 +6261,21 @@ def _local_chat_tool(db, user: dict, turn: _ChatTurn) -> _ChatReply | None:
         )
     if tool == "flights":
         airports = travel._extract_ordered_airports(text)
-        origin = airports[0][0] if airports else "KIX"
-        destination = airports[1][0] if len(airports) >= 2 else "PVG"
-        if origin == destination:
-            destination = "PVG" if origin != "PVG" else "KIX"
-        result = travel.search_flights(origin, destination, end or start or today.isoformat())
-        flights = result["flights"][:3]
-        top = flights[1] if len(flights) > 1 else flights[0]
-        action = {
-            **{key: top[key] for key in ("badge", "title_zh", "title_en", "start_time", "end_time",
-                                        "origin_tz", "dest_tz", "day_offset", "meta_zh", "meta_en")},
-            "kind": "create_booking", "project_id": trip_id, "title": top["title_zh"], "kind_item": "transit",
-            "date": result["date"], "day_index": days,
-        }
-        zh = "；".join(f"{flight['badge']} {flight['start_time']}→{flight['end_time']}（¥{flight['price_cny']}起）" for flight in flights)
-        en = ", ".join(f"{flight['badge']} {flight['start_time']}→{flight['end_time']} (CNY {flight['price_cny']}+)" for flight in flights)
-        return _ChatReply(
-            "roam", f"{origin} → {destination}（{result['date']}）参考班次：{zh}。可到出行雷达核价。",
-            f"Reference flights for {origin} → {destination} ({result['date']}): {en}. Check live fares in Travel Radar.",
-            "proposal", action, trip_id,
-        )
+        if len(airports)!=2 or airports[0][0]==airports[1][0]:
+            return _ChatReply("roam","请告诉我出发和抵达机场，确认后可查参考班次。",
+                              "Which departure and arrival airports should I use?", "grounded_qa")
+        origin,destination=airports[0][0],airports[1][0]
+        day=agent_brain.requested_day(text,today)
+        if day==today and "今天" not in text and "today" not in text.lower():
+            day=(end or start or day.isoformat()) if "返程" in text else (start or day.isoformat())
+        try:
+            result=travel.search_flights(origin,destination,str(day))
+        except ValueError:
+            return _ChatReply("roam","请核对两个机场及日期。","Check both airports and date.","grounded_qa")
+        info=", ".join(f"{f['badge']} {f['start_time']} → {f['end_time']}" for f in result["flights"][:3])
+        return _ChatReply("roam",f"{origin} → {destination} · {day} 参考班次 {info}。仅供估算，未核实余票，未生成订单。",
+                          f"{origin} → {destination} · {day} Reference flights {info}. Availability unverified. No booking made.",
+                          "grounded_qa",project_id=trip_id,citations=["Reference timetable"])
     items = [dict(row) for row in db.execute("SELECT * FROM trip_items WHERE project_id=?", (trip_id,))]
     radar = travel.trip_radar(project, items)
     weather = radar["weather"][0]
@@ -5860,6 +6456,59 @@ def _chat_archive_receipt(doc):
     return {key: doc[key] for key in ("id", "project_id", "title", "ext", "file_url")}
 
 
+def _chat_archive_candidate(db, project, att, doc_kind, item_ids=()):
+    pid = project["id"]
+    doc = db.execute(
+        "SELECT d.id, d.project_id, d.title, d.ext FROM chat_trip_archives a "
+        "LEFT JOIN trip_documents d ON d.id=a.document_id AND d.project_id=a.project_id AND d.uploader_user_id=? "
+        "WHERE a.attachment_id=? AND a.project_id=?",
+        (att["user_id"], att["id"], pid),
+    ).fetchone()
+    if doc and doc["id"] is None:
+        return None
+    if doc is None and db.execute(
+        "SELECT 1 FROM chat_attachments original JOIN chat_trip_archives a ON a.attachment_id=original.id "
+        "WHERE original.user_id=? AND original.sha256=? AND original.original_name=? AND a.project_id=? "
+        "AND NOT EXISTS(SELECT 1 FROM trip_documents d WHERE d.id=a.document_id) LIMIT 1",
+        (att["user_id"], att["sha256"], att["original_name"], pid),
+    ).fetchone():
+        return None
+    candidate = {
+        "attachment_id": att["id"], "project_id": pid,
+        "project_name": {"zh": project["name_zh"], "en": project["name_en"]},
+        "original_name": att["original_name"], "doc_kind": doc_kind, "item_ids": list(item_ids),
+    }
+    if doc:
+        candidate["archived_doc"] = {**dict(doc), "file_url": f"/api/trips/{pid}/documents/{doc['id']}/file"}
+    return candidate
+
+
+def _offer_chat_attachment_archive(db, uid, body, turn, attached, user_message_id, gear):
+    selected = (body.project_id or turn.page.get("project_id")) if turn.domain == "trip" else None
+    source = trip_hub.visible_chat_archive_source(db, uid, body.mode, user_message_id, turn.text, attached, turn.lead)
+    destination_text = turn.text
+    if source and source["original_name"]:
+        destination_text = re.sub(re.escape(source["original_name"]), " ", destination_text, flags=re.I)
+    target = chat_vouchers.destination(db, uid, destination_text, selected, (), ())
+    if target is None:
+        return "请选择或指定一个要归档到的行程。", "Select or name one trip for this attachment.", []
+    if _role(db, target, uid) not in ROLES_WRITE:
+        return "需要行程编辑权限才能归档附件。", "Trip editing access is required to archive an attachment.", []
+    if gear == "shadow":
+        return "当前处于观察模式。切换协作模式后可确认归档。", "Switch out of Shadow mode to confirm archiving.", []
+    if source is None:
+        return ("请附上要归档的单个文件，或指定聊天中的可见文件名。",
+                "Attach one file to archive or specify its visible filename in this chat.", [])
+    project = _need_trip(db, target, uid, write=True)
+    candidate = _chat_archive_candidate(db, project, source, trip_hub.infer_doc_kind(source["original_name"]))
+    if candidate is None:
+        return "这份附件的归档已被移除。", "The archived copy of this attachment was removed.", []
+    candidate["requested"] = True
+    if candidate.get("archived_doc"):
+        return "这份附件已归档到该行程。", "This attachment is already in the trip vault.", [candidate]
+    return "请确认是否存入行程存根及可见性。", "Confirm whether to save this attachment to the trip and who can see it.", [candidate]
+
+
 def _trip_archive_candidates(db, pid, blobs, item_ids, *, total_attachments, recognized, image_flights=None):
     """Suggest files and their attributed links without writing to the vault."""
     blobs = [blob for blob in blobs if blob[0]["id"] in recognized]
@@ -5938,45 +6587,218 @@ def _trip_archive_candidates(db, pid, blobs, item_ids, *, total_attachments, rec
             sources[source_id].extend(agent_documents.match_existing_flights(db, project, evidence, traveler))
     proposals = []
     for att, _, _ in blobs:
-        doc = db.execute(
-            "SELECT d.id, d.project_id, d.title, d.ext FROM chat_trip_archives a "
-            "LEFT JOIN trip_documents d ON d.id=a.document_id AND d.project_id=a.project_id AND d.uploader_user_id=? "
-            "WHERE a.attachment_id=? AND a.project_id=?",
-            (att["user_id"], att["id"], pid),
-        ).fetchone()
-        if doc and doc["id"] is None:
-            continue
-        if doc is None and db.execute(
-            "SELECT 1 FROM chat_attachments original JOIN chat_trip_archives a ON a.attachment_id=original.id "
-            "WHERE original.user_id=? AND original.sha256=? AND original.original_name=? AND a.project_id=? "
-            "AND NOT EXISTS(SELECT 1 FROM trip_documents d WHERE d.id=a.document_id) LIMIT 1",
-            (att["user_id"], att["sha256"], att["original_name"], pid),
-        ).fetchone():
-            continue
         linked_ids = list(dict.fromkeys(sources[att["id"]]))
-        candidate = {
-            "attachment_id": att["id"], "project_id": pid,
-            "project_name": {"zh": project["name_zh"], "en": project["name_en"]},
-            "original_name": att["original_name"], "doc_kind": recognized[att["id"]],
-            "item_ids": linked_ids,
-        }
-        if doc:
-            if linked_ids:
-                voucher_links.append_items(db, pid, doc["id"], linked_ids)
-            candidate["archived_doc"] = {
-                **dict(doc), "file_url": f"/api/trips/{pid}/documents/{doc['id']}/file",
-            }
+        candidate = _chat_archive_candidate(db, project, att, recognized[att["id"]], linked_ids)
+        if candidate is None:
+            continue
+        if linked_ids and (doc := candidate.get("archived_doc")):
+            voucher_links.append_items(db, pid, doc["id"], linked_ids)
         proposals.append(candidate)
     return proposals
+
+def _chat_digest(body: ChatSend) -> str:
+    # Store only a digest, never a second copy of the prompt or attachment names.
+    encoded = json.dumps(body.model_dump(mode="json", exclude={"request_id", "temporary"}), sort_keys=True)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _chat_receipt(db, uid: int, body: ChatSend) -> tuple[dict, int] | None:
+    if not body.request_id:
+        return None
+    receipt = db.execute("SELECT * FROM chat_requests WHERE user_id=? AND request_id=?",
+                         (uid, body.request_id)).fetchone()
+    if not receipt:
+        return None
+    if receipt["message_id"] is None:
+        raise HTTPException(409, "chat request cancelled")
+    if receipt["digest"] != _chat_digest(body):
+        raise HTTPException(409, "chat request id already used")
+    rows = db.execute("SELECT * FROM agent_messages WHERE user_id=? AND id<=? ORDER BY id DESC LIMIT 60",
+                      (uid, receipt["last_id"])).fetchall()
+    if not rows or rows[0]["id"] != receipt["last_id"]:
+        raise HTTPException(409, "chat already committed, reply no longer available")
+    for row in rows:
+        if row["id"] >= receipt["message_id"]:
+            _check_chat_access(db, uid, row)
+    rows = [row for row in rows if followups.readable_chat(db, uid, row)]
+    messages = [_message_row(row) for row in reversed(rows)]
+    last = messages[-1]
+    return ({"messages": messages, "action_results": last["action_results"], "engine": last["meta"]["engine"],
+             "replayed": True}, receipt["message_id"])
+
+
+
+class FollowupDecision(Body):
+    choice: str = Field(min_length=1, max_length=64)
+    version: int = Field(gt=0)
+    note: str | None = Field(None, max_length=240)
+    check_at: int | None = None
+
+
+def _expense_writer(user):
+    def insert(db, book, fields):
+        return _insert_ledger_entry(
+            db,
+            book,
+            LedgerEntryCreate(**fields),
+            creator_uid=user["id"],
+            creator_label=user["display_name"],
+            default_payer_key=user["username"],
+            today_str=_today(user),
+        )
+
+    return insert
+
+
+@app.post("/api/followups/{fid}")
+def followup_decision(fid: int, body: FollowupDecision, ctx=Depends(auth)):
+    user = ctx["user"]
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        followups.decide(db, user, fid, body, _expense_writer(user))
+        updated = next((i for i in followups.list_items(db, user["id"]) if i["id"] == fid), None)
+    bump()
+    return updated
+
+
+def _check_chat_access(db, uid: int, row):
+    if not followups.readable_chat(db, uid, row):
+        raise HTTPException(403, "This conversation is no longer available.")
+
+
+@app.get("/api/chat/messages/{message_id}")
+def get_chat_message(message_id: int, ctx=Depends(auth)):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        row = db.execute("SELECT * FROM agent_messages WHERE id=? AND user_id=?", (message_id, uid)).fetchone()
+        if not row:
+            raise HTTPException(404, "Message not found.")
+        _check_chat_access(db, uid, row)
+        return _message_row(row)
+
+
+@app.get("/api/chat/requests/{request_id}")
+def get_chat_request(request_id: str, ctx=Depends(auth)):
+    if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        raise HTTPException(422, "invalid request id")
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        receipt = db.execute(
+            "SELECT * FROM chat_requests WHERE user_id=? AND request_id=?", (uid, request_id)
+        ).fetchone()
+        if not receipt:
+            return {"status": "missing"}
+        if receipt["message_id"] is None:
+            return {"status": "cancelled"}
+        rows = db.execute(
+            "SELECT * FROM agent_messages WHERE user_id=? AND id BETWEEN ? AND ? ORDER BY id",
+            (uid, receipt["message_id"], receipt["last_id"]),
+        ).fetchall()
+        for row in rows:
+            _check_chat_access(db, uid, row)
+        if not rows or rows[0]["id"] != receipt["message_id"] or rows[-1]["id"] != receipt["last_id"]:
+            raise HTTPException(410, "The original conversation is no longer available.")
+        messages = [_message_row(r) for r in rows]
+        return {
+            "status": "done",
+            "messages": messages,
+            "action_results": messages[-1]["action_results"],
+            "engine": messages[-1]["meta"].get("engine"),
+        }
+
+
+def _temporary_chat(body, user):
+    """Local read-only turn. No project, message history, memory, file or model access."""
+    if body.attachment_ids or not body.message.strip():
+        raise HTTPException(422, "Temporary conversations accept text only")
+    text = body.message
+    seat = agent_brain.AGENT_ALIASES.get(body.target, body.target) if body.mode == "direct" else "navi"
+    engine = {"mode": "local", "reason": "temporary", "label": {"zh": "临时对话", "en": "Temporary chat"}}
+    zh = "临时对话只处理本次文字，可换算时区或整理清单。没有读取你的资料，也没有保存或执行此请求。"
+    en = "This private turn can convert times or outline a list. No personal data was accessed and nothing was saved or executed."
+    if peer := agent_brain.chat_peer_time(text):
+        zone, clock = peer
+        day = agent_brain.requested_day(text, date.fromisoformat(_today(user)))
+        local, delta = timezones.convert_hhmm(clock, zone, user["home_timezone"], day)
+        zh = en = f"{day} {clock} {zone} → {day + timedelta(days=delta)} {local} {user['home_timezone']}"
+    elif re.search(r"清单|整理|分条|list|organize", text, re.I):
+        parts = [
+            x.strip()
+            for x in re.split(
+                "[，、。；,;\n]", re.sub("^.*?(?:清单|整理|分条|list|organize)[：: ]*", "", text, flags=re.I)
+            )
+            if x.strip()
+        ]
+        if parts:
+            zh = en = "\n".join(f"{i}. {x}" for i, x in enumerate(parts, 1))
+    base = -time.time_ns() // 1000
+    messages = []
+    for i in (0, 1):
+        messages.append(
+            {
+                "id": base + i,
+                "sender": "agent" if i else "user",
+                "speaker": seat,
+                "mode": body.mode,
+                "speaker_name": {
+                    "zh": AGENT_NAMES[seat] if i else "你",
+                    "en": AGENT_NAMES[seat] if i else "You",
+                },
+                "content": {"zh": zh, "en": en} if i else {"zh": text, "en": text},
+                "action": None,
+                "action_state": "",
+                "action_results": [],
+                "attachments": [],
+                "meta": {
+                    "engine": engine,
+                    "reply_kind": "chat",
+                    "citations": [],
+                    "bullets": [],
+                    **({"direct_target": seat} if body.mode == "direct" else {}),
+                },
+            }
+        )
+    return {"messages": messages, "engine": engine, "action_results": []}
+
+
+@app.post("/api/chat/requests/{request_id}/cancel")
+def cancel_chat_request(request_id: str, ctx=Depends(auth)):
+    if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        raise HTTPException(422, "invalid request id")
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        # Serializes with the final write transaction, including a stop arriving before the POST.
+        db.execute("INSERT INTO chat_requests(user_id,request_id) VALUES(?,?) ON CONFLICT DO NOTHING",
+                   (uid, request_id))
+        row = db.execute("SELECT message_id FROM chat_requests WHERE user_id=? AND request_id=?",
+                         (uid, request_id)).fetchone()
+        return {"status": "committed" if row["message_id"] is not None else "cancelled"}
+
 
 def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, on_stage=None) -> tuple[dict, int]:
     uid, lang = user["id"], user["locale"]
     pid, lead, text = turn.project_id, turn.lead, turn.text
+    history_mode = trip_hub.own_history_request(text) if not turn.attachments else None
+    archive_requested = history_mode != "save" and chat_vouchers.explicit_archive_requested(
+        text, has_attachments=bool(turn.attachments),
+    )
     explicit = agent_brain.explicit_chat_action(text, lead)
+    if explicit and explicit["type"] != "save_memory" and personal_requests.read_only(text):
+        explicit = None
+    plain = not (turn.attachments or history_mode or archive_requested or explicit)
+    read_only = plain and personal_requests.read_only(text)
+    reminder = (personal_requests.reminder(text, user["home_timezone"])
+                if plain and not read_only and body.mode != "roundtable" else None)
+    reported = trip_progress.arrival_report(text) if plain else None
+    expense_request = bool(re.search(r"记一笔|记账|车费|费用|日元|[0-9]\s*元|¥|\b(?:expense|paid|jpy|cny)\b", text, re.I))
+    mixed_arrival = reported is not None and (expense_request or reminder is not None)
+    progress_requested = (not mixed_arrival and not history_mode and not archive_requested and not turn.attachments and not explicit
+                          and trip_progress.requested(text, body.cabin)
+                          and (agent_brain.is_read_only_question(text) or not agent_brain.has_write_verb(text)))
     if explicit and turn.attachments:
         explicit = llm.vision_safe_actions([explicit])[0]
     intent = agent_brain.classify_local_intent(text, body.cabin, body.mode)
-    nav_intent = agent_brain.detect_navigation_intent(text) if intent == "navigate" else None
+    nav_intent = agent_brain.detect_navigation_intent(text) if intent == "navigate" and not progress_requested else None
     image_urls = []
     image_ids = []
     attachment_blobs: list[tuple[dict, bytes, str]] = []
@@ -5986,6 +6808,8 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             raw = agent_brain.read_chat_attachment(row)
         except OSError as exc:
             raise HTTPException(404, "attachment not found") from exc
+        if archive_requested:
+            continue
         if row["mime_type"] == "application/pdf":
             pdf_txt = trip_hub.extract_pdf_text(raw)
             attachment_blobs.append((dict(row), raw, pdf_txt))
@@ -6009,16 +6833,18 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
         agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
         llm.reset_call_diagnostic()
         # Gateway and domain tools can both wait on external services. SQLite writes begin after they return.
-        history_mode = trip_hub.own_history_request(text) if not turn.attachments else None
         history_trip = pid if turn.domain == "trip" and (body.project_id or turn.page.get("project_id")) == pid else None
         address_turn = None
         document_turn = None
-        if not history_mode and not turn.attachments and turn.domain == "trip" and pid is not None:
+        local_plan = (followups.chat_context(db,user,body,turn,read_only,reported,expense_request,reminder)
+                      if plain and body.mode!="roundtable" else None)
+        reference_flights = plain and not body.web_search and agent_brain.chat_tool(text)=="flights"
+        if not (local_plan or reference_flights or history_mode or archive_requested or progress_requested or turn.attachments or read_only or reminder) and turn.domain == "trip" and pid is not None:
             address_text = agent_brain.address_followup(db, uid, pid, body.mode, text)
             address_turn = agent_brain.explicit_trip_address(db, uid, pid, address_text, turn.page, lang)
             if address_turn is None:
                 document_turn = agent_documents.prepare_document_turn(db, user, pid, turn.page, text, lang, on_stage=on_stage)
-        if history_mode or address_turn is not None or document_turn is not None:
+        if local_plan or reference_flights or history_mode or archive_requested or progress_requested or read_only or reminder or address_turn is not None or document_turn is not None:
             live = None
         elif body.mode == "roundtable":
             rt_kwargs: dict = {"page_context": turn.page} if turn.page else {}
@@ -6045,9 +6871,46 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
         engine = llm.last_call_diagnostic()
         replies, candidates = _gateway_replies(live, body, turn, intent)
         evidence = live.get("evidence", []) if live else []
-        if history_mode:
+        if local_plan:
+            specialist,answer,sources=local_plan["reply"]
+            explicit,candidates=None,[]
+            replies=[_ChatReply(lead if body.mode=="direct" else specialist,answer["zh"],answer["en"],"grounded_qa",citations=sources)]
+            if read_only:
+                replies[-1].zh+=" 未执行任何更改。"
+                replies[-1].en+=" No changes made."
+        elif reference_flights and not read_only:
+            explicit,candidates=None,[]
+            replies=[_local_chat_tool(db,user,turn) or _ChatReply("roam","请先明确出发地、目的地及日期。","Please specify both airports and the date.")]
+        elif reminder or (mixed_arrival and not live and not read_only):
+            # A check-in never supplies consent to charge a shared book or contact someone else.
+            explicit, candidates = None, []
+            zh = f"你在聊天中报备已抵达{reported}。" if reported is not None else ""
+            en = f"You reported arriving at {reported} in this chat. " if reported is not None else ""
+            if expense_request:
+                zh += "费用尚未录入。请确认记在个人账本还是同行账本，以及由谁分摊。"
+                en += "No expense recorded. Which book and who should split it? "
+            replies = [_ChatReply(lead, zh, en, "grounded_qa")]
+        elif read_only:
+            explicit, candidates = None, []
+            replies = [_grounded_reply(db, user, body, turn, lead)]
+            replies[-1].zh += " 未执行任何更改。"
+            replies[-1].en += " No changes made."
+        elif plain and not live and personal_requests.unsupported_change(text):
+            explicit, candidates = None, []
+            replies = [_ChatReply(lead, "没有改动日程或任务。可以在日程中选中具体事项，再确认调整。",
+                                  "No changes to your calendar or tasks. Select a specific event to adjust it.", "clarify")]
+        elif archive_requested:
+            explicit, candidates = None, []
+            replies = [_ChatReply("roam", "", "", "grounded_qa")]
+        elif history_mode:
             explicit, candidates = None, []
             replies = [_ChatReply("roam", "请先在出行舱选中要找回凭证的行程。", "Select the trip in Trips to recover your originals.", "grounded_qa")]
+        elif progress_requested:
+            selected_trip = (body.project_id or turn.page.get("project_id")) if turn.domain == "trip" else None
+            progress = trip_progress.snapshot(db, user, selected_trip, text=text, mode=body.mode, seat=lead, include_report=True)
+            pid = progress["trip_id"]
+            zh, en, citations = trip_progress.reply(progress)
+            replies = [_ChatReply(lead, zh, en, "grounded_qa", project_id=pid, citations=citations[lang])]
         elif address_turn is not None:
             explicit = None
             candidates = address_turn["actions"]
@@ -6127,6 +6990,8 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM users WHERE id=? AND is_active=1", (uid,)).fetchone():
             raise HTTPException(401, "session expired")
+        if previous := _chat_receipt(db, uid, body):
+            return previous
         projects = {pid, *(reply.project_id for reply in replies)}
         for project_id in projects - {None}:
             writes = bool(candidates or explicit or any(reply.action for reply in replies))
@@ -6150,11 +7015,34 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
                         zh, en = "这些航段已在行程或待确认提案中。", "These flights are on the itinerary or already await confirmation."
                     replies = [_ChatReply("roam", zh, en, "proposal" if available else "grounded_qa")]
         attached = _chat_attachments(db, uid, body.attachment_ids)
+        # A specialist may answer on behalf of the direct conversation's recipient.
+        # Keep the original destination even if the user turn falls out of the last 60 messages.
+        if mixed_arrival:
+            # Keep personal check-ins off unrelated projects. A unique destination can
+            # supply local display time for a relative reminder, never an inferred deadline.
+            selected = body.project_id or turn.page.get("project_id")
+            matches = [r for r in db.execute(
+                "SELECT p.id,p.destination_zh,p.destination_en,p.timezone FROM projects p "
+                "JOIN project_members m ON p.id=m.project_id WHERE m.user_id=? AND p.domain='trip'", (uid,)
+            ) if (selected == r["id"] if selected else
+                  reported and any(reported.casefold() in (n or "").casefold() for n in (r["destination_zh"],r["destination_en"])))]
+            pid = matches[0]["id"] if len(matches) == 1 else None
+            if pid and reminder and reminder.when and re.search(r"(?:分钟|小时)后|in \d+ (?:minutes?|hours?)", text):
+                zone = matches[0]["timezone"]
+                if timezones.valid_tz(zone) and str(reminder.when.tzinfo) == user["home_timezone"]:
+                    reminder = personal_requests.Reminder(reminder.title, reminder.when.astimezone(ZoneInfo(zone)))
+        thread_meta = {"cabin": body.cabin, "scope_project": pid}
+        if local_plan or reminder or reported is not None:
+            thread_meta["private_query"] = True
+        if body.mode == "direct":
+            thread_meta["direct_target"] = lead
+        if turn.page.get("ledger_id"):
+            thread_meta["ledger_id"] = turn.page["ledger_id"]
         user_message_id = db.execute(
             "INSERT INTO agent_messages(user_id,project_id,mode,sender_kind,speaker_slug,speaker_zh,speaker_en,"
-            "content_zh,content_en,attachments_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "content_zh,content_en,attachments_json,meta_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (uid, pid, body.mode, "user", lead, "你", "You", body.message, body.message,
-             json.dumps([_attachment_row(row) for row in attached], ensure_ascii=False), int(time.time())),
+             json.dumps([_attachment_row(row) for row in attached], ensure_ascii=False), json.dumps(thread_meta), int(time.time())),
         ).lastrowid
         db.executemany("UPDATE chat_attachments SET message_id=? WHERE id=? AND user_id=?",
                        [(user_message_id, row["id"], uid) for row in attached])
@@ -6162,6 +7050,12 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
         current_agent = db.execute("SELECT autonomy_gear FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
         gear = current_agent["autonomy_gear"] if current_agent else "copilot"
         final = replies[-1]
+        if local_plan:
+            followups.commit(db,user,body,turn,local_plan,user_message_id,gear,final,_expense_writer(user))
+        if reminder:
+            reminder_zh, reminder_en = personal_requests.set_reminder(db, user, reminder, gear)
+            final.zh += reminder_zh
+            final.en += reminder_en
         visual = (live or {}).get("voucher_images", {})
         visual_kinds = {att_id: visual[i] for i, att_id in enumerate(image_ids, 1) if i in visual}
         flights_by_position = (live or {}).get("voucher_flights", {})
@@ -6194,7 +7088,11 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             final_intents.extend(agent_brain.intents_for_results(result["results"]))
 
         archive_candidates: list[dict] = []
-        if history_mode and history_trip is not None:
+        if archive_requested:
+            final.zh, final.en, archive_candidates = _offer_chat_attachment_archive(
+                db, uid, body, turn, attached, user_message_id, gear,
+            )
+        elif history_mode and history_trip is not None:
             if _role(db, history_trip, uid) in ROLES_WRITE:
                 final.zh, final.en, archive_candidates = trip_hub.recover_own_chat_vouchers(db, user, history_trip, history_mode)
             else:
@@ -6215,6 +7113,7 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             final.ui_intents = final_intents
         for idx_r, reply in enumerate(replies):
             meta = {
+                **thread_meta,
                 "engine": engine, "reply_kind": reply.kind,
                 "citations": reply.citations or [], "bullets": reply.bullets or [],
             }
@@ -6234,10 +7133,16 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             )
         meter_seat = turn.seats[0] if body.mode == "roundtable" else final.speaker
         if live:
-            llm.record_chat_usage(db, uid, meter_seat, body.mode, live, text)
+            llm.record_chat_usage(db, uid, meter_seat, body.mode, live, "Chat · " + body.mode)
         else:
-            llm.record_local_reply(db, uid, meter_seat, body.mode, text)
-        rows = db.execute("SELECT * FROM agent_messages WHERE user_id=? ORDER BY id DESC LIMIT 60", (uid,)).fetchall()
+            llm.record_local_reply(db, uid, meter_seat, body.mode, "Chat · " + body.mode)
+        rows = [row for row in db.execute("SELECT * FROM agent_messages WHERE user_id=? ORDER BY id DESC LIMIT 60", (uid,))
+                if followups.readable_chat(db, uid, row)]
+        if body.request_id:
+            db.execute(
+                "INSERT INTO chat_requests(user_id,request_id,digest,message_id,last_id) VALUES(?,?,?,?,?)",
+                (uid, body.request_id, _chat_digest(body), user_message_id, rows[0]["id"]),
+            )
     bump()
     messages = [_message_row(row) for row in reversed(rows)]
     return {"messages": messages, "action_results": messages[-1]["action_results"], "engine": engine}, user_message_id
@@ -6246,6 +7151,12 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
 @app.post("/api/chat/send")
 def chat_send(body: ChatSend, ctx: Annotated[dict, Depends(auth)]):
     user = ctx["user"]
+    if body.temporary:
+        return _temporary_chat(body,user)
+    if body.request_id:
+        with get_db() as db:
+            if previous := _chat_receipt(db, user["id"], body):
+                return previous[0]
     response, _ = _finish_chat(body, user, _prepare_chat(body, user))
     return response
 
@@ -6257,6 +7168,14 @@ def _chat_event(event: str, **data) -> str:
 @app.post("/api/chat/stream")
 def chat_stream(body: ChatSend, ctx: Annotated[dict, Depends(auth)]):
     user = ctx["user"]
+    if body.temporary:
+        return StreamingResponse(iter([_chat_event("done", **_temporary_chat(body,user))]),
+                                 media_type="text/event-stream",headers={"Cache-Control":"no-store"})
+    if body.request_id:
+        with get_db() as db:
+            if previous := _chat_receipt(db, user["id"], body):
+                return StreamingResponse(iter([_chat_event("done", **previous[0])]), media_type="text/event-stream",
+                                         headers={"Cache-Control": "no-store"})
     turn = _prepare_chat(body, user)
 
     def stream():
@@ -6337,7 +7256,10 @@ def _apply_single_step(db, uid: int, speaker: str, step: dict) -> dict:
     kind = step["kind"]
     if kind == "create_block":
         day, start, end = step["date"], step["start"], step["end"]
-        if not schedule.is_slot_free(db, uid, day, start, end):
+        if step.get("project_id"):
+            _need_role(db, step["project_id"], uid, write=False)
+        if schedule.placement_error(db, uid, day, start, end, project_id=step.get("project_id"),
+                                    focus=step.get("block_kind", "focus") == "focus"):
             raise HTTPException(409, "slot no longer available")
         ref = seed.add_block(db, uid, day, start, end,
                              step.get("title", "Focus"), step.get("title_en", step.get("title", "Focus")),
@@ -6361,7 +7283,7 @@ def _apply_single_step(db, uid: int, speaker: str, step: dict) -> dict:
         return {"table": "trip_items", "id": ref}
     ref = seed.add_task(db, step["project_id"], step["title"], step.get("title_en", step["title"]),
                         "backlog", step.get("priority", "P2"), "agent", speaker)
-    return {"table": "tasks", "id": ref}
+    return {"table": "tasks", "id": ref, "version": heartbeat.task_fingerprint(db, ref)}
 
 
 def _decide_structured_plan(db, uid: int, message, plan: dict, decision: str) -> tuple[str, list[dict]]:
@@ -6510,6 +7432,12 @@ def chat_action(message_id: int, body: Decision, ctx=Depends(auth)):
         m = db.execute("SELECT * FROM agent_messages WHERE id=? AND user_id=?", (message_id, uid)).fetchone()
         if not m or not m["action_json"]:
             raise HTTPException(404, "action not found")
+        if not followups.readable_chat(db, uid, m):
+            if body.action == "approve" and not m["action_state"]:
+                # Keep the existing stale-plan contract, without revealing revoked content.
+                return {"action_state": "", "action_results": [{"status": "skipped", "effect": "access_changed"}],
+                        "ui_intents": []}
+            raise HTTPException(403, "This conversation is no longer available.")
         action = json.loads(m["action_json"])
         kind = action["kind"]
         if kind == "structured_plan":
@@ -6973,6 +7901,55 @@ def add_ledger_entry_api(ledger_id: int, body: LedgerEntryCreate, ctx=Depends(au
     return res
 
 
+class LedgerRefund(Body):
+    amount: float = Field(gt=0, allow_inf_nan=False)
+    refunded: float = Field(ge=0, default=0, allow_inf_nan=False)
+
+
+@app.post("/api/ledgers/{ledger_id}/entries/{entry_id}/refund", status_code=201)
+def record_refund(ledger_id: int, entry_id: int, body: LedgerRefund, ctx=Depends(auth)):
+    """Local reversal only. Keep the original FX rate, payer and split weights."""
+    user = ctx["user"]
+    uid = user["id"]
+    if round(body.amount, 2) != body.amount:
+        raise HTTPException(422, "Use up to two decimals.")
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        book = _need_ledger(db, ledger_id, uid, write=True)
+        original = db.execute("SELECT * FROM ledger_entries WHERE ledger_id=? AND id=?", (ledger_id, entry_id)).fetchone()
+        if not original:
+            raise HTTPException(404, "Expense not found")
+        if uid not in (book["owner_id"], original["created_by_user_id"]):
+            raise HTTPException(403, "Only the creator or book owner may record a refund.")
+        if ledger.debt.is_debt(book) or original["entry_type"] != "expense" or original["amount"] <= 0 or original["refund_of"]:
+            raise HTTPException(422, "Choose an original expense.")
+        returned, returned_base = db.execute(
+            "SELECT ROUND(-COALESCE(SUM(amount),0),2), ROUND(-COALESCE(SUM(amount_base),0),2) "
+            "FROM ledger_entries WHERE ledger_id=? AND refund_of=?", (ledger_id, entry_id)
+        ).fetchone()
+        if returned != body.refunded:
+            raise HTTPException(409, "Refunds changed. Refresh to see the remaining amount.")
+        total = round(returned + body.amount, 2)
+        if total > original["amount"]:
+            raise HTTPException(422, "Refund exceeds remaining amount.")
+        # Round the cumulative credit so the last partial refund clears residual cents.
+        credit = round(original["amount_base"] * total / original["amount"], 2)
+        refund_id = db.execute(
+            """INSERT INTO ledger_entries(ledger_id,entry_type,payer_key,amount,currency,fx_rate_to_base,
+               amount_base,category,split_mode,splits_json,beneficiaries_json,title_zh,title_en,note,
+               spent_date,created_by_user_id,created_by_label,created_at,refund_of)
+               SELECT ledger_id,'expense',payer_key,?,currency,fx_rate_to_base,?,
+               category,split_mode,splits_json,beneficiaries_json,'退款 · '||title_zh,'Refund · '||title_en,'',
+               ?,?,?,unixepoch(),id FROM ledger_entries WHERE id=?""",
+            (-body.amount, round(returned_base-credit, 2), _today(user), uid, user["display_name"], entry_id),
+        ).lastrowid
+        row = db.execute("SELECT * FROM ledger_entries WHERE id=?", (refund_id,)).fetchone()
+        ledger.sync_ledger_entry_to_trip_expense(db, book, row, uid)
+        db.execute("UPDATE ledgers SET updated_at=unixepoch() WHERE id=?", (ledger_id,))
+    bump()
+    return {"id": refund_id, "refund_of": entry_id, "refunded": total}
+
+
 @app.delete("/api/ledgers/{ledger_id}/entries/{entry_id}")
 def delete_ledger_entry_api(ledger_id: int, entry_id: int, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
@@ -6986,6 +7963,8 @@ def delete_ledger_entry_api(ledger_id: int, entry_id: int, ctx=Depends(auth)):
             raise HTTPException(403, "cannot delete another member's entry")
         if ledger.debt.is_debt(lrow):
             ledger.debt.check_change(db, ledger_id, excluding=entry_id)
+        if db.execute("SELECT 1 FROM ledger_entries WHERE refund_of=?", (entry_id,)).fetchone():
+            raise HTTPException(409, "Remove the linked refunds first.")
         snapshot = {"entry": dict(entry), "base_currency": lrow["base_currency"], "debt_entry": ledger.debt.is_debt(lrow)}
         if snapshot["debt_entry"]:
             snapshot["parties"] = ledger.debt.party_identities(db, ledger_id, entry)

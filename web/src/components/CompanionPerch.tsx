@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MessageSquare, Sparkles } from "lucide-react";
+import { useCompanionEdition } from "../companionEdition";
 import { useSkin } from "../skin";
 import type { Agent, Cabin } from "../types";
 import type { ArtStyle } from "../vendor/dh-companion/types";
@@ -21,6 +22,7 @@ interface Props {
 
 export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0, isQuiet, dockOpen, overlayOpen = false, onOpenDock, t }: Props) {
   const skin = useSkin();
+  const edition = useCompanionEdition();
   const perchRef = useRef<HTMLDivElement>(null);
   const [celebrating, setCelebrating] = useState(false);
   const [patted, setPatted] = useState(false);
@@ -160,9 +162,9 @@ export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0,
               </button>
             </div>
           </div>
-          <button type="button" className="perch-whisper" onClick={onOpenDock} tabIndex={isHidden ? -1 : 0}>
+          {(patted || unreadChat > 0 || (cabin === "triage" && pending > 0)) && <button type="button" className="perch-whisper" onClick={onOpenDock} tabIndex={isHidden ? -1 : 0}>
             {whisper}
-          </button>
+          </button>}
         </div>
       }
 
@@ -170,6 +172,8 @@ export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0,
         <button
           type="button"
           className="perch-stage"
+          data-edition={edition}
+          data-animal={agent.animal_id}
           data-celebrate={celebrating}
           data-awake={!isQuiet}
           onClick={onOpenDock}
@@ -186,6 +190,7 @@ export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0,
             pose={pose}
             shape="floating"
             engine="rig"
+            motionMode={isHidden || isQuiet ? "still" : "daily"}
             status={status}
             ring={false}
             size={compact ? 68 : 114}

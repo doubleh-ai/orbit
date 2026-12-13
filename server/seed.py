@@ -341,6 +341,8 @@ def seed_starter(db, uid: int, home_tz: str = "Asia/Shanghai") -> None:
     add_task(db, life, "安排一次年度体检", "Book an annual health check", "backlog", "P2", "agent", "iggy", 1)
     add_triage(db, uid, "briefing", "navi", "welcome", "欢迎使用 Orbit：这是你的私有空间。",
                "Welcome to Orbit: this is your private space.", pid=pid)
+    db.execute("UPDATE tasks SET is_sample=1 WHERE project_id IN (?,?)", (pid, life))
+    db.execute("UPDATE triage_items SET is_sample=1 WHERE user_id=? AND kind='welcome'", (uid,))
 
 
 def seed_demo(db) -> int:
@@ -449,5 +451,8 @@ def seed_demo(db) -> int:
         " VALUES(?,?,1,'free_busy',1,1,?,?)",
         (alex, owner, now_ts, now_ts),
     )
+    db.execute("UPDATE tasks SET is_sample=1 WHERE project_id IN (SELECT id FROM projects WHERE owner_id=?)", (owner,))
+    for table in ("schedule_blocks", "triage_items"):
+        db.execute(f"UPDATE {table} SET is_sample=1 WHERE user_id=?", (owner,))
     ensure_phase2_demo(db, owner)
     return owner
