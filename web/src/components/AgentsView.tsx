@@ -1,39 +1,118 @@
 import { CabinSectionNav } from "./CabinSectionNav";
 import { useEffect, useState, type FormEvent } from "react";
-import { Download, Pencil } from "lucide-react";
+import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Download, Pencil, ZoomIn } from "lucide-react";
 import { api } from "../api";
 import { useAgentPage, useApp } from "../ctx";
 import { TripVisibilityPreference } from "./TripFileVisibility";
 import { tzCity } from "../time";
 import type { Agent } from "../types";
-import { Modal, Seg, Select } from "../ui";
+import { Modal, Seg, Select, Switch } from "../ui";
 import { useUiState } from "../uiCache";
-import { companionThumbUrl, MascotAvatar } from "./MascotAvatar";
+import { setCompanionEdition, useCompanionEdition } from "../companionEdition";
+import { getCompanionMotion } from "./CompanionMotion";
+import { CompanionThumbnail, MascotAvatar } from "./MascotAvatar";
 import { ChevronDownIcon, CopyIcon } from "./Icons";
 import { MemoryDuty } from "./MemoryDuty";
 import { PwaCenterCard } from "./PwaCenterCard";
-import { TrashButton } from "./TrashModal";
+import { useActionBus } from "./OrbitActionBus";
+import "./ConversationPicker.css";
 
 type Tab = "seats" | "finops" | "time" | "memory";
+
+function IllustratedPicker({ agent, onClose }: { agent: Agent; onClose: () => void }) {
+  const { state, t, b, run } = useApp();
+  const animals = state.mascots.animals;
+  const [preview, setPreview] = useState(agent.animal_id);
+  const [saving, setSaving] = useState(false);
+  const index = Math.max(0, animals.findIndex((item) => item.id === preview));
+  const selected = animals[index];
+  if (!selected) return null;
+  const current = selected.id === agent.animal_id;
+  const step = (by: number) => {
+    if (!saving) setPreview(animals[(index + by + animals.length) % animals.length].id);
+  };
+  async function apply() {
+    if (saving || current) return;
+    setSaving(true);
+    const success = await run(async () => {
+      await api(`/api/agents/${agent.id}`, "PATCH", { animal_id: selected.id });
+      return true;
+    });
+    setSaving(false);
+    if (success) onClose();
+  }
+  return (
+    <Modal title={t("illustratedPick", { name: agent.name })} closeLabel={t("close")} onClose={onClose}>
+      <div className="illustrated-picker" onKeyDown={(event) => {
+        if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+        event.preventDefault();
+        step(event.key === "ArrowRight" ? 1 : -1);
+      }}>
+        <div className="illustrated-stage">
+          <button type="button" className="icon-btn" aria-label={t("previousAnimal")} disabled={saving} onClick={() => step(-1)}><ChevronLeft size={18} /></button>
+          <div className="companion-closeup">
+            <MascotAvatar key={selected.id} animal={selected.id} name={b(selected.name)} variant="full"
+              shape="floating" size={320} ring={false} motionMode="closeup" />
+          </div>
+          <button type="button" className="icon-btn" aria-label={t("nextAnimal")} disabled={saving} onClick={() => step(1)}><ChevronRight size={18} /></button>
+        </div>
+        <div className="illustrated-caption" aria-live="polite" aria-atomic="true">
+          <strong>{b(selected.name)}</strong>
+          <span>{String(index + 1).padStart(2, "0")} / {animals.length}</span>
+        </div>
+        <div className="animals" role="group" aria-label={t("pickAnimal")}>
+          {animals.map((a) => (
+            <button key={a.id} type="button" className="animal" title={b(a.name)} disabled={saving}
+              aria-pressed={selected.id === a.id} data-on={selected.id === a.id} onClick={() => setPreview(a.id)}>
+              <CompanionThumbnail animal={a.id} alt={b(a.name)} width={40} height={40} />
+            </button>
+          ))}
+        </div>
+        <div className="illustrated-actions">
+          <button type="button" className="btn" onClick={onClose}>{t("close")}</button>
+          <button type="button" className={current ? "btn" : "btn primary"} onClick={apply} disabled={saving || current}>
+            <Check size={15} />{current ? t("currentAnimal") : t("applyAnimal", { name: agent.name })}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
 
 function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; onToggle: () => void }) {
   const { state, t, b, run, skin } = useApp();
   const patch = (body: Record<string, string>) => run(() => api(`/api/agents/${agent.id}`, "PATCH", body));
+  const [closeup, setCloseup] = useState(false);
   const curAnimal = state.mascots.animals.find((a) => a.id === agent.animal_id);
   const minimal = skin === "minimal";
+  const edition = useCompanionEdition();
+  const motion = getCompanionMotion(agent.animal_id);
+  const closeupLabel = edition === "story" ? t("storyCloseup", { name: curAnimal ? b(curAnimal.name) : agent.name })
+    : motion && t(motion.closeupLabel);
+  const portrait = (
+    <MascotAvatar
+      url={agent.avatar_url}
+      animal={agent.animal_id}
+      artStyle="cel"
+      variant="full"
+      pose="sit"
+      motionMode="still"
+      shape="medallion"
+      name={agent.name}
+      size={minimal ? 42 : 82}
+      status="idle"
+    />
+  );
   return (
-    <article className="card seat">
+    <article className="card seat" data-edition={minimal ? undefined : edition}>
       <header>
-        <MascotAvatar
-          url={agent.avatar_url}
-          animal={agent.animal_id}
-          artStyle="cel"
-          variant="full"
-          pose="sit"
-          name={agent.name}
-          size={minimal ? 42 : 82}
-          status="idle"
-        />
+        {closeupLabel && !minimal ? (
+          <button type="button" className="seat-portrait" aria-label={closeupLabel} title={closeupLabel}
+            aria-haspopup="dialog" onClick={() => setCloseup(true)}>
+            {portrait}
+            <span><ZoomIn size={13} aria-hidden="true" /></span>
+          </button>
+        ) : portrait}
         <div className="grow seat-meta">
           <div className="row-gap wrap">
             <h3>{agent.name}</h3>
@@ -48,7 +127,12 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
         <Seg value={agent.gear} label={t("gear")} onChange={(g) => patch({ autonomy_gear: g })}
           options={(["shadow", "copilot", "autopilot"] as const).map((g) => ({ id: g, label: t(`gear_${g}`) }))} />
       </div>
-      {!minimal && (
+      {!minimal && edition === "story" && (
+        <button type="button" className="seat-toggle" aria-haspopup="dialog" onClick={() => setCloseup(true)}>
+          <span>{t("browseIllustrations")}</span><ArrowUpRight size={15} />
+        </button>
+      )}
+      {!minimal && edition === "classic" && (
         <>
           <button type="button" className="seat-toggle" aria-expanded={expanded} onClick={onToggle}>
             <span>{expanded ? t("collapseMascot") : t("customizeMascot")}</span>
@@ -61,7 +145,7 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
                   {state.mascots.animals.map((a) => (
                     <button type="button" key={a.id} role="option" aria-selected={agent.animal_id === a.id} title={b(a.name)} className="animal" data-on={agent.animal_id === a.id}
                       onClick={() => patch({ animal_id: a.id })}>
-                      <img src={companionThumbUrl(a.id, "cel")} alt={b(a.name)} width={40} height={40} loading="lazy" />
+                      <CompanionThumbnail animal={a.id} alt={b(a.name)} width={40} height={40} loading="lazy" />
                     </button>
                   ))}
                 </div>
@@ -70,14 +154,28 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
           )}
         </>
       )}
+      {closeup && !minimal && edition === "story" && <IllustratedPicker agent={agent} onClose={() => setCloseup(false)} />}
+      {closeup && !minimal && edition === "classic" && closeupLabel && (
+        <Modal title={closeupLabel} closeLabel={t("close")} onClose={() => setCloseup(false)}>
+          <div className="companion-closeup">
+            <MascotAvatar animal={agent.animal_id} name={curAnimal ? b(curAnimal.name) : agent.name} variant="full"
+              shape="floating" size={edition === "classic" && agent.animal_id === "westie" ? 240 : 320} ring={false} motionMode="closeup" />
+          </div>
+        </Modal>
+      )}
     </article>
   );
 }
 
 export function AgentsView() {
-  const { state, t, b, locale, run, setHome, setSecondary, openQuickImport, toast, skin, setSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin } = useApp();
+  const { state, t, b, locale, run, offline, setHome, setSecondary, openQuickImport, toast, skin, setSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin } = useApp();
+  const actionBus = useActionBus();
   const [tab, setTab] = useUiState<Tab>(state.user.id, "agents.tab", "seats");
   useAgentPage({ tab });
+  const policy = state.notification_policy;
+  const savePolicy = (patch: Partial<NonNullable<typeof policy>>) =>
+    run(() => api("/api/notifications/policy", "PATCH", {...policy,...patch}));
+  const edition = useCompanionEdition();
   const [openSeat, setOpenSeat] = useState<number | null>(null);
   const [editRouteSeat, setEditRouteSeat] = useState<Agent | null>(null);
   const [webhooks, setWebhooks] = useState<Record<number, string>>({});
@@ -110,18 +208,27 @@ export function AgentsView() {
   return (
     <div className="stack-lg">
       <div className="agents-nav row-gap wrap">
-        <CabinSectionNav><Seg value={tab} label={t("navAgents")} onChange={setTab} options={[
-          { id: "seats", label: t("tabSeats") },
-          { id: "finops", label: t("tabFinops"), shortLabel: t("tabFinopsShort") },
-          { id: "time", label: t("tabTime"), shortLabel: t("tabTimeShort") },
-          { id: "memory", label: t("tabMemoryDuty") },
-        ]} /></CabinSectionNav>
-        <div className="grow" />
-        <TrashButton cabin="agents" compact />
+        <CabinSectionNav><div className="agent-section-list"><Seg value={tab} label={t("navAgents")} onChange={setTab} options={[
+          { id: "seats", label: t("tabSeats"), shortLabel: t("agentSeatsCompact") },
+          { id: "time", label: t("tabTime"), shortLabel: t("agentTimeCompact") },
+          { id: "memory", label: t("tabMemoryDuty"), shortLabel: t("agentMemoryCompact") },
+          { id: "finops", label: t("agentAdvancedTab") },
+        ]} /></div></CabinSectionNav>
       </div>
 
       {tab === "memory" && <MemoryDuty />}
 
+      {tab === "seats" && skin !== "minimal" && (
+        <div className="companion-edition" data-edition={edition}>
+          <div>
+            <strong>{t("companionEdition")}</strong>
+            <p className="small muted">{t(edition === "story" ? "companionStoryHint" : "companionClassicHint")}</p>
+          </div>
+          <Seg label={t("companionEdition")} value={edition} onChange={setCompanionEdition} options={[
+            { id: "story", label: t("companionStory") }, { id: "classic", label: t("companionClassic") },
+          ]} />
+        </div>
+      )}
       {tab === "seats" && (
         <div className="grid-2 seats">
           {state.agents.map((a) => (
@@ -132,6 +239,15 @@ export function AgentsView() {
 
       {tab === "finops" && (
         <div className="stack-lg">
+          <section className="card pad stack">
+            <div className="row-gap wrap">
+              <h3 className="grow">{t("agentActionMode")}</h3>
+              <Seg value={actionBus.execMode} label={t("agentActionMode")} onChange={actionBus.setExecMode}
+                options={[{ id: "fast", label: t("execFast") }, { id: "guided", label: t("execGuided") }]} />
+            </div>
+            <p className="small muted">{t(actionBus.execMode === "guided" ? "execGuidedHint" : "execFastHint")}</p>
+            {actionBus.execMode === "guided" && <p className="small muted">{t("agentActionNote")}</p>}
+          </section>
           <section className="card metric-strip metric-strip-3">
             <div className="metric-cell">
               <div className="metric-lbl"><span>{t("finopsActiveSeats")}</span></div>
@@ -273,16 +389,25 @@ export function AgentsView() {
                 <h3>{t("channelsTitle")}</h3>
                 <p className="muted small">{t("channelsHint")}</p>
               </div>
-              <button type="button" className="btn sm" onClick={() => void testBriefing()}>{t("testBriefing")}</button>
+              <button type="button" className="btn sm" disabled={offline} onClick={() => void testBriefing()}>{t("testBriefing")}</button>
             </div>
+            {policy && <div className="stack channel-policy">
+              <label className="switch">{t("careSummary")}<Switch label={t("careSummary")} disabled={offline} checked={policy.summary_only} onChange={(summary_only) => void savePolicy({summary_only})} /></label>
+              <div className="field"><span>{t("careUrgent")}</span>
+                <Select ariaLabel={t("careUrgent")} disabled={offline} value={policy.urgent} onChange={(v) => void savePolicy({urgent:v as typeof policy.urgent})}
+                  options={["all","travel","none"].map((value) => ({value,label:t(`care_${value}`)}))} />
+              </div>
+              {state.notification_logs.slice(0, 3).some((l) => ["delivery_unknown","failed","retry_pending"].includes(l.status)) && <small>{t("careHelp")}</small>}
+            </div>}
+            <small className="muted">{t("webhookFallback")}</small>
             {state.channels.map((c) => (
               <div key={c.id} className="list-row">
                 <strong className="grow">{c.label}</strong>
-                <label className="switch"><input type="checkbox" checked={c.enabled} onChange={(e) => run(() => api(`/api/channels/${c.id}`, "PATCH", { enabled: e.target.checked }))} /> {t("enabled")}</label>
-                <label className="switch"><input type="checkbox" checked={c.respect_focus_dnd} onChange={(e) => run(() => api(`/api/channels/${c.id}`, "PATCH", { respect_focus_dnd: e.target.checked }))} /> {t("respectDnd")}</label>
+                <label className="switch"><Switch label={c.label + " · " + t("enabled")} disabled={offline} checked={c.enabled} onChange={(enabled) => void run(() => api(`/api/channels/${c.id}`, "PATCH", {enabled}))} /> {t("enabled")}</label>
+                <label className="switch"><Switch label={c.label + " · " + t("respectDnd")} disabled={offline} checked={c.respect_focus_dnd} onChange={(respect_focus_dnd) => void run(() => api(`/api/channels/${c.id}`, "PATCH", {respect_focus_dnd}))} /> {t("respectDnd")}</label>
                 {c.enabled && (
                   <input
-                    className="webhook-in"
+                    className="webhook-in" disabled={offline}
                     value={webhooks[c.id] ?? c.webhook_url ?? ""}
                     onChange={(e) => setWebhooks({ ...webhooks, [c.id]: e.target.value })}
                     onBlur={() => {
@@ -299,7 +424,7 @@ export function AgentsView() {
               <div className="stack">
                 {state.notification_logs.slice(0, 3).map((lg) => (
                   <div key={lg.id} className="notice small">
-                    <strong>{lg.provider}</strong> · {lg.title} <span className="muted">({lg.status} · {lg.detail})</span>
+                    <strong>{lg.provider}</strong> · {lg.title} <span className="muted">({["retry_pending","delivery_unknown","summary_queued","failed","accepted"].includes(lg.status) ? t(`care_${lg.status}`) : lg.status} · {new Date(lg.created_at * 1000).toLocaleString(locale)})</span>
                   </div>
                 ))}
               </div>

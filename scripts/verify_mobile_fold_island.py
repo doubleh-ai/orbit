@@ -335,7 +335,7 @@ def run_suite() -> dict:
                 ("ledger", None),
                 ("trips", "同行账本"),
                 ("life", "习惯打卡"),
-                ("agents", "用量与成本"),
+                ("agents", "高级设置"),
                 ("agents", "时区与通知"),
             ]:
                 page.goto(f"{base_url}/#{cabin}", wait_until="networkidle")
@@ -478,13 +478,17 @@ def run_suite() -> dict:
             if work_check["cachedVal"] != '"all"' or not work_check["hasEst"] or work_check["hasLegacyBudget"]:
                 errors.append(f"[Work filter cache & estimate wording] unexpected state: {work_check}")
 
-            # Verify live wall-clock sync (+4m jump without reload updates Topbar + Schedule tz-card)
+            # Verify both optional timezone cards follow a +4m jump without reload
             page.goto(f"{base_url}/#schedule", wait_until="networkidle")
+            page.locator('.calendar-actions button[aria-controls="calendar-tools"]').click()
+            compare = page.locator(".calendar-compare")
+            if compare.get_attribute("aria-pressed") != "true":
+                compare.click()
             page.locator(".schedule-toolbar .tz-card").first.wait_for(state="visible", timeout=10000)
             page.wait_for_timeout(120)
             clock_sync = page.evaluate("""async () => {
                 const readClocks = () => ({
-                    top: document.querySelector('.topbar .clock-capsule .clock-seg .tnum')?.textContent?.trim() || '',
+                    peer: document.querySelector('.schedule-toolbar .tz-card.tz-select .tnum')?.textContent?.trim() || '',
                     sched: document.querySelector('.schedule-toolbar .tz-card .tnum')?.textContent?.trim() || '',
                 });
                 const before = readClocks();
@@ -504,7 +508,7 @@ def run_suite() -> dict:
             if (
                 not clock_sync["before"]["sched"]
                 or clock_sync["before"]["sched"] == clock_sync["after"]["sched"]
-                or clock_sync["after"]["top"] != clock_sync["after"]["sched"]
+                or clock_sync["before"]["peer"] == clock_sync["after"]["peer"]
             ):
                 errors.append(f"[Live wall-clock sync +4m] clock did not advance in lockstep: {clock_sync}")
 

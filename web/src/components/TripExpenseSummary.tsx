@@ -17,12 +17,13 @@ function Amount({ value }: { value: number }) {
   return <span className="tnum">¥{value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>;
 }
 
-export function ExpenseSummaryCard({ people, total, settlements, t }: {
-  people: SharedExpenseSummary["people"]; total: number;
+export function ExpenseSummaryCard({ people, total, mean, settlements, t }: {
+  people: SharedExpenseSummary["people"]; total: number; mean?: number;
   settlements: SharedExpenseSummary["settlements"]; t: Translate;
 }) {
   return <section className="card pad trip-expense-summary">
-    <div className="trip-expense-summary-head"><div><h3>{t("tripExpensePeopleTitle")}</h3><p className="small muted">{t("tripExpenseRateHint")}</p></div><strong><Amount value={total} /></strong></div>
+    <div className="trip-expense-summary-head"><div><h3>{t("tripExpensePeopleTitle")}</h3><p className="small muted">{t("tripExpenseRateHint")}</p></div><div className="trip-expense-totals"><strong><Amount value={total} /></strong>
+      {mean !== undefined && <small className="muted">{t("ledgerPerPerson")} <Amount value={mean} /></small>}</div></div>
     <div className="trip-expense-person-list">
       {people.map((person, index) => <div className="trip-expense-person" key={index}>
         <strong>{person.name}</strong>
@@ -37,16 +38,16 @@ export function ExpenseSummaryCard({ people, total, settlements, t }: {
   </section>;
 }
 
-export function TripExpensePeople({ summary, roster, t }: { summary: ExpenseSummary; roster: TripTraveler[]; t: Translate }) {
+export function TripExpensePeople({ summary, roster, t, preview }: { preview?: boolean; summary: ExpenseSummary; roster: TripTraveler[]; t: Translate }) {
   const names = new Map(roster.map((person) => [person.username, person.display_name]));
   const people = Object.entries(summary.paid_cny).map(([key, paid]) => ({
     name: names.get(key) || key, paid_cny: paid, owed_cny: summary.owed_cny?.[key] ?? 0, balance_cny: summary.balance_cny?.[key] ?? 0,
   }));
   const settlements = summary.settlements.map((item) => ({ ...item, from_user: names.get(item.from_user) || item.from_user, to_user: names.get(item.to_user) || item.to_user }));
-  return <ExpenseSummaryCard people={people} total={summary.total_cny} settlements={settlements} t={t} />;
+  return <ExpenseSummaryCard people={people} total={summary.total_cny} mean={preview ? undefined : summary.fair_share_cny} settlements={settlements} t={t} />;
 }
 
-export function ExpenseShareModal({ tripId, t, onClose }: { tripId: number; t: Translate; onClose: () => void }) {
+export function ExpenseShareModal({ tripId, tripName, roster, summary, t, onClose }: { tripName: string; roster: TripTraveler[]; summary?: ExpenseSummary; tripId: number; t: Translate; onClose: () => void }) {
   const endpoint = `/api/trips/${tripId}/expense-summary-share`;
   const [path, setPath] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -60,6 +61,10 @@ export function ExpenseShareModal({ tripId, t, onClose }: { tripId: number; t: T
   }
   return <Modal title={t("tripExpenseShareTitle")} closeLabel={t("close")} onClose={onClose}>
     <div className="stack"><p className="small muted">{t("tripExpenseShareHint")}</p>
+      {summary && <details className="trip-expense-preview" open>
+        <summary>{t("ledgerSharePreview")} · {t("ledgerShareRead")} · {tripName}</summary>
+        <TripExpensePeople t={t} summary={summary} roster={roster} preview />
+      </details>}
       {path === null && !message && <p role="status">{t("loading")}</p>}
       {path !== null && (path ? <>
         <input readOnly value={`${window.location.origin}${path}`} aria-label={t("tripShareUrl")} />

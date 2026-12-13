@@ -326,7 +326,7 @@ void main() {
 }
 
 .stage[data-shape="medallion"][data-engine="static"] .layer-img {
-  transform: scale(1.18) translateY(3%);
+  transform: var(--dh-portrait-transform, scale(1.18) translateY(3%));
 }
 
 .stage[data-shape="floating"] .layer-img {

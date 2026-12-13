@@ -1,5 +1,6 @@
 """Run companion duties and track reversible changes in a user-scoped audit log."""
 
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -67,10 +68,8 @@ def _task_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
     if not task:
         return None
     # Start at the next quarter-hour so a slot never begins in the past.
-    now_min = local_now.hour * 60 + local_now.minute
-    first_min = max(9 * 60, (now_min // 15 + 1) * 15)
-    has_capacity = schedule.planned_hours(db, uid, day) + 1 <= user["daily_capacity_hours"]
-    slots = schedule.find_free_slots(db, uid, day, day_start=schedule.clock(first_min)) if has_capacity else []
+    slots = schedule.upcoming_slots(db, uid, day, 60, capacity=user["daily_capacity_hours"], local_now=local_now,
+                                    project_id=task["project_id"])
     title = (f"为「{task['title_zh']}」安排专注时间", f"Find focus time for “{task['title_en']}”")
     due = task["due_date"]
     if due and due < day:
@@ -181,6 +180,8 @@ def _stalled_work_signal(db, user: Row, local_now: datetime) -> DutySignal | Non
 def _rhythm_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
     uid = user["id"]
     day = local_now.date().isoformat()
+    if db.execute("SELECT 1 FROM assistant_pauses WHERE user_id=? AND day=?", (uid, day)).fetchone():
+        return None
     since_iso = (datetime.now(UTC) - timedelta(days=3)).isoformat()
     focus_min = int(db.execute(
         "SELECT COALESCE(SUM(actual_min),0) FROM focus_sessions "
@@ -221,14 +222,37 @@ _SIGNALS_BY_AGENT = {
 }
 
 
-def duty_slot_available(db, user, day: str, start: str, end: str, *, local_now: datetime | None = None) -> bool:
+def duty_slot_available(db, user, day: str, start: str, end: str, *, local_now: datetime | None = None, project_id=None) -> bool:
     local_now = local_now or datetime.now(ZoneInfo(user["home_timezone"]))
     if day != local_now.date().isoformat() or start <= local_now.strftime("%H:%M"):
         return False
-    duration_hours = (schedule.minutes(end) - schedule.minutes(start)) / 60
-    uid = user["id"]
-    return (schedule.planned_hours(db, uid, day) + duration_hours <= user["daily_capacity_hours"]
-            and schedule.is_slot_free(db, uid, day, start, end))
+    return not schedule.placement_error(db, user["id"], day, start, end, local_now=local_now, project_id=project_id)
+
+
+def retire_stale_snoozes(db, user_id: int) -> int:
+    return db.execute("""
+        UPDATE triage_items AS i SET status='dismissed',wake_at=NULL,focus_after=NULL
+        WHERE user_id=? AND status='snoozed' AND (
+          (project_id IS NOT NULL AND NOT EXISTS(
+            SELECT 1 FROM project_members m WHERE m.user_id=i.user_id AND m.project_id=i.project_id))
+          OR (json_valid(payload_json) AND json_extract(payload_json,'$.task_id') IS NOT NULL AND NOT EXISTS(
+            SELECT 1 FROM tasks t WHERE t.id=json_extract(i.payload_json,'$.task_id') AND t.status!='done'
+            AND (t.owner_id=i.user_id OR EXISTS(
+              SELECT 1 FROM project_members m WHERE m.user_id=i.user_id AND m.project_id=t.project_id))
+            AND (i.kind!='milestone_approval' OR t.due_date=json_extract(i.payload_json,'$.old_due'))))
+          OR (kind='friend_request' AND json_valid(payload_json) AND NOT EXISTS(
+            SELECT 1 FROM friendships f WHERE f.id=json_extract(i.payload_json,'$.friendship_id') AND f.status='pending'))
+        )""", (user_id,)).rowcount
+
+
+def wake_due_items(db, user_id: int, focus_end: int | None = None) -> int:
+    # Do not wake an old or withdrawn request. Keep its triggering instant for overdue receipts.
+    retired = retire_stale_snoozes(db, user_id)
+    return retired + db.execute(
+        "UPDATE triage_items SET status='pending',missed=coalesce(wake_at<unixepoch()-60,0),focus_after=NULL "
+        "WHERE user_id=? AND status='snoozed' AND (wake_at<=unixepoch() OR focus_after<=?)",
+        (user_id, focus_end),
+    ).rowcount
 
 
 def expire_pending_duties(db, user_id: int, day: str) -> None:
@@ -242,7 +266,7 @@ def expire_pending_duties(db, user_id: int, day: str) -> None:
                 SELECT id, CASE WHEN json_valid(payload_json)
                     THEN json_extract(payload_json, '$.duty_key') END AS duty_key
                 FROM triage_items
-                WHERE user_id=? AND status='pending' AND kind IN ('schedule_proposal','duty_reminder')
+                WHERE user_id=? AND status IN ('pending','snoozed') AND kind IN ('schedule_proposal','duty_reminder')
             ) AS pending
             WHERE (duty_key GLOB 'task:*:????-??-??' AND substr(duty_key, -10) != ?)
                OR (duty_key GLOB 'trip_stay:*:????-??-??' AND NOT EXISTS (
@@ -263,7 +287,7 @@ def expire_pending_duties(db, user_id: int, day: str) -> None:
 def _has_current_proposal(db, user: Row, local_now: datetime, signal: DutySignal) -> bool:
     uid = user["id"]
     item = db.execute(
-        "SELECT id,kind,status,payload_json FROM triage_items WHERE user_id=? "
+        "SELECT id,kind,status,payload_json,project_id FROM triage_items WHERE user_id=? "
         "AND kind IN ('schedule_proposal','duty_reminder') "
         "AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.duty_key') END=? "
         "ORDER BY id DESC LIMIT 1", (uid, signal.key),
@@ -278,7 +302,7 @@ def _has_current_proposal(db, user: Row, local_now: datetime, signal: DutySignal
     else:
         payload = json.loads(item["payload_json"])
         is_current = signal.slot is not None and duty_slot_available(
-            db, user, payload["date"], payload["start"], payload["end"], local_now=local_now,
+            db, user, payload["date"], payload["start"], payload["end"], local_now=local_now, project_id=item["project_id"],
         )
     if is_current:
         return True
@@ -357,6 +381,7 @@ def run_user_duties(db, user_id: int, lang: str = "zh", agent_key: str | None = 
         agents = [agent]
     local_now = datetime.now(ZoneInfo(user["home_timezone"]))
     day = local_now.date().isoformat()
+    wake_due_items(db, user_id)
     expire_pending_duties(db, user_id, day)
     runs = []
     for agent in agents:
@@ -399,6 +424,17 @@ def _restore_trip_address(db, uid, payload):
     ).rowcount == 1
 
 
+def task_fingerprint(db, task_id: int) -> str:
+    # A second-resolution timestamp alone misses an edit made just after creation.
+    row = db.execute(
+        "SELECT t.*,EXISTS(SELECT 1 FROM task_comments WHERE task_id=t.id) AS has_comments,"
+        "EXISTS(SELECT 1 FROM task_subtasks WHERE task_id=t.id) AS has_subtasks,"
+        "EXISTS(SELECT 1 FROM schedule_blocks WHERE task_id=t.id) AS scheduled FROM tasks t WHERE t.id=?",
+        (task_id,),
+    ).fetchone()
+    return hashlib.sha256(json.dumps(dict(row), sort_keys=True).encode()).hexdigest() if row else ""
+
+
 def reverse_run_action(db, user_id: int, payload: dict) -> None:
     """Reverse one recorded change with the same access checks as its forward action."""
     kind = payload.get("kind")
@@ -417,6 +453,8 @@ def reverse_run_action(db, user_id: int, payload: dict) -> None:
     if kind in _DELETE_TARGETS:
         table, id_key, scope = _DELETE_TARGETS[kind]
         args = (payload.get(id_key), user_id, user_id) if kind == "delete_task" else (payload.get(id_key), user_id)
+        if kind == "delete_task" and "version" in payload and task_fingerprint(db, args[0]) != payload["version"]:
+            raise ValueError("task changed after the run")
         block = None
         if kind == "delete_block":
             block = db.execute("SELECT * FROM schedule_blocks WHERE id=? AND user_id=?", args).fetchone()

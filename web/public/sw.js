@@ -1,7 +1,9 @@
-const CACHE = "orbit-shell-v55";
+const CACHE = "orbit-shell-v59";
 const DATA_CACHE = "orbit-offline-data-v1";
 const FILES_CACHE = "orbit-offline-files-v1";
 const KEEP_CACHES = new Set([CACHE, DATA_CACHE, FILES_CACHE]);
+// This cache only stores the anonymous device preference across SW updates.
+KEEP_CACHES.add("orbit-device-v1");
 const SHARE_INBOX_KEY = "/__orbit_share_inbox__";
 const SHELL = [
   "/",
@@ -90,6 +92,13 @@ function isCacheableApiPath(pathname) {
   );
 }
 
+let temporaryShare;
+
+async function temporaryDevice() {
+  try { return !!await (await caches.open("orbit-device-v1")).match("/__orbit_temporary__"); }
+  catch { return true; }
+}
+
 async function handleShareTarget(request) {
   try {
     const form = await request.formData();
@@ -107,6 +116,10 @@ async function handleShareTarget(request) {
         filename = media.name || "shared-image.png";
         imageDataUrl = `data:${mime};base64,${bytesToBase64(buf)}`;
       }
+    }
+    if (await temporaryDevice()) {
+      temporaryShare = {text:joinedText, filename, image_data_url:imageDataUrl, ts:Date.now()};
+      return Response.redirect("/?shared=1", 303);
     }
     const cache = await caches.open(CACHE);
     await cache.put(
@@ -126,6 +139,7 @@ let accountEpoch = 0;
 
 async function clearPrivateCaches() {
   accountEpoch += 1;
+  temporaryShare = undefined;
   await Promise.all([caches.delete(DATA_CACHE), caches.delete(FILES_CACHE),
     caches.open(CACHE).then((shell) => shell.delete(SHARE_INBOX_KEY))]);
 }
@@ -283,6 +297,11 @@ self.addEventListener("fetch", (event) => {
   if (req.method === "GET" && url.pathname === SHARE_INBOX_KEY) {
     event.respondWith(
       caches.open(CACHE).then(async (cache) => {
+        if (await temporaryDevice()) {
+          const data = temporaryShare;
+          temporaryShare = undefined;
+          return data && Date.now() - data.ts < 60000 ? Response.json(data) : new Response(null, {status:204});
+        }
         const hit = await cache.match(SHARE_INBOX_KEY);
         if (!hit) return new Response(null, { status: 204 });
         await cache.delete(SHARE_INBOX_KEY);
@@ -293,6 +312,14 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (req.method !== "GET") return;
+  if (req.headers.get("X-Orbit-Temporary") === "1") {
+    event.respondWith(fetch(req, {cache:"no-store"}));
+    return;
+  }
+
+  // Keep versioned motion clips in the browser's media cache so native byte-range
+  // requests reach the server and Safari can seek without a second buffered copy.
+  if (url.pathname.startsWith("/companions/motion/") && /\.(?:webm|mov)$/.test(url.pathname)) return;
 
   // 1. Binary PDFs, photos, and chat attachments (check access online; fall back only when disconnected)
   if (isBinaryVaultPath(url.pathname)) {
@@ -300,13 +327,13 @@ self.addEventListener("fetch", (event) => {
       event.respondWith(fetch(req, {cache: "no-store"}));
       return;
     }
-    event.respondWith(handleBinaryVaultFetch(req, url));
+    event.respondWith(temporaryDevice().then((on) => on ? fetch(req, {cache:"no-store"}) : handleBinaryVaultFetch(req, url)));
     return;
   }
 
   // 2. Read-only JSON API snapshots (network-first with offline cache fallback)
   if (isCacheableApiPath(url.pathname)) {
-    event.respondWith(handleApiDataFetch(req, url));
+    event.respondWith(temporaryDevice().then((on) => on ? fetch(req, {cache:"no-store"}) : handleApiDataFetch(req, url)));
     return;
   }
 

@@ -31,7 +31,6 @@ import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { ArrowRightIcon, FlagIcon, PaperclipIcon, PlusIcon } from "./Icons";
 import { MarkdownPreview, stripMarkdown, TaskDrawer } from "./TaskDrawer";
 import { ShareProgressModal } from "./ShareProgressModal";
-import { TrashButton } from "./TrashModal";
 import "../styles/work-inspector.css";
 
 const COLS: { id: Task["status"]; key: string }[] = [
@@ -49,7 +48,7 @@ function HealthIcon({ health }: { health: ProjectHealth }) {
 }
 
 export function WorkView() {
-  const { state, t, b, locale, run, toast, openTrash } = useApp();
+  const { state, t, b, locale, run, toast } = useApp();
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -378,9 +377,6 @@ export function WorkView() {
               <Settings size={14} strokeWidth={1.7} /> {t("workProjectSettings")}
             </button>
           )}
-          <span className="work-mobile-trash work-act-2nd">
-            <TrashButton cabin="work" compact />
-          </span>
           <div className="work-more" ref={moreRef}>
             <button
               type="button"
@@ -408,9 +404,6 @@ export function WorkView() {
                     <Settings size={14} strokeWidth={1.7} /> <span>{t("workProjectSettings")}</span>
                   </button>
                 )}
-                <button type="button" role="menuitem" className="td-menu-item" onClick={() => { setMoreOpen(false); openTrash("work"); }}>
-                  <Trash2 size={14} strokeWidth={1.7} /> <span>{t("trashBtn")}</span>
-                </button>
               </div>
             )}
           </div>

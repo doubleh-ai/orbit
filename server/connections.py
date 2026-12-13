@@ -206,7 +206,7 @@ def accept_friend_request(db, actor_uid: int, friendship_id: int) -> dict[str, A
     db.execute("UPDATE friendships SET status='accepted', updated_at=? WHERE id=?", (now, friendship_id))
     if row["triage_id"]:
         db.execute(
-            "UPDATE triage_items SET status='approved' WHERE id=? AND status='pending'",
+            "UPDATE triage_items SET status='approved' WHERE id=? AND status IN ('pending','snoozed')",
             (row["triage_id"],),
         )
     req_u = db.execute("SELECT id, username FROM users WHERE id=?", (row["requester_id"],)).fetchone()
@@ -225,7 +225,7 @@ def decline_friend_request(db, actor_uid: int, friendship_id: int) -> dict[str, 
         raise PermissionError("not authorized")
     if row["triage_id"]:
         db.execute(
-            "UPDATE triage_items SET status='dismissed' WHERE id=? AND status='pending'",
+            "UPDATE triage_items SET status='dismissed' WHERE id=? AND status IN ('pending','snoozed')",
             (row["triage_id"],),
         )
     db.execute("DELETE FROM friendships WHERE id=?", (friendship_id,))
@@ -239,7 +239,7 @@ def remove_friendship(db, actor_uid: int, friendship_id: int) -> None:
     if actor_uid not in (int(row["requester_id"]), int(row["addressee_id"])):
         raise PermissionError("not authorized")
     if row["triage_id"]:
-        db.execute("UPDATE triage_items SET status='dismissed' WHERE id=? AND status='pending'", (row["triage_id"],))
+        db.execute("UPDATE triage_items SET status='dismissed' WHERE id=? AND status IN ('pending','snoozed')", (row["triage_id"],))
     db.execute("DELETE FROM friendships WHERE id=?", (friendship_id,))
 
 
@@ -271,7 +271,7 @@ def connect_via_friend_token(
         if pair["status"] != "accepted":
             db.execute("UPDATE friendships SET status='accepted', updated_at=? WHERE id=?", (now, fid))
             if pair["triage_id"]:
-                db.execute("UPDATE triage_items SET status='approved' WHERE id=? AND status='pending'", (pair["triage_id"],))
+                db.execute("UPDATE triage_items SET status='approved' WHERE id=? AND status IN ('pending','snoozed')", (pair["triage_id"],))
     else:
         cur = db.execute(
             "INSERT INTO friendships(requester_id,addressee_id,status,note,created_at,updated_at) VALUES(?,?,'accepted','',?,?)",

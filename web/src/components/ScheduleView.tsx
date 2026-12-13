@@ -1,11 +1,11 @@
 import { ScheduleDateControl } from "./ScheduleDateControl";
 import { CabinSectionNav } from "./CabinSectionNav";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowUpRight, CalendarSync, Play, ShieldCheck, Timer, Trash2, Users } from "lucide-react";
+import { ArrowUpRight, CalendarSync, Play, ShieldCheck, SlidersHorizontal, Timer, Trash2, Users } from "lucide-react";
 import { api } from "../api";
 import { useAgentPage, useApp } from "../ctx";
 import { convert, localizeTzHint, toMinutes, tzCity } from "../time";
-import type { Block, Overlap, ScheduleMonth, ScheduleWeek } from "../types";
+import type { Bi, Block, Overlap, ScheduleMonth, ScheduleWeek } from "../types";
 import { Empty, Modal, Seg, Select, TzDot } from "../ui";
 import { fmtTaskEstimate, useUiState } from "../uiCache";
 import { DelegationAccessDrawer, PeerSchedulesDrawer } from "./DelegationDrawers";
@@ -13,10 +13,35 @@ import { FocusTimerModal, type FocusTarget } from "./FocusTimerModal";
 import { MascotAvatar } from "./MascotAvatar";
 import { ClockIcon, CloseIcon, CopyIcon, ExternalIcon, GlobeIcon, PlusIcon, RefreshIcon, TripIcon } from "./Icons";
 import "../styles/week-focus.css";
+import "./CalendarControls.css";
 
+type ReflowChange = { id: number; title: Bi; old_start: string; old_end: string; new_start: string; new_end: string };
 const FIRST = 7;
 const LAST = 23;
 const HOUR_PX = 52;
+const MIN_BLOCK_PX = 24;
+
+// Adjacent events can reuse a lane. All overlapping events in a group share its widest lane count.
+function dayLanes(blocks: Block[]) {
+  const ends: number[] = [];
+  const layout: { block: Block; lane: number; lanes: number }[] = [];
+  let groupStart = 0;
+  for (const block of blocks.slice().sort((a, b) => a.start.localeCompare(b.start))) {
+    const start = toMinutes(block.start);
+    if (ends.every((end) => end <= start)) {
+      ends.length = 0;
+      groupStart = layout.length;
+    }
+    let lane = ends.findIndex((end) => end <= start);
+    if (lane < 0) {
+      lane = ends.length;
+      for (let i = groupStart; i < layout.length; i++) layout[i].lanes = lane + 1;
+    }
+    ends[lane] = Math.max(toMinutes(block.end), start + MIN_BLOCK_PX * 60 / HOUR_PX);
+    layout.push({ block, lane, lanes: ends.length });
+  }
+  return layout;
+}
 const fmtMin = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 
 function shiftDate(iso: string, delta: number): string {
@@ -36,7 +61,10 @@ function shiftMonth(ym: string, delta: number): string {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
-function MonthMatrix({ month, onDay, onBlock, onTrip }: {
+function MonthMatrix({ month, pickedDate, setPickedDate, showDuty, onDay, onBlock, onTrip }: {
+  pickedDate: string;
+  setPickedDate: (date: string) => void;
+  showDuty: boolean;
   month: string;
   onDay: (date: string) => void;
   onBlock: (block: Block) => void;
@@ -46,12 +74,6 @@ function MonthMatrix({ month, onDay, onBlock, onTrip }: {
   const [result, setResult] = useState<ScheduleMonth | { month: string; failed: true } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const { revision, today } = state;
-  const [pickedDate, setPickedDate] = useState<string>(() => (today.startsWith(month) ? today : `${month}-01`));
-
-  useEffect(() => {
-    setPickedDate((cur) => (cur.startsWith(month) ? cur : today.startsWith(month) ? today : `${month}-01`));
-  }, [month, today]);
-
   useEffect(() => {
     let active = true;
     void api<ScheduleMonth>(`/api/schedule/month?month=${encodeURIComponent(month)}`)
@@ -61,10 +83,10 @@ function MonthMatrix({ month, onDay, onBlock, onTrip }: {
   }, [month, revision, attempt]);
 
   const data = result?.month === month ? result : null;
-  const selDay = data && !("failed" in data) ? (
-    data.days.find((d) => d.date === pickedDate) ?? data.days.find((d) => d.date === today)
-    ?? data.days.find((d) => d.in_month) ?? data.days[0]
-  ) : undefined;
+  const days = data && !("failed" in data) ? data.days.map((day) => showDuty ? day :
+    { ...day, blocks: day.blocks.filter((block) => block.track === "human") }) : [];
+  const selDay = days.find((d) => d.date === pickedDate) ?? days.find((d) => d.date === today)
+    ?? days.find((d) => d.in_month) ?? days[0];
   useAgentPage({ tab: "month", date: selDay?.date });
   if (!data) return <section className="card pad" role="status">{t("monthLoading")}</section>;
   if ("failed" in data) {
@@ -103,7 +125,7 @@ function MonthMatrix({ month, onDay, onBlock, onTrip }: {
         ))}
       </div>
       <div className="month-grid">
-        {data.days.map((day) => {
+        {days.map((day) => {
           const dt = new Date(`${day.date}T00:00:00Z`);
           const dayNum = dt.getUTCDate();
           const dayLabel = dayNum === 1 ? `${dt.getUTCMonth() + 1}/${dayNum}` : String(dayNum);
@@ -232,7 +254,8 @@ function MonthMatrix({ month, onDay, onBlock, onTrip }: {
   );
 }
 
-function WeekMatrix({ start, onDay, onBlock, onTrip }: {
+function WeekMatrix({ start, showDuty, onDay, onBlock, onTrip }: {
+  showDuty: boolean;
   start: string;
   onDay: (date: string) => void;
   onBlock: (block: Block) => void;
@@ -267,7 +290,8 @@ function WeekMatrix({ start, onDay, onBlock, onTrip }: {
 
   return (
     <section className="week-matrix" aria-label={t("scheduleWeek")}>
-      {week.days.map((day) => {
+      {week.days.map((raw) => {
+        const day = showDuty ? raw : { ...raw, blocks: raw.blocks.filter((block) => block.track === "human") };
         const date = new Date(`${day.date}T00:00:00Z`);
         return (
           <article key={day.date} className="card week-day" data-today={day.date === today}>
@@ -342,7 +366,9 @@ function Band({ w, kind, label, firstHour, lastHour }: { w: Overlap; kind: "team
   );
 }
 
-export function ScheduleView() {
+export type CalendarTool = "timezones" | "reflow";
+
+export function ScheduleView({ tool, onToolOpened }: { tool: CalendarTool | null; onToolOpened: () => void }) {
   const { state, t, b, locale, run, go, setSecondary, openDock, scheduleDate, setScheduleDate, toast } = useApp();
   const uid = state.user.id;
   const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
@@ -351,58 +377,88 @@ export function ScheduleView() {
   const [monthCursor, setMonthCursor] = useUiState<string>(uid, "schedule.monthCursor", "");
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
   const [blockInfo, setBlockInfo] = useState<Block | null>(null);
+  const [showDuty, setShowDuty] = useUiState(uid, "schedule.duty", false);
+  const [compareZones, setCompareZones] = useUiState(uid, "schedule.compareZones", false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [picked, setPicked] = useState<{ month: string; date: string } | null>(null);
   const [adding, setAdding] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [addStart, setAddStart] = useState("");
   const [addEnd, setAddEnd] = useState("");
-  const [drawer, setDrawer] = useUiState<"none" | "pool" | "scrubber" | "ics" | "access" | "peers">(uid, "schedule.drawer", "none");
+  const [drawer, setDrawer] = useState<"none" | "pool" | "scrubber" | "ics" | "access" | "peers">("none");
   const [scrubSlot, setScrubSlot] = useState(34); // 17:00
   const [icsUrl, setIcsUrl] = useState("");
   const [dragTaskId, setDragTaskId] = useState<number | null>(null);
-  const [reflowPreview, setReflowPreview] = useState<{ changes: { id: number; title_zh: string; title_en: string; old_start: string; old_end: string; new_start: string; new_end: string }[] } | null>(null);
+  const [reflowPreview, setReflowPreview] = useState<{ date: string; changes: ReflowChange[] } | null>(null);
   const [blockDrag, setBlockDrag] = useState<{ id: number; mode: "move" | "resize"; startMin: number; endMin: number; origY: number; curStart: number; curEnd: number } | null>(null);
   const tz = state.timezones;
   const viewDate = state.schedule_date || scheduleDate || state.today;
   const activeWeek = weekStart || mondayOf(viewDate);
   const activeMonth = monthCursor || viewDate.slice(0, 7);
-  const departure = state.travel_shield;
+  const monthDate = picked?.month === activeMonth ? picked.date : state.today.startsWith(activeMonth) ? state.today : activeMonth + "-01";
+  const weekDate = mondayOf(viewDate) === activeWeek ? viewDate : activeWeek;
+  const eventDate = view === "month" ? monthDate : view === "week" ? weekDate : viewDate;
+  const showZones = compareZones || drawer === "scrubber";
+  const visibleBlocks = useMemo(() => state.schedule.filter((block) => showDuty || block.track === "human"), [state.schedule, showDuty]);
+  const humanLanes = useMemo(() => dayLanes(visibleBlocks.filter((s) => s.track === "human")), [visibleBlocks]);
+  const dutyLanes = useMemo(() => dayLanes(visibleBlocks.filter((s) => s.track === "agent")), [visibleBlocks]);
+  const shieldTrip = state.projects.find((project) => project.domain === "trip" && project.id === state.travel_shield?.project_id);
+  const departure = shieldTrip && !["completed", "archived", "cancelled", "canceled"].includes(shieldTrip.status.toLowerCase())
+    ? state.travel_shield : null;
   const departureVisible = departure && (view === "day" ? viewDate !== departure.start_date
     : view === "week" ? departure.start_date < activeWeek || departure.start_date > shiftDate(activeWeek, 6)
     : departure.start_date.slice(0, 7) !== activeMonth);
   useAgentPage(view === "month" ? null : { tab: view, date: view === "week" ? activeWeek : viewDate });
   const firstHour = useMemo(() => {
     let minH = FIRST;
-    for (const s of state.schedule) {
+    for (const s of visibleBlocks) {
       const h = Math.floor(toMinutes(s.start) / 60);
       if (h < minH) minH = Math.max(0, h);
     }
     return minH;
-  }, [state.schedule]);
+  }, [visibleBlocks]);
   const lastHour = useMemo(() => {
     let maxH = LAST;
-    for (const s of state.schedule) {
+    for (const s of visibleBlocks) {
       const h = Math.ceil(toMinutes(s.end) / 60);
       if (h > maxH) maxH = Math.min(24, h);
     }
     return maxH;
-  }, [state.schedule]);
+  }, [visibleBlocks]);
   const pxAt = (minutes: number) => ((minutes - firstHour * 60) / 60) * HOUR_PX;
   const hours = useMemo(() => Array.from({ length: lastHour - firstHour + 1 }, (_, i) => firstHour + i), [firstHour, lastHour]);
   const nowMin = toMinutes(tz.home.local_time);
   const conflicts = state.schedule.filter((s) => s.conflict).length;
   const agentBy = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
   const scheduledTaskIds = new Set(state.schedule.map((s) => s.task_id).filter(Boolean));
-  const poolTasks = state.tasks.filter((tk) => (tk.status === "backlog" || tk.status === "in_progress") && !scheduledTaskIds.has(tk.id)).slice(0, 10);
+  const poolTasks = state.tasks.filter((tk) => (tk.status === "backlog" || tk.status === "in_progress") && !scheduledTaskIds.has(tk.id));
   const sharedPeerCount = state.delegation?.shared_with_me.length ?? 0;
   const toggleDrawer = (next: "pool" | "scrubber" | "ics" | "access" | "peers") => setDrawer((cur) => (cur === next ? "none" : next));
+
+  useEffect(() => {
+    if (!tool) return;
+    onToolOpened();
+    setDrawer("none");
+    setToolsOpen(false);
+    document.querySelector(".main-scroll")?.scrollTo({ top: 0 });
+    if (tool === "timezones") setCompareZones(true);
+    if (tool === "reflow") {
+      setView("day");
+      void previewReflow();
+    }
+  }, [tool]);
 
   useEffect(() => {
     const onBack = (e: Event) => {
       if (adding) {
         e.preventDefault();
-        setAdding(false);
+        if (!saving) setAdding(false);
       } else if (drawer !== "none") {
         e.preventDefault();
         setDrawer("none");
+      } else if (toolsOpen) {
+        e.preventDefault();
+        setToolsOpen(false);
       } else if (view !== "day") {
         e.preventDefault();
         setView("day");
@@ -410,15 +466,24 @@ export function ScheduleView() {
     };
     window.addEventListener("orbit:navigate-back", onBack);
     return () => window.removeEventListener("orbit:navigate-back", onBack);
-  }, [adding, drawer, view]);
+  }, [adding, drawer, view, toolsOpen, saving]);
 
   function switchView(next: typeof view) {
-    if (next === "week" && view !== "week") setWeekStart(mondayOf(viewDate));
-    if (next === "month" && view !== "month") setMonthCursor(viewDate.slice(0, 7));
+    if (next === view) return;
+    setDrawer("none");
+    setToolsOpen(false);
+    if (next === "week") setWeekStart(mondayOf(eventDate));
+    if (next === "month") {
+      setMonthCursor(eventDate.slice(0, 7));
+      setPicked({ month: eventDate.slice(0, 7), date: eventDate });
+    }
+    if (next === "day" && eventDate !== viewDate) setScheduleDate(eventDate);
     setView(next);
   }
 
   function showDay(date: string) {
+    setDrawer("none");
+    setToolsOpen(false);
     setScheduleDate(date);
     setView("day");
   }
@@ -476,13 +541,13 @@ export function ScheduleView() {
 
   async function previewReflow() {
     try {
-      const res = await api<{ moved: number; changes?: { id: number; title_zh: string; title_en: string; old_start: string; old_end: string; new_start: string; new_end: string }[] }>("/api/schedule/reflow?dry_run=true", "POST");
+      const res = await api<{ changes?: ReflowChange[] }>(`/api/schedule/reflow?dry_run=true&date=${viewDate}`, "POST");
       const changes = res.changes ?? [];
       if (changes.length === 0) {
         toast(t("reflowNone"));
         return;
       }
-      setReflowPreview({ changes });
+      setReflowPreview({ changes, date: viewDate });
     } catch {
       toast(t("actionFailed"));
     }
@@ -516,12 +581,13 @@ export function ScheduleView() {
     }
   }
 
-  const renderBlock = (s: Block) => {
+  const renderBlock = ({ block: s, lane, lanes }: ReturnType<typeof dayLanes>[number]) => {
     const dragging = blockDrag?.id === s.id ? blockDrag : null;
     const dispStart = dragging ? fmtMin(dragging.curStart) : s.start;
     const dispEnd = dragging ? fmtMin(dragging.curEnd) : s.end;
     const top = pxAt(toMinutes(dispStart));
-    const height = Math.max(pxAt(toMinutes(dispEnd)) - top, 24);
+    const height = Math.max(pxAt(toMinutes(dispEnd)) - top, MIN_BLOCK_PX);
+    const position = lanes > 1 ? { left: `calc(${100 * lane / lanes}% + 3px)`, right: `calc(${100 * (lanes - lane - 1) / lanes}% + 3px)` } : {};
     const compact = height < 38;
     const isTrip = s.kind === "trip";
     const canDrag = s.track === "human" && (s.kind === "focus" || s.kind === "meeting") && s.id > 0;
@@ -536,7 +602,7 @@ export function ScheduleView() {
         data-compact={compact}
         data-dragging={Boolean(dragging) || undefined}
         title={`${b(s.title)} (${dispStart}–${dispEnd})`}
-        style={{ top, height }}
+        style={{ top, height, ...position }}
         onPointerDown={(e) => {
           if (!canDrag || (e.target as HTMLElement).closest("button,.blk-resize")) return;
           const sm = toMinutes(s.start);
@@ -613,15 +679,30 @@ export function ScheduleView() {
     );
   };
 
+  function newEvent(hour?: number) {
+    const minute = hour === undefined ? (eventDate === state.today ? Math.min(23 * 60, Math.ceil(nowMin / 30) * 30) : 9 * 60) : hour * 60;
+    setAddStart(fmtMin(minute));
+    setAddEnd(fmtMin(Math.min(1439, minute + 60)));
+    setAdding(true);
+  }
+
   async function submit(form: HTMLFormElement) {
     const data = new FormData(form);
     const title = String(data.get("title") ?? "").trim();
     const start = String(data.get("start") ?? "");
     const end = String(data.get("end") ?? "");
-    if (!title || !start || !end) return;
-    await run(() => api("/api/schedule/blocks", "POST", { title, start, end, date: viewDate }));
-    form.reset();
-    setAdding(false);
+    const date = String(data.get("date") ?? "");
+    if (!title || !start || !end || end <= start || !date || saving) return;
+    setSaving(true);
+    try {
+      const added = await run(() => api("/api/schedule/blocks", "POST", { title, start, end, date }));
+      if (added) {
+        setAdding(false);
+        if (date !== viewDate || view !== "day") showDay(date);
+      }
+    } finally {
+      setSaving(false);
+    }
   }
 
   const scrubHHMM = fmtMin(scrubSlot * 30);
@@ -635,7 +716,7 @@ export function ScheduleView() {
   }).format(new Date(`${activeMonth}-01T00:00:00Z`));
 
   return (
-    <div className="stack-lg">
+    <div className="stack-lg personal-calendar">
       <section className="toolbar schedule-toolbar">
         <div className="schedule-navline">
           <div className="row-gap wrap schedule-navigation">
@@ -666,21 +747,52 @@ export function ScheduleView() {
                 onToday={() => {
                   if (view === "day") setScheduleDate(state.today);
                   else if (view === "week") setWeekStart(mondayOf(state.today));
-                  else setMonthCursor(state.today.slice(0, 7));
+                  else { setMonthCursor(state.today.slice(0, 7)); setPicked(null); }
                 }}
               />
             </div></div></div></CabinSectionNav>
           </div>
-          <div className="row-gap wrap schedule-focus">
-            <span className="badge shield tnum">
-              <Timer size={13} strokeWidth={1.65} /> {t("todayFocus")} · {t("focusMinutes", { n: state.focus_summary?.today_focus_min ?? 0 })}
-            </span>
+          <div className="calendar-actions">
+            <button type="button" className="btn sm primary" onClick={() => newEvent()}>
+              <PlusIcon size={15} /> {t("scheduleNew")}
+            </button>
             <button type="button" className="btn sm" onClick={() => setFocusTarget({ durationMin: 25 })}>
               <Play size={14} strokeWidth={1.65} /> {t("startFocus")}
             </button>
+            <button type="button" className="btn sm" aria-expanded={toolsOpen} aria-controls="calendar-tools"
+              onClick={() => { setToolsOpen(!toolsOpen); setDrawer("none"); }}>
+              <SlidersHorizontal size={14} strokeWidth={1.65} /> {t("scheduleTools")}
+            </button>
           </div>
         </div>
-        <div className="tz-pair">
+        <div className="calendar-context small tnum">
+          <span><Timer size={13} strokeWidth={1.65} />{t("todayFocus")} · {t("focusMinutes", { n: state.focus_summary?.today_focus_min ?? 0 })}</span>
+          {view === "day" && (poolTasks.length > 0 || drawer === "pool") && (
+            <button type="button" className="link" aria-expanded={drawer === "pool"} onClick={() => { setToolsOpen(false); toggleDrawer("pool"); }}>
+              <ClockIcon size={13} />{t("taskPool")} · {poolTasks.length}
+            </button>
+          )}
+        </div>
+        <div className="calendar-tools" id="calendar-tools" hidden={!toolsOpen}>
+          <div className="calendar-options">
+            <button type="button" className="btn sm" aria-pressed={showDuty} onClick={() => setShowDuty(!showDuty)}>
+              <Users size={14} strokeWidth={1.65} />{t("agentTrack")}
+            </button>
+            <button type="button" className="btn sm calendar-compare" aria-pressed={showZones}
+              onClick={() => { setCompareZones(!showZones); if (drawer === "scrubber") setDrawer("none"); }}>
+              <GlobeIcon size={14} />{t("scheduleCompareZones")}
+            </button>
+            <button type="button" className="btn sm" aria-expanded={drawer === "access"} onClick={() => toggleDrawer("access")}>
+              <ShieldCheck size={14} strokeWidth={1.65} />{t("delegationAccessBtn")}
+            </button>
+            <button type="button" className="btn sm" aria-expanded={drawer === "peers"} onClick={() => toggleDrawer("peers")}>
+              <Users size={14} strokeWidth={1.65} />{t("delegationPeersBtn")}{sharedPeerCount > 0 ? ` (${sharedPeerCount})` : ""}
+            </button>
+            {view === "day" && <>
+              <button type="button" className="btn sm" aria-expanded={drawer === "scrubber"} onClick={() => toggleDrawer("scrubber")}><GlobeIcon size={14} />{t("worldScrubber")}</button>
+              <button type="button" className="btn sm" aria-expanded={drawer === "ics"} onClick={() => toggleDrawer("ics")}><CalendarSync size={14} strokeWidth={1.65} />{t("icsImport")}</button>
+            </>}
+          </div>
           {departure && departure.start_date && departureVisible && (
             <button type="button" className="chip pick schedule-departure" title={`${t("jumpDeparture")} · ${b(departure.name)} · ${departure.start_date}`}
               onClick={() => { if (view === "day") setScheduleDate(departure.start_date);
@@ -689,6 +801,8 @@ export function ScheduleView() {
               <TripIcon size={13} /><span>{t("jumpDeparture")}</span><span className="schedule-departure-name">{b(departure.name)}</span><span className="tnum">{departure.start_date}</span>
             </button>
           )}
+        </div>
+        {showZones && (
           <div className="tz-cards">
             <div className="tz-card" title={tz.home.tz}>
               <TzDot state={tz.home.state} />
@@ -707,26 +821,7 @@ export function ScheduleView() {
               <span className="tnum">{tz.secondary.local_time}</span>
             </div>
           </div>
-        </div>
-        <div className="schedule-tools" data-compact={view !== "day" || undefined}>
-          <button type="button" className="btn sm span-2" data-on={drawer === "access"} onClick={() => toggleDrawer("access")}>
-            <ShieldCheck size={13} strokeWidth={1.65} /> {t("delegationAccessBtn")}
-          </button>
-          <button type="button" className="btn sm span-2" data-on={drawer === "peers"} onClick={() => toggleDrawer("peers")}>
-            <Users size={13} strokeWidth={1.65} /> {t("delegationPeersBtn")}{sharedPeerCount > 0 ? ` (${sharedPeerCount})` : ""}
-          </button>
-          {view === "day" && (
-            <>
-              <button type="button" className="btn sm span-2" data-on={drawer === "pool"} onClick={() => toggleDrawer("pool")}><ClockIcon size={13} /> {t("taskPool")} ({poolTasks.length})</button>
-              <button type="button" className="btn sm span-3" data-on={drawer === "scrubber"} onClick={() => toggleDrawer("scrubber")}><GlobeIcon size={13} /> {t("worldScrubber")}</button>
-              <button type="button" className="btn sm span-3" data-on={drawer === "ics"} onClick={() => toggleDrawer("ics")}><CalendarSync size={13} strokeWidth={1.65} /> {t("icsImport")}</button>
-              <button type="button" className="btn sm span-3" onClick={() => setAdding(!adding)}><PlusIcon size={14} /> {t("addBlock")}</button>
-              <button type="button" className="btn sm primary span-3" onClick={() => void previewReflow()}>
-                <RefreshIcon size={14} /> {t("reflow")}
-              </button>
-            </>
-          )}
-        </div>
+        )}
       </section>
 
       {drawer === "access" && <DelegationAccessDrawer />}
@@ -742,7 +837,13 @@ export function ScheduleView() {
         </div>
       )}
 
-      {view === "day" && conflicts > 0 && <div className="notice warn">{t("conflictsN", { n: conflicts })} <button type="button" className="link" onClick={() => openDock("direct", "tempo")}>{t("askTempo")}</button></div>}
+      {view === "day" && conflicts > 0 && (
+        <div className="notice warn calendar-conflict">
+          <span>{t("scheduleConflicts", { n: conflicts })}</span>
+          <button type="button" className="link" onClick={() => void previewReflow()}><RefreshIcon size={13} />{t("reflow")}</button>
+          <button type="button" className="link" onClick={() => openDock("direct", "tempo")}>{t("askTempo")}</button>
+        </div>
+      )}
 
       {view === "day" && drawer === "pool" && (
         <section className="card pad stack">
@@ -855,24 +956,38 @@ export function ScheduleView() {
         </section>
       )}
 
-      {view === "day" && adding && (
-        <form className="card pad form-row" onSubmit={(e) => { e.preventDefault(); void submit(e.currentTarget); }}>
-          <input name="title" placeholder={t("blockTitle")} required maxLength={120} />
-          <input name="start" type="time" value={addStart} onChange={(e) => setAddStart(e.target.value)} required aria-label={t("start")} />
-          <input name="end" type="time" value={addEnd} onChange={(e) => setAddEnd(e.target.value)} required aria-label={t("end")} />
-          <button className="btn primary">{t("add")}</button>
-        </form>
+      {adding && (
+        <Modal title={t("scheduleNew")} closeLabel={t("close")} onClose={() => { if (!saving) setAdding(false); }}>
+          <form className="stack calendar-new" onSubmit={(e) => { e.preventDefault(); void submit(e.currentTarget); }}>
+            <label className="field">{t("blockTitle")}<input name="title" placeholder={t("blockTitle")} required pattern={".*\\S.*"} maxLength={120} autoFocus /></label>
+            <label className="field">{t("scheduleDateField")} · {tzCity(tz.home, locale)}<input name="date" type="date" defaultValue={eventDate} required /></label>
+            <div className="calendar-hours">
+              <label className="field">{t("start")}<input name="start" type="time" value={addStart} onChange={(e) => setAddStart(e.target.value)} required /></label>
+              <label className="field">{t("end")}<input name="end" type="time" value={addEnd} onChange={(e) => setAddEnd(e.target.value)} required /></label>
+            </div>
+            {addStart && addEnd && addEnd <= addStart && <p role="alert" className="small">{t("scheduleInvalidTime")}</p>}
+            <div className="row-gap end">
+              <button type="button" className="btn" disabled={saving} onClick={() => setAdding(false)}>{t("cancel")}</button>
+              <button className="btn primary" disabled={saving || addEnd <= addStart}>{t("addBlock")}</button>
+            </div>
+          </form>
+        </Modal>
       )}
 
-      {view === "week" ? <WeekMatrix start={activeWeek} onDay={showDay} onBlock={focusBlock} onTrip={openTrip} /> : view === "month" ? <MonthMatrix month={activeMonth} onDay={showDay} onBlock={focusBlock} onTrip={openTrip} /> : (
-      <section className="card tl-wrap">
-        {(tz.overlap_secondary.length > 0 || tz.overlap_team.length > 0) && <div className="tl-overlap-legend">
+      {view === "week" ? (
+        <WeekMatrix showDuty={showDuty} start={activeWeek} onDay={showDay} onBlock={focusBlock} onTrip={openTrip} />
+      ) : view === "month" ? (
+        <MonthMatrix showDuty={showDuty} month={activeMonth} pickedDate={monthDate}
+          setPickedDate={(date) => setPicked({ month: activeMonth, date })} onDay={showDay} onBlock={focusBlock} onTrip={openTrip} />
+      ) : (
+      <section className="card tl-wrap" data-compare={showZones} data-duty={showDuty}>
+        {showZones && (tz.overlap_secondary.length > 0 || tz.overlap_team.length > 0) && <div className="tl-overlap-legend">
           {tz.overlap_secondary.length > 0 && <span><i data-kind="second" />{t("overlapWith", { city: tzCity(tz.secondary, locale) })}</span>}
           {tz.overlap_team.length > 0 && <span><i data-kind="team" />{t("goldenWindow")}</span>}
         </div>}
         <div className="tl-head">
-          <span>{tzCity(tz.home, locale)}</span><span>{tzCity(tz.secondary, locale)}</span>
-          <strong>{t("humanTrack")}</strong><strong>{t("agentTrack")}</strong>
+          <span>{tzCity(tz.home, locale)}</span>{showZones && <span>{tzCity(tz.secondary, locale)}</span>}
+          <strong>{t("humanTrack")}</strong>{showDuty && <strong>{t("agentTrack")}</strong>}
         </div>
         <div className="tl" style={{ height: (lastHour - firstHour) * HOUR_PX }}>
           <div className="tl-gutter">
@@ -882,23 +997,19 @@ export function ScheduleView() {
                 type="button"
                 className="tnum tl-hour-btn"
                 style={{ top: (h - firstHour) * HOUR_PX }}
-                title={t("addBlock")}
-                onClick={() => {
-                  setAddStart(`${String(h).padStart(2, "0")}:00`);
-                  setAddEnd(`${String(Math.min(23, h + 1)).padStart(2, "0")}:00`);
-                  setAdding(true);
-                }}
+                title={t("scheduleNew")}
+                onClick={() => newEvent(h)}
               >
                 {String(h).padStart(2, "0")}:00
               </button>
             ))}
           </div>
-          <div className="tl-gutter sec">
+          {showZones && <div className="tl-gutter sec">
             {hours.slice(0, -1).map((h) => {
               const c = convert(viewDate, `${String(h).padStart(2, "0")}:00`, tz.home.tz, tz.secondary.tz);
               return <span key={h} className="tnum" style={{ top: (h - firstHour) * HOUR_PX }}>{c.time}{c.delta !== 0 && <sup>{c.delta > 0 ? "+" : ""}{c.delta}d</sup>}</span>;
             })}
-          </div>
+          </div>}
           <div
             className="tl-tracks"
             onDragOver={(e) => { if (dragTaskId !== null) e.preventDefault(); }}
@@ -912,29 +1023,29 @@ export function ScheduleView() {
               setDragTaskId(null);
             }}
           >
-            {tz.overlap_secondary.map((w) => <Band key={`s${w.start}`} w={w} kind="second" label={t("overlapWith", { city: tzCity(tz.secondary, locale) })} firstHour={firstHour} lastHour={lastHour} />)}
-            {tz.overlap_team.map((w) => <Band key={`t${w.start}`} w={w} kind="team" label={t("goldenWindow")} firstHour={firstHour} lastHour={lastHour} />)}
+            {showZones && tz.overlap_secondary.map((w) => <Band key={`s${w.start}`} w={w} kind="second" label={t("overlapWith", { city: tzCity(tz.secondary, locale) })} firstHour={firstHour} lastHour={lastHour} />)}
+            {showZones && tz.overlap_team.map((w) => <Band key={`t${w.start}`} w={w} kind="team" label={t("goldenWindow")} firstHour={firstHour} lastHour={lastHour} />)}
             {state.tz_jump && (
               <div className="tz-jump-line" style={{ top: Math.max(0, pxAt(toMinutes(state.tz_jump.start))) }}>
                 <span>{state.tz_jump.badge} · {state.tz_jump.origin_city} → {state.tz_jump.dest_city}</span>
               </div>
             )}
             {viewDate === state.today && nowMin >= firstHour * 60 && nowMin <= lastHour * 60 && <div className="now" style={{ top: pxAt(nowMin) }}><span className="tnum">{tz.home.local_time}</span></div>}
-            <div className="track">{state.schedule.filter((s) => s.track === "human").map(renderBlock)}</div>
-            <div className="track">{state.schedule.filter((s) => s.track === "agent").map(renderBlock)}</div>
+            <div className="track">{humanLanes.map(renderBlock)}</div>
+            {showDuty && <div className="track">{dutyLanes.map(renderBlock)}</div>}
           </div>
         </div>
-        {state.schedule.length === 0 && <Empty>{t("noBlocks")}</Empty>}
+        {visibleBlocks.length === 0 && <Empty>{t("noBlocks")}</Empty>}
       </section>
       )}
       {reflowPreview && (
         <Modal title={t("reflowPreviewTitle")} closeLabel={t("close")} onClose={() => setReflowPreview(null)}>
           <div className="stack">
-            <p className="muted small">{t("reflowPreviewHint", { n: reflowPreview.changes.length })}</p>
+            <p className="muted small">{reflowPreview.date} · {t("reflowPreviewHint", { n: reflowPreview.changes.length })}</p>
             <div className="list">
               {reflowPreview.changes.map((c) => (
                 <div key={c.id} className="list-row">
-                  <strong className="grow">{b({ zh: c.title_zh, en: c.title_en })}</strong>
+                  <strong className="grow">{b(c.title)}</strong>
                   <span className="badge tnum">{c.old_start}–{c.old_end}</span>
                   <span className="muted">→</span>
                   <span className="badge shield tnum">{c.new_start}–{c.new_end}</span>
@@ -944,7 +1055,7 @@ export function ScheduleView() {
             <div className="row-gap end">
               <button type="button" className="btn" onClick={() => setReflowPreview(null)}>{t("cancel")}</button>
               <button type="button" className="btn primary" onClick={async () => {
-                const ok = await run(() => api("/api/schedule/reflow", "POST"));
+                const ok = await run(() => api(`/api/schedule/reflow?date=${reflowPreview.date}`, "POST"));
                 if (ok) { toast(t("reflowApplied")); setReflowPreview(null); }
               }}>{t("reflowApplyBtn")}</button>
             </div>

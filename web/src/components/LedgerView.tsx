@@ -1,10 +1,11 @@
 import { EntityPicker } from "./EntityPicker";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { ApiError, api } from "../api";
 import { useAgentPage, useApp } from "../ctx";
 import type {
   LedgerBook,
   LedgerDraft,
+  LedgerEntryItem,
   LedgerKind,
   LedgerSplitMode,
 } from "../types";
@@ -12,10 +13,54 @@ import { Modal, Select, DatePill } from "../ui";
 import { BedDouble, ImageIcon, Shapes, ShoppingBag, ShoppingBasket, Ticket, TrainFront, Utensils, Zap, type LucideIcon } from "lucide-react";
 import { useUiState } from "../uiCache";
 import { CloseIcon, CopyIcon, PlusIcon, RefreshIcon, UsersIcon } from "./Icons";
-import { TrashButton } from "./TrashModal";
 import { VoiceMicButton } from "./VoiceMicButton";
 import { DebtConversion, DebtLedger } from "./DebtLedger";
 import "../styles/ledger.css";
+
+function RefundModal({ entry, onClose }: { entry: LedgerEntryItem; onClose: () => void }) {
+  const { reload, t, locale, toast } = useApp();
+  const [amountText, setAmountText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const refunded = entry.refunded ?? 0;
+  const balance = Number((entry.amount - refunded).toFixed(2));
+  const amount = Number(amountText);
+  const valid = /^(?:[0-9]+(?:\.[0-9]{1,2})?|\.[0-9]{1,2})$/.test(amountText) && amount > 0 && amount <= balance;
+  async function submit() {
+    if (!valid || busy || failure) return;
+    setBusy(true);
+    try {
+      await api("/api/ledgers/" + entry.ledger_id + "/entries/" + entry.id + "/refund", "POST", { amount, refunded });
+      toast(t("ledgerRefundDone"));
+      onClose();
+    } catch (err) {
+      setFailure(t(err instanceof ApiError && err.status === 409 ? "ledgerRefundChanged" : "ledgerRefundUnknown"));
+    } finally {
+      setBusy(false);
+      await reload().catch(() => undefined);
+    }
+  }
+  return <Modal title={t("ledgerRefund")} closeLabel={t("close")} onClose={() => { if (!busy) onClose(); }}>
+    <form className="stack" onSubmit={e => { e.preventDefault(); void submit(); }}>
+      <div className="ledger-refund-order">
+        <strong>{t("ledgerRefundFrom")} #{entry.id} · {entry.title[locale]}</strong>
+        <span className="small muted">{entry.spent_date} · {entry.payer_name} · {entry.currency} {entry.amount.toFixed(2)}</span>
+        <span className="tnum">{t("ledgerRefunded")} {refunded.toFixed(2)} · {t("ledgerRefundRemaining")} {entry.currency} {balance.toFixed(2)}</span>
+      </div>
+      <label className="field">{t("ledgerRefundAmount")} · {entry.currency}
+        <input type="text" inputMode="decimal" autoFocus required placeholder="0.00" value={amountText} disabled={busy || !!failure}
+          onChange={e => setAmountText(e.target.value.trim().replace(",", "."))} aria-invalid={!!amountText && !valid} />
+      </label>
+      <p className="small muted">{t("ledgerRefundDesc")}</p>
+      {failure && <p role="alert" className="notice warn">{failure}</p>}
+      <div className="row-gap wrap end ledger-refund-actions">
+        <button type="button" className="btn ghost sm" disabled={busy || !!failure} onClick={() => setAmountText(balance.toFixed(2))}>{t("ledgerRefundAll")}</button>
+        <button type="button" className="btn sm" disabled={busy} onClick={onClose}>{t("cancel")}</button>
+        <button type="submit" className="btn sm primary" disabled={busy || !valid || !!failure}>{t("ledgerRefund")}</button>
+      </div>
+    </form>
+  </Modal>;
+}
 
 const CURRENCIES = [
   "CNY", "JPY", "USD", "EUR", "GBP", "HKD", "SGD",
@@ -116,6 +161,7 @@ export function LedgerView() {
   const [newBookBudget, setNewBookBudget] = useState("0");
   const [converting, setConverting] = useState<number | null>(null);
 
+  const [refund, setRefund] = useState<LedgerEntryItem | null>(null);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [virtualName, setVirtualName] = useState("");
   const [orbitUsername, setOrbitUsername] = useState("");
@@ -347,7 +393,6 @@ export function LedgerView() {
     return (
       <section className="ledger-cabin">
         <div className="empty">{t("ledgerEmptyEntries")}</div>
-        <div className="row-gap wrap"><TrashButton cabin="ledger" /></div>
       </section>
     );
   }
@@ -382,7 +427,6 @@ export function LedgerView() {
       <div className="ledger-book-toolbar">
         <EntityPicker label={t("navLedger")} activeId={book.id} onPick={setActiveId}
           beforeMore={<button type="button" className="btn sm primary" onClick={() => setNewBookOpen(true)}><PlusIcon size={14} /> {t("ledgerNewBook")}</button>}
-          afterMore={<TrashButton cabin="ledger" compact />}
           items={books.map((entry) => ({ id: entry.id, name: entry.name[locale], type: t(`ledgerKind_${entry.kind}`),
             detail: `${t(`ledgerKind_${entry.kind}`)} · ${entry.base_currency}`,
             date: entry.entries.map((row) => row.spent_date).filter(Boolean).sort().reverse()[0] }))} />
@@ -532,6 +576,10 @@ export function LedgerView() {
                   placeholder={t("ledgerItemTitlePh")}
                   required
                 />
+                {title.trim() && !amount && /[0-9]/.test(title) && <button type="button" className="btn sm"
+                  disabled={parsing} onClick={() => void handleVoiceTranscript(title)}>
+                  {t(parsing ? "parsing" : "receiptParseRun")}
+                </button>}
               </div>
 
               <div className="ledger-field">
@@ -731,6 +779,8 @@ export function LedgerView() {
                         </span>
                       </div>
                       <div className="ledger-entry-meta">
+                        {en.refund_of && <span>{t("ledgerRefundFrom")} #{en.refund_of}</span>}
+                        {!!en.refunded && <span className="tnum">{t("ledgerRefunded")} {en.currency} {en.refunded.toFixed(2)}</span>}
                         <span className="tnum">{en.spent_date}</span>
                         <span>· {en.payer_name}</span>
                         <span>· {t(`ledgerSplit_${en.split_mode}`)}</span>
@@ -748,16 +798,21 @@ export function LedgerView() {
                           ≈ {book.base_currency} {en.amount_base.toLocaleString()}
                         </span>
                       )}
-                      {en.can_delete && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          onClick={() => void handleDeleteEntry(en.id)}
-                          aria-label={t("close")}
-                        >
-                          <CloseIcon size={12} />
-                        </button>
-                      )}
+                      <div className="ledger-entry-actions">
+                        {en.can_refund && en.entry_type === "expense" && !en.refund_of && en.amount > (en.refunded ?? 0) && (
+                          <button type="button" className="btn sm ghost" onClick={() => setRefund(en)}>{t("ledgerRefund")}</button>
+                        )}
+                        {en.can_delete && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            onClick={() => void handleDeleteEntry(en.id)}
+                            aria-label={t("delete")}
+                          >
+                            <CloseIcon size={12} />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -816,6 +871,7 @@ export function LedgerView() {
       </div>
 
       </>}
+      {refund && refund.ledger_id === book.id && <RefundModal entry={refund} onClose={() => setRefund(null)} />}
       {converting === book.id && book.kind === "shared" && book.is_owner && !book.project_id &&
         <DebtConversion book={book} onClose={() => setConverting(null)} />}
       {newBookOpen && (
@@ -953,6 +1009,12 @@ export function LedgerView() {
             {book.is_owner && (
               <div className="ledger-panel" style={{ padding: 12 }}>
                 <strong>{t("ledgerShareLinkTitle")}</strong>
+                <div className="ledger-share-preview small">
+                  <strong>{t("ledgerSharePreview")}</strong>
+                  <p>{t(book.share_has_passcode ? "ledgerShareGuarded" : "ledgerShareAudience")} · {t(book.kind !== "debt" && book.share_allow_write ? "ledgerShareWrite" : "ledgerShareRead")}</p>
+                  <p>{t("ledgerShareEntries")}</p>
+                  <p>{book.name[locale]} · {book.participants.map(person => person.display_name).join("、")} · {Math.min(200, book.entries.length)} {t("ledgerEntriesTitle")}</p>
+                </div>
                 <div className="ledger-chip-row">
                   <button
                     type="button"
@@ -979,6 +1041,7 @@ export function LedgerView() {
                     type="button"
                     className="btn sm"
                     style={{ flex: "none" }}
+                    disabled={passcodeInput.trim().length < 4 && (!!passcodeInput.trim() || !book.share_has_passcode)}
                     onClick={() => {
                       if (passcodeInput.trim().length >= 4) {
                         void handlePatchShare({ passcode: passcodeInput.trim() });
@@ -988,7 +1051,7 @@ export function LedgerView() {
                       }
                     }}
                   >
-                    {passcodeInput.trim().length >= 4 ? "Set" : (book.share_has_passcode ? "Clear" : "Set")}
+                    {t(!passcodeInput.trim() && book.share_has_passcode ? "ledgerShareClear" : "ledgerShareSet")}
                   </button>
                 </div>
                 {book.share_enabled && book.share_token && (

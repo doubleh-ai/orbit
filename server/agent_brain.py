@@ -305,7 +305,7 @@ def _clock_minutes(token: str, period: str | None) -> int | None:
     return hour * 60 + minute if minute < 60 and (hour < 24 or hour == 24 and minute == 0) else None
 
 
-def parse_memory_rule(content: str) -> dict:
+def parse_memory_rule(content: str, today: date | None = None) -> dict:
     """Parse one recurring local-time window, using Monday as weekday zero."""
     text = unicodedata.normalize("NFKC", content).casefold()
     days = set()
@@ -341,29 +341,92 @@ def parse_memory_rule(content: str) -> dict:
         return {}
     if start is None or end is None or not 0 <= start < end <= 1440:
         return {}
-    return {"blocked_weekdays": sorted(days) if days and not daily else list(range(7)), "start_min": start, "end_min": end}
+    rule = {"blocked_weekdays": sorted(days) if days and not daily else list(range(7)), "start_min": start, "end_min": end}
+    if today is not None:
+        if re.search(r"(?:本|这|下)(?:一)?(?:周|星期|礼拜)|\b(?:this|next)\s+(?:week|mon|tue|wed|thu|fri|sat|sun)", text):
+            offset = 7 if re.search(r"下(?:一)?(?:周|星期|礼拜)|\bnext\b", text) else 0
+            start_day = today + timedelta(days=offset - today.weekday())
+            rule.update(valid_from=start_day.isoformat(), valid_until=(start_day + timedelta(days=6)).isoformat())
+        elif re.search(r"今天|今晚|明天|明早|明晚|后天|\b(?:today|tonight|tomorrow)\b|\d{4}-\d\d-\d\d", text):
+            specific = requested_day(text, today).isoformat()
+            rule.update(valid_from=specific, valid_until=specific)
+    return rule
 
 
 def memory_row(row) -> dict:
     memory = dict(row)
     memory["rule_json"] = json.loads(memory["rule_json"])
     memory["active"] = bool(memory["active"])
+    memory["exception"] = bool(memory["exception"])
+    memory["expired"] = bool(memory["expires_at"] and memory["expires_at"] <= time.time())
     return memory
 
 
-def create_memory(db, user_id: int, agent_key: str, category: str, content: str, importance: int = 3, source: str = "user") -> dict:
+def scoped_memories(db, user_id: int, project_id: int | None, day: str):
+    """Check membership at read time, including after role revocation or trip edits."""
+    return db.execute(
+        """SELECT c.* FROM companion_memories c
+           LEFT JOIN projects p ON p.id=c.project_id
+           LEFT JOIN project_members m ON m.user_id=c.user_id AND m.project_id=c.project_id
+           WHERE c.user_id=? AND c.active=1 AND (c.expires_at IS NULL OR c.expires_at>unixepoch())
+             AND (c.scope IN ('global','once') OR
+                  (c.project_id=? AND m.role IS NOT NULL AND
+                   (c.scope='project' OR (c.scope='trip' AND p.domain='trip' AND p.start_date!=''
+                    AND ? BETWEEN p.start_date AND p.end_date AND p.end_date>=?))))
+           ORDER BY c.importance DESC,c.updated_at DESC""",
+        (user_id, project_id, day, timezones.today_in(_memory_timezone(db, user_id))),
+    )
+
+
+def _memory_timezone(db, uid):
+    return db.execute("SELECT home_timezone FROM users WHERE id=?", (uid,)).fetchone()[0]
+
+
+def active_memories(db, user_id: int, seat: str, project_id=None, day=None) -> list[dict]:
+    canonical = AGENT_ALIASES.get(seat, seat) or "navi"
+    tz = ZoneInfo(_memory_timezone(db, user_id))
+    day = day or datetime.now(tz).date().isoformat()
+    if isinstance(day, date):
+        day = day.isoformat()
+    result = []
+    for row in scoped_memories(db, user_id, project_id, day):
+        if AGENT_ALIASES.get(row["agent_key"], row["agent_key"]) != canonical:
+            continue
+        if row["expires_at"] and datetime.fromtimestamp(row["expires_at"]-1, tz).date().isoformat() < day:
+            continue
+        memory = memory_row(row)
+        rule = memory["rule_json"]
+        if rule.get("valid_from", "") <= day <= rule.get("valid_until", "9999-12-31"):
+            result.append(memory)
+    return result
+
+
+def create_memory(db, user_id: int, agent_key: str, category: str, content: str, importance: int = 3,
+                  source: str = "user", *, scope="global", project_id=None, expires_at=None, exception=False) -> dict:
     memory_id = uuid4().hex
     now = datetime.now(timezone.utc).isoformat()
+    rule_json = memory_rule_json(category, content, db, user_id, exception)
     db.execute(
-        "INSERT INTO companion_memories(id,user_id,agent_key,category,content,rule_json,importance,source,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (memory_id, user_id, agent_key, category, content, memory_rule_json(category, content), importance, source, now, now),
+        "INSERT INTO companion_memories(id,user_id,agent_key,category,content,rule_json,importance,source,created_at,updated_at,"
+        "scope,project_id,expires_at,exception) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (memory_id, user_id, agent_key, category, content, rule_json, importance, source, now, now,
+         scope, project_id, expires_at, exception),
     )
     return memory_row(db.execute("SELECT * FROM companion_memories WHERE id=? AND user_id=?", (memory_id, user_id)).fetchone())
 
 
-def memory_rule_json(category: str, content: str) -> str:
-    return json.dumps(parse_memory_rule(content)) if category in ("preference", "schedule_rule") else "{}"
+def memory_rule_json(category: str, content: str, db, uid: int, exception=False) -> str:
+    if category not in ("preference", "schedule_rule"):
+        return "{}"
+    day = date.fromisoformat(timezones.today_in(_memory_timezone(db, uid)))
+    text = content + " 不排会" if exception else content
+    rule = parse_memory_rule(text, day)
+    if not exception and re.search(r"尽量|偏好|最好|prefer|if possible", content, re.I):
+        if not rule and re.search(r"早起|早班|early|morning", content, re.I):
+            rule = parse_memory_rule("每天 00:00-10:00 不排会", day)
+        if rule:
+            rule["soft"] = True
+    return json.dumps(rule)
 
 
 def habit_streak(completed: list[date], today: date, weekdays: bool) -> tuple[int, int]:
@@ -412,25 +475,27 @@ def _json_size(value) -> int:
     return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
 
-def build_user_context(db, user_id: int, lang: str, seat: str = "", prompt: str = "") -> dict:
+def build_user_context(db, user_id: int, lang: str, seat: str = "", prompt: str = "", project_id: int | None = None) -> dict:
     """Limit both row count and user-controlled field sizes sent to the gateway."""
     user = db.execute("SELECT home_timezone FROM users WHERE id=?", (user_id,)).fetchone()
     tz = user["home_timezone"] if user else "UTC"
     today = timezones.today_in(tz)
-    query_date = _briefing_day(prompt, date.fromisoformat(today)).isoformat()
+    query_date = requested_day(prompt, date.fromisoformat(today)).isoformat()
     suffix = "en" if lang == "en" else "zh"
 
     def rows(query, params):
         return [dict(row) for row in db.execute(query, params)]
 
+    seat = AGENT_ALIASES.get(seat, seat) or "navi"
     context = {
         "today": today,
         "query_date": query_date,
         "timezone": tz,
-        "memories": rows(
-            "SELECT agent_key,category,substr(content,1,120) AS content,substr(rule_json,1,160) AS rule_json "
-            "FROM companion_memories WHERE user_id=? AND active=1 ORDER BY importance DESC,updated_at DESC LIMIT 8", (user_id,),
-        ),
+        "memories": [
+            {"agent_key": m["agent_key"], "category": m["category"], "content": m["content"][:120],
+             "rule_json": json.dumps(m["rule_json"])[:160], "exception": m["exception"]}
+            for m in active_memories(db, user_id, seat, project_id, query_date)[:8]
+        ],
         "schedule": rows(
             f"SELECT id,substr(title_{suffix},1,80) AS title,start_time,end_time,kind,task_id FROM schedule_blocks "
             "WHERE user_id=? AND date=? ORDER BY track DESC,start_time LIMIT 8", (user_id, query_date),
@@ -471,6 +536,13 @@ def build_user_context(db, user_id: int, lang: str, seat: str = "", prompt: str 
             "SELECT COUNT(*) FROM triage_items WHERE user_id=? AND status='pending' AND tier='action'", (user_id,),
         ).fetchone()[0],
     }
+    if seat == "tempo":
+        # Free/busy is sufficient for scheduling, including when a block came from a private calendar.
+        for block in context["schedule"]:
+            block["title"] = "Busy" if lang == "en" else "忙碌"
+        context["vault"] = []
+        context["habits"] = {}
+        context["habit_list"] = []
     sections = ["memories", "schedule", "vault", "trip_items", "trips", "tasks", "habit_list"]
     focus = SEAT_PERSONAS.get(seat, {}).get("focus", ())
     sections.sort(key=lambda section: section in focus)
@@ -532,7 +604,7 @@ def is_read_only_question(text: str) -> bool:
 
 
 CABIN_LABELS: dict[str, dict[str, str]] = {
-    "triage": {"zh": "分诊台", "en": "Triage"},
+    "triage": {"zh": "今天", "en": "Today"},
     "schedule": {"zh": "日程与时区", "en": "Schedule & TZ"},
     "work": {"zh": "工作舱", "en": "Work"},
     "trips": {"zh": "出行舱", "en": "Trips"},
@@ -609,7 +681,7 @@ def detect_navigation_intent(text: str) -> dict | None:
         ("life", r"生活舱|生活金库|习惯打卡|\b(?:life\s+cabin|life\s+vault|habits?|life)\b"),
         ("connections", r"联络舱|好友|关系网|同路人|\b(?:connections?|friends?|contacts?|network)\b"),
         ("agents", r"六席伙伴|伙伴舱|记忆与值守|\b(?:companions?|agents?|memory|duty)\b"),
-        ("triage", r"分诊台|首页|总览|\b(?:triage|home|inbox)\b"),
+        ("triage", r"分诊台|今天页|今天$|首页|总览|\b(?:triage|home|inbox|today)\b"),
     ):
         if re.search(pattern, cleaned, re.IGNORECASE):
             return make_cabin_intent(cabin)
@@ -765,15 +837,17 @@ def _history_text(text: str) -> str:
     return " ".join(text.split())[:800]
 
 
-def _history_applied_facts(db, user_id: int, lead_slug: str, lang: str) -> list[str]:
+def _history_applied_facts(db, user_id: int, lang: str) -> list[str]:
     suffix = "en" if lang == "en" else "zh"
     facts = []
     for row in db.execute(
         f"SELECT action_json,action_state,content_{suffix} AS content FROM agent_messages m "
         "WHERE user_id=? AND sender_kind='agent' AND action_json!='' AND action_state!='undone' "
+        "AND json_extract(m.meta_json,'$.private_query') IS NULL AND json_extract(m.meta_json,'$.ledger_id') IS NULL "
+        "AND (m.project_id IS NOT NULL OR json_extract(m.meta_json,'$.scope_project') IS NULL) "
         "AND (m.project_id IS NULL OR EXISTS (SELECT 1 FROM project_members p "
         "WHERE p.project_id=m.project_id AND p.user_id=m.user_id)) "
-        "AND (mode!='direct' OR speaker_slug!=?) ORDER BY id DESC LIMIT 30", (user_id, lead_slug),
+        "AND mode!='direct' ORDER BY id DESC LIMIT 30", (user_id,),
     ):
         action = json.loads(row["action_json"])
         if action["kind"] == "structured_plan":
@@ -796,12 +870,15 @@ def build_chat_history_window(db, user_id, mode, lead_slug, lang, *, max_turns=6
         )
         params = (lead_slug, lead_slug)
     elif mode == "router":
-        filters = " AND m.mode IN ('router','direct')"
+        filters = " AND m.mode='router'"
     elif mode == "roundtable":
+        filters = " AND m.mode!='direct'"
         max_turns = min(max_turns, 4)
     starts = db.execute(
         f"SELECT m.id,m.mode,m.speaker_slug,m.content_{suffix} AS content FROM agent_messages m "
         "WHERE m.user_id=? AND m.sender_kind='user' "
+        "AND json_extract(m.meta_json,'$.private_query') IS NULL AND json_extract(m.meta_json,'$.ledger_id') IS NULL "
+        "AND (m.project_id IS NOT NULL OR json_extract(m.meta_json,'$.scope_project') IS NULL) "
         "AND (m.project_id IS NULL OR EXISTS (SELECT 1 FROM project_members p "
         f"WHERE p.project_id=m.project_id AND p.user_id=m.user_id)){filters} ORDER BY m.id DESC LIMIT ?",
         (user_id, *params, max_turns + 8),
@@ -821,7 +898,7 @@ def build_chat_history_window(db, user_id, mode, lead_slug, lang, *, max_turns=6
 
     recent = turns[-max_turns:] if max_turns else []
     earlier = turns[:len(turns) - len(recent)]
-    applied = _history_applied_facts(db, user_id, lead_slug, lang) if mode == "direct" else []
+    applied = _history_applied_facts(db, user_id, lang) if mode == "direct" else []
 
     def summary():
         facts = [f"{'已执行' if lang == 'zh' else 'Applied'}: {fact}" for fact in applied]
@@ -851,15 +928,27 @@ def build_chat_history_window(db, user_id, mode, lead_slug, lang, *, max_turns=6
     return window
 
 
-def _briefing_day(text: str, today: date) -> date:
-    if match := re.search(r"\b\d{4}-\d{2}-\d{2}\b", text):
+def requested_day(text: str, today: date) -> date:
+    if match := re.search(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", text):
         try:
             return date.fromisoformat(match[0])
         except ValueError:
             pass
     if re.search(r"元旦|\bnew year(?:'s day)?\b", text, re.IGNORECASE):
         return date(today.year + ((today.month, today.day) > (1, 1)), 1, 1)
-    if re.search(r"明天|\btomorrow\b", text, re.IGNORECASE):
+    if "大后天" in text:
+        return today + timedelta(days=3)
+    if re.search(r"后天|\bday after tomorrow\b", text, re.I):
+        return today + timedelta(days=2)
+    if match := _WEEKDAY_RE.search(text.casefold()):
+        day = _ZH_WEEKDAYS[match["zh"]] if match["zh"] else _EN_WEEKDAYS[match["en"][:3]]
+        delta = day - today.weekday()
+        if re.search(r"下(?:一)?(?:周|星期|礼拜)|\bnext\b", text, re.I):
+            delta += 7
+        elif delta < 0 and not re.search(r"[本这](?:周|星期|礼拜)|\bthis\b", text, re.I):
+            delta += 7
+        return today + timedelta(days=delta)
+    if re.search(r"明天|明早|明晚|\btomorrow\b", text, re.IGNORECASE):
         return today + timedelta(days=1)
     return today
 
@@ -899,13 +988,20 @@ def _briefing_work(db, uid: int, day: str) -> tuple[str, str, list[str], list[st
     return zh, en, [f"任务 #{r['id']}" for r in rows] or ["工作舱"], [f"Task #{r['id']}" for r in rows] or ["Work"]
 
 
-def _briefing_schedule(db, user: dict, day: str) -> tuple[str, str, list[str], list[str]]:
+def _briefing_schedule(db, user: dict, day: str, text: str) -> tuple[str, str, list[str], list[str]]:
     from . import schedule
 
     uid = user["id"]
     planned = schedule.planned_hours(db, uid, day)
     limit = float(user["daily_capacity_hours"] or 5)
-    slots = schedule.find_free_slots(db, uid, day, duration_min=60)
+    start, end = "09:00", "20:30"
+    if re.search(r"上午|早上|明早|\bmorning\b", text, re.I):
+        end = "12:00"
+    elif re.search(r"下午|\bafternoon\b", text, re.I):
+        start, end = "12:00", "18:00"
+    elif re.search(r"晚上|明晚|今晚|\b(?:tonight|evening)\b", text, re.I):
+        start = "18:00"
+    slots = schedule.upcoming_slots(db, uid, day, 60, day_start=start, day_end=end)
     remaining = max(0.0, limit - planned)
     zh = f"{day} 已排 {planned:.1f}/{limit:g} 小时，还剩 {remaining:.1f} 小时容量。"
     en = f"On {day}, {planned:.1f} of {limit:g} hours are scheduled, leaving {remaining:.1f} hours of capacity."
@@ -972,12 +1068,12 @@ def _briefing_life(db, uid: int, day: str) -> tuple[str, str, list[str], list[st
 def build_grounded_briefing(db, user: dict, text: str, cabin: str, lead_slug: str, *, scope: str = "") -> dict:
     uid = user["id"]
     today = date.fromisoformat(timezones.today_in(user["home_timezone"]))
-    day = _briefing_day(text, today)
+    day = requested_day(text, today)
     scope = scope or _briefing_scope(text, cabin, lead_slug)
     if scope == "work":
         zh, en, sources_zh, sources_en = _briefing_work(db, uid, day.isoformat())
     elif scope == "schedule":
-        zh, en, sources_zh, sources_en = _briefing_schedule(db, user, day.isoformat())
+        zh, en, sources_zh, sources_en = _briefing_schedule(db, user, day.isoformat(), text)
     elif scope == "trips":
         zh, en, sources_zh, sources_en = _briefing_trips(db, uid, day, today)
     elif scope == "life":
@@ -990,8 +1086,8 @@ def build_grounded_briefing(db, user: dict, text: str, cabin: str, lead_slug: st
             "SELECT id,substr(title_zh,1,65) AS zh,substr(title_en,1,65) AS en FROM triage_items "
             "WHERE user_id=? AND status='pending' AND tier='action' ORDER BY repeat_count DESC,created_at,id LIMIT 3", (uid,),
         ).fetchall()
-        zh, en = f"分诊台目前有 {pending} 项待确认事项。", f"Triage has {pending} pending approvals."
-        sources_zh, sources_en = ["分诊台"], ["Triage"]
+        zh, en = f"「今天」里有 {pending} 项待确认。", f"Today has {pending} pending approvals."
+        sources_zh, sources_en = ["今天"], ["Today"]
         if rows:
             zh += " " + "、".join(row["zh"] for row in rows) + "。"
             en += " " + ", ".join(row["en"] for row in rows) + "."
@@ -1324,7 +1420,7 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
     if kind == "delete_block":
         block_id = _ref(action, "block_id")
         block = db.execute(
-            "SELECT title_zh,title_en FROM schedule_blocks WHERE id=? AND user_id=? AND track='human'",
+            "SELECT title_zh,title_en,kind FROM schedule_blocks WHERE id=? AND user_id=? AND track='human'",
             (block_id, user_id),
         ).fetchone()
         if block:
@@ -1515,14 +1611,17 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         if kind == "move_block":
             block_id = _ref(action, "block_id")
             block = db.execute(
-                "SELECT title_zh,title_en FROM schedule_blocks WHERE id=? AND user_id=? AND track='human'",
+                "SELECT title_zh,title_en,kind FROM schedule_blocks WHERE id=? AND user_id=? AND track='human'",
                 (block_id, user_id),
             ).fetchone()
-            if block and schedule.is_slot_free(db, user_id, day, start, end, exclude_block_id=block_id):
+            if block and not schedule.placement_error(db, user_id, day, start, end, exclude_block_id=block_id,
+                                                       project_id=project_id, focus=block["kind"] == "focus"):
                 return {**clean, **timing, "block_id": block_id, "title": block["title_zh"], "title_en": block["title_en"]}
             return None
         title, block_kind = _text(action, "title"), _text(action, "kind")
-        if title and block_kind in _BLOCK_KINDS and schedule.is_slot_free(db, user_id, day, start, end):
+        if title and block_kind in _BLOCK_KINDS and not schedule.placement_error(
+            db, user_id, day, start, end, focus=_BLOCK_KINDS[block_kind] == "focus", project_id=project_id,
+        ):
             return {**clean, **timing, "title": title, "kind": block_kind}
         return None
     title = _text(action, "title", 100 if kind == "create_vault_item" else 120)
@@ -1689,7 +1788,8 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
                 db, user_id, f"work-{uuid4().hex[:6]}", "工作空间", "Workspace", "", "", "", domain="work",
             )
         ref = seed.add_task(db, target_pid, title, title, prio=_PRIORITIES[action["priority"]], due=action["due_date"])
-        return ref, {"kind": "delete_task", "task_id": ref}
+        from .heartbeat import task_fingerprint
+        return ref, {"kind": "delete_task", "task_id": ref, "version": task_fingerprint(db, ref)}
     if kind == "move_task":
         ref, dest = action["task_id"], action["destination_project_id"]
         prev = db.execute("SELECT project_id,milestone_id FROM tasks WHERE id=?", (ref,)).fetchone()

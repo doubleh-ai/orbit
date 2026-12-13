@@ -24,7 +24,7 @@ import { registerPwaInstallListener } from "./components/PwaCenterCard";
 import { computeFormFactor, detectDeviceProfile, pullDirectNotifications } from "./directPush";
 import { QuickIngestModal, type QuickIngestInitial } from "./components/QuickIngestModal";
 import { ReleaseNotesModal } from "./components/ReleaseNotesModal";
-import { ScheduleView } from "./components/ScheduleView";
+import { ScheduleView, type CalendarTool } from "./components/ScheduleView";
 import { TrashModal } from "./components/TrashModal";
 import { TriageView } from "./components/TriageView";
 import { TripsView } from "./components/TripsView";
@@ -32,14 +32,18 @@ import { WorkView } from "./components/WorkView";
 import { AgentsView } from "./components/AgentsView";
 import { AppContext, type ActiveAgentPage, type Ctx, type ToastOpts } from "./ctx";
 import { makeT } from "./i18n/dictionary";
+import { clearEphemeralDrafts } from "./chatDraft";
+import { clearPrivateInbox } from "./privateInbox";
+import { isTemporaryDevice, syncDevicePrivacy } from "./devicePrivacy";
 import { clearAllOfflineCaches, saveApiJsonSnapshot } from "./offlineVault";
 import { CURRENT_VERSION, SEEN_RELEASE_KEY } from "./releases";
 import { applySkinDom, getDeviceSkinPin, syncThemeChrome, useDeviceSkinPin, useMinimalTone, useSkin, writeDeviceSkinPin } from "./skin";
 import { isInsideHorizontalScroller } from "./swipeBack";
-import { liveTravelShield, tripStatusLabel, dateIn, liveTzSnap, tzCity, useNowTick } from "./time";
+import { liveTravelShield, dateIn, liveTzSnap, tzCity, useNowTick } from "./time";
 import type { AppState, Bi, BookingDraft, Cabin, Locale, MinimalTone, Skin, Theme, UserInfo } from "./types";
-import { Modal, TzDot } from "./ui";
-import { useUiState } from "./uiCache";
+import { Modal } from "./ui";
+import { clearPrivateUi, useUiState } from "./uiCache";
+import "./styles/today.css";
 
 const NAV: { id: Cabin; icon: (p: { size?: number }) => JSX.Element; key: string; group: "global" | "areas" | "crew" }[] = [
   { id: "triage", icon: TriageIcon, key: "navTriage", group: "global" },
@@ -80,6 +84,9 @@ export default function App() {
   const deviceSkinPin = useDeviceSkinPin();
   const [cabin, setCabin] = useState<Cabin>(readCabin);
   const [scheduleDate, setScheduleDateState] = useState<string>("");
+  const [calendarTool, setCalendarTool] = useState<CalendarTool | null>(null);
+  const [focusMessage, setFocusMessage] = useState<number>();
+  const [hideSamples, setHideSamples] = useUiState(state?.user.id, "today.hideSamples", false);
   const [dockOpen, setDockOpen] = useState(false);
   const [dockMode, setDockMode] = useUiState<"router" | "direct" | "roundtable">(state?.user.id, "dock.mode", "router");
   const [dockTarget, setDockTarget] = useUiState<string>(state?.user.id, "dock.target", "scout");
@@ -87,8 +94,13 @@ export default function App() {
   const [quickImportOpen, setQuickImportOpen] = useState(false);
   const [quickImportInit, setQuickImportInit] = useState<QuickIngestInitial | null>(null);
   const [pasteDraft, setPasteDraft] = useState<{ tripId: number; draft: BookingDraft } | null>(null);
+  const [syncedAt,setSyncedAt] = useState(0);
   const [offline, setOffline] = useState<boolean>(() => typeof navigator !== "undefined" && navigator.onLine === false);
   const [palette, setPalette] = useState(false);
+  const [mobileNav, setMobileNav] = useUiState<Cabin[]>(state?.user.id, "mobile.nav", ["triage", "schedule", "work", "trips"]);
+  const [mobileMore, setMobileMore] = useState(false);
+  const [navEditing, setNavEditing] = useState(false);
+  const [navDraft, setNavDraft] = useState<Cabin[]>([]);
   const [trashOpen, setTrashOpen] = useState(false);
   const [trashCabin, setTrashCabin] = useState<Cabin | "all">("all");
   const [releasesOpen, setReleasesOpen] = useState(false);
@@ -164,6 +176,7 @@ export default function App() {
   }, [topMenuOpen]);
   useEffect(() => {
     registerPwaInstallListener();
+    void syncDevicePrivacy();
     localStorage.removeItem("orbit.offline_snapshot");
     const prof = detectDeviceProfile();
     document.documentElement.dataset.platform = prof.platform;
@@ -206,7 +219,8 @@ export default function App() {
   }, [boot, state, seenRelease]);
 
   // Sync home-screen PWA icon badge count (iOS 16.4+, Android, Desktop)
-  const pendingCount = state ? state.triage.filter((i) => i.tier === "action").length : 0;
+  useEffect(() => { if (!dockOpen) setFocusMessage(undefined); }, [dockOpen]);
+  const pendingCount = state ? state.triage.filter((i) => i.tier === "action" && (!hideSamples || !i.is_sample)).length : 0;
   useEffect(() => {
     if (boot !== "ready") return;
     const nav = navigator as Navigator & {
@@ -249,30 +263,43 @@ export default function App() {
       setQuickImportInit(null);
       setQuickImportOpen(true);
     }
-    if ("serviceWorker" in navigator) {
-      const onSwMsg = (ev: MessageEvent) => {
-        const d = ev.data as { type?: string; url?: string } | null;
-        if (d?.type === "ORBIT_NAV" && d.url) {
-          const hash = d.url.includes("#") ? d.url.split("#")[1] : "";
-          if (isCabin(hash)) {
-            window.history.replaceState(null, "", `#${hash}`);
-            setCabin(hash);
-          }
-        }
-      };
-      navigator.serviceWorker.addEventListener("message", onSwMsg);
-      return () => navigator.serviceWorker.removeEventListener("message", onSwMsg);
-    }
+
   }, [boot]);
+
+  // Keep notification targets even before login; a mounted trip view consumes them once.
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onSwMsg = (ev: MessageEvent) => {
+      const data = ev.data as { type?: string; url?: string } | null;
+      if (data?.type !== "ORBIT_NAV" || !data.url) return;
+      let target: URL;
+      try { target = new URL(data.url, window.location.origin); } catch { return; }
+      if (target.origin !== window.location.origin) return;
+      const cabin = target.hash.slice(1);
+      if (!isCabin(cabin)) return;
+      const current = new URL(window.location.href);
+      const reminder = target.searchParams.get("trip_reminder");
+      if (cabin === "trips" && reminder !== null) current.searchParams.set("trip_reminder", reminder);
+      current.hash = cabin;
+      window.history.replaceState(window.history.state, "", `${current.pathname}${current.search}${current.hash}`);
+      setCabin(cabin);
+      if (cabin === "trips" && reminder !== null) window.dispatchEvent(new Event("orbit:trip-reminder"));
+    };
+    navigator.serviceWorker.addEventListener("message", onSwMsg);
+    return () => navigator.serviceWorker.removeEventListener("message", onSwMsg);
+  }, []);
 
   const clearSession = useCallback(() => {
     try {
       for (let i = sessionStorage.length - 1; i >= 0; i--) {
         const k = sessionStorage.key(i);
-        if (k && k.startsWith("orbit.trip_pack.")) sessionStorage.removeItem(k);
+        if (k && (k.startsWith("orbit.trip_pack.") || k.startsWith("orbit.chat.retry."))) sessionStorage.removeItem(k);
       }
     } catch { /* ignore */ }
     userId.current = null;
+    setSyncedAt(0);
+    clearPrivateUi();
+    clearEphemeralDrafts();
     stateRequest.current++;
     schedDateRef.current = "";
     setCsrf("");
@@ -316,6 +343,15 @@ export default function App() {
       }
     }
   }, [clearSession]);
+
+  const nextTriageWake = (state?.snoozed ?? []).reduce<number | null>((earliest, item) => item.wake_at !== null && (earliest === null || item.wake_at < earliest) ? item.wake_at : earliest, null);
+  useEffect(() => {
+    if (boot !== "ready" || nextTriageWake === null) return;
+    const refreshIfDue = () => { if (Date.now() >= nextTriageWake * 1000) void reload(); };
+    const timer = window.setTimeout(() => void reload(), Math.max(1000, Math.min(2147483647, nextTriageWake * 1000 - Date.now() + 500)));
+    document.addEventListener("visibilitychange", refreshIfDue);
+    return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", refreshIfDue); };
+  }, [boot, nextTriageWake, reload]);
 
   const setScheduleDate = useCallback((d: string) => {
     schedDateRef.current = d;
@@ -371,8 +407,13 @@ export default function App() {
 
   useEffect(() => {
     const onOff = () => setOffline(true);
-    const onServedOffline = () => setOffline(true);
-    const onConfirmedOnline = () => {
+    const onServedOffline = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (detail?.path?.startsWith("/api/state")) setSyncedAt(detail.at || 0);
+      setOffline(true);
+    };
+    const onConfirmedOnline = (event: Event) => {
+      if ((event as CustomEvent).detail?.path?.startsWith("/api/state")) setSyncedAt(Date.now());
       if (navigator.onLine !== false) setOffline(false);
     };
     const onBackOnline = () => {
@@ -606,7 +647,12 @@ export default function App() {
     });
     window.history.replaceState(null, "", `#${c}`);
   }, []);
-  const openDock = useCallback((mode?: "router" | "direct" | "roundtable", target?: string) => {
+  const openCalendarTool = (tool: CalendarTool) => {
+    setCalendarTool(tool);
+    go("schedule");
+  };
+  const openDock = useCallback((mode?: "router" | "direct" | "roundtable", target?: string, messageId?: number) => {
+    setFocusMessage(messageId);
     if (mode) setDockMode(mode);
     if (target) setDockTarget(target);
     setDockOpen(true);
@@ -619,6 +665,8 @@ export default function App() {
   const setHome = useCallback((tz: string) => { void api("/api/me/preferences", "PATCH", { home_timezone: tz }).then(() => reload()); }, [reload]);
   const logout = async () => {
     await api("/api/auth/logout", "POST").catch(() => undefined);
+    const id = userId.current;
+    if (id !== null && !isTemporaryDevice()) await clearPrivateInbox(id).catch(() => undefined);
     await clearAllOfflineCaches();
     clearSession();
   };
@@ -725,8 +773,12 @@ export default function App() {
       const writableTrips = state.projects.filter((p) => p.domain === "trip" && p.role !== "viewer");
       const page = agentPage.current;
       const selected = page?.userId === state.user.id && page.cabin === "trips" ? page.selection : undefined;
-      const trip = selected?.project_id ? writableTrips.find((p) => p.id === selected.project_id) : writableTrips[0];
-      if (!trip) return;
+      const trip = selected?.project_id ? writableTrips.find((p) => p.id === selected.project_id) : undefined;
+      if (!trip || offline) {
+        setQuickImportInit({text});
+        setQuickImportOpen(true);
+        return;
+      }
       void api<{ draft: BookingDraft }>(`/api/trips/${trip.id}/ingest/parse`, "POST", { text })
         .then(({ draft }) => {
           if (userId.current !== state.user.id) return;
@@ -737,7 +789,7 @@ export default function App() {
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [boot, state]);
+  }, [boot, state, offline]);
 
   if (projectToken !== null) {
     return <GuestProjectView token={projectToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
@@ -795,19 +847,19 @@ export default function App() {
     return <LoginView t={t} locale={locale} theme={theme} skin={skin} toggleLang={toggleLang} toggleTheme={toggleTheme} toggleSkin={toggleSkin} onAuthed={enter} />;
   }
 
-  const ctx: Ctx = { agentPage, locale, t, b, state: liveState, reload, run, go, cabin, scheduleDate: scheduleDate || liveState.schedule_date || liveState.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, openTrash, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin, dockMode, offline };
+  const ctx: Ctx = { agentPage, locale, t, b, state: liveState, reload, run, go, cabin, scheduleDate: scheduleDate || liveState.schedule_date || liveState.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, openTrash, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin, dockMode, offline, hideSamples, setHideSamples };
   const trashTotal = liveState.trash_summary?.total ?? 0;
   const lead = liveState.agents.find((a) => a.slug === LEAD[cabin]) ?? liveState.agents[0];
   const perchAgent = dockMode === "direct" ? (liveState.agents.find((a) => a.slug === dockTarget) ?? lead) : lead;
-  const pending = liveState.triage.filter((i) => i.tier === "action").length;
+  const pending = pendingCount;
   const incomingFriends = liveState.connections?.incoming_requests.length ?? 0;
   const unreadChat = dockOpen || seenMsgId < 0
     ? 0
     : liveState.messages.filter((m) => m.sender === "agent" && m.id > seenMsgId).length;
   const group = NAV.find((n) => n.id === cabin)!.group;
   const tz = liveState.timezones;
-  const shield = liveState.travel_shield;
-  const View = { triage: TriageView, schedule: ScheduleView, work: WorkView, trips: TripsView, ledger: LedgerView, life: LifeView, connections: ConnectionsView, agents: AgentsView }[cabin];
+  const validMobileNav = Array.isArray(mobileNav) && mobileNav.length === 4 && new Set(mobileNav).size === 4 && mobileNav.every(isCabin) ? mobileNav : (["triage", "schedule", "work", "trips"] as Cabin[]);
+  const View = cabin === "schedule" ? null : { triage: TriageView, work: WorkView, trips: TripsView, ledger: LedgerView, life: LifeView, connections: ConnectionsView, agents: AgentsView }[cabin];
 
   return (
     <AppContext.Provider value={ctx}>
@@ -837,7 +889,7 @@ export default function App() {
                 <button
                   type="button"
                   className="rail-utility rail-utility-trash"
-                  onClick={() => openTrash("all")}
+                  onClick={() => openTrash(cabin)}
                   title={t("trashTitle")}
                   aria-label={t("trashTitle")}
                 >
@@ -873,14 +925,8 @@ export default function App() {
                 </button>
               </div>
               <span className="topbar-sep" aria-hidden="true" />
-              <div className="clocks" aria-label={t("clocks")}>
-                <span className="clock-capsule" title={`${tzCity(tz.home, locale)} · ${tz.home.offset}`}>
-                  <span className="clock-seg"><TzDot state={tz.home.state} /><b>{tzCity(tz.home, locale)}</b><span className="tnum">{tz.home.local_time}</span></span>
-                  <span className="clock-seg sec"><TzDot state={tz.secondary.state} /><b>{tzCity(tz.secondary, locale)}</b><span className="tnum">{tz.secondary.local_time}</span></span>
-                </span>
-                {shield && <button type="button" className="clock-shield" onClick={() => go("trips")}>{t(tripStatusLabel(shield), { n: shield.days_until })}</button>}
-                {offline && <span className="badge pin">{t("offlineBadge")}</span>}
-              </div>
+              <button type="button" className="top-pill today-timezone-link" onClick={() => openCalendarTool("timezones")} aria-label={t("todayTimezones")} title={t("todayTimezones")}><Globe size={14} /><span>{t("todayTimezones")}</span></button>
+              {offline && <span className="badge pin">{t("offlineBadge")}</span>}
               <div className="grow" />
               <button type="button" className="top-pill cmd-btn" onClick={() => setPalette(true)} aria-label={t("cmdk")}><SearchIcon size={14} /><span>{t("cmdkShort")}</span></button>
               <button
@@ -989,12 +1035,19 @@ export default function App() {
                 )}
               </div>
             </header>
+            {offline && <div className="today-sync" role="status">
+              <span>{t("offlineBadge")} · {syncedAt ? t("todaySyncAt",{time:new Date(syncedAt).toLocaleString(locale,{dateStyle:"short",timeStyle:"short"})}) : t("todaySyncNone")}</span>
+              <button type="button" className="today-text-link" onClick={() => void reload()}>{t("todayTrySync")}</button>
+            </div>}
+            {isTemporaryDevice() && !offline && <small className="today-sync" title={t("deviceTempHint")}>{t("deviceTemporary")} · {t("deviceTempHint")}</small>}
             <OrbitFollowBar />
-            <OrbitMainStage cabin={cabin} View={View} onScrolledChange={setMainScrolled} />
+            <OrbitMainStage cabin={cabin} onScrolledChange={setMainScrolled}>
+              {View ? <View /> : <ScheduleView tool={calendarTool} onToolOpened={() => setCalendarTool(null)} />}
+            </OrbitMainStage>
             <div id="trip-desktop-dock-slot" />
           </div>
 
-          <CopilotDock open={dockOpen} onClose={() => setDockOpen(false)} mode={dockMode} setMode={setDockMode} target={dockTarget} setTarget={setDockTarget} />
+          <CopilotDock open={dockOpen} focusMessage={focusMessage} onClose={() => setDockOpen(false)} mode={dockMode} setMode={setDockMode} target={dockTarget} setTarget={setDockTarget} />
         </div>
 
         {perchAgent && (
@@ -1014,19 +1067,25 @@ export default function App() {
 
         <div className="orbit-bottom-bars">
           <div id="trip-phone-dock-slot" />
+          {mobileMore && <div className="today-mobile-menu" role="dialog" aria-label={t("todayMore")}>
+            <div className="today-mobile-menu-head"><strong>{t(navEditing ? "todayCustomizeHint" : "todayMore")}</strong><button type="button" className="btn sm" disabled={navEditing && navDraft.length !== 4} onClick={() => { if (navEditing) { setMobileNav(navDraft); setNavEditing(false); } else { setNavDraft([...validMobileNav]); setNavEditing(true); } }}>{t(navEditing ? "todayDone" : "todayCustomize")}</button></div>
+            <div className="today-mobile-menu-grid">{NAV.filter((n) => navEditing || !validMobileNav.includes(n.id)).map((n) => <button key={n.id} type="button" aria-pressed={navEditing ? navDraft.includes(n.id) : undefined} disabled={navEditing && navDraft.length >= 4 && !navDraft.includes(n.id)} onClick={() => { if (navEditing) setNavDraft((all) => all.includes(n.id) ? all.filter((id) => id !== n.id) : [...all, n.id]); else { setMobileMore(false); go(n.id); } }}><n.icon size={18} /><span>{t(n.key)}</span></button>)}</div>
+          </div>}
           <nav className="bottom-dock" aria-label={t("navMain")}>
-            {NAV.filter((n) => n.id !== "agents" && n.id !== "connections").map((n) => (
-              <button type="button" key={n.id} data-cabin={n.id} aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)}>
-                <n.icon size={22} /><span>{t(n.key)}</span>
+            {validMobileNav.map((id) => { const n = NAV.find((entry) => entry.id === id)!; return (
+              <button type="button" key={n.id} data-cabin={n.id} aria-current={cabin === n.id ? "page" : undefined} onClick={() => { setMobileMore(false); go(n.id); }}>
+                <n.icon size={22} /><span>{t(n.id === "schedule" ? "todayNavSchedule" : n.id === "work" ? "todayNavWork" : n.id === "trips" ? "todayNavTrips" : n.key)}</span>
                 {n.id === "triage" && pending > 0 && <i className="dot tnum">{pending}</i>}
               </button>
-            ))}
+            ); })}
+            <button type="button" aria-expanded={mobileMore} aria-label={t("todayMore")} onClick={() => { setMobileMore((v) => !v); setNavEditing(false); }}><MoreHorizontal size={22} /><span>{t("todayMore")}</span></button>
           </nav>
         </div>
         {palette && (
           <CommandPalette
             onClose={() => setPalette(false)}
-            onReflow={() => void run(() => api("/api/schedule/reflow", "POST"))}
+            onReflow={() => openCalendarTool("reflow")}
+            onTimezones={() => openCalendarTool("timezones")}
             onOpenReleases={openReleases}
           />
         )}
@@ -1155,7 +1214,7 @@ function RailNav({ cabin, go, t, pending, incomingFriends }: { cabin: Cabin; go:
   );
 }
 
-function OrbitMainStage({ cabin, View, onScrolledChange }: { cabin: Cabin; View: () => JSX.Element; onScrolledChange: (fn: (prev: boolean) => boolean) => void }) {
+function OrbitMainStage({ cabin, children, onScrolledChange }: { cabin: Cabin; children: JSX.Element; onScrolledChange: (fn: (prev: boolean) => boolean) => void }) {
   const { isControlling } = useActionBus();
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1208,7 +1267,7 @@ function OrbitMainStage({ cabin, View, onScrolledChange }: { cabin: Cabin; View:
       }}
     >
       <main className={`main${isControlling ? " is-agent-controlling" : ""}`} id="main">
-        <div key={cabin} className="cabin-stage"><View /></div>
+        <div key={cabin} className="cabin-stage">{children}</div>
       </main>
     </div>
   );

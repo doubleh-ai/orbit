@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from server import agent_brain, db, heartbeat, ops, schedule, seed
-from test_orbit_api import app, owner, register
+from test_orbit_api import app, morning_calendar, owner, register
 
 
 @pytest.fixture()
@@ -491,7 +491,7 @@ def test_chat_handles_project_removed_during_gateway_wait(member, monkeypatch):
     assert member.get("/api/state").json()["messages"] == before
 
 
-def test_local_manifest_rechecks_schedule_and_preserves_edited_block(member, monkeypatch):
+def test_local_manifest_rechecks_schedule_and_preserves_edited_block(member, monkeypatch, morning_calendar):
     monkeypatch.setattr("server.llm.try_live_plan", lambda *args: None)
     response = member.post("/api/chat/send", {"message": "Break down the release and schedule a focus block"})
     assert response.status_code == 200, response.text

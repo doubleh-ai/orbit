@@ -7,7 +7,7 @@ import time
 from datetime import date, timedelta
 
 import pytest
-from test_orbit_api import Session, app, owner, register  # noqa: F401
+from test_orbit_api import Session, app, morning_calendar, owner, register  # noqa: F401
 
 
 def test_wave_a_transfer_radar_missing_stay_and_no_kyoto_leak(owner):
@@ -158,7 +158,7 @@ def test_wave_b_vault_subscriptions_and_seat_model_override(owner):
     assert updated_agent["monthly_budget_cny"] == 25.0
 
 
-def test_wave_c_reflow_dry_run_persistent_ics_and_weekly_report(owner):
+def test_wave_c_reflow_dry_run_persistent_ics_and_weekly_report(owner, morning_calendar):
     st = owner.get("/api/state").json()
     today = st["today"]
     # Create an overlapping meeting + focus block

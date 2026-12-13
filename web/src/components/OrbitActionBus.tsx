@@ -156,7 +156,7 @@ function nextFrames(count = 2): Promise<void> {
 export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
   const { go, cabin, setScheduleDate, openRitual, t, b, skin } = useApp();
   const [execMode, setExecModeState] = useState<ExecMode>(() => {
-    try { return localStorage.getItem(EXEC_MODE_KEY) === "fast" ? "fast" : "guided"; } catch { return "guided"; }
+    try { return localStorage.getItem(EXEC_MODE_KEY) === "guided" ? "guided" : "fast"; } catch { return "fast"; }
   });
   const [followEnabled, setFollowEnabledState] = useState<boolean>(() => {
     try { return sessionStorage.getItem(FOLLOW_KEY) !== "0"; } catch { return true; }

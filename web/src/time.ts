@@ -37,6 +37,19 @@ export function dateIn(ms: number, tz: string): string {
   return `${p.year}-${p.month}-${p.day}`;
 }
 
+/** Return null for nonexistent wall times (including spring-forward gaps). */
+export function wallTimeSeconds(value: string, tz: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
+  const [date, time] = value.split("T");
+  const ms = zonedInstant(date, time, tz);
+  return dateIn(ms, tz) === date && clockIn(ms, tz) === time ? ms / 1000 : null;
+}
+
+export function wallTimeField(seconds: number, tz: string) {
+  const ms = seconds * 1000;
+  return dateIn(ms, tz) + "T" + clockIn(ms, tz);
+}
+
 export function offsetLabel(ms: number, tz: string): string {
   const total = Math.round(offsetMs(ms, tz) / 60000);
   const sign = total >= 0 ? "+" : "-";

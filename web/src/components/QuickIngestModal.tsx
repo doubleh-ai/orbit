@@ -1,6 +1,10 @@
-import { useState, type ClipboardEvent } from "react";
-import { Camera, ClipboardPaste, ImagePlus, Sparkles, X } from "lucide-react";
+import { useEffect, useState, type ClipboardEvent } from "react";
+import { Camera, ClipboardPaste, FileText, ImagePlus, Sparkles, X } from "lucide-react";
+import { isTemporaryDevice } from "../devicePrivacy";
+import { localDrafts, removeLocalDraft, savePrivateInbox, type LocalDraft } from "../privateInbox";
 import { api } from "../api";
+import { bookingFile, prepareBookingReview } from "../bookingImport";
+import { isTripPdf, TRIP_FILE_ACCEPT, tripVaultFileFailure } from "../tripVaultUpload";
 import { useApp } from "../ctx";
 import type { Cabin, DocumentVisibility } from "../types";
 import { Modal, Select } from "../ui";
@@ -15,37 +19,14 @@ export interface QuickIngestInitial {
 
 type IngestTarget = "auto" | "booking" | "expense" | "vault" | "task";
 
-const ALLOWED_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
-
-async function compressImage(file: File): Promise<string> {
-  const raw = await new Promise<string>((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
-    reader.onerror = () => resolve("");
-    reader.readAsDataURL(file);
-  });
-  if (!raw) return "";
+function sharedFile(initial?: QuickIngestInitial | null) {
+  if (!initial?.imageDataUrl) return null;
+  const parts = /^data:(image\/(?:png|jpeg|webp)|application\/pdf);base64,(.*)$/i.exec(initial.imageDataUrl);
+  if (!parts) return null;
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("decode"));
-      el.src = raw;
-    });
-    const maxSide = 1920;
-    if (raw.length <= 1_600_000 && img.naturalWidth <= maxSide && img.naturalHeight <= maxSide) return raw;
-    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
-    canvas.height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return raw;
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const out = canvas.toDataURL("image/jpeg", 0.86);
-    return out.length < raw.length ? out : raw;
-  } catch {
-    return raw;
-  }
+    const bytes = Uint8Array.from(atob(parts[2]), (c) => c.charCodeAt(0));
+    return new File([bytes], initial.filename || "attachment." + parts[1].split("/")[1], { type: parts[1] });
+  } catch { return null; }
 }
 
 export function QuickIngestModal({
@@ -59,34 +40,62 @@ export function QuickIngestModal({
   const trips = state.projects.filter((p) => p.domain === "trip" && p.role !== "viewer");
   const [target, setTarget] = useState<IngestTarget>("auto");
   const [tripId, setTripId] = useState<string>(() => {
+    if (initial) return "";
     const page = agentPage.current;
     const selected = cabin === "trips" && page?.userId === state.user.id && page.cabin === cabin
       ? trips.find((trip) => trip.id === page.selection.project_id) : undefined;
-    return String(selected?.id ?? trips[0]?.id ?? "");
+    return String(selected?.id ?? (trips.length === 1 ? trips[0].id : ""));
   });
   const [imageVisibility, setImageVisibility] = useState<DocumentVisibility | null>(null);
   const effectiveVisibility = imageVisibility ?? state.user.trip_document_visibility ?? "private";
   const [text, setText] = useState(initial?.text || "");
-  const [shotName, setShotName] = useState(initial?.filename || "");
-  const [shotData, setShotData] = useState(initial?.imageDataUrl || "");
+  const [file, setFile] = useState(() => sharedFile(initial));
+  const [shotUrl, setShotUrl] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const canChooseSharing = !!shotData && (target === "auto" || target === "booking")
-    && trips.some((trip) => String(trip.id) === tripId);
+  const [inbox, setInbox] = useState<LocalDraft[]>([]);
+  const [activeDraft, setActiveDraft] = useState("");
+  const uid = state.user.id;
+  const destination = trips.find(p => String(p.id) === tripId);
+  useEffect(() => {
+    let live = true;
+    void localDrafts(uid).then(rows => { if (live) setInbox(rows); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [uid]);
+  async function saveLocal() {
+    setSubmitting(true);
+    try {
+      await savePrivateInbox(text, file ? [file] : [], uid, acceptsTrip ? destination?.id : undefined);
+      toast(t("privateInboxSaved"));
+      onClose();
+    } catch { toast(t("tripDraftNotStored")); }
+    finally { setSubmitting(false); }
+  }
+  async function discard(id: string) {
+    try {
+      await removeLocalDraft(uid, id);
+      setInbox(rows => rows.filter(d => d.id !== id));
+      setActiveDraft("");
+    } catch { toast(t("actionFailed")); }
+  }
+  const canChooseSharing = !!file && (target === "auto" || target === "booking");
+  const acceptsTrip = target === "auto" || target === "booking" || target === "expense";
+  const choiceRequired = acceptsTrip && trips.length > 0 && !trips.some((trip) => String(trip.id) === tripId);
+  const invalid = file && tripVaultFileFailure(file);
+  const blocked = submitting || choiceRequired || !!invalid || (!!file && !canChooseSharing) || (!text.trim() && !file)
+    || (target === "expense" && !trips.length);
 
-  async function onPickFile(file: File | undefined) {
-    if (!file) return;
-    if (file.type && !ALLOWED_MIMES.has(file.type)) {
-      toast(t("chatImageFormat"));
-      return;
-    }
-    const dataUrl = await compressImage(file);
-    if (!dataUrl) {
-      toast(t("chatImageInvalid"));
-      return;
-    }
+  useEffect(() => {
+    if (!file || isTripPdf(file)) { setShotUrl(""); return; }
+    const url = URL.createObjectURL(file);
+    setShotUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  function onPickFile(picked: File | undefined) {
+    if (!picked || submitting) return;
+    setActiveDraft("");
     setImageVisibility(null);
-    setShotName(file.name || "capture.png");
-    setShotData(dataUrl);
+    setFile(picked);
   }
 
   async function readFromClipboard() {
@@ -94,10 +103,10 @@ export function QuickIngestModal({
       if (navigator.clipboard && typeof navigator.clipboard.read === "function") {
         const items = await navigator.clipboard.read();
         for (const item of items) {
-          const imgType = item.types.find((tp) => ALLOWED_MIMES.has(tp));
+          const imgType = item.types.find((tp) => TRIP_FILE_ACCEPT.split(",").includes(tp));
           if (imgType) {
             const blob = await item.getType(imgType);
-            const file = new File([blob], "clipboard.png", { type: imgType });
+            const file = new File([blob], "clipboard." + imgType.split("/")[1], { type: imgType });
             await onPickFile(file);
             toast(t("pwaClipboardReadOk"));
             return;
@@ -131,7 +140,7 @@ export function QuickIngestModal({
     const items = e.clipboardData?.items;
     if (!items) return;
     for (const item of Array.from(items)) {
-      if (item.type.startsWith("image/")) {
+      if (item.type.startsWith("image/") || item.type === "application/pdf") {
         const file = item.getAsFile();
         if (file) {
           e.preventDefault();
@@ -143,24 +152,37 @@ export function QuickIngestModal({
   }
 
   async function submit() {
-    if (submitting || (!text.trim() && !shotData)) return;
+    if (blocked) return;
     setSubmitting(true);
     try {
+      if (file && canChooseSharing) {
+        let selected = Number(tripId);
+        if (!selected) {
+          const created = await run(() => api<{ id: number }>("/api/projects", "POST", {
+            domain: "trip", name: t("tripNewImportName"), timezone: state.timezones.home.tz,
+          }));
+          if (!created) return;
+          selected = created.id;
+        }
+        prepareBookingReview({ draftId: activeDraft, uid: state.user.id, tripId: selected, upload: bookingFile(file), text: text.trim(), visibility: effectiveVisibility });
+        onClose();
+        go("trips");
+        return;
+      }
       const res = await run(() =>
         api<{ ok: boolean; kind: string; cabin: Cabin; summary: string; trip_id?: number; document_id?: string | null; ids?: number[] }>(
           "/api/pwa/quick-ingest",
           "POST",
           {
             text: text.trim(),
-            image_data_url: shotData,
-            filename: shotName,
             target,
-            trip_id: tripId ? Number(tripId) : null,
-            visibility: canChooseSharing ? effectiveVisibility : "private",
+            trip_id: acceptsTrip && tripId ? Number(tripId) : null,
+            visibility: "private",
           },
         ),
       );
       if (res) {
+        if (activeDraft && !inbox.find(d => d.id === activeDraft)?.file) await discard(activeDraft);
         if (res.trip_id) {
           try { sessionStorage.setItem("orbit.focus_trip_id", String(res.trip_id)); } catch { /* ignore */ }
         }
@@ -186,7 +208,24 @@ export function QuickIngestModal({
   return (
     <Modal title={t("pwaQuickImportTitle")} closeLabel={t("close")} onClose={onClose}>
       <div className="stack">
-        <p className="muted small">{t("pwaQuickImportHint")}</p>
+        <p className="muted small">{t("tripQuickHint")}</p>
+        {inbox.length > 0 && <details className="private-inbox small">
+          <summary>{t("privateInboxTitle")} · {inbox.length}</summary>
+          <p>{t("privateInboxHint")}</p>
+          <div className="private-inbox-list">
+            {inbox.map(d => <div key={d.id} className="private-inbox-item">
+              <div>
+                <strong>{d.file?.name || d.text.slice(0, 60)}</strong>
+                <p className="muted">{new Date(d.created).toLocaleString(locale)}</p>
+              </div>
+              <button type="button" className="btn sm" disabled={submitting || !!file || !!text.trim()} onClick={() => {
+                setText(d.text); setFile(d.file ?? null); setTripId(String(d.tripId ?? ""));
+                setTarget("auto"); setImageVisibility("private"); setActiveDraft(d.id);
+              }}>{t("privateInboxOpen")}</button>
+              <button type="button" className="btn ghost sm" disabled={submitting} onClick={() => void discard(d.id)}>{t("privateInboxRemove")}</button>
+            </div>)}
+          </div>
+        </details>}
         <div className="chips">
           {targets.map((tg) => (
             <button
@@ -200,17 +239,24 @@ export function QuickIngestModal({
             </button>
           ))}
         </div>
-        {(target === "auto" || target === "booking" || target === "expense") && trips.length > 0 && (
+        {acceptsTrip && trips.length > 0 && (
           <div className="field">
             <span>{t("pwaTargetTrip")}</span>
             <Select
               ariaLabel={t("pwaTargetTrip")}
               value={tripId}
               onChange={(id) => { setTripId(id); setImageVisibility(null); }}
-              options={trips.map((p) => ({ value: String(p.id), label: b(p.name) }))}
+              options={[{ value: "", label: t("tripSelectFirst") }, ...trips.map((p) => ({ value: String(p.id), label: b(p.name) + (p.start_date ? " · " + p.start_date : "") }))]}
             />
           </div>
         )}
+        {acceptsTrip && destination && <p className="small muted">
+          {destination.visibility === "private" ? t("tripOnlyPrivate") :
+            t("tripTargetPeople") + " · " + destination.members.map(m => m.display_name || m.username).join("、")}
+          {canChooseSharing && <> · {t("tripPrivateFileHint")}</>}
+        </p>}
+        {target === "expense" && !trips.length && <p className="small muted">{t("noTrips")}</p>}
+        {canChooseSharing && <p className="small muted">{t("tripFileQuickHint")}</p>}
         {canChooseSharing && (
           <TripVisibilityChoice label={t("tripFileVisibility")} value={effectiveVisibility} onChange={setImageVisibility} />
         )}
@@ -223,23 +269,25 @@ export function QuickIngestModal({
           placeholder={t("pwaQuickImportPh")}
           autoFocus
         />
-        {shotData && (
+        {file && (
           <div className="import-shot-bar">
-            <img src={shotData} alt={shotName || t("pwaPickPhoto")} className="import-shot-thumb" />
+            {shotUrl ? <img src={shotUrl} alt={file.name} className="import-shot-thumb" /> : <FileText size={18} />}
             <div className="import-shot-meta">
-              <strong>{shotName || t("pwaPickPhoto")}</strong>
-              <span className="muted small">{Math.max(1, Math.round((shotData.length * 0.75) / 1024))} KB</span>
+              <strong>{file.name}</strong>
+              <span className="muted small">{Math.max(1, Math.round(file.size / 1024))} KB</span>
             </div>
             <button
               type="button"
               className="icon-btn sm"
-              onClick={() => { setShotName(""); setShotData(""); }}
+              onClick={() => { setFile(null); setImageVisibility(null); }}
               aria-label={t("clearShot")}
             >
               <X size={14} strokeWidth={1.7} />
             </button>
           </div>
         )}
+        {invalid && <p role="alert" className="notice warn small">{t(invalid.reason)}</p>}
+        {file && !canChooseSharing && <p role="alert" className="notice warn small">{t("tripTextOnlyTarget")}</p>}
         <div className="row-gap wrap">
           <label className="btn sm upload-btn">
             <Camera size={14} strokeWidth={1.75} /> {t("cameraCapture")}
@@ -251,10 +299,10 @@ export function QuickIngestModal({
             />
           </label>
           <label className="btn sm upload-btn">
-            <ImagePlus size={14} strokeWidth={1.75} /> {t("photoLibrary")}
+            <ImagePlus size={14} strokeWidth={1.75} /> {t("importPdfOrImage")}
             <input
               type="file"
-              accept="image/png,image/jpeg,image/webp"
+              accept={TRIP_FILE_ACCEPT}
               onChange={(e) => { void onPickFile(e.target.files?.[0]); e.target.value = ""; }}
             />
           </label>
@@ -270,13 +318,15 @@ export function QuickIngestModal({
             <ClipboardPaste size={14} strokeWidth={1.75} /> {t("pwaReadClipboard")}
           </button>
           <div className="grow" />
+          {!isTemporaryDevice() && <button type="button" className="btn sm" title={t("privateInboxHint")}
+            disabled={submitting || (!file && !text.trim()) || !!invalid} onClick={() => void saveLocal()}>{t("privateInboxSave")}</button>}
           <button
             type="button"
             className="btn primary"
-            disabled={submitting || (!text.trim() && !shotData)}
+            disabled={blocked}
             onClick={() => void submit()}
           >
-            <Sparkles size={14} strokeWidth={1.75} /> {submitting ? t("parsing") : t("pwaQuickImportRun")}
+            <Sparkles size={14} strokeWidth={1.75} /> {submitting ? t("parsing") : file ? t(trips.length ? "tripOrderReview" : "tripCreateImport") : t("pwaQuickImportRun")}
           </button>
         </div>
       </div>

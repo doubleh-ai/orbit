@@ -1,0 +1,126 @@
+"""Small, explicit private requests that do not require a cloud planner."""
+
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from . import agent_brain, seed, timezones
+
+
+_ZONES = {timezones.city_name(zone)["zh"] + "时间": zone for zone in timezones.COMMON_TIMEZONES}
+_ZONES.update({timezones.city_name(zone)["en"].lower() + " time": zone for zone in timezones.COMMON_TIMEZONES})
+_ZONES.update({"日本时间": "Asia/Tokyo", "北京时间": "Asia/Shanghai", "中国时间": "Asia/Shanghai"})
+
+
+@dataclass(frozen=True)
+class Reminder:
+    title: str
+    when: datetime | None
+
+
+def read_only(text: str) -> bool:
+    return bool(re.search(
+        r"只(?:告诉我|查询|看一下|读|看看)|(?:别|不要|不用|不许|无需|禁止|先不|暂不)(?:再|帮我|给我|自动|直接|替我|\s)*"
+        r"(?:加|增|建|新建|创建|提醒|记|写|录|安排|排|提交|保存|导入|更新|修改|删除|动)|"
+        r"\b(?:do not|don['’]t|never)\s+(?:add|create|save|schedule|book|edit|change|log|record|delete|remind)\b",
+        text, re.I,
+    ))
+
+
+def unsupported_change(text: str) -> bool:
+    return bool(re.match(
+        r"^(?:请|麻烦|帮我|给我|\s)*(?:取消|删除|撤销|推迟|改期|我(?:今天|现在)?(?:很|太|有点)?累|"
+        r"(?:cancel|delete|undo|postpone|reschedule)\b)", text, re.I,
+    ))
+
+
+def _number(token: str) -> int:
+    if token.isdigit():
+        return int(token)
+    if token in ("a", "an", "one"):
+        return 1
+    if token == "两":
+        return 2
+    digits = "零一二三四五六七八九"
+    if token in digits and len(token) == 1:
+        return digits.index(token)
+    if re.fullmatch("[一二三四五六七八九]?十[一二三四五六七八九]?", token):
+        a, b = token.split("十")
+        return (digits.index(a) if a else 1) * 10 + (digits.index(b) if b else 0)
+    return -1
+
+
+def reminder(text: str, zone: str, now: datetime | None = None) -> Reminder | None:
+    """An explicit request creates an in-app reminder. Never guess an incomplete or ambiguous time."""
+    keyword = re.search(r"提醒我|\bremind me\b", text, re.I)
+    if not keyword or re.search(r"[?？]|能不能|可不可以|会不会|可以吗|别提醒|不要提醒|\b(?:can|could|would) you\b", text, re.I):
+        return None
+    prefix = re.split(r"[，。！!,;\n；]", text[:keyword.start()])[-1]
+    suffix = re.split(r"[，。！!,;\n；]", text[keyword.end():].strip(" ，,。:："))[0]
+    segment = (prefix + " " + suffix).strip().lower()
+    # Resolve tomorrow in the named zone, not the device zone. Never infer a zone from
+    # a destination or contact in the body of the reminder.
+    named = [label for label in _ZONES if label in segment]
+    if len(named) > 1:
+        return Reminder("", None)
+    if named:
+        zone = _ZONES[named[0]]
+        segment = segment.replace(named[0], "")
+    here = ZoneInfo(zone)
+    now = (now or datetime.now(UTC)).astimezone(here)
+    unclear = Reminder("", None)
+    if re.search(r"每天|每周|每月|每隔|时间|当地|日本|伦敦|东京|北京|上海|纽约|[年月日号]|\b(?:utc|gmt|every|daily|weekly)\b", segment):
+        return unclear
+    n = r"(?:\d{1,4}|[零一二三四五六七八九十两]{1,3}|one|an?)"
+    delta = re.search(rf"({n}|半)\s*(?:个)?(分钟|小时)后|\bin\s+({n})\s+(minutes?|hours?)\b", segment)
+    absolute = re.search(rf"({n})(?:点(?:(半|\d{{1,2}})分?)?|[:：](\d{{2}}))\s*(am|pm)?", segment)
+    if delta:
+        if absolute:
+            return unclear
+        amount, unit = delta[1] or delta[3], delta[2] or delta[4]
+        hours = unit.startswith(("小时", "hour"))
+        minutes = 30 if amount == "半" and hours else _number(amount) * (60 if hours else 1)
+        if not 0 < minutes <= 7 * 1440:
+            return unclear
+        when = (now.astimezone(UTC) + timedelta(minutes=minutes)).astimezone(here)
+    elif absolute:
+        hour = _number(absolute[1])
+        minute = 30 if absolute[2] == "半" else int(absolute[2] or absolute[3] or 0)
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            return unclear
+        if hour < 12 and (absolute[4] == "pm" or re.search("下午|傍晚|晚上|今晚|明晚|中午|tonight", segment)):
+            hour += 12
+        if hour == 12 and absolute[4] == "am":
+            hour = 0
+        day = agent_brain.requested_day(segment, now.date())
+        when = datetime(day.year, day.month, day.day, hour, minute, tzinfo=here)
+        if (when <= now or when.utcoffset() != when.replace(fold=1).utcoffset()
+                or when.astimezone(UTC).astimezone(here) != when):
+            return unclear
+    else:
+        return unclear
+    # Only the thing to do belongs on the card, not the entire conversation.
+    match = delta or absolute
+    title = segment[match.end():].strip(" ，。:：,").removeprefix("to ").strip()
+    if not title or re.match(r"^(?:后|或者|还是|和|到|再过|[-–~]|\d)", title):
+        return unclear
+    return Reminder(suffix[-len(title):][:150], when)
+
+
+def set_reminder(db, user, request: Reminder, gear: str) -> tuple[str, str]:
+    when = request.when
+    if not when or when.timestamp() <= datetime.now(UTC).timestamp():
+        return ("还没设提醒。请给我一个明确的未来时间和事项，例如「30 分钟后提醒我打电话」。",
+                "No reminder set. Include a future time and an action, like “Remind me in 30 minutes to call home”.")
+    if gear == "shadow":
+        return "观察模式下未设置提醒。", "No reminder set in observation mode."
+    label = f"{when:%Y-%m-%d %H:%M} · {when.tzinfo}"
+    if str(when.tzinfo) != user["home_timezone"]:
+        home = when.astimezone(ZoneInfo(user["home_timezone"]))
+        label += f" / {home:%Y-%m-%d %H:%M} · {home.tzinfo}"
+    item = seed.add_triage(db, user["id"], "action", "navi", "personal_reminder",
+                           request.title, request.title, [label], [label])
+    db.execute("UPDATE triage_items SET status='snoozed',wake_at=? WHERE id=?", (int(when.timestamp()), item))
+    return (f"已设私人提醒「{request.title}」，{label} 在「今天」显示。可在「稍后」取消，仅应用内提醒。",
+            f"Private reminder set for {label} in Today: {request.title}. In-app only. Cancel it under Snoozed.")

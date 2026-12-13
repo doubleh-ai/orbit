@@ -1,14 +1,17 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   Check, Cloud, Copy, Download, ExternalLink, Eye, FileText, FolderArchive, HardDrive,
   Image as ImageIcon, KeyRound, Link2, Lock, Pencil, Plus, RefreshCw, Share2, Trash2, Unlink, Upload, UserPlus, Users,
 } from "lucide-react";
+import { keepEdit, readEdit } from "../privateInbox";
 import { ApiError, api } from "../api";
+import { bookingFile, uploadTripDocument } from "../bookingImport";
 import { useApp } from "../ctx";
+import { uploadStatusLabel, type UploadStatus } from "../uploadUi";
 import { linkedTripItemIds } from "../tripDocuments";
-import { tripVaultFileFailure, tripVaultRequestFailure, type TripVaultUploadFailure } from "../tripVaultUpload";
+import { TRIP_FILE_ACCEPT, isTripPdf, tripVaultFileFailure, tripVaultRequestFailure } from "../tripVaultUpload";
 import {
-  cacheBlobDirect,
+  currentOfflineEpoch,
   cacheFileUrl,
   cacheTripOfflinePack,
   canonicalFileCacheUrl,
@@ -369,6 +372,51 @@ function RecoverableTripDocuments({ tripId, attachments, onArchived }: {
   );
 }
 
+type VaultUploadJob = {
+  uid: number;
+  id: string;
+  epoch: string;
+  file?: File;
+  name: string;
+  pdf: boolean;
+  visibility: TripUploadFile["visibility"];
+  tripId: number;
+  autoExtract: boolean;
+  transitTraveler?: string;
+  progress: number;
+  status: UploadStatus;
+  reason?: string;
+};
+
+// Keep upload state across tabs and trips, isolated by user and sign-in epoch.
+let queue: VaultUploadJob[] = [];
+const watchers = new Set<() => void>();
+const subscribe = (notify: () => void) => { watchers.add(notify); return () => { watchers.delete(notify); }; };
+function setUploadJobs(update: (jobs: VaultUploadJob[]) => VaultUploadJob[]) {
+  const epoch = currentOfflineEpoch();
+  const next = update(queue).filter(j => j.epoch === epoch);
+  const finished = new Set(next.filter(j => j.status === "done").slice(-12));
+  queue = next.filter(j => j.status !== "done" || finished.has(j));
+  watchers.forEach(notify => notify());
+}
+function useUploads(uid: number) {
+  const jobs = useSyncExternalStore(subscribe, () => queue);
+  const epoch = currentOfflineEpoch();
+  return jobs.filter(j => j.uid === uid && j.epoch === epoch);
+}
+
+export function TripUploadSummary({ visibleTrip }: { visibleTrip: number | null }) {
+  const { state, t, b } = useApp();
+  const jobs = useUploads(state.user.id).filter(j => j.tripId !== visibleTrip && j.status !== "done");
+  const projects = state.projects.filter(p => jobs.some(j => j.tripId === p.id));
+  if (!projects.length) return null;
+  return <div className="notice small" role="status">
+    <strong>{t(visibleTrip ? "tripUploadElsewhere" : "tripVaultUploading")}</strong>
+    {projects.map(p => <p key={p.id} style={{ overflowWrap: "anywhere" }}>{b(p.name)} · {jobs.filter(j => j.tripId === p.id)
+      .map(job => uploadStatusLabel(job, t, "tripVaultErrorRetry")).join(" · ")}</p>)}
+  </div>;
+}
+
 export function TripVaultPanel({
   loadFailed,
   trip,
@@ -404,8 +452,16 @@ export function TripVaultPanel({
   const [togglingVisId, setTogglingVisId] = useState<string | null>(null);
   const { state: appState } = useApp();
   const myUid = appState.user.id;
-  const [uploading, setUploading] = useState(false);
-  const [failedUploads, setFailedUploads] = useState<TripVaultUploadFailure[]>([]);
+  const uploadJobs = useUploads(myUid).filter(j => j.tripId === trip.id);
+  const uploading = uploadJobs.some(j => j.status !== "failed" && j.status !== "done");
+  const completed = uploadJobs.filter(j => j.status === "done").map(j => j.id).join(",");
+  const lastCompleted = useRef("");
+  useEffect(() => {
+    if (completed && lastCompleted.current !== completed) {
+      lastCompleted.current = completed;
+      void Promise.all([onRefreshHub(), onReloadState()]).catch(() => undefined);
+    }
+  }, [completed, onRefreshHub, onReloadState]);
   const [dragging, setDragging] = useState(false);
   const [gdriveOpen, setGdriveOpen] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
@@ -448,53 +504,32 @@ export function TripVaultPanel({
 
   async function handleFiles(files: TripUploadFile[]) {
     setReviewFiles([]);
-    setUploading(true);
-    setFailedUploads([]);
-    const failures: TripVaultUploadFailure[] = [];
-    const fail = (failure: TripVaultUploadFailure) => { failures.push(failure); setFailedUploads([...failures]); };
-    let totalAddedItems = 0;
-    let uploadedCount = 0;
+    const jobs: VaultUploadJob[] = files.map((entry) => ({
+      uid: myUid, ...bookingFile(entry.file), visibility: entry.visibility, name: entry.file.name,
+      pdf: isTripPdf(entry.file),
+      tripId: trip.id, autoExtract, transitTraveler,
+      progress: 0, status: "queued",
+    }));
+    setUploadJobs((current) => [...current, ...jobs]);
+    for (const job of jobs) await uploadOne(job);
+  }
+  async function uploadOne(job: VaultUploadJob) {
+    if (!job.file) return;
+
+    const update = (patch: Partial<VaultUploadJob>) => {
+      setUploadJobs((all) => all.map((item) => item.id === job.id ? { ...item, ...patch } : item));
+    };
+    update({ status: "uploading", progress: 0, reason: "" });
+    const { file, visibility } = job;
+    const invalid = tripVaultFileFailure(file);
+    if (invalid) { update({ status: "failed", reason: invalid.reason }); return; }
     try {
-      for (const { file, visibility } of files) {
-        const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
-        const invalid = tripVaultFileFailure(file);
-        if (invalid) { fail(invalid); continue; }
-        try {
-          const dataUrl = await readFileAsDataUrl(file);
-          const res = await api<{ document: TripDocument; committed_ids: number[] }>(
-            `/api/trips/${trip.id}/documents`,
-            "POST",
-            {
-              filename: file.name,
-              mime_type: isPdf ? "application/pdf" : file.type,
-              data_url: dataUrl,
-              auto_parse: autoExtract,
-              auto_commit: autoExtract,
-              transit_traveler: transitTraveler,
-              visibility,
-            },
-          );
-          uploadedCount++;
-          totalAddedItems += res.committed_ids?.length ?? 0;
-          if (res.document?.file_url) {
-            void cacheBlobDirect(res.document.file_url, file, isPdf ? "application/pdf" : file.type).catch(() => undefined);
-          }
-          if (filter !== "all" && res.document.doc_kind !== filter) setFilter("all");
-        } catch (error) {
-          fail(tripVaultRequestFailure(file, error));
-        }
-      }
-      setFailedUploads(failures);
-      if (uploadedCount > 0) {
-        await Promise.all([onRefreshHub(), onReloadState()]);
-        if (!failures.length) {
-          toast(totalAddedItems > 0 ? t("tripVaultParsedToast", { n: totalAddedItems }) : t("tripVaultUploadedToast"));
-        }
-      }
-      if (failures.length) toast(t("tripVaultUploadResult", { ok: uploadedCount, failed: failures.length }));
-    } finally {
-      setUploading(false);
-    }
+      const doc = await uploadTripDocument({ file, id: job.id, epoch: job.epoch }, myUid, job.tripId, visibility,
+        (progress) => update({ progress, status: progress >= 100 ? "processing" : "uploading" }),
+        job.autoExtract, job.transitTraveler);
+      if (filter !== "all" && doc.doc_kind !== filter) setFilter("all");
+      update({ status: "done", progress: 100, file: undefined });
+    } catch (error) { update({ status: "failed", reason: tripVaultRequestFailure(file, error).reason }); }
   }
 
   async function toggleVisibility(doc: TripDocument) {
@@ -713,7 +748,7 @@ export function TripVaultPanel({
             <span className="muted small">{t("tripVaultDropHint")}</span>
             <input
               type="file"
-              accept="application/pdf,.pdf,image/png,image/jpeg,image/webp"
+              accept={TRIP_FILE_ACCEPT}
               multiple
               disabled={uploading}
               onChange={(e) => {
@@ -724,12 +759,14 @@ export function TripVaultPanel({
           </label>
         )}
 
-        {failedUploads.length > 0 && (
-          <div role="status" className="notice warn small">
-            <strong>{t("tripVaultFailedUploads")}</strong>
-            <ul>{failedUploads.map((failure, index) => <li key={index} style={{ overflowWrap: "anywhere" }}><strong>{failure.name}</strong> · {t(failure.reason)}</li>)}</ul>
-          </div>
-        )}
+        <p className="muted small">{t("uploadResumeTripHint")}</p>
+        {uploadJobs.length > 0 && <div className="notice small" aria-live="polite">
+          {uploadJobs.map((job) => <div key={job.id} style={{ overflowWrap: "anywhere", marginBottom: 8 }}>
+            <strong>{job.name}</strong> · {t(job.visibility === "private" ? "tripDocPrivateBadge" : "tripDocSharedBadge")} · {job.pdf ? "PDF" : t("uploadKindImage")} · {uploadStatusLabel(job, t, "tripVaultErrorRetry")}
+            {job.status === "uploading" && <progress max={100} value={job.progress} aria-label={job.name} />}
+            {job.status === "failed" && canWrite && <button type="button" className="btn sm" disabled={uploading} onClick={() => void uploadOne(job)}>{t("weekRetry")}</button>}
+          </div>)}
+        </div>}
         {hub && <TripVaultFilters docs={docs} filter={filter} onChange={setFilter} t={t} />}
 
         {!hub ? (
@@ -856,6 +893,9 @@ export function TripVaultPanel({
 
       {reviewFiles.length > 0 && (
         <TripFileReview files={reviewFiles} initial={defaultVisibility} acceptLabel={t("tripUploadConfirmed")}
+          hint={[t("pwaTargetTrip"), b(trip.name), t(autoExtract ? "tripVaultAutoExtract" : "tripTabVaultShort"),
+            trip.visibility === "shared" ? trip.members.map(m => m.display_name || m.username).join("、") : t("tripOnlyPrivate"),
+            autoExtract && trip.visibility === "shared" ? t("tripPrivateFileHint") : ""].filter(Boolean).join(" · ")}
           onAccept={(entries) => void handleFiles(entries)} onClose={() => setReviewFiles([])} />
       )}
       {canWrite && !!hub?.recoverable_attachments?.length && (
@@ -928,11 +968,27 @@ export function TripVaultPanel({
   );
 }
 
-export function TripTodoEditModal({ todo, t, onSave, onClose }: {
+export function TripConflict({ latest, adopt, retain, t }: {
+  latest: string; adopt: () => void; retain: () => void; t: (key: string) => string;
+}) {
+  return <div className="notice warn stack" role="alert">
+    <strong>{t("tripVersionConflict")}</strong>
+    <p style={{ maxHeight: "26vh", overflow: "auto", overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{latest}</p>
+    <div className="row-gap wrap">
+      <button type="button" className="btn sm" onClick={adopt}>{t("tripCompareUseNew")}</button>
+      <button type="button" className="btn sm" onClick={retain}>{t("tripCompareKeepMine")}</button>
+    </div>
+  </div>;
+}
+
+export function TripTodoEditModal({ todo, latest, t, onSave, onClose }: {
+  latest?: TripTodo;
   todo: TripTodo; t: (key: string, vars?: Record<string, string | number>) => string;
-  onSave: (changes: { title: string; stage: TripTodoStage; assignee: string; due_date: string }) => Promise<void>;
+  onSave: (changes: { base_version?: string; title: string; stage: TripTodoStage; assignee: string; due_date: string }) => Promise<void>;
   onClose: () => void;
 }) {
+  const [base, setBase] = useState(todo.version);
+  const stale = !!latest && !!base && latest.version !== base;
   const [title, setTitle] = useState(todo.title);
   const [stage, setStage] = useState(todo.stage);
   const [assignee, setAssignee] = useState(todo.assignee);
@@ -942,19 +998,22 @@ export function TripTodoEditModal({ todo, t, onSave, onClose }: {
   return <Modal title={t("tripTodoEdit")} closeLabel={t("close")} onClose={() => { if (!saving) onClose(); }}>
     <form className="stack" onSubmit={async (event) => {
       event.preventDefault();
-      if (saving || !title.trim()) return;
+      if (saving || stale || !title.trim()) return;
       setSaving(true); setFailed(false);
-      try { await onSave({ title: title.trim(), stage, assignee: assignee.trim(), due_date: dueDate }); onClose(); }
+      try { await onSave({ base_version: base, title: title.trim(), stage, assignee: assignee.trim(), due_date: dueDate }); onClose(); }
       catch { setFailed(true); }
       finally { setSaving(false); }
     }}>
+      {stale && <TripConflict t={t} latest={[latest.title, t(TODO_STAGE_FILTERS.find(option => option.id === latest.stage)!.labelKey), latest.assignee, latest.due_date].filter(Boolean).join(" · ")}
+        adopt={() => { setBase(latest.version); setTitle(latest.title); setStage(latest.stage); setAssignee(latest.assignee); setDueDate(latest.due_date); setFailed(false); }}
+        retain={() => { setBase(latest.version); setFailed(false); }} />}
       <label className="field"><span>{t("tripTodoTitleLabel")}</span><input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} required autoFocus /></label>
       <div className="field"><span>{t("tripTodoStageLabel")}</span><Select ariaLabel={t("tripTodoStageLabel")} value={stage} onChange={(v) => setStage(v as TripTodoStage)}
         options={TODO_STAGE_FILTERS.filter((item) => item.id !== "all").map((item) => ({ value: item.id, label: t(item.labelKey) }))} /></div>
       <label className="field"><span>{t("tripTodoAssigneePh")}</span><input value={assignee} onChange={(event) => setAssignee(event.target.value)} maxLength={60} /></label>
       <label className="field"><span>{t("tripTodoDueLabel")}</span><input type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} /></label>
-      {failed && <p role="alert" className="small">{t("tripTodoSaveFailed")}</p>}
-      <div className="row-gap end"><button type="button" className="btn" disabled={saving} onClick={onClose}>{t("cancel")}</button><button className="btn primary" disabled={saving || !title.trim()}>{t("saveChanges")}</button></div>
+      {failed && !stale && <p role="alert" className="small">{t("tripTodoSaveFailed")}</p>}
+      <div className="row-gap end"><button type="button" className="btn" disabled={saving} onClick={onClose}>{t("cancel")}</button><button className="btn primary" disabled={saving || stale || !title.trim()}>{t("saveChanges")}</button></div>
     </form>
   </Modal>;
 }
@@ -987,6 +1046,21 @@ export function TripTodosMemoPanel({
   const [editingMemo, setEditingMemo] = useState(false);
   const [memoDraft, setMemoDraft] = useState(memo.body_md);
   const [savingMemo, setSavingMemo] = useState(false);
+  const [memoBase, setMemoBase] = useState(hub?.memo?.version);
+  const memoConflict = !!memoBase && !!hub && memoBase !== hub.memo.version;
+  const { state } = useApp();
+  const uid = state.user.id;
+  const memoKey = "memo." + tripId;
+  type Draft = { draft: string; base?: string };
+  const [recovered, setRecovered] = useState<Draft>();
+  useEffect(() => {
+    let live = true;
+    void readEdit<Draft>(uid, memoKey).then(d => { if (live) setRecovered(d); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [uid, memoKey]);
+  function adoptMemo() {
+    setMemoBase(hub?.memo.version); setMemoDraft(memo.body_md); setEditingMemo(true);
+  }
 
   const todos = hub?.todos ?? [];
   const openCount = todos.filter((td) => !td.done).length;
@@ -1014,10 +1088,13 @@ export function TripTodosMemoPanel({
   async function toggleTodo(td: TripTodo) {
     if (!canWrite) return;
     try {
-      await api(`/api/trips/${tripId}/todos/${td.id}`, "PATCH", { done: !td.done });
+      await api(`/api/trips/${tripId}/todos/${td.id}`, "PATCH", { done: !td.done, base_version: td.version });
       await onRefreshHub();
-    } catch {
-      toast(t("actionFailed"));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        await onRefreshHub();
+        toast(t("tripVersionConflict"));
+      } else toast(t("actionFailed"));
     }
   }
 
@@ -1032,14 +1109,25 @@ export function TripTodosMemoPanel({
   }
 
   async function saveMemo() {
+    if (memoConflict || !hub) return;
     setSavingMemo(true);
     try {
-      await api(`/api/trips/${tripId}/memo`, "PUT", { body_md: memoDraft });
+      await api(`/api/trips/${tripId}/memo`, "PUT", { body_md: memoDraft, base_version: memoBase });
+      await keepEdit(uid, memoKey, null).catch(() => undefined);
+      setRecovered(undefined);
       await onRefreshHub();
       setEditingMemo(false);
       toast(t("tripMemoSavedToast"));
-    } catch {
-      toast(t("actionFailed"));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) await onRefreshHub();
+      else if (err instanceof TypeError || !navigator.onLine || (err instanceof ApiError && !err.status)) {
+        const saved = { draft: memoDraft, base: memoBase };
+        try {
+          await keepEdit(uid, memoKey, saved);
+          setRecovered(saved);
+          toast(t("tripDraftKept"));
+        } catch { toast(t("tripDraftNotStored")); }
+      } else toast(t("actionFailed"));
     } finally {
       setSavingMemo(false);
     }
@@ -1047,8 +1135,9 @@ export function TripTodosMemoPanel({
 
   return (
     <div className="trip-todos-memo-grid">
-      {editingTodo && <TripTodoEditModal todo={editingTodo} t={t} onClose={() => setEditingTodo(null)} onSave={async (changes) => {
-        await api(`/api/trips/${tripId}/todos/${editingTodo.id}`, "PATCH", changes);
+      {editingTodo && <TripTodoEditModal todo={editingTodo} latest={todos.find(td => td.id === editingTodo.id)} t={t} onClose={() => setEditingTodo(null)} onSave={async (changes) => {
+        try { await api(`/api/trips/${tripId}/todos/${editingTodo.id}`, "PATCH", changes); }
+        catch (err) { if (err instanceof ApiError && err.status === 409) await onRefreshHub(); throw err; }
         await onRefreshHub();
       }} />}
       <section className="card pad stack">
@@ -1152,22 +1241,23 @@ export function TripTodosMemoPanel({
               {memo.updated_by ? t("tripMemoUpdatedMeta", { who: memo.updated_by }) : t("tripMemoSubtitle")}
             </p>
           </div>
-          {canWrite && !editingMemo && (
+          {canWrite && !!hub && !editingMemo && (
             <button
               type="button"
               className="btn sm"
-              onClick={() => {
-                setMemoDraft(memo.body_md);
-                setEditingMemo(true);
-              }}
+              onClick={adoptMemo}
             >
               <Pencil size={13} strokeWidth={1.75} /> {t("tripMemoEditBtn")}
             </button>
           )}
         </div>
 
+        {canWrite && hub && recovered && !editingMemo && <button type="button" className="btn sm" onClick={() => {
+          setMemoDraft(recovered.draft); setMemoBase(recovered.base); setEditingMemo(true);
+        }}>{t("tripDraftRestore")}</button>}
         {editingMemo ? (
           <div className="stack">
+            {memoConflict && <TripConflict t={t} latest={memo.body_md} adopt={adoptMemo} retain={() => setMemoBase(hub?.memo.version)} />}
             <textarea
               className="area trip-memo-area"
               rows={9}
@@ -1177,7 +1267,7 @@ export function TripTodosMemoPanel({
             />
             <div className="row-gap end">
               <button type="button" className="btn sm" onClick={() => setEditingMemo(false)} disabled={savingMemo}>{t("cancel")}</button>
-              <button type="button" className="btn primary sm" onClick={() => void saveMemo()} disabled={savingMemo}>
+              <button type="button" className="btn primary sm" onClick={() => void saveMemo()} disabled={savingMemo || memoConflict || !hub}>
                 <Check size={14} strokeWidth={1.9} /> {t("tripMemoSaveBtn")}
               </button>
             </div>

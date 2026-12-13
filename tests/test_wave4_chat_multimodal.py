@@ -294,7 +294,10 @@ def test_history_and_single_call_roundtable_stream(owner, monkeypatch):
     assert not done["action_results"] and all(msg["action"] is None for msg in done["messages"][-3:])
     assert len(calls) == 2
     wire = json.loads(calls[1]["payload"]["messages"][-1]["content"])
-    assert wire["seats"] == ["navi", "tempo", "roam"] and len(wire["history"]["recent_turns"]) == 4
+    assert wire["seats"] == ["navi", "tempo", "roam"]
+    # Keep the two shared turns, but never forward another seat's private conversations.
+    assert [turn["mode"] for turn in wire["history"]["recent_turns"]] == ["router", "router"]
+    assert "deployment window" not in json.dumps(wire["history"])
     ledger = _result(owner.get("/api/state"))["llm_ledger"]
     (live_roundtable,) = (row for row in ledger if row["mode"] == "roundtable" and row["model"] == "gpt-4o-mini")
     assert live_roundtable["prompt_tokens"] == 100

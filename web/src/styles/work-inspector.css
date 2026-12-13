@@ -20,7 +20,12 @@
 }
 .work-projects .chip svg { flex: none; }
 .work-projects .chip span { overflow: hidden; text-overflow: ellipsis; }
-.work-new-proj-btn { height: 30px; }
+.work-top-actions .btn.sm { min-height: 34px; }
+@container main-area (max-width: 620px) {
+  .work-top-actions .work-more-btn { width: 34px; padding-inline: 0; }
+  .work-top-actions .btn.sm { min-height: 36px; }
+  .work-view .work-context-bar .proj-head .grow { min-width: 0; overflow-wrap: anywhere; }
+}
 .work-top-actions { align-items: center; gap: 4px 6px; }
 .work-mobile-trash { display: none; }
 @media (max-width: 639px) {

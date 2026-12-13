@@ -188,7 +188,7 @@ def overlaps(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
 
 
 def block_row(row) -> dict:
-    return {"id": row["id"], "date": row["date"], "start": row["start_time"], "end": row["end_time"],
+    return {"is_sample": bool(row["is_sample"]) if "is_sample" in row.keys() else False, "id": row["id"], "date": row["date"], "start": row["start_time"], "end": row["end_time"],
             "task_id": row["task_id"], "title": {"zh": row["title_zh"], "en": row["title_en"]},
             "track": row["track"], "kind": row["kind"], "source": row["source"],
             "agent": row["agent_slug"], "conflict": bool(row["conflict"])}
@@ -328,6 +328,7 @@ def recompute_conflicts(db, user_id: int, day: str) -> int:
     ).fetchall()
     fixed = [(minutes(r["start_time"]), minutes(r["end_time"])) for r in rows if r["kind"] in ("external_cal", "meeting")]
     fixed += [(minutes(b["start"]), minutes(b["end"])) for b in trip_schedule_blocks(db, user_id, day, day)]
+    fixed += memory_blocked_windows(db, user_id, day)
     count = 0
     for r in rows:
         flag = 0
@@ -340,38 +341,77 @@ def recompute_conflicts(db, user_id: int, day: str) -> int:
     return count
 
 
+def blocks_for_day(db, uid: int, day: str, home: str) -> list[dict]:
+    blocks = [block_row(b) for b in db.execute(
+        "SELECT * FROM schedule_blocks WHERE user_id=? AND date=? ORDER BY start_time,id", (uid, day),
+    )]
+    blocks.extend(trip_schedule_blocks(db, uid, day, day, home))
+    blocks.sort(key=lambda b: (minutes(b["start"]), 0 if b["id"] < 0 else 1, abs(b["id"])))
+    return blocks
+
+
+def _local_now(db, user_id: int) -> datetime:
+    return datetime.now(ZoneInfo(_user_home_tz(db, user_id)))
+
+
+def _first_minute(day: str, now: datetime) -> int:
+    """Lower bound for automatic moves, rounded up to the next quarter hour."""
+    today = now.date().isoformat()
+    if day != today:
+        return 1440 if day < today else 0
+    return ((now.hour * 60 + now.minute) // 15 + 1) * 15
+
+
 def reflow(db, user_id: int, day: str, day_end: str = "21:00", *, dry_run: bool = False) -> dict:
     """Move conflicting focus blocks to the earliest free window; keep duration and order."""
     if not dry_run:
         recompute_conflicts(db, user_id, day)
     rows = db.execute(
-        "SELECT * FROM schedule_blocks WHERE user_id=? AND date=? AND track='human' ORDER BY start_time", (user_id, day)
+        "SELECT b.*,t.project_id FROM schedule_blocks b LEFT JOIN tasks t ON t.id=b.task_id "
+        "WHERE b.user_id=? AND b.date=? AND b.track='human' ORDER BY b.start_time,b.id", (user_id, day)
     ).fetchall()
-    fixed = [(minutes(r["start_time"]), minutes(r["end_time"])) for r in rows if r["kind"] in ("external_cal", "meeting")]
+    fixed = [(minutes(r["start_time"]), minutes(r["end_time"])) for r in rows if r["kind"] != "focus"]
     fixed += [(minutes(b["start"]), minutes(b["end"])) for b in trip_schedule_blocks(db, user_id, day, day)]
+    rules = {pid: (memory_blocked_windows(db, user_id, day, project_id=pid),
+                   memory_blocked_windows(db, user_id, day, project_id=pid, soft=True))
+             for pid in {r["project_id"] for r in rows if r["kind"] == "focus"}}
     conflict_ids = {
         r["id"] for r in rows
-        if r["kind"] == "focus" and (r["conflict"] or any(overlaps(minutes(r["start_time"]), minutes(r["end_time"]), fs, fe) for fs, fe in fixed))
+        if r["kind"] == "focus" and (r["conflict"] or any(
+            overlaps(minutes(r["start_time"]), minutes(r["end_time"]), fs, fe)
+            for fs, fe in fixed + rules[r["project_id"]][0]
+        ))
     }
-    busy = [(minutes(r["start_time"]), minutes(r["end_time"]), r["id"]) for r in rows if r["id"] not in conflict_ids]
-    busy += [(fs, fe, -1) for fs, fe in fixed]
+    busy = [(minutes(r["start_time"]), minutes(r["end_time"]), r["id"]) for r in rows if r["kind"] == "focus"]
+    earliest = _first_minute(day, _local_now(db, user_id))
     limit = minutes(day_end)
     moved, unresolved, changes = [], [], []
+    # Moving a block on the same date preserves focus minutes. Keep other reservations
+    # until moved successfully, so a failed move cannot invalidate an earlier success.
     for r in rows:
         if r["id"] not in conflict_ids:
             continue
         length = minutes(r["end_time"]) - minutes(r["start_time"])
-        cursor = minutes(r["start_time"])
+        cursor = max(earliest, minutes(r["start_time"]))
+        hard, soft = rules[r["project_id"]]
+        booked = fixed + hard + [(a, b) for a, b, key in busy if key != r["id"]]
         placed = None
         while cursor + length <= limit:
-            hit = next((b for b in busy if overlaps(cursor, cursor + length, b[0], b[1])), None)
-            if hit is None:
+            hit = next((b for b in booked if overlaps(cursor, cursor + length, *b)), None)
+            if hit:
+                cursor = hit[1]
+                continue
+            preference = next((b for b in soft if overlaps(cursor, cursor + length, *b)), None)
+            if preference is None:
                 placed = cursor
                 break
-            cursor = hit[1]
+            if placed is None:
+                placed = cursor
+            cursor = preference[1]
         if placed is None:
             unresolved.append(r["id"])
             continue
+        busy = [slot for slot in busy if slot[2] != r["id"]]
         new_start, new_end = clock(placed), clock(placed + length)
         if not dry_run:
             db.execute("UPDATE schedule_blocks SET start_time=?, end_time=?, conflict=0 WHERE id=?",
@@ -430,21 +470,24 @@ def ics_feed(rows, calendar_token: str, tz: str = "Asia/Shanghai") -> str:
     return "\r\n".join(lines) + "\r\n"
 
 
-def memory_blocked_windows(db, user_id: int, day: str) -> list[tuple[int, int]]:
-    """Read active schedule rules as half-open minute windows on the user's local day."""
+def memory_blocked_windows(db, user_id: int, day: str, *, project_id=None, soft=False) -> list[tuple[int, int]]:
+    """Resolve time-bounded rules. An exception can only open a preference, never a booked slot."""
+    from .agent_brain import scoped_memories
     weekday = date.fromisoformat(day).weekday()
-    rows = db.execute(
-        "SELECT rule_json FROM companion_memories WHERE user_id=? AND active=1 "
-        "AND category IN ('preference','schedule_rule') AND TRIM(rule_json) NOT IN ('', '{}')",
-        (user_id,),
-    ).fetchall()
+    zone = ZoneInfo(_user_home_tz(db, user_id))
+    rows = scoped_memories(db, user_id, project_id, day)
+    exceptions = []
     windows = []
     for row in rows:
+        if row["category"] not in ("preference", "schedule_rule"):
+            continue
         try:
             rule = json.loads(row["rule_json"])
         except (TypeError, ValueError):
             continue
         if not isinstance(rule, dict):
+            continue
+        if day < str(rule.get("valid_from", "")) or day > str(rule.get("valid_until", "9999-12-31")):
             continue
         days = rule.get("blocked_weekdays")
         if not isinstance(days, list) or not any(type(day) is int and day == weekday for day in days):
@@ -453,33 +496,47 @@ def memory_blocked_windows(db, user_id: int, day: str) -> list[tuple[int, int]]:
         if start is None and type(rule.get("after_hour")) is int:
             start = rule["after_hour"] * 60
         if type(start) is int and type(end) is int and 0 <= start < end <= 1440:
-            windows.append((start, end))
+            if row["expires_at"]:
+                expiry = datetime.fromtimestamp(row["expires_at"], zone)
+                if day > expiry.date().isoformat():
+                    continue
+                if day == expiry.date().isoformat():
+                    end = min(end, expiry.hour * 60 + expiry.minute)
+            if start >= end:
+                continue
+            if row["exception"]:
+                exceptions.append((start, end))
+            elif bool(rule.get("soft")) == soft:
+                windows.append((start, end))
+    for lo, hi in exceptions:
+        windows = [(a, b) for start, end in windows
+                   for a, b in ((start, min(end, lo)), (max(start, hi), end)) if a < b]
     return windows
 
 
-def _busy_windows(db, user_id: int, day: str, exclude_block_id: int | None = None) -> list[tuple[int, int]]:
+def _busy_windows(db, user_id: int, day: str, exclude_block_id: int | None = None, project_id=None) -> list[tuple[int, int]]:
     rows = db.execute(
         "SELECT id, start_time, end_time FROM schedule_blocks WHERE user_id=? AND date=? AND track='human'",
         (user_id, day),
     ).fetchall()
     busy = [(minutes(r["start_time"]), minutes(r["end_time"])) for r in rows if r["id"] != exclude_block_id]
     busy += [(minutes(b["start"]), minutes(b["end"])) for b in trip_schedule_blocks(db, user_id, day, day)]
-    return sorted(busy + memory_blocked_windows(db, user_id, day))
+    return sorted(busy + memory_blocked_windows(db, user_id, day, project_id=project_id))
 
 
-def is_slot_free(db, user_id: int, day: str, start: str, end: str, exclude_block_id: int | None = None) -> bool:
+def is_slot_free(db, user_id: int, day: str, start: str, end: str, exclude_block_id: int | None = None, *, project_id=None) -> bool:
     start_min, end_min = minutes(start), minutes(end)
     return 0 <= start_min < end_min <= 1440 and not any(
         overlaps(start_min, end_min, busy_start, busy_end)
-        for busy_start, busy_end in _busy_windows(db, user_id, day, exclude_block_id)
+        for busy_start, busy_end in _busy_windows(db, user_id, day, exclude_block_id, project_id)
     )
 
 
-def find_free_slots(db, user_id: int, day: str, duration_min: int = 60, day_start: str = "09:00", day_end: str = "20:30") -> list[dict]:
+def find_free_slots(db, user_id: int, day: str, duration_min: int = 60, day_start: str = "09:00", day_end: str = "20:30", *, project_id=None) -> list[dict]:
     """Return non-overlapping slots avoiding personal calendar blocks and active memory rules."""
     if duration_min <= 0:
         return []
-    busy = _busy_windows(db, user_id, day)
+    busy = _busy_windows(db, user_id, day, project_id=project_id)
     cursor = minutes(day_start)
     limit = minutes(day_end)
     slots: list[dict] = []
@@ -490,7 +547,39 @@ def find_free_slots(db, user_id: int, day: str, duration_min: int = 60, day_star
             cursor += duration_min
         else:
             cursor = hit[1]
+    preferences = memory_blocked_windows(db, user_id, day, soft=True, project_id=project_id)
+    if preferences:
+        slots.sort(key=lambda sl: any(overlaps(minutes(sl["start"]), minutes(sl["end"]), a, b) for a, b in preferences))
     return slots
+
+
+def placement_error(db, uid, day, start, end, *, focus=True, project_id=None, local_now=None, exclude_block_id=None):
+    now = local_now or _local_now(db, uid)
+    if day < now.date().isoformat() or (day == now.date().isoformat() and start <= now.strftime("%H:%M")):
+        return "past"
+    if not is_slot_free(db, uid, day, start, end, exclude_block_id, project_id=project_id):
+        return "occupied"
+    if focus:
+        capacity = db.execute("SELECT daily_capacity_hours FROM users WHERE id=?", (uid,)).fetchone()[0]
+        original = db.execute(
+            "SELECT start_time,end_time FROM schedule_blocks WHERE id=? AND user_id=? AND date=? AND kind='focus'",
+            (exclude_block_id, uid, day),
+        ).fetchone() if exclude_block_id is not None else None
+        freed = minutes(original[1]) - minutes(original[0]) if original else 0
+        if round(planned_hours(db, uid, day)*60) - freed + minutes(end) - minutes(start) > round(capacity*60):
+            return "capacity"
+    return None
+
+
+def upcoming_slots(db, user_id: int, day: str, duration_min: int, *, capacity: float | None = None,
+                   day_start: str = "09:00", day_end: str = "20:30", local_now: datetime | None = None, project_id=None) -> list[dict]:
+    """For automatic placement. Keep manual edits and historical calendar queries possible."""
+    earliest = _first_minute(day, local_now or _local_now(db, user_id))
+    if earliest + duration_min > minutes(day_end):
+        return []
+    if capacity is not None and round(planned_hours(db, user_id, day) * 60) + duration_min > round(capacity * 60):
+        return []
+    return find_free_slots(db, user_id, day, duration_min, day_start=max(day_start, clock(earliest)), day_end=day_end, project_id=project_id)
 
 
 def _parse_ics_dt(raw: str, tzid: str | None, target_zone: ZoneInfo) -> datetime | None:
@@ -683,7 +772,7 @@ def shared_schedule_view(
                     })
                 blocks_out.sort(key=lambda b: minutes(b["start"]))
 
-            free_raw = find_free_slots(db, host_uid, day_iso, duration_min=60)[:6]
+            free_raw = upcoming_slots(db, host_uid, day_iso, 60)[:6]
             free_out = []
             for sl in free_raw:
                 vs, delta = timezones.convert_hhmm(sl["start"], host_tz, vtz, day_obj)

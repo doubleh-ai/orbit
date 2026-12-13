@@ -699,7 +699,7 @@ html.dark .month-dot[data-kind="trip"] { background: #6bc4d8; }
   .schedule-combined-nav .seg { order: 2; }
   .schedule-bottom-date { order: 1; display: flex; justify-content: center; }
   .schedule-bottom-date-inner { display: flex; justify-content: center; padding: 4px 0 5px; }
-  body:has(.schedule-bottom-date) .companion-perch { margin-bottom: 84px; }
+  body:has(.schedule-bottom-date) .companion-perch.companion-perch { margin-bottom: 104px; }
   body:has(.schedule-bottom-date) .toast { margin-bottom: 84px; }
   body:has(.schedule-bottom-date) .main { padding-bottom: calc(230px + var(--safe-bottom)); }
 }

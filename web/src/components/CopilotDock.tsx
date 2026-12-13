@@ -1,16 +1,74 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, ArrowUpRight, Camera, Check, ChevronLeft, Download, FileText, FolderArchive, Globe, ImagePlus, MousePointer2, Play, Square, TriangleAlert, Zap } from "lucide-react";
-import { ApiError, api, apiStream } from "../api";
-import { useApp } from "../ctx";
-import { cacheBlobDirect, readOrFetchFileBlob } from "../offlineVault";
+import { ArrowUp, ArrowUpRight, Camera, Check, ChevronLeft, Download, FileText, FolderArchive, Globe, Paperclip, ChevronDown, Play, Square, TriangleAlert } from "lucide-react";
+import { ApiError, api, apiStream, uploadFile, newUploadId, hasPendingUpload, sha256 } from "../api";
+import { uploadFailureReason, uploadStatusLabel, type UploadStatus } from "../uploadUi";
+import { useApp, useChatSelection } from "../ctx";
+import { isTemporaryDevice } from "../devicePrivacy";
+import { savePrivateInbox } from "../privateInbox";
+import { useChatDraft } from "../chatDraft";
+import { cacheBlobDirect, currentOfflineEpoch, readOrFetchFileBlob } from "../offlineVault";
 import { useSwipeDismiss } from "../swipeBack";
 import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, TripArchiveCandidate, ChatStreamPacket, ManifestStep, Message, OrbitUiIntent } from "../types";
-import { Seg, Select } from "../ui";
+import "./ConversationPicker.css";
 import { readUiCache, writeUiCache } from "../uiCache";
 import { MascotAvatar } from "./MascotAvatar";
 import { useActionBus } from "./OrbitActionBus";
 import { VoiceMicButton } from "./VoiceMicButton";
 import { AgentsIcon, ArrowRightIcon, CloseIcon, ConnectionsIcon, LedgerIcon, LifeIcon, ScheduleIcon, TripIcon, UndoIcon, WorkIcon } from "./Icons";
+
+type CancelStatus = "cancelled" | "committed" | "unknown";
+type ActiveChat = {
+  id: string;
+  controller: AbortController;
+  cancellation?: Promise<CancelStatus>;
+};
+
+// Only a digest and random request ID survive a reload. Never duplicate prompts or attachment metadata in storage.
+function retryId(key: string, digest: string | null, inMemoryId?: string) {
+  if (isTemporaryDevice() || !digest) return inMemoryId ?? newUploadId();
+  try {
+    const [savedDigest, savedId] = (sessionStorage.getItem(key) || "").split(":");
+    if (savedDigest === digest && /^[0-9a-f]{32}$/.test(savedId)) return savedId;
+  } catch { /* Same-page retry remains available with storage disabled. */ }
+  const id = inMemoryId ?? newUploadId();
+  try { sessionStorage.setItem(key, digest + ":" + id); } catch { /* in-memory fallback */ }
+  return id;
+}
+
+function pendingId(scope: string): string | undefined {
+  if (isTemporaryDevice()) return;
+  try {
+    const id = sessionStorage.getItem("orbit.chat.retry." + scope)?.split(":")[1];
+    if (id && /^[0-9a-f]{32}$/.test(id)) return id;
+  } catch { /* use memory only */ }
+}
+
+type ChatUploadJob = {
+  id: string;
+  file: File;
+  epoch: string;
+  progress: number;
+  status: UploadStatus;
+  reason?: string;
+};
+
+function UploadJobThumb({ job }: { job: ChatUploadJob }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    if (isPdfFile(job.file)) return;
+    const next = URL.createObjectURL(job.file);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [job.file]);
+  const progress = Math.max(0, Math.min(100, job.progress));
+  return <span className="upload-job-thumb" data-failed={job.status === "failed" || undefined}>
+    {url ? <img src={url} alt="" /> : <FileText size={22} aria-hidden="true" />}
+    {(job.status === "uploading" || job.status === "processing") && <svg className="upload-ring" viewBox="0 0 48 48" aria-hidden="true">
+      <circle className="upload-ring-track" cx="24" cy="24" r="21" />
+      <circle className="upload-ring-value" cx="24" cy="24" r="21" pathLength="100" strokeDasharray={`${progress} 100`} />
+    </svg>}
+  </span>;
+}
 
 export const LEAD: Record<Cabin, string> = { triage: "navi", schedule: "tempo", work: "forge", trips: "roam", ledger: "iggy", life: "iggy", connections: "navi", agents: "navi" };
 
@@ -51,6 +109,7 @@ const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
 };
 
 interface Props {
+  focusMessage?: number;
   open: boolean; onClose: () => void;
   mode: "router" | "direct" | "roundtable"; setMode: (m: "router" | "direct" | "roundtable") => void;
   target: string; setTarget: (slug: string) => void;
@@ -65,18 +124,6 @@ const MAX_IMAGES = 3;
 
 function isPdfFile(file: File): boolean {
   return file.type === PDF_TYPE || /\.pdf$/i.test(file.name || "");
-}
-
-function fileData(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") resolve(reader.result.slice(reader.result.indexOf(",") + 1));
-      else reject(new Error("Image could not be read."));
-    };
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
 }
 
 async function normalizeChatImage(file: File): Promise<File> {
@@ -410,15 +457,51 @@ function TripArchivePrompt({ candidate, messageId, onCloseDock }: { candidate: T
   </section>;
 }
 
-export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }: Props) {
-  const { agentPage, state, t, b, locale, cabin, go, run, reload, toast } = useApp();
+export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target, setTarget }: Props) {
+  const { agentPage, state, t, b, locale, cabin, go, run, reload, toast, offline } = useApp();
   const actionBus = useActionBus();
-  const [text, setText] = useState("");
+  const [temporary, setTemporary] = useState(false);
+  const [archived, setArchived] = useState<{message:Message; scope:string}>();
+  const [sessionMessages, setSessionMessages] = useState<Message[]>([]);
+  const selection = useChatSelection();
+  const ledger = state.ledgers?.find((l) => l.id === selection.ledger_id);
+  const selectedProject = state.projects.find((p) => p.id === selection.project_id);
+  const destination = temporary ? ".temporary" : selection.ledger_id ? ".ledger." + selection.ledger_id
+    : selection.project_id ? ".project." + selection.project_id : cabin === "triage" ? "" : "." + cabin;
+  const [text, setText, draftSnapshot, clearSentDraft] = useChatDraft(state.user.id, mode, target, destination, temporary);
   const [busy, setBusy] = useState(false);
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
-  const [uploading, setUploading] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const pickerToggle = useRef<HTMLButtonElement>(null);
+  const conversationScope = `${state.user.id}:${mode}:${mode === "direct" ? target : ""}`;
+  const attachmentScope = conversationScope + destination;
+  const [attachmentsByScope, setAttachmentsByScope] = useState<Record<string, ChatAttachment[]>>({});
+  const attachments = attachmentsByScope[attachmentScope] || [];
+  const setAttachments = (change: ChatAttachment[] | ((current: ChatAttachment[]) => ChatAttachment[])) => {
+    setAttachmentsByScope((all) => ({ ...all, [attachmentScope]: typeof change === "function" ? change(all[attachmentScope] || []) : change }));
+  };
+  const [uploadingByScope, setUploadingByScope] = useState<Record<string, boolean>>({});
+  const uploading = !!uploadingByScope[attachmentScope];
+  const setUploading = (value: boolean) => setUploadingByScope((all) => ({ ...all, [attachmentScope]: value }));
+  const [jobsByScope, setJobsByScope] = useState<Record<string, ChatUploadJob[]>>({});
+  const uploadJobs = jobsByScope[attachmentScope] || [];
+  const setUploadJobs = (change: ChatUploadJob[] | ((current: ChatUploadJob[]) => ChatUploadJob[])) => {
+    setJobsByScope((all) => ({ ...all, [attachmentScope]: typeof change === "function" ? change(all[attachmentScope] || []) : change }));
+  };
+  const [pendingUpload, setPendingUpload] = useState<{ scope: string; value: boolean } | null>(null);
+  useEffect(() => {
+    let active = true;
+    if (uploadJobs.length === 0) {
+      void hasPendingUpload(attachmentScope).then((value) => {
+        if (active) setPendingUpload({ scope: attachmentScope, value });
+      }).catch(() => { if (active) setPendingUpload({ scope: attachmentScope, value: false }); });
+    }
+    return () => { active = false; };
+  }, [attachmentScope, uploadJobs.length]);
   const [dragging, setDragging] = useState(false);
-  const [error, setError] = useState("");
+  const [errorsByScope, setErrorsByScope] = useState<Record<string, string>>({});
+  const error = errorsByScope[attachmentScope] || "";
+  const setError = (value: string) => setErrorsByScope((all) => ({ ...all, [attachmentScope]: value }));
   const [preview, setPreview] = useState<ChatAttachment | null>(null);
   const [delivered, setDelivered] = useState<Message[]>([]);
   const [optimisticUser, setOptimisticUser] = useState<{ id: number; text: string; attachments: ChatAttachment[] } | null>(null);
@@ -440,8 +523,12 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     try { return localStorage.getItem("orbit.chat_web_search") !== "0"; } catch { return true; }
   });
   const sending = useRef(false);
-  const uploadActive = useRef(false);
-  const abortRef = useRef<AbortController | null>(null);
+  const uploadActive = useRef(new Set<string>());
+  const activeRequest = useRef<ActiveChat | null>(null);
+  // Keep only the latest unanswered payload per thread, in memory, never a second stored copy of the chat.
+  const retryRequests = useRef(new Map<string, { payload: string; id: string; draftVersion: string }>());
+  const receipt = !temporary && !busy && (retryRequests.current.get(attachmentScope)?.id ?? pendingId(attachmentScope));
+  const [checking, setChecking] = useState(false);
   const rawDeltaRef = useRef("");
   const shownLenRef = useRef(0);
   const twFrameRef = useRef<number | null>(null);
@@ -456,13 +543,23 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
   const leadSlug = routedSeat || (mode === "direct" ? target : LEAD[cabin]);
   const lead = state.agents.find((a) => a.slug === leadSlug) ?? state.agents[0];
   const persistedId = state.messages[state.messages.length - 1]?.id ?? 0;
-  const messages = [...state.messages, ...delivered.filter((message) => message.id > persistedId)]
-    .filter((message) => message.mode === mode);
+  const allMessages = [...state.messages, ...delivered.filter((message) => message.id > persistedId)];
+  let directRecipient = "";
+  const messages = temporary ? sessionMessages : allMessages.filter((message) => {
+    if (message.sender === "user") directRecipient = message.mode === "direct" ? (message.meta?.direct_target || message.speaker) : "";
+    const recipient = message.meta?.direct_target || directRecipient;
+    return message.mode === mode && (mode !== "direct" || recipient === target);
+  });
+  const foundFocus = !!focusMessage && messages.some((m) => m.id === focusMessage);
+  if (archived && open && !temporary && !foundFocus && archived.message.id === focusMessage && archived.scope === conversationScope) {
+    messages.unshift(archived.message);
+  }
   const latestId = messages[messages.length - 1]?.id;
   const engine = lastEngine ?? state.llm_gateway;
-  const engineText = engine.mode === "live_gateway" && engine.model ? engine.model : b(engine.label);
-  const engineDetail = engine.reason ? t(`chatReason_${engine.reason}`) : engineText;
-  const disabled = busy || uploading;
+  const engineDetail = engine.reason ? t(`chatReason_${engine.reason}`) : b(engine.label);
+  const recipient = temporary ? t("chatEphemeral") : mode === "roundtable" ? t("modeRound") : lead?.name;
+  const mention = text === "@" || text === "＠";
+  const disabled = busy || uploading || checking;
 
   const scrollToEnd = (force = false) => {
     if (!force && userScrolledUp.current) return;
@@ -484,6 +581,34 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     if (open) scrollToEnd(false);
   }, [latestId, open, stage, shownDelta, seatMessages.length, optimisticUser?.id]);
 
+  useEffect(() => {
+    setArchived(undefined);
+    if (!open || !focusMessage) return;
+    if (temporary) endTemporary();
+    if (foundFocus) return;
+    let active = true;
+    void api<Message>("/api/chat/messages/" + focusMessage).then((message) => {
+      if (!active) return;
+      if (message.mode !== mode || (mode === "direct" && (message.meta?.direct_target || message.speaker) !== target)) {
+        toast(t("chatReceiptExpired"));
+        return;
+      }
+      setArchived({message, scope:conversationScope});
+    }).catch(() => { if (active) toast(t("chatReceiptExpired")); });
+    return () => { active = false; };
+  }, [open, focusMessage]);
+
+  useEffect(() => {
+    if (!open || !focusMessage || (!foundFocus && archived?.message.id !== focusMessage)) return;
+    const frame = window.requestAnimationFrame(() => {
+      const message = bodyRef.current?.querySelector<HTMLElement>('[data-message-id="' + focusMessage + '"]');
+      if (!message) { toast(t("chatReceiptExpired")); return; }
+      userScrolledUp.current = true;
+      message.scrollIntoView({block:"center"});
+      message.focus({preventScroll:true});
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open, focusMessage, foundFocus, archived?.message.id]);
   const stopTypewriter = () => {
     if (twFrameRef.current !== null) {
       window.cancelAnimationFrame(twFrameRef.current);
@@ -513,7 +638,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
 
   useEffect(() => () => {
     stopTypewriter();
-    abortRef.current?.abort();
+    activeRequest.current?.controller.abort();
   }, []);
 
   useEffect(() => {
@@ -579,6 +704,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
       return;
     }
     if (!prevOpenRef.current) return;
+    setPickerOpen(false);
     prevOpenRef.current = false;
     if (closedViaSwipeRef.current || (typeof window !== "undefined" && window.innerWidth > 1080)) {
       closedViaSwipeRef.current = false;
@@ -637,64 +763,179 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     function closeOnEscape(event: KeyboardEvent) {
       if (event.key === "Escape" && !event.defaultPrevented && !previewRef.current?.open) {
         event.preventDefault();
-        onClose();
+        if (pickerOpen) {
+          setPickerOpen(false);
+          pickerToggle.current?.focus();
+        } else {
+          onClose();
+        }
       }
     }
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [open, onClose]);
+  }, [open, onClose, pickerOpen]);
 
-  function pickChatFiles(files: File[]) {
-    if (sending.current || uploadActive.current || !files.length) return;
-    const places = MAX_IMAGES - attachments.length;
-    if (files.length > places) setError("chatImageCount");
-    void addImages(files.slice(0, places));
+  function endTemporary() {
+    setSessionMessages([]);
+    setText("");
+    setTemporary(false);
+    setError("");
+  }
+  useEffect(() => {
+    if (temporary && !open && !busy) endTemporary();
+  }, [open, temporary, busy]);
+  function chooseConversation(next: Props["mode"], slug?: string) {
+    if (disabled) return;
+    if (temporary) endTemporary();
+    if (mention) setText("");
+    setPickerOpen(false);
+    if (slug) setTarget(slug);
+    setMode(next);
+    userScrolledUp.current = false;
+    textareaRef.current?.focus();
+    window.requestAnimationFrame(() => scrollToEnd(true));
   }
 
-  async function addImages(files: File[]) {
-    if (sending.current || uploadActive.current) return;
-    uploadActive.current = true;
-    setUploading(true);
-    setError("");
+  function pickChatFiles(files: File[]) {
+    if (temporary || sending.current || uploadActive.current.has(attachmentScope) || !files.length) return;
+    const places = MAX_IMAGES - attachments.length - uploadJobs.length;
+    setError(files.length > places ? "chatImageCount" : "");
+    const jobs = files.slice(0, Math.max(0, places)).map((file) => ({ file, id: newUploadId(), epoch: currentOfflineEpoch(), progress: 0, status: "queued" as const }));
+    setUploadJobs((current) => [...current, ...jobs]);
+    void addImages(jobs);
+  }
+  async function addImages(jobs: Array<Pick<ChatUploadJob, "file" | "id" | "epoch">>) {
+    if (uploadActive.current.has(attachmentScope) || !jobs.length) return;
+    uploadActive.current.add(attachmentScope); setUploading(true);
     let count = attachments.length;
     let total = attachments.reduce((sum, image) => sum + image.byte_size, 0);
     try {
-      for (const rawFile of files) {
-        if (count >= MAX_IMAGES) { setError("chatImageCount"); break; }
-        const pdf = isPdfFile(rawFile);
-        const file = pdf ? rawFile : await normalizeChatImage(rawFile);
-        const effMime = pdf ? PDF_TYPE : file.type;
-        if (!pdf && !IMAGE_TYPES.includes(effMime)) { setError("chatFileFormat"); continue; }
-        const maxSingle = pdf ? PDF_LIMIT : IMAGE_LIMIT;
-        if (file.size > maxSingle || file.size === 0) { setError(pdf ? "chatPdfSize" : "chatImageSize"); continue; }
-        if (total + file.size > TOTAL_ATTACHMENT_LIMIT) { setError("chatFileTotal"); continue; }
+      for (const job of jobs) {
+        const update = (patch: Partial<ChatUploadJob>) => {
+          setUploadJobs((all) => all.map((item) => item.id === job.id ? { ...item, ...patch } : item));
+        };
+        update({ status: "uploading", progress: 0, reason: "" });
         try {
-          const image = await api<ChatAttachment>("/api/chat/attachments", "POST", {
-            filename: file.name, mime_type: effMime, data_base64: await fileData(file),
-          });
-          void cacheBlobDirect(image.url, file, effMime);
+          const pdf = isPdfFile(job.file);
+          const file = pdf ? job.file : await normalizeChatImage(job.file);
+          const mime = pdf ? PDF_TYPE : file.type;
+          if (!pdf && !IMAGE_TYPES.includes(mime)) throw new Error("chatFileFormat");
+          if (file.size > (pdf ? PDF_LIMIT : IMAGE_LIMIT) || !file.size) throw new Error(pdf ? "chatPdfSize" : "chatImageSize");
+          if (count >= MAX_IMAGES) throw new Error("chatImageCount");
+          if (total + file.size > TOTAL_ATTACHMENT_LIMIT) throw new Error("chatFileTotal");
+          const image = await uploadFile<ChatAttachment>("/api/chat/attachments", file, { filename: file.name, mime_type: mime }, job.id,
+            (progress: number) => update({ progress, status: progress >= 100 ? "processing" : "uploading" }), attachmentScope, job.epoch);
+          void cacheBlobDirect(image.url, file, mime, job.epoch);
           setAttachments((current) => [...current, image]);
-          count++;
-          total += image.byte_size;
+          setUploadJobs((current) => current.filter((item) => item.id !== job.id));
+          count++; total += image.byte_size;
         } catch (issue) {
-          setError(issue instanceof ApiError && issue.status === 422 ? "chatImageInvalid" : "chatUploadFailed");
+          const reason = issue instanceof Error && issue.message.startsWith("chat") ? issue.message : uploadFailureReason(issue);
+          update({ status: "failed", reason });
         }
       }
-    } finally {
-      uploadActive.current = false;
-      setUploading(false);
-    }
+    } finally { uploadActive.current.delete(attachmentScope); setUploading(false); }
   }
 
   function stopStream() {
-    abortRef.current?.abort();
+    const request = activeRequest.current;
+    if (!request || request.cancellation) return;
+    if (temporary) {
+      request.cancellation = Promise.resolve("cancelled");
+      request.controller.abort();
+      return;
+    }
+    setStopping(true);
+    // A closed socket alone does not tell us whether a write was committed.
+    request.cancellation = api<{ status: "cancelled" | "committed" }>(
+      `/api/chat/requests/${request.id}/cancel`, "POST",
+    ).then(({ status }) => {
+      if (status === "cancelled" || status === "committed") {
+        request.controller.abort();
+        return status;
+      }
+      throw new Error("Unknown cancellation status");
+    }).catch(() => {
+      if (activeRequest.current === request) {
+        toast(t("chatStopFailed"));
+        request.cancellation = undefined;
+        setStopping(false);
+      }
+      return "unknown" as const;
+    });
   }
+
+  async function checkDelivery() {
+    if (checking || !receipt || sending.current) return;
+    const draft = draftSnapshot();
+    const attempt = retryRequests.current.get(attachmentScope);
+    const epoch = currentOfflineEpoch();
+    setChecking(true);
+    try {
+      const delivered = await api<{status:"done"|"cancelled"|"missing"; messages?:Message[]}>("/api/chat/requests/" + receipt);
+      if (epoch !== currentOfflineEpoch()) return;
+      if (delivered.status === "missing") { setError("chatNotFound"); return; }
+      const key = "orbit.chat.retry." + attachmentScope;
+      if (retryRequests.current.get(attachmentScope)?.id === receipt) retryRequests.current.delete(attachmentScope);
+      try { if (pendingId(attachmentScope) === receipt) sessionStorage.removeItem(key); } catch { /* memory only */ }
+      setError("");
+      if (delivered.status === "cancelled") { toast(t("chatStopped")); return; }
+      const sent = delivered.messages?.find((m) => m.sender === "user");
+      if (sent) {
+        if ((!attempt || attempt.draftVersion === draft.version) && b(sent.content) === draft.text.trim()) clearSentDraft(draft);
+        const ids = new Set(sent.attachments?.map((a) => a.id));
+        setAttachments((list) => list.filter((a) => !ids.has(a.id)));
+      }
+      await reload();
+      toast(t("chatFound"));
+    } catch { toast(t("actionFailed")); }
+    finally { setChecking(false); }
+  }
+
+  // Reconcile the original id once when the connection or this destination returns.
+  // Only query status here. A missing request is never resubmitted automatically.
+  const lookedUp = useRef<string>();
+  useEffect(() => {
+    if (!receipt || offline) { lookedUp.current = undefined; return; }
+    if (checking || lookedUp.current === receipt) return;
+    lookedUp.current = receipt;
+    void checkDelivery();
+  }, [receipt, offline, checking]);
 
   async function send(message: string) {
     const body = message.trim();
-    if (sending.current || uploadActive.current || (!body && !attachments.length)) return;
+    if (checking || sending.current || (!body && !attachments.length)) return;
+    if (pickerOpen && mention && message === text) return;
+    setPickerOpen(false);
+    const sentDraft = draftSnapshot();
     const draftAttachments = [...attachments];
+    const page = agentPage.current;
+    const active = page?.userId === state.user.id && page.cabin === cabin ? page.selection : {};
+    if (!temporary && (active.project_id !== selection.project_id || active.ledger_id !== selection.ledger_id)) {
+      toast(t("chatScopeMove"));
+      return;
+    }
+    const payload = temporary ? {message:body, temporary:true, web_search:false} : {
+      message: body, mode, cabin, target,
+      project_id: selection.project_id,
+      page_context: selection,
+      attachment_ids: draftAttachments.map((image) => image.id),
+      web_search: webSearch,
+    };
     sending.current = true;
+    const epoch = currentOfflineEpoch();
+    const serialized = JSON.stringify(payload);
+    const digest = await sha256(new TextEncoder().encode(serialized).buffer).catch(() => null);
+    if (epoch !== currentOfflineEpoch()) {
+      sending.current = false;
+      return;
+    }
+    const key = "orbit.chat.retry." + attachmentScope;
+    const previous = retryRequests.current.get(attachmentScope);
+    const id = temporary ? newUploadId() : retryId(key, digest, previous?.payload === serialized ? previous.id : undefined);
+    const request: ActiveChat = { id, controller: new AbortController() };
+    activeRequest.current = request;
+    if (!temporary) retryRequests.current.set(attachmentScope, { payload: serialized, id, draftVersion:sentDraft.version });
     setBusy(true);
     setError("");
     rawDeltaRef.current = "";
@@ -702,57 +943,71 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
     setShownDelta("");
     setSeatMessages([]);
     setStage("routed");
-    setText("");
-    setAttachments([]);
+    setAttachments((current) => current.filter((item) => !draftAttachments.some((sent) => sent.id === item.id)));
     setOptimisticUser({ id: -Date.now(), text: body, attachments: draftAttachments });
     userScrolledUp.current = false;
     window.requestAnimationFrame(() => scrollToEnd(true));
-    const controller = new AbortController();
-    abortRef.current = controller;
     startTypewriter();
+    function clearRetry() {
+      retryRequests.current.delete(attachmentScope);
+      try {
+        if (sessionStorage.getItem(key) === digest + ":" + id) sessionStorage.removeItem(key);
+      } catch { /* in-memory record already cleared */ }
+    }
+    function acknowledge() {
+      clearRetry();
+      if (sentDraft.text === message) clearSentDraft(sentDraft);
+      if (request.cancellation) toast(t("chatStopCommitted"));
+      if (!temporary) void reload();
+    }
     try {
-      const page = agentPage.current;
-      const selection = page?.userId === state.user.id && page.cabin === cabin ? page.selection : {};
-      const result = await apiStream("/api/chat/stream", {
-        message: body,
-        mode,
-        cabin,
-        target,
-        project_id: selection.project_id,
-        page_context: selection,
-        attachment_ids: draftAttachments.map((image) => image.id),
-        web_search: webSearch,
-      }, onPacket, controller.signal);
+      const result = await apiStream("/api/chat/stream", { ...payload, request_id: id }, onPacket, request.controller.signal);
+      acknowledge();
       stopTypewriter();
+      if (temporary) { setSessionMessages(result.messages); setOptimisticUser(null); return; }
       setLastEngine(result.engine);
       setDelivered(result.messages);
       setOptimisticUser(null);
       const newest = result.messages[result.messages.length - 1];
       const intents = newest?.meta?.ui_intents;
-      if (intents?.length) {
+      if (intents?.length && !request.cancellation && !("replayed" in result && result.replayed)) {
         const speakerAgent = state.agents.find((a) => a.slug === newest.speaker);
         actionBus.enqueue(intents, { speaker: speakerAgent?.name || b(newest.speaker_name), onBeforeMobileJump: onClose });
       }
-      void reload();
     } catch (issue) {
       stopTypewriter();
       setOptimisticUser(null);
-      if (issue instanceof DOMException && issue.name === "AbortError") {
+      // The server may send a terminal stream error before the cancel response arrives.
+      const status = request.cancellation && await request.cancellation;
+      if (status === "committed") {
+        acknowledge();
+        return;
+      }
+      if (issue instanceof ApiError && issue.status === 409 && issue.message === "chat already committed, reply no longer available") {
+        acknowledge();
+        toast(t("chatReceiptExpired"));
+        return;
+      }
+      setAttachments((current) => [...draftAttachments.filter((item) => !current.some((entry) => entry.id === item.id)), ...current]);
+      if (status === "cancelled" || (issue instanceof ApiError && issue.status === 409 && issue.message === "chat request cancelled")) {
+        clearRetry();
         toast(t("chatStopped"));
-        void reload();
+      } else if (issue instanceof ApiError && issue.status === 409 && issue.message === "chat request id already used") {
+        clearRetry();
+        setError("chatSendFailed");
+      } else if (issue instanceof ApiError && issue.status === 409 && draftAttachments.length) {
+        setError("chatAttachmentUsed");
+      } else if (issue instanceof ApiError && issue.status === 404 && draftAttachments.length) {
+        setError("chatAttachmentMissing");
       } else {
-        setText((current) => current || message);
-        setAttachments((current) => current.length ? current : draftAttachments);
-        if (issue instanceof ApiError && issue.status === 409 && draftAttachments.length) {
-          setError("chatAttachmentUsed");
-        } else if (issue instanceof ApiError && issue.status === 404 && draftAttachments.length) {
-          setError("chatAttachmentMissing");
-        } else {
-          setError("chatSendFailed");
-        }
+        if (temporary || (issue instanceof ApiError && issue.status < 500)) {
+          clearRetry();
+          setError(temporary ? "chatTempFailed" : "chatSendFailed");
+        } else setError("chatRequestUncertain");
       }
     } finally {
-      abortRef.current = null;
+      activeRequest.current = null;
+      setStopping(false);
       sending.current = false;
       setBusy(false);
       setRoutedSeat("");
@@ -798,6 +1053,10 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
       const result = await run(() => api<{ action_state: string; ui_intents?: OrbitUiIntent[] }>(
         `/api/chat/messages/${m.id}/action`, "POST", { action },
       ));
+      if (result && archived?.message.id === m.id) {
+        setArchived(undefined);
+        void api<Message>("/api/chat/messages/" + m.id).then((message) => setArchived({message,scope:conversationScope})).catch(() => undefined);
+      }
       if (result?.action_state === "applied" || result?.action_state === "undone") {
         setFlash({ id: m.id, state: result.action_state });
       }
@@ -898,69 +1157,49 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           <ChevronLeft size={16} strokeWidth={2.1} aria-hidden="true" />
           <span>{t("backShort")}</span>
         </button>
-        {isRendered && lead && (
-          <MascotAvatar
-            url={lead.avatar_url}
-            animal={lead.animal_id}
-            artStyle="cel"
-            variant="bust"
-            pose={busy ? "work" : "sit"}
-            shape="medallion"
-            name={lead.name}
-            size={32}
-            ring={false}
-            status={busy ? "working" : "idle"}
-          />
-        )}
-        <div className="grow dock-identity">
-          <strong>{lead?.name}</strong>
-          <span className="engine-pill" data-engine={engine.mode} title={engineDetail}
-            aria-label={engineDetail === engineText ? engineText : engineText + " · " + engineDetail}>
-            {engine.mode === "gateway_error"
-              ? <TriangleAlert size={13} strokeWidth={1.65} aria-hidden="true" />
-              : <span className="engine-dot" aria-hidden="true" />}
-            <span className="engine-text">{engineText}</span>
+        <button type="button" className="grow conversation-choice" ref={pickerToggle} aria-expanded={pickerOpen}
+          aria-controls="conversation-picker" aria-label={`${recipient} · ${t("chatChooseMode")}`}
+          disabled={disabled} onClick={() => setPickerOpen(!pickerOpen)}>
+          {isRendered && lead && <MascotAvatar
+            url={lead.avatar_url} animal={lead.animal_id} artStyle="cel" variant="bust"
+            pose={busy ? "work" : "sit"} shape="medallion" name={lead.name}
+            size={32} ring={false} status={busy ? "working" : "idle"}
+          />}
+          <span className="dock-identity">
+            <strong>{recipient}</strong>
+            {!temporary && mode !== "roundtable" && <small>{t(mode === "direct" ? "modeDirect" : "chatAutoMode")}</small>}
           </span>
-        </div>
+          <ChevronDown size={15} strokeWidth={1.65} aria-hidden="true" />
+        </button>
+        {!temporary && engine.mode !== "live_gateway" && (
+          <span className="conversation-local" title={engineDetail} aria-label={engineDetail}>
+            {engine.mode === "gateway_error" && <TriangleAlert size={13} strokeWidth={1.65} aria-hidden="true" />}
+            <span>{engine.mode === "gateway_error" ? t("chatDegraded") : b(engine.label)}</span>
+          </span>
+        )}
         <button ref={closeRef} type="button" className="icon-btn dock-close-btn" onClick={onClose} aria-label={t("close")}><CloseIcon size={18} /></button>
       </header>
       <div className="dock-stream-bar" data-active={busy} aria-hidden="true" />
-      <div className="dock-modes">
-        <div className="dock-toolbar">
-          <Seg value={mode} label={t("agentDock")} onChange={(value) => { if (!busy) setMode(value); }} options={[
-            { id: "router", label: t("modeRouter") }, { id: "direct", label: t("modeDirect") }, { id: "roundtable", label: t("modeRound") },
-          ]} />
-          <div className="dock-exec-pills" role="group" aria-label={t("receiptHeading")}>
-            <button
-              type="button"
-              className="dock-exec-btn"
-              aria-pressed={actionBus.execMode === "guided"}
-              title={t("execGuidedHint")}
-              onClick={() => actionBus.setExecMode("guided")}
-            >
-              <MousePointer2 size={12} strokeWidth={1.65} aria-hidden="true" />
-              <span>{t("execGuidedShort")}</span>
+      <div id="conversation-picker" className="conversation-picker" role="group" aria-label={t("chatChooseMode")} hidden={!pickerOpen}>
+        {pickerOpen && <>
+          <button type="button" aria-pressed={temporary} onClick={() => {
+            if (temporary) endTemporary();
+            else { setTemporary(true); setSessionMessages([]); }
+            setPickerOpen(false);
+          }}><span><strong>{t(temporary ? "chatEphemeralExit" : "chatEphemeral")}</strong><small>{t("chatEphemeralInfo")}</small></span></button>
+          <button type="button" aria-pressed={!temporary && mode === "router"} onClick={() => chooseConversation("router")}>
+            <AgentsIcon size={18} /><span><strong>{t("chatAutoMode")}</strong><small>{t("chatAutoHint")}</small></span>
+          </button>
+          {state.agents.map((a) => (
+            <button type="button" key={a.slug} aria-pressed={!temporary && mode === "direct" && target === a.slug} onClick={() => chooseConversation("direct", a.slug)}>
+              <MascotAvatar name={a.name} url={a.avatar_url} animal={a.animal_id} size={26} variant="bust" motionMode="still" ring={false} />
+              <span><strong>{a.name}</strong><small>{b(a.role)}</small></span>
             </button>
-            <button
-              type="button"
-              className="dock-exec-btn"
-              aria-pressed={actionBus.execMode === "fast"}
-              title={t("execFastHint")}
-              onClick={() => actionBus.setExecMode("fast")}
-            >
-              <Zap size={12} strokeWidth={1.65} aria-hidden="true" />
-              <span>{t("execFastShort")}</span>
-            </button>
-          </div>
-        </div>
-        {mode === "direct" && (
-          <Select
-            ariaLabel={t("target")}
-            value={target}
-            onChange={(value) => { if (!busy) setTarget(value); }}
-            options={state.agents.map((a) => ({ value: a.slug, label: `${a.name} · ${b(a.role)}` }))}
-          />
-        )}
+          ))}
+          <button type="button" aria-pressed={!temporary && mode === "roundtable"} onClick={() => chooseConversation("roundtable")}>
+            <ConnectionsIcon size={18} /><span><strong>{t("modeRound")}</strong><small>{t("chatRoundHint")}</small></span>
+          </button>
+        </>}
       </div>
       <div
         ref={bodyRef}
@@ -971,7 +1210,8 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           userScrolledUp.current = el.scrollHeight - el.scrollTop - el.clientHeight > 80;
         }}
       >
-        {messages.length === 0 && !optimisticUser && (
+        {temporary && !messages.length && <p className="small muted">{t("chatEphemeralInfo")}</p>}
+        {!temporary && messages.length === 0 && !optimisticUser && (
           <div className="starters">
             <p className="muted">{t("dockIntro", { name: lead?.name ?? "" })}</p>
             {STARTERS[cabin].map((s) => (
@@ -999,7 +1239,7 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
               )}
             </div>
           ) : (
-            <div key={m.id} className="msg agent">
+            <div key={m.id} className="msg agent" data-message-id={m.id} tabIndex={-1}>
               <div className="msg-head">
                 {agent && <MascotAvatar url={agent.avatar_url} name={agent.name} size={24} ring={false} />}
                 <strong>{agent?.name || b(m.speaker_name)}</strong>
@@ -1236,6 +1476,21 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           pickChatFiles(files);
         }}>
         <div className="dock-composer-box">
+          {receipt && <button type="button" className="today-text-link" disabled={checking || offline} onClick={() => void checkDelivery()}>{t("chatRetryCheck")}</button>}
+          {temporary && <button type="button" className="today-text-link" disabled={busy} onClick={endTemporary}>{t("chatEphemeralExit")}</button>}
+          {!temporary && (ledger || selectedProject || offline || text.trim()) && <div className="chat-destination">
+            <div><span>{ledger ? b(ledger.name) : selectedProject ? b(selectedProject.name) : recipient}</span>
+              {offline && !isTemporaryDevice() && <small role="status">{t("chatPrivateOnly")}</small>}
+            </div>
+            {text.trim() && !busy && !attachments.length && !isTemporaryDevice() && <button type="button" className="today-text-link" onClick={async () => {
+              const sent = draftSnapshot();
+              try {
+                await savePrivateInbox(text, [], state.user.id, selectedProject?.domain === "trip" ? selectedProject.id : undefined);
+                clearSentDraft(sent);
+                toast(t("chatPrivateHint"));
+              } catch { toast(t("actionFailed")); }
+            }}>{t("chatPrivateStore")}</button>}
+          </div>}
           {!!attachments.length && (
             <ul className="dock-attachments">
               {attachments.map((image) => (
@@ -1250,14 +1505,24 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
               ))}
             </ul>
           )}
+          {(uploadJobs.length > 0 || (pendingUpload?.scope === attachmentScope && pendingUpload.value)) && <p className="muted small">{t("uploadResumeChatHint")}</p>}
+          {!!uploadJobs.length && <div className="dock-upload-jobs" aria-live="polite">{uploadJobs.map((job) => <div key={job.id} className="dock-upload-job">
+            <UploadJobThumb job={job} /><span>{job.file.name} · {isPdfFile(job.file) ? "PDF" : t("uploadKindImage")} · {uploadStatusLabel(job, t, "chatUploadFailed")}</span>
+            {job.status === "uploading" && <progress max={100} value={job.progress} aria-label={job.file.name} />}
+            {job.status === "failed" && <><button type="button" className="btn sm" disabled={uploading} onClick={() => void addImages([job])}>{t("weekRetry")}</button><button type="button" className="btn sm" onClick={() => setUploadJobs((all) => all.filter((item) => item.id !== job.id))}>{t("delete")}</button></>}
+          </div>)}</div>}
           <textarea
             ref={textareaRef}
             value={text}
             rows={1}
-            onChange={(event) => setText(event.target.value)}
-            placeholder={t("chatPh")}
+            onChange={(event) => {
+              const value = event.target.value;
+              setText(value);
+              setPickerOpen(!disabled && (value === "@" || value === "＠"));
+            }}
+            placeholder={t(temporary ? "chatTempPlaceholder" : "chatAsk")}
             maxLength={2000}
-            aria-label={t("chatPh")}
+            aria-label={t("chatAsk")}
             enterKeyHint="send"
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
@@ -1268,13 +1533,13 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
           />
           {error && <p className="chat-error" role="alert">{t(error)}</p>}
           <div className="dock-composer-actions">
-            <label
+            {!temporary && <><label
               className="icon-btn dock-attach-btn"
               data-disabled={(disabled || attachments.length >= MAX_IMAGES) || undefined}
               aria-label={t("chatAddFiles")}
               title={t("chatAddFiles")}
             >
-              <ImagePlus size={18} strokeWidth={1.65} aria-hidden="true" />
+              <Paperclip size={18} strokeWidth={1.65} aria-hidden="true" />
               <input
                 ref={fileRef}
                 className="dock-file-overlay"
@@ -1327,10 +1592,11 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
               <Globe size={13} strokeWidth={1.8} aria-hidden="true" />
               <span>{t("chatWebSearch")}</span>
             </button>
+            </>}
             {uploading && <span className="muted small" role="status">{t("chatUploading")}</span>}
             {dragging && <span className="muted small">{t("chatDropFiles")}</span>}
             <div className="dock-composer-right">
-              <VoiceMicButton
+              {!temporary && <VoiceMicButton
                 compact
                 locale={locale}
                 contextHint="chat"
@@ -1338,11 +1604,11 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                 t={t}
                 onTranscript={(tr) => setText((cur) => (cur ? `${cur} ${tr}` : tr))}
                 onError={(msg) => toast(msg)}
-              />
+              />}
               {busy ? (
-                <button type="button" className="btn sm dock-stop-btn" onMouseDown={(event) => event.preventDefault()} onClick={stopStream}>
+                <button type="button" className="btn sm dock-stop-btn" disabled={stopping} onMouseDown={(event) => event.preventDefault()} onClick={stopStream}>
                   <Square size={11} strokeWidth={1.8} fill="currentColor" aria-hidden="true" />
-                  <span>{t("stopGen")}</span>
+                  <span>{t(stopping ? "chatStopPending" : "stopGen")}</span>
                 </button>
               ) : (
                 <button
@@ -1350,10 +1616,10 @@ export function CopilotDock({ open, onClose, mode, setMode, target, setTarget }:
                   className="dock-send-circle"
                   aria-label={t("send")}
                   title={t("send")}
-                  disabled={uploading || (!text.trim() && !attachments.length)}
+                  disabled={checking || (!text.trim() && !attachments.length)}
                   onMouseDown={(event) => event.preventDefault()}
                   onTouchEnd={(event) => {
-                    if (!uploading && !busy && (text.trim() || attachments.length)) {
+                    if (!busy && (text.trim() || attachments.length)) {
                       event.preventDefault();
                       void send(text);
                     }

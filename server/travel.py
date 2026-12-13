@@ -390,9 +390,14 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * math.asin(min(1.0, math.sqrt(a)))
 
 
+def is_flight_estimate(badge):
+    return (badge or "").strip().upper() in {"DIRECT-AM", "DIRECT-PM", "DIRECT-EVE"}
+
+
 def search_flights(origin_q: str, dest_q: str, travel_date: str = "") -> dict:
-    o = resolve_airport(origin_q) or ("KIX", AIRPORTS["KIX"])
-    d = resolve_airport(dest_q) or ("PVG", AIRPORTS["PVG"])
+    o, d = resolve_airport(origin_q), resolve_airport(dest_q)
+    if not o or not d or o[0] == d[0]:
+        raise ValueError("Choose two different known airports")
     ocode, oinfo = o
     dcode, dinfo = d
     day = travel_date if re.match(r"^\d{4}-\d{2}-\d{2}$", travel_date or "") else date.today().isoformat()
@@ -413,6 +418,7 @@ def search_flights(origin_q: str, dest_q: str, travel_date: str = "") -> dict:
         arrive, offset = _compute_arrival(item["depart"], item["dur"], oinfo["tz"], dinfo["tz"], day)
         flights.append({
             "badge": item["badge"],
+            "source": source, "verified_booking": False,
             "carrier": {"zh": item["carrier_zh"], "en": item["carrier_en"]},
             "origin_code": ocode,
             "dest_code": dcode,
@@ -1621,7 +1627,7 @@ def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
     for e in expenses:
         cur = str(e.get("currency") or "CNY").upper()
         rate = FX_TO_CNY.get(cur, 1.0)
-        cny = round(float(e["amount"]) * rate, 2)
+        cny = e["locked_cny"] if e.get("locked_cny") is not None else round(float(e["amount"]) * rate, 2)
         total_cny += cny
         paid[e["payer"]] = round(paid.get(e["payer"], 0.0) + cny, 2)
         raw_bens = e.get("beneficiaries")
@@ -1631,11 +1637,19 @@ def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
             except (TypeError, ValueError):
                 raw_bens = []
         bens = [u for u in (raw_bens or []) if isinstance(u, str) and u in paid]
+        weights = {}
+        if e.get("split_mode") in ("shares", "exact"):
+            weights = {k:w for k,w in json.loads(e.get("splits_json") or "{}").items()
+                       if k in paid and isinstance(w,(int,float)) and w>0}
+        if weights:
+            bens = list(weights)
+        if not bens and e.get("split_mode") == "reimburse":
+            bens = [u for u in people if u != e["payer"]]
         if not bens:
             bens = list(people)
-        each = cny / len(bens)
+        total_weight = sum(weights.values()) if weights else len(bens)
         for u in bens:
-            owed[u] = round(owed.get(u, 0.0) + each, 4)
+            owed[u] = round(owed.get(u, 0.0) + cny * weights.get(u,1) / total_weight, 4)
         enriched.append({
             "id": e["id"],
             "project_id": e["project_id"],
@@ -1649,19 +1663,19 @@ def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
         })
     share = round(total_cny / len(people), 2) if people else 0.0
     balances = {p: round(paid[p] - owed[p], 2) for p in people}
-    debtors = [[p, -bal] for p, bal in balances.items() if bal < -0.5]
-    creditors = [[p, bal] for p, bal in balances.items() if bal > 0.5]
+    debtors = [[p, -bal] for p, bal in balances.items() if bal <= -0.01]
+    creditors = [[p, bal] for p, bal in balances.items() if bal >= 0.01]
     settlements: list[dict] = []
     i = j = 0
     while i < len(debtors) and j < len(creditors):
         amt = round(min(debtors[i][1], creditors[j][1]), 2)
-        if amt >= 0.5:
+        if amt >= 0.01:
             settlements.append({"from_user": debtors[i][0], "to_user": creditors[j][0], "amount_cny": amt})
         debtors[i][1] -= amt
         creditors[j][1] -= amt
-        if debtors[i][1] < 0.5:
+        if debtors[i][1] < 0.005:
             i += 1
-        if creditors[j][1] < 0.5:
+        if creditors[j][1] < 0.005:
             j += 1
     return {
         "total_cny": round(total_cny, 2),

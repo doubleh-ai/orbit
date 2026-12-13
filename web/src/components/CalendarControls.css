@@ -1,0 +1,101 @@
+/* Tabs and the date slider move into CabinSectionNav's portal on phones. */
+.personal-calendar.stack-lg { gap: 12px; }
+.personal-calendar .schedule-toolbar { gap: 8px; }
+.personal-calendar .schedule-navigation:empty { display: none; }
+.calendar-actions, .calendar-context, .calendar-conflict {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 6px;
+}
+.calendar-actions > .btn {
+  min-height: 34px;
+  padding: 6px 11px;
+  gap: 6px;
+}
+.calendar-actions > .btn[aria-expanded="true"],
+.calendar-options > .btn:is([aria-pressed="true"], [aria-expanded="true"]) {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.calendar-context { gap: 0 18px; color: var(--text2); font-size: 13px; }
+.calendar-context > *, .calendar-conflict .link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+}
+.calendar-context button[aria-expanded="true"] { text-decoration: underline; text-underline-offset: 4px; }
+.personal-calendar .calendar-conflict { gap: 0 14px; padding: 6px 12px; font-size: 13px; }
+.calendar-conflict > span { margin-inline-end: auto; }
+.calendar-tools:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-block: 8px 2px;
+  border-top: 1px solid var(--border);
+}
+.calendar-options, .calendar-hours {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+  gap: 6px;
+}
+.calendar-options > .btn {
+  min-width: 0;
+  min-height: 36px;
+  padding: 5px;
+  white-space: normal;
+  line-height: 1.35;
+}
+.calendar-options > .btn svg { flex: none; }
+.calendar-hours { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.calendar-new .field, .calendar-new input { min-width: 0; width: 100%; }
+.calendar-new [role="alert"] { color: var(--amber); }
+.personal-calendar .pool-grid { max-height: min(290px, 36vh); overflow-y: auto; }
+
+/* Header and timeline always share the same gutters, even with just one track. */
+.personal-calendar .tl-wrap {
+  --home-width: 55px;
+  --second-width: 65px;
+  --clock-columns: var(--home-width);
+  --tracks: 1;
+}
+.personal-calendar .tl-wrap[data-compare="true"] { --clock-columns: var(--home-width) var(--second-width); }
+.personal-calendar .tl-wrap[data-duty="true"] { --tracks: 2; }
+.personal-calendar .tl-head { grid-template-columns: var(--clock-columns) repeat(var(--tracks), minmax(0, 1fr)); align-items: center; }
+.personal-calendar .tl-head > span { min-width: 0; overflow-wrap: anywhere; line-height: 1.2; }
+.personal-calendar .tl { grid-template-columns: var(--clock-columns) minmax(0, 1fr); }
+.personal-calendar .tl-tracks { grid-template-columns: repeat(var(--tracks), minmax(0, 1fr)); }
+@container main-area (max-width: 760px) {
+  .calendar-actions { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .calendar-actions > .btn { min-width: 0; padding-inline: 4px; gap: 4px; min-height: 36px; }
+  .calendar-context { justify-content: space-between; }
+}
+@media (max-width: 639px) {
+  .personal-calendar.stack-lg { gap: 9px; }
+  .personal-calendar .schedule-toolbar { gap: 5px; }
+  .calendar-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .personal-calendar .tl-wrap { --home-width: 46px; --second-width: 56px; }
+}
+@media (max-width: 375px) {
+  .calendar-actions > .btn { font-size: 11.5px; }
+  .calendar-actions > .btn svg { display: none; }
+  .calendar-context { gap: 0 8px; font-size: 11px; }
+}
+.personal-calendar .now span { left: calc(-1 * var(--home-width)); }
+.personal-calendar .tl-wrap[data-compare="true"] .now span { left: calc(-1 * (var(--home-width) + var(--second-width))); }
+.personal-calendar .blk { container: interval / inline-size; }
+@container interval (max-width: 138px) {
+  .personal-calendar .blk > .mascot-host,
+  .personal-calendar .blk .blk-trip-ic,
+  .personal-calendar .blk .blk-focus { display: none; }
+  .personal-calendar .tl .blk .blk-t strong,
+  .personal-calendar .tl .blk .blk-t small {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+  .personal-calendar .blk .blk-title-button { min-height: 18px; }
+}

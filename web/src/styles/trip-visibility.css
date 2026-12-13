@@ -19,9 +19,9 @@
   overflow-wrap: anywhere;
 }
 .trip-visibility-options {
-  display: inline-grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   max-inline-size: 100%;
 }
 .trip-visibility-options label {
@@ -29,15 +29,19 @@
   align-items: center;
   gap: 6px;
   min-height: 38px;
-  padding: 4px 0;
-  border-radius: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
   color: var(--text2);
   font-size: 13px;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 .trip-visibility-options label[data-selected="true"] {
   color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
   font-weight: 600;
 }
 .trip-visibility-options input[type="radio"] {
@@ -50,3 +54,27 @@
 }
 .trip-vault-filters .chip { gap: 5px; }
 .trip-vault-filters .tnum { color: var(--text3); }
+
+.private-inbox {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+  background: var(--bg2);
+}
+.private-inbox summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+.private-inbox p { color: var(--text2); margin: 4px 0 0; }
+.private-inbox-list { max-height: 32vh; overflow: auto; overscroll-behavior: contain; margin-top: 8px; }
+.private-inbox-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.private-inbox-item p { font-size: 11.5px; }
+@media (max-width: 470px) {
+  .private-inbox-item { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .private-inbox-item > div { grid-column: 1 / -1; }
+}

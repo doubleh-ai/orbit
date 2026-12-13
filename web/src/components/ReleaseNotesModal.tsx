@@ -19,6 +19,22 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "resume_pdf":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <rect x="30" y="26" width="300" height="104" rx="9" className="rn-card-surface" />
+          <text x="46" y="51" className="rn-txt-bold">{zh ? "行程单.pdf" : "Itinerary.pdf"}</text>
+          <text x="314" y="51" textAnchor="end" className="rn-mono-accent">3 / 9 MiB</text>
+          {Array.from({ length: 9 }, (_, i) => (
+            <rect key={i} x={46 + i * 30} y="65" width="26" height="10" rx="3"
+              className={i < 3 ? "rn-accent-fill" : "rn-card-tint"} />
+          ))}
+          <text x="46" y="106" className="rn-txt">{zh ? "已保留上传进度" : "Progress saved"}</text>
+          <rect x="196" y="89" width="118" height="25" rx="8" className="rn-pill-accent" />
+          <text x="255" y="106" textAnchor="middle" className="rn-pill-txt">{zh ? "重选文件续传" : "Reselect file"}</text>
+        </svg>
+      );
     case "phone_trip_navigation": {
       const labels = zh ? ["总览", "存根", "备忘", "地图", "账本", "同行人"] : ["Overview", "Vault", "Memos", "Map", "Ledger", "Travelers"];
       return (

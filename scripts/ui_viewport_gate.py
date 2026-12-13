@@ -170,6 +170,20 @@ GEOMETRIC_AUDIT_JS = r"""() => {
     }
   }
 
+  // Phone navigation reserves its rightmost slot for the companion, even above a secondary tab bar.
+  const dockOverlap = [];
+  const dock = document.querySelector('.bottom-dock');
+  const slot = document.querySelector('.companion-perch[data-compact="true"][data-hidden="false"]');
+  const pet = slot?.querySelector('.perch-stage, .perch-minimal-btn');
+  if (vw < 640 && dock && pet && isVisible(dock) && isVisible(slot) && isVisible(pet)) {
+    const bar = dock.getBoundingClientRect();
+    const button = pet.getBoundingClientRect();
+    const lastRight = Math.max(...Array.from(dock.querySelectorAll('button'), el => el.getBoundingClientRect().right));
+    if (button.top < bar.top - 1 || button.bottom > bar.bottom + 1 || button.left < lastRight - 1) {
+      dockOverlap.push({ el: describe(pet), top: button.top - bar.top, gap: button.left - lastRight });
+    }
+  }
+
   const stayActionLayout = [];
   for (const card of document.querySelectorAll('article.stay')) {
     const removeButton = card.querySelector('button.trip-del-btn');
@@ -199,6 +213,7 @@ GEOMETRIC_AUDIT_JS = r"""() => {
     wrappedPills,
     misalignedSelects,
     stayActionLayout,
+    dockOverlap,
   };
 }"""
 
@@ -377,7 +392,7 @@ def _audit_plan_on_context(
                 gate_issues: dict[str, Any] = {}
                 if audit.get("docOverflowPx", 0) > 2:
                     gate_issues["docOverflowPx"] = audit["docOverflowPx"]
-                for k in ("viewportClip", "cardClip", "crushedText", "wrappedPills", "misalignedSelects", "stayActionLayout"):
+                for k in ("viewportClip", "cardClip", "crushedText", "wrappedPills", "misalignedSelects", "stayActionLayout", "dockOverlap"):
                     if audit.get(k):
                         gate_issues[k] = audit[k]
                 if filtered_console:

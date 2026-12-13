@@ -424,12 +424,13 @@ def test_trip_flights_project_into_week_day_schedule_and_flight_corridor_map(mem
 
 
 def test_trip_item_patch_edit_and_delete_syncs_schedule_and_route_map(owner, member):
+    departure = "2026-12-11"
     trip = _created(owner.post("/api/projects", {
         "name": "札幌往返测试",
         "domain": "trip",
         "destination": "日本札幌",
         "timezone": "Asia/Tokyo",
-        "start_date": "2026-12-11",
+        "start_date": departure,
         "end_date": "2026-12-14",
     }))
     trip_id = trip["id"]
@@ -448,6 +449,22 @@ def test_trip_item_patch_edit_and_delete_syncs_schedule_and_route_map(owner, mem
     assert member.patch(f"/api/trips/items/{ca_id}", {"badge": "HACK"}).status_code == 403
     assert member.delete(f"/api/trips/items/{wrong_id}").status_code == 403
 
+    def trip_week_blocks():
+        week = _ok(owner.get("/api/schedule/week?start_date=2026-12-07"))
+        return [
+            (day["date"], block["trip_item_id"], block["badge"], block["start"], block["end"])
+            for day in week["days"] for block in day["blocks"]
+            if block.get("trip_id") == trip_id
+        ]
+
+    route_map_url = f"/api/trips/{trip_id}/route-map"
+    assert trip_week_blocks() == [
+        (departure, ca_id, "CA725", "08:00", "10:15"),
+        (departure, wrong_id, "WRONG999", "12:55", "14:50"),
+    ]
+    original_leg, wrong_leg = _ok(owner.get(route_map_url))["legs"]
+    assert (original_leg["badge"], wrong_leg["badge"]) == ("CA725", "WRONG999")
+
     # Owner edits flight time/badge/meta and deletes misrecognized flight
     _ok(owner.patch(f"/api/trips/items/{ca_id}", {
         "badge": "CA726", "start_time": "08:30", "end_time": "11:45", "meta": "T4 -> T1",
@@ -455,12 +472,16 @@ def test_trip_item_patch_edit_and_delete_syncs_schedule_and_route_map(owner, mem
     _ok(owner.delete(f"/api/trips/items/{wrong_id}"))
     assert owner.delete(f"/api/trips/items/{wrong_id}").status_code == 404
 
-    week = _ok(owner.get("/api/schedule/week?start_date=2026-12-07"))
-    fri = next(d for d in week["days"] if d["date"] == "2026-12-11")
-    assert [(b["badge"], b["start"], b["end"]) for b in fri["blocks"]] == [("CA726", "08:30", "10:45")]
-
-    rm = _ok(owner.get(f"/api/trips/{trip_id}/route-map"))
-    assert [lg["badge"] for lg in rm["legs"]] == ["CA726"]
+    assert trip_week_blocks() == [(departure, ca_id, "CA726", "08:30", "10:45")]
+    route_map = _ok(owner.get(route_map_url))
+    edited_leg, = route_map["legs"]
+    assert (edited_leg["from_id"], edited_leg["to_id"], edited_leg["badge"]) == (
+        original_leg["from_id"], original_leg["to_id"], "CA726",
+    )
+    assert {stop["id"]: (stop["time"], stop["meta"]["en"]) for stop in route_map["stops"]} == {
+        edited_leg["from_id"]: ("08:30", "T4 -> T1"),
+        edited_leg["to_id"]: ("11:45", "T4 -> T1"),
+    }
 
     # Owner can also update trip dates/destination
     _ok(owner.patch(f"/api/projects/{trip_id}", {"destination": "北海道札幌", "end_date": "2026-12-15"}))

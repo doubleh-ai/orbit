@@ -33,7 +33,6 @@ import type {
 import { Empty, Modal, Seg, Select, Switch, TzDot, useCountUp } from "../ui";
 import { readUiCache, useUiState } from "../uiCache";
 import { Monogram } from "./MascotAvatar";
-import { TrashButton } from "./TrashModal";
 import "../styles/connections.css";
 
 const CIRCLES: ConnectionCircle[] = ["inner", "friend", "travel", "work", "external"];
@@ -738,7 +737,6 @@ export function ConnectionsView() {
             <Users size={14} strokeWidth={1.75} />
             <span>{t("connAddContactBtn")}</span>
           </button>
-          <TrashButton cabin="connections" compact />
         </div>
       </section>
 
