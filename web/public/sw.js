@@ -1,4 +1,4 @@
-const CACHE = "orbit-shell-v59";
+const CACHE = "orbit-shell-v60";
 const DATA_CACHE = "orbit-offline-data-v1";
 const FILES_CACHE = "orbit-offline-files-v1";
 const KEEP_CACHES = new Set([CACHE, DATA_CACHE, FILES_CACHE]);
@@ -77,6 +77,7 @@ function isBinaryVaultPath(pathname) {
 
 function isCacheableApiPath(pathname) {
   if (!pathname.startsWith("/api/")) return false;
+  if (/^\/api\/trips\/\d+\/watches(?:\/|$)/.test(pathname)) return false;
   if (pathname.startsWith("/api/public/trip-expense-summary/") || /^\/api\/trips\/\d+\/expense-summary-share$/.test(pathname)) return false;
   if (pathname === "/api/events/stream" || pathname.startsWith("/api/pwa/notifications/pull")) return false;
   if (isBinaryVaultPath(pathname)) return false;

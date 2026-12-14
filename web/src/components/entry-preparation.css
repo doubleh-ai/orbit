@@ -1,0 +1,125 @@
+.entry-bookings, .entry-destination, .entry-destination-heading, .entry-template {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.entry-bookings {
+  padding: 12px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  container: entry-bookings / inline-size;
+}
+
+.entry-booking-pickers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+@container entry-bookings (min-width: 480px) {
+  .entry-booking-pickers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.entry-booking-pickers .select-btn, .entry-destination .entry-field-row input { min-width: 0; }
+body:has(.entry-booking-pickers .select-btn[aria-expanded="true"]) .select-menu .select-opt > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.entry-working-value { overflow-wrap: anywhere; }
+.entry-destination h3, .entry-portable-page h3 { font: 600 22px/1.25 var(--serif); margin: 0; }
+.entry-destination p, .entry-template p { margin: 0; }
+.entry-template-warning { color: var(--accent); font-weight: 600; }
+
+.entry-links, .entry-portable-actions, .entry-portable-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.entry-links a { display: inline-flex; align-items: center; gap: 5px; }
+.entry-links a svg { flex: none; }
+.entry-links svg, .entry-destination .entry-field-row svg,
+.entry-portable-actions svg, .entry-portable-controls svg { stroke-width: 1.65; }
+.entry-window {
+  padding: 12px;
+  background: var(--accent-bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.entry-destination-steps {
+  margin: 0;
+  padding: 0 0 0 1.4rem;
+  display: grid;
+  gap: 12px;
+}
+
+.entry-destination-steps li {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
+.entry-destination-steps li::marker { color: var(--accent); font-weight: 600; }
+.entry-destination-steps .entry-fields { margin-top: 8px; }
+
+.modal:has(.entry-portable) { width: min(760px, 100%); }
+.entry-portable { display: grid; gap: 12px; min-width: 0; }
+.entry-portable-note { margin: 0; }
+.entry-portable-page { padding: clamp(12px, 3vw, 24px); background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; }
+.entry-portable-page dl { margin: 14px 0; }
+.entry-portable-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.entry-portable-row dt { line-height: 1.25; }
+.entry-portable-row dt small { display: block; margin-top: 3px; color: var(--text2); }
+.entry-portable-row dd { margin: 0; font-size: clamp(16px, 3vw, 20px); font-weight: 600; line-height: 1.25; }
+.entry-portable-row dd:has(.entry-portable-private) .entry-portable-masked { display: none; }
+
+@media (max-width: 440px) {
+  .entry-portable-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}
+
+@media print {
+  body:has(.entry-portable) > :not(.scrim:has(.entry-portable)) { display: none !important; }
+  .scrim:has(.entry-portable), .modal:has(.entry-portable) {
+    position: static !important;
+    display: block !important;
+    width: auto !important;
+    height: auto !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    transform: none !important;
+    background: white !important;
+    color: black !important;
+  }
+  .modal:has(.entry-portable) > :not(.entry-portable),
+  .entry-portable-controls, .entry-portable-note, .entry-portable-private { display: none !important; }
+  .entry-portable-page { background: white; color: black; border: 0; padding: 0; }
+  .entry-portable-page dl { margin: 4mm 0; }
+  .entry-portable-row {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    padding: 1.5mm 0;
+    gap: 4mm;
+    border-color: #bbb;
+    break-inside: avoid;
+  }
+  .entry-portable-row dt small { color: #444; }
+  .entry-portable-row dd { font-size: 12pt; }
+  .entry-portable-masked { display: inline !important; }
+}

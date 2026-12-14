@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Download, Pencil, ZoomIn } from "lucide-react";
 import { api } from "../api";
 import { useAgentPage, useApp } from "../ctx";
+import { GoogleConnections } from "./GoogleConnections";
 import { TripVisibilityPreference } from "./TripFileVisibility";
 import { tzCity } from "../time";
 import type { Agent } from "../types";
@@ -181,6 +182,12 @@ export function AgentsView() {
   const [webhooks, setWebhooks] = useState<Record<number, string>>({});
 
   useEffect(() => {
+    const open = () => setTab("time");
+    window.addEventListener("orbit:google", open);
+    return () => window.removeEventListener("orbit:google", open);
+  }, [setTab]);
+
+  useEffect(() => {
     try {
       const f = sessionStorage.getItem("orbit.focus_agents_tab") as Tab | null;
       if (f && ["seats", "finops", "time", "memory"].includes(f)) {
@@ -270,7 +277,7 @@ export function AgentsView() {
               </div>
               <span className={`badge ${state.llm_gateway.mode === "live_gateway" ? "shield" : ""}`}>{state.llm_gateway.provider}</span>
             </div>
-            <div className="table-wrap">
+            <div className="table-wrap finops-wrap">
               <table className="finops-table">
                 <thead><tr><th>{t("seat")}</th><th>{t("route")}</th><th>{t("costToday")}</th><th>{t("budgetMonth")}</th><th /></tr></thead>
                 <tbody>
@@ -283,8 +290,8 @@ export function AgentsView() {
                           <small className="muted finops-route-sub">({a.primary_model})</small>
                         )}
                       </td>
-                      <td className="tnum">¥{a.today_cost_cny.toFixed(3)}</td>
-                      <td className="tnum">¥{a.monthly_budget_cny.toFixed(0)}</td>
+                      <td className="tnum"><span className="finops-label" aria-hidden="true">{t("costToday")}</span>¥{a.today_cost_cny.toFixed(3)}</td>
+                      <td className="tnum"><span className="finops-label" aria-hidden="true">{t("budgetMonth")}</span>¥{a.monthly_budget_cny.toFixed(0)}</td>
                       <td>
                         <button type="button" className="icon-btn" title={t("seatEditRoute")} aria-label={t("seatEditRoute")} onClick={() => setEditRouteSeat(a)}>
                           <Pencil size={14} strokeWidth={1.65} aria-hidden="true" />
@@ -315,6 +322,7 @@ export function AgentsView() {
         </div>
       )}
 
+      {tab === "time" && <GoogleConnections key={state.user.id}/>}
       {tab === "time" && (
         <div className="grid-2">
           <div className="stack-lg">

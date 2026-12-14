@@ -1370,6 +1370,10 @@ html.dark:root .trip-desktop-sections .seg button.is-on {
 .entry-helper { display:grid; gap:12px; }
 .entry-helper-head { display:flex; justify-content:space-between; align-items:start; gap:12px; }
 .entry-helper-head p { margin:4px 0 0; }
+.entry-helper-head .btn { flex: none; }
+@media (max-width: 639px) {
+  body:has(.entry-helper-content) #root .toast { bottom:auto; top:calc(52px + var(--safe-top, 0px)); margin-bottom:0; width:max-content; }
+}
 .entry-helper-content { display:grid; gap:12px; min-width:0; max-width:720px; }
 .entry-helper-content h4,.entry-helper-content p { margin:4px 0 0; }
 .entry-fields { display:grid; gap:14px 20px; grid-template-columns: minmax(0, 1fr); align-items:start; }
@@ -1383,3 +1387,34 @@ html.dark:root .trip-desktop-sections .seg button.is-on {
 .entry-field-row .btn { flex:none; }
 .entry-helper-content > a { justify-self:start; }
 .entry-reset { justify-self:start; }
+
+/* A compact worksheet in official field order, with room for long addresses. */
+.jp-entry, .jp-entry-list { display:grid; min-width:0; grid-template-columns:minmax(0,1fr); gap:12px; }
+.jp-entry > .seg { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }
+.jp-entry .seg button { padding:4px 6px; min-height:34px; height:auto; white-space:normal; }
+.jp-entry-tools, .jp-entry-address { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; }
+.jp-entry-tools > strong { font:600 18px/1.35 var(--serif); }
+.jp-entry-tools .btn[aria-pressed=true] { background:var(--accent-bg); color:var(--accent); border-color:var(--accent); }
+.jp-entry-tools .btn { min-height:34px; }
+.jp-entry-address { background:var(--bg2); border-radius:10px; padding:10px 12px; overflow-wrap:anywhere; }
+.jp-entry-address span { flex:1 1 160px; }
+.jp-entry-list { gap:0; margin:0; border:1px solid var(--border); border-radius:12px; }
+.jp-entry-row { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:12px; align-items:center; padding:10px 14px; font-size:13px; }
+.jp-entry-row + .jp-entry-row { border-top:1px solid var(--border); }
+.jp-entry-row dt { display:flex; gap:9px; align-items:baseline; overflow-wrap:anywhere; }
+.jp-entry-row dt > span { font:11px var(--mono,monospace); color:var(--text2); }
+.jp-entry-row small { display:block; font-size:12px; color:var(--text2); overflow-wrap:anywhere; }
+.jp-entry-row dd { margin:0; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:3px 6px; }
+.jp-entry-row dd small { grid-column:1 / -1; }
+.jp-entry-row .icon-btn { width:36px; height:36px; flex:none; color:var(--accent); }
+.jp-entry-value { border:0; background:transparent; cursor:pointer; display:flex; align-items:center; justify-content:space-between; text-align:left; gap:5px; min-height:36px; padding:0; font:inherit; font-size:14px; font-weight:600; color:var(--text); overflow-wrap:anywhere; }
+.jp-entry-value svg { flex:none; color:var(--text2); }
+.jp-entry-value:hover, .jp-entry-value [data-empty=true] { color:var(--accent); }
+.jp-entry-value [data-empty=true] { font-weight:500; font-size:13px; }
+.jp-entry > a { display:inline-flex; gap:5px; align-items:center; justify-self:start; }
+@container (max-width: 470px) {
+  .jp-entry-row { grid-template-columns:minmax(0,1fr); gap:2px; padding:10px 12px; }
+  .jp-entry-row dt div { display:flex; flex-wrap:wrap; gap:2px 7px; align-items:baseline; }
+  .jp-entry-row dd { margin-left:22px; }
+  .jp-entry-row input { max-width:100%; min-width:0; }
+}

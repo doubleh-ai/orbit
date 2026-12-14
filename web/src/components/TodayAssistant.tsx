@@ -3,7 +3,8 @@ import { api, ApiError } from "../api";
 import { useApp } from "../ctx";
 import type { Followup, TriageItem } from "../types";
 import { writeUiCache } from "../uiCache";
-import { Modal } from "../ui";
+import { Modal, Select, Switch } from "../ui";
+import { TODAY_BUDGETS } from "../todayFocus";
 import { wallTimeField, wallTimeSeconds } from "../time";
 
 export function DecisionSheet({ item, edit, close, decide }: {
@@ -139,12 +140,100 @@ export function TodayFollowups() {
   const [more, setMore] = useState(false);
   const rows = state.followups ?? [];
   const pending = rows.filter((r) => r.status === "waiting" || r.status === "failed");
-  const preview = (pending.length ? pending : rows).slice(0, 2);
+  const preview = pending.slice(0, 2);
   if (!rows.length) return null;
+  if (!pending.length) return <details className="today-fold">
+    <summary>{t("todayFollowupHistory")}</summary>
+    <div className="today-decisions">{rows.slice(0, more ? undefined : 2).map((row) => <FollowRow key={row.id + "-" + row.version} row={row} />)}</div>
+    {rows.length > 2 && <button type="button" className="today-text-link" aria-expanded={more} onClick={() => setMore(!more)}>
+      {t(more ? "todayFewer" : "todayReviewMore")}
+    </button>}
+  </details>;
   return <section className="today-section">
     <div className="today-section-heading"><h3>{t("todayMonitor")}</h3>
       {rows.length > preview.length && <button type="button" className="today-text-link" aria-expanded={more} onClick={() => setMore(!more)}>{t(more ? "todayFewer" : "todayReviewMore")}</button>}
     </div>
     <div className="today-decisions">{(more ? rows : preview).map((r) => <FollowRow key={r.id + "-" + r.version} row={r} />)}</div>
   </section>;
+}
+
+export function TodayShortReply({ title, close }: { title: string; close: () => void }) {
+  const { t, toast } = useApp();
+  const [draft, setDraft] = useState(() => t("todayShortReplyText"));
+  async function copy() {
+    try { await navigator.clipboard.writeText(draft); toast(t("todayShortReplyCopied")); }
+    catch { toast(t("actionFailed")); }
+  }
+  return <Modal title={t("todayOpenShortReply")} closeLabel={t("close")} onClose={close}>
+    <div className="stack">
+      <p>{title}</p>
+      <textarea className="area" rows={3} aria-label={t("todayOpenShortReply")} value={draft} onChange={(event) => setDraft(event.target.value)} />
+      <button type="button" className="btn sm" disabled={!draft.trim()} onClick={() => void copy()}>{t("todayCopyShortReply")}</button>
+    </div>
+  </Modal>;
+}
+
+export function TodayPreferences({ close, budget, defaultBudget, saveToday, saveDefault, resetSuggestions, toggleSamples, ritual, openRitual }: {
+  close: () => void;
+  budget: number;
+  defaultBudget: number;
+  saveToday: (minutes: number) => void;
+  saveDefault: (minutes: number) => void;
+  resetSuggestions?: () => void;
+  toggleSamples?: () => void;
+  ritual: "kickoff" | "shutdown";
+  openRitual: () => void;
+}) {
+  const { t, state, run, offline, hideSamples } = useApp();
+  const [minutes, setMinutes] = useState(budget);
+  const [saving, setSaving] = useState(false);
+  const policy = state.notification_policy;
+  async function changePolicy(patch: Partial<NonNullable<typeof policy>>) {
+    if (!policy || saving || offline) return;
+    setSaving(true);
+    try { await run(() => api("/api/notifications/policy", "PATCH", { ...policy, ...patch })); }
+    finally { setSaving(false); }
+  }
+  return <Modal title={t("todayPreferences")} closeLabel={t("close")} onClose={close}>
+    <div className="stack today-preferences">
+      <div className="field">
+        <span>{t("todayFocusBudget")}</span>
+        <Select ariaLabel={t("todayFocusBudget")} value={String(minutes)} onChange={(value) => setMinutes(Number(value))}
+          options={TODAY_BUDGETS.map((value) => ({ value: String(value), label: value ? t("focusMinutes", { n: value }) : t("todayBudgetAutomatic") }))} />
+      </div>
+      <div className="row-gap wrap">
+        <button type="button" className="btn sm" onClick={() => { saveToday(minutes); close(); }}>{t("todayBudgetToday")}</button>
+        <button type="button" className="btn sm" disabled={minutes === defaultBudget && budget === defaultBudget}
+          onClick={() => { saveDefault(minutes); close(); }}>{t(minutes ? "todayBudgetDefault" : "todayBudgetForget")}</button>
+      </div>
+      {policy && <details className="today-fold">
+        <summary>{t("todayNotificationPreferences")}</summary>
+        <div className="stack">
+          <label className="switch">{t("careSummary")}
+            <Switch label={t("careSummary")} checked={policy.summary_only} disabled={offline || saving}
+              onChange={(summary_only) => void changePolicy({ summary_only })} />
+          </label>
+          <div className="field">
+            <span>{t("careUrgent")}</span>
+            <Select ariaLabel={t("careUrgent")} value={policy.urgent} disabled={offline || saving}
+              options={[
+                { value: "all", label: t("care_all") },
+                { value: "travel", label: t("care_travel") },
+                { value: "none", label: t("care_none") },
+              ]}
+              onChange={(value) => void changePolicy({ urgent: value as typeof policy.urgent })} />
+          </div>
+        </div>
+      </details>}
+      <div className="row-gap wrap">
+        {resetSuggestions && <button type="button" className="btn sm" onClick={() => { resetSuggestions(); close(); }}>
+          {t("todayRestoreSuggestions")}
+        </button>}
+        {toggleSamples && <button type="button" className="btn sm" onClick={() => { toggleSamples(); close(); }}>
+          {t(hideSamples ? "todayShowDemo" : "todayHideDemo")}
+        </button>}
+        <button type="button" className="btn sm" onClick={openRitual}>{t(ritual === "kickoff" ? "morningKickoff" : "eveningShutdown")}</button>
+      </div>
+    </div>
+  </Modal>;
 }

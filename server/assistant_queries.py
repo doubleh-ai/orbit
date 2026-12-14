@@ -5,7 +5,7 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import agent_brain, ledger, schedule, timezones, trip_status
+from . import agent_brain, google_link, ledger, life_calendar, personal_requests, schedule, timezones, trip_status
 
 
 def both(zh, en):
@@ -24,7 +24,7 @@ def current_approval(db, uid, details):
     )
 
 
-def recommendation(db, user, minutes=None, now=None):
+def recommendation(db, user, minutes=None, now=None, *, ignore_preference=False, low_energy=False):
     uid = user["id"]
     now = now or datetime.now(ZoneInfo(user["home_timezone"]))
     day, clock = now.date().isoformat(), now.strftime("%H:%M")
@@ -34,16 +34,74 @@ def recommendation(db, user, minutes=None, now=None):
             if block["start"] <= clock:
                 return None
             available = min(available, schedule.minutes(block["start"]) - schedule.minutes(clock))
-    for start, end in schedule.memory_blocked_windows(db, uid, day):
+    for start, end in (schedule.memory_blocked_windows(db, uid, day)
+                       + google_link.busy_minutes(db, uid, day, user["home_timezone"])):
         if start <= schedule.minutes(clock) < end:
             return None
         if schedule.minutes(clock) < start:
             available = min(available, start - schedule.minutes(clock))
+    tired = low_energy or db.execute(
+        "SELECT 1 FROM assistant_followups WHERE user_id=? AND kind='relief' AND status IN ('waiting','done') "
+        "AND json_extract(payload,'$.day')=? AND json_extract(payload,'$.energy')=1 LIMIT 1", (uid, day),
+    ).fetchone() is not None
+    baseline = next_action(db, user, day, clock, available, tired)
+    if not baseline or ignore_preference:
+        return baseline
+    preference = applied_preference(db, uid, day, schedule.minutes(clock), baseline['minutes'])
+    if not preference:
+        return baseline
+    before, content = preference
+    revised = next_action(db, user, day, clock, min(available, before), tired)
+    if revised:
+        revised['preference'] = content
+        revised['reason']['zh'] += f" 依据偏好「{content}」。"
+        revised['reason']['en'] += f" Based on your preference “{content}”."
+        return revised
+    # Keep an urgent reply actionable if a soft preference would suppress it entirely.
+    return baseline if baseline.get('triage_id') else None
+
+
+def applied_preference(db, uid, day, start, duration):
+    limits = [max(start, a) for a, b in schedule.memory_blocked_windows(db, uid, day, soft=True)
+              if schedule.overlaps(start, start + duration, a, b)]
+    if not limits:
+        return None
+    first = min(limits)
+    for row in agent_brain.scoped_memories(db, uid, None, day):
+        if row['category'] not in ('preference', 'schedule_rule') or row['exception']:
+            continue
+        try:
+            rule = json.loads(row['rule_json'])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(rule, dict) or not rule.get('soft'):
+            continue
+        a = rule.get('start_min')
+        if a is None and type(rule.get('after_hour')) is int:
+            a = rule['after_hour'] * 60
+        b = rule.get('end_min', 1440)
+        if row['expires_at']:
+            zone = ZoneInfo(agent_brain._memory_timezone(db, uid))
+            expiry = datetime.fromtimestamp(row['expires_at'], zone)
+            if day > expiry.date().isoformat():
+                continue
+            if day == expiry.date().isoformat() and type(b) is int:
+                b = min(b, expiry.hour * 60 + expiry.minute)
+        days = rule.get('blocked_weekdays')
+        if (str(rule.get('valid_from', '')) <= day <= str(rule.get('valid_until', '9999-12-31'))
+                and isinstance(days, list) and date.fromisoformat(day).weekday() in days
+                and type(a) is int and type(b) is int and a <= first < b):
+            return first - start, row['content'][:100]
+    return None
+
+
+def next_action(db, user, day, clock, available, tired):
+    uid = user['id']
     if available >= 2:
         for item in db.execute(
             "SELECT * FROM triage_items WHERE user_id=? AND status='pending' AND tier='action' "
             "AND kind IN ('milestone_approval','delegation_proposal','friend_request') "
-            "ORDER BY CASE WHEN kind='milestone_approval' THEN 0 ELSE 1 END,id",
+            "ORDER BY is_sample,CASE WHEN kind='milestone_approval' THEN 0 ELSE 1 END,id",
             (uid,),
         ):
             if (
@@ -65,22 +123,30 @@ def recommendation(db, user, minutes=None, now=None):
                 ).fetchone()
             ):
                 continue
+            review = details.get('review_minutes', 2)
+            review = review if type(review) is int and 2 <= review <= 120 else 2
+            draft = tired or review > available
+            title = both(item['title_zh'], item['title_en'])
+            reason = both("对方在等你答复，先核对影响再决定。", "Someone is waiting. Check the impact before deciding.")
+            if draft:
+                title = both("起草简短回复 · " + title['zh'], "Draft a short reply · " + title['en'])
+                reason = both("对方在等回复。先写一句你何时能确认。", "Someone is waiting. Say when you can review it.")
+            elif details.get('old_due') and details.get('new_due'):
+                change = f"{details['old_due']} → {details['new_due']}"
+                reason = both(f"对方在等你核对截止日变更 {change}。", f"Someone is waiting for you to review {change}.")
             return dict(
-                title=both(item["title_zh"], item["title_en"]),
+                title=title,
                 triage_id=item["id"],
                 is_sample=bool(item["is_sample"]),
-                minutes=2,
-                reason=both(
-                    "对方在等你答复，先核对影响再决定。",
-                    "Someone is waiting. Check the impact before deciding.",
-                ),
+                minutes=2 if draft else review,
+                reason=reason,
             )
+    if tired:
+        return None
     available = min(
         available, round((user["daily_capacity_hours"] - schedule.planned_hours(db, uid, day)) * 60)
     )
     if available < 5:
-        return None
-    if db.execute("SELECT 1 FROM assistant_pauses WHERE user_id=? AND day=?", (uid, day)).fetchone():
         return None
     tasks = db.execute(
         "SELECT t.*,p.slug FROM tasks t JOIN projects p ON p.id=t.project_id JOIN project_members m ON m.project_id=p.id "
@@ -181,7 +247,10 @@ def book_answer(db, user, turn, today):
 
 def contact_time(db, user, text, now):
     uid = user["id"]
-    matches = {}
+    handle_pattern = re.compile(r"(?<![\w@])@([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)", re.I)
+    requested_handles = {m.casefold() for m in handle_pattern.findall(text)}
+    bare_text = handle_pattern.sub('', text)
+    matches, found_handles = {}, set()
     people = db.execute(
         """
         SELECT id,display_name,username,home_timezone FROM users WHERE is_active=1 AND id!=:uid AND
@@ -195,99 +264,220 @@ def contact_time(db, user, text, now):
         {"uid": uid},
     )
     for key, name, handle, zone in people:
-        for alias in [name, (handle or "").lstrip("@")]:
-            if alias and re.search(r"(?<![a-z0-9_])" + re.escape(alias) + r"(?![a-z0-9_])", text, re.I):
-                matches[key] = (name, zone)
+        handle = (handle or "").lstrip("@")
+        if handle.casefold() in requested_handles:
+            found_handles.add(handle.casefold())
+            matches.setdefault(key, (name, zone, handle))
+        elif any(alias and re.search(r"(?<![a-z0-9_])" + re.escape(alias) + r"(?![a-z0-9_])", bare_text, re.I)
+                 for alias in (name, handle)):
+            matches.setdefault(key, (name, zone, handle))
+    if requested_handles - found_handles:
+        matches = {}
     if len(matches) > 1:
-        opts = " / ".join(f"{n} · {z}" for n, z in matches.values())
+        opts = " / ".join(f"{n} · @{h} · {z}" if h else f"{n} · {z}" for n, z, h in matches.values())
         return both(
             "有多个符合的联系人，请用唯一的账号指定一位。" + opts,
             "Please specify one contact by handle. " + opts,
         )
     if not matches:
+        # Never answer a named person's availability query with the user's calendar.
+        if requested_handles or unmatched_calendar_subject(text):
+            return both(
+                "没有匹配到联系人。请提供对方的账号，或说明要查自己的日历。",
+                "No matching contact. Which account should I check, or did you mean your calendar?",
+            )
         return None
-    key, (name, zone) = next(iter(matches.items()))
+    key, (name, zone, _) = next(iter(matches.items()))
     if not timezones.valid_tz(zone):
         return both("还没有此联系人的时区，请提供城市。", "Which city is this contact in?")
     local = now.astimezone(ZoneInfo(zone))
     answer = f"{name} · {zone} · {local:%Y-%m-%d %H:%M} ({local:%Z})"
-    if not re.search(r"有空|可约|日历|空档|空闲|available|free", text, re.I):
+    if not re.search(r"有空|可约|日历|空档|空闲|约会|见面|开会|available|free|meet", text, re.I):
         return both(answer, answer)
     grant = db.execute(
         "SELECT include_trips FROM user_delegation_grants WHERE host_user_id=? AND grantee_user_id=? AND allow_view_schedule=1",
         (key, uid),
     ).fetchone()
-    if not grant:
-        return both(
-            answer + "。你没有对方的日历权限。可分享选时链接，等待对方确认。",
-            answer + ". No calendar permission. Share a booking link and wait for confirmation.",
-        )
-    day = agent_brain.requested_day(text, local.date()).isoformat()
+    home = user['home_timezone']
+    named_zones = personal_requests.named_timezones(text, home)
+    if len(named_zones) > 1:
+        return both("请指定用哪个时区来理解日期和时间。", "Which time zone should I use for the date and time?")
+    search_zone = next(iter(named_zones), zone if grant else home)
+    search_now = now.astimezone(ZoneInfo(search_zone))
+    day = requested_calendar_day(text, search_now.date())
+    if day is None:
+        return both("请确认唯一的约会日期。", "Which date should I check?")
     start, end, length = window(text)
-    host = db.execute("SELECT * FROM users WHERE id=? AND is_active=1", (key,)).fetchone()
-    if not host or zone != host["home_timezone"]:
+    if length <= 0:
+        return both("请核对起止时间和时长。", "Please confirm the time range and length.")
+    clocks = _UTC_OFFSET.findall(text)
+    if len(clocks) > 1:
+        return both("请指定唯一的 UTC 偏移。", "Specify one UTC offset.")
+    offset = None
+    if clocks:
+        sign, hours, minutes = clocks[0]
+        offset = timedelta(minutes=(int(hours) * 60 + int(minutes or 0)) * (-1 if sign == '-' else 1))
+    preferred = proposed_clock(_UTC_OFFSET.sub('', text))
+    if preferred is not None and not life_calendar.wall_time(day, preferred, search_zone, offset):
+        return both("该当地时刻不明确，请确认时间和 UTC 偏移。",
+                    "This local time is invalid or ambiguous. Confirm the time and UTC offset.")
+    host = db.execute("SELECT * FROM users WHERE id=? AND is_active=1", (key,)).fetchone() if grant else None
+    if grant and (not host or zone != host["home_timezone"]):
         return both(answer + "。日历时区待核对。", answer + ". Verify the calendar time zone.")
-    shared = schedule.shared_schedule_view(
-        db,
-        host,
-        date.fromisoformat(day),
-        user["home_timezone"],
-        allow_view_schedule=True,
-        detail_tier="free_busy",
-        include_trips=bool(grant[0]),
-        allow_propose=False,
+    slots = life_calendar.candidates(db, user, host, grant, day, search_zone, start, end, length, now,
+                                     schedule.minutes(preferred) if preferred else None, offset)
+    scope = (both("双方 Orbit 日历的共同空档", "Openings on both Orbit calendars") if grant else
+             both("没有对方的日历权限，以下仅为我的 Orbit 日历空档",
+                  "No calendar permission. These are openings on my Orbit calendar only"))
+    lines = {"zh": [f"{name} · {day} {search_zone} · {length} 分钟 · {scope['zh']}。"],
+             "en": [f"{name} · {day} {search_zone} · {length} min · {scope['en']}."]}
+    unavailable = preferred and (not slots or slots[0][0].astimezone(ZoneInfo(search_zone)).strftime('%H:%M') != preferred)
+    if unavailable:
+        lines['zh'].append(f"{preferred} 无法列为建议时段。")
+        lines['en'].append(f"{preferred} is unavailable for this proposal.")
+    for i, slot in enumerate(slots):
+        when = " / ".join(life_calendar.label(slot, z) for z in dict.fromkeys((home, zone)))
+        lines['zh'].append(("建议 " if i == 0 else "备选 ") + when)
+        lines['en'].append(("Suggested " if i == 0 else "Alternative ") + when)
+    if slots:
+        proposed = slots[0][0].astimezone(ZoneInfo(zone))
+        stamp = proposed.strftime("%Y-%m-%d %H:%M") + " " + zone
+        if google_link.busy_window(db, uid):
+            checked = google_link.cached_busy(db, uid, *(int(x.timestamp()) for x in slots[0]))
+            lines["zh"].append("已核对我的 Google 忙闲。" if checked is False else "此时段的 Google 忙闲未核实。")
+            lines["en"].append("Checked my Google free/busy." if checked is False else "Google availability unknown for this slot.")
+        lines["zh"].append("回复草稿「" + ("这个时间不方便，" if unavailable else "") + stamp + " 可以吗？」")
+        lines["en"].append("Draft reply “" + ("I’m unavailable then. " if unavailable else "") + "Would " + stamp + " work?”")
+    if not slots:
+        lines['zh'].append("此范围没有符合条件的空档。")
+        lines['en'].append("No matching window in this range.")
+    lines['zh'].append("未发邀请，对方尚未确认。")
+    lines['en'].append("No invitation sent. The other person has yet to confirm.")
+    return {lang: "\n".join(values) for lang, values in lines.items()}
+
+
+def unmatched_calendar_subject(text):
+    english = re.search(r"\bis\s+(@?[\w.-]+)\s+(?:free|available)\b", text, re.I)
+    if english:
+        return english[1].casefold() not in {"there", "it", "my", "time"}
+    if re.search(r"\b(?:meet|call)\s+(?!me\b|at\b|tomorrow\b|today\b)[\w@.-]+", text, re.I):
+        return True
+    match = re.search(r"有空|空闲|可约|空档", text)
+    if not match:
+        return bool(re.search(r"(?:跟|和|与)\s*@?[\w.-]+.*(?:开会|见面|约会)", text))
+    prefix = re.sub(r"^(?:请问|请|能否|帮我|查查|查一下|看看|看一下|查询|查看|一下|\s)+", "", text[:match.start()])
+    prefix = _RANGE.sub("", _DURATION.sub("", prefix))
+    prefix = re.sub(
+        r"今天|明天|大?后天|今早|明早|上午|下午|晚上|中午|明晚|今晚上?|下周[一二三四五六日]?|\s", "", prefix
     )
-    blocks = shared["days"][0]["blocks"]
-    times = []
-    cursor = max(schedule.minutes(start), schedule._first_minute(day, local))
-    while length > 0 and cursor + length <= schedule.minutes(end) and len(times) < 2:
-        hit = next(
-            (
-                b
-                for b in blocks
-                if schedule.overlaps(
-                    cursor, cursor + length, schedule.minutes(b["start"]), schedule.minutes(b["end"])
-                )
-            ),
-            None,
-        )
-        if hit:
-            cursor = schedule.minutes(hit["end"])
-            continue
-        at = datetime.fromisoformat(day + "T" + schedule.clock(cursor)).replace(tzinfo=ZoneInfo(zone))
-        mine = at.astimezone(now.tzinfo)
-        times.append(f"{at:%H:%M}–{schedule.clock(cursor + length)} ({mine:%m-%d %H:%M} {now.tzinfo})")
-        cursor += length
-    labels = ", ".join(times) or "—"
-    return both(
-        f"{answer}。对方共享日历 {day} 当地空档 {length} 分钟 {labels}。未发邀请，尚未确认。",
-        f"{answer}. Their shared calendar on {day}, {length} min openings {labels}. No invitation or acceptance.",
-    )
+    prefix = re.sub(r"(?:有没有|是否|还有|有|的|什么时间|什么时候|哪些|几点|多久|个)+$", "", prefix)
+    return bool(re.fullmatch(r"@?[a-zA-Z_\u4e00-\u9fff][\w.-]{0,39}", prefix)
+                and prefix not in {"我", "我自己", "本人", "我本人", "自己", "现在", "何时", "哪天", "可用"})
+
+
+_QUANTITY = r"(?:\d{1,3}|[一二两三四五六七八九十]{1,3})"
+_DURATION = re.compile(rf"({_QUANTITY})\s*(?:个\s*)?(小时|分钟|hours?\b|min(?:utes?)?\b)", re.I)
+_RANGE = re.compile(
+    rf"({_QUANTITY})\s*(?:点(?:钟)?|[:：]([0-5]\d))\s*(?:到|至|[-–~])\s*"
+    rf"({_QUANTITY})\s*(?:点(?:钟)?|[:：]([0-5]\d))(?!半|\d)"
+)
+_CALENDAR_DATE = re.compile(
+    r"\d{4}-\d{2}-\d{2}|大后天|后天|明天|明早|明晚|今天|今晚|"
+    r"(?:[上下本这]一?)?(?:周|星期)[一二三四五六日天]|"
+    r"\b(?:day after tomorrow|today|tonight|tomorrow|(?:next |this )?"
+    r"(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?))\b",
+    re.I,
+)
+_UTC_OFFSET = re.compile(r"\bUTC\s*([+-])(\d{1,2})(?::?([0-5]\d))?(?!\d)", re.I)
+
+
+def requested_calendar_day(text, today):
+    tokens = _CALENDAR_DATE.findall(text)
+    try:
+        days = {date.fromisoformat(t) if t[0].isdigit() else agent_brain.requested_day(t, today) for t in tokens}
+    except ValueError:
+        return None
+    return next(iter(days), agent_brain.requested_day(text, today)) if len(days) <= 1 else None
+
+
+def proposed_clock(text):
+    if _RANGE.search(text):
+        return None
+    values = list(re.finditer(rf"({_QUANTITY})(?:[:：]([0-5]\d)(?!\d)|点(半|[0-5]?\d分)?|(?=\s*[ap]m\b))\s*([ap]m)?", text, re.I))
+    if len(values) != 1:
+        return "invalid" if values else None
+    match = values[0]
+    hour = personal_requests.parse_number(match[1])
+    minute = 30 if match[3] == "半" else int(match[2] or (match[3] or "0").removesuffix("分"))
+    if match[4]:
+        if not 1 <= hour <= 12:
+            return "invalid"
+        hour = hour % 12 + (12 if match[4].lower() == "pm" else 0)
+    elif 1 <= hour < 12 and re.search(r"下午|明晚|今晚|晚上|傍晚|afternoon|evening|tonight", text, re.I):
+        hour += 12
+    return f"{hour:02d}:{minute:02d}" if 0 <= hour < 24 else "invalid"
 
 
 def window(text):
     afternoon = bool(re.search("下午|afternoon", text, re.I))
-    start, end = (
-        ("12:00", "18:00")
-        if afternoon
-        else (("08:00", "12:00") if re.search("明早|上午|morning", text, re.I) else ("09:00", "20:30"))
-    )
-    duration = re.search(r"(\d{1,3})\s*(分钟|小时|min|hour)", text, re.I)
-    length = int(duration[1]) * (60 if duration[2].lower() in ("小时", "hour") else 1) if duration else 30
+    start, end = "09:00", "20:30"
+    if afternoon:
+        start, end = "12:00", "18:00"
+    elif re.search(r"明早|上午|早上|morning", text, re.I):
+        start, end = "08:00", "12:00"
+    elif re.search(r"明晚|今晚|晚上|evening|tonight", text, re.I):
+        start, end = "18:00", "22:00"
+    if span := _RANGE.search(text):
+        def parse_clock(hour, minute):
+            h = personal_requests.parse_number(hour)
+            if afternoon and 1 <= h < 12:
+                h += 12
+            return f"{h:02d}:{minute or '00'}"
+        start = parse_clock(span[1], span[2])
+        end = parse_clock(span[3], span[4])
+        if not ("00:00" <= start < end <= "23:59"):
+            return "00:00", "00:00", 0
+    length = 30
+    if duration := _DURATION.search(text):
+        length = personal_requests.parse_number(duration[1])
+        if duration[2].lower() in ("小时", "hour", "hours"):
+            length *= 60
+            if extra := re.match(rf"\s*({_QUANTITY})\s*(?:分钟|min)", text[duration.end():], re.I):
+                length += personal_requests.parse_number(extra[1])
     return start, end, length
 
 
 def time_answer(db, user, text, now):
     uid = user["id"]
-    day = agent_brain.requested_day(text, now.date()).isoformat()
+    selected = requested_calendar_day(text, now.date())
+    if selected is None:
+        return both("请确认唯一的日期。", "Which date should I check?")
+    day = selected.isoformat()
     start, end, length = window(text)
     if re.search(r"空档|有空|空闲|空余|available|free time", text, re.I):
-        slots = schedule.upcoming_slots(db, uid, day, length, day_start=start, day_end=end)
+        if length <= 0:
+            return both("请核对起止时间和时长。", "Please confirm the time range and length.")
+        def openings(d):
+            return schedule.upcoming_slots(db, uid, d, length, day_start=start, day_end=end, local_now=now,
+                                           extra_busy=google_link.busy_minutes(db, uid, d, user['home_timezone']))
+        slots = openings(day)
         label = f"{day} · {user['home_timezone']} · {length} min"
-        times = " / ".join(s["start"] + "–" + s["end"] for s in slots[:3])
-        return both(
-            label + " · " + (times or "没有符合条件的空档。"), label + " · " + (times or "No matching slots.")
-        )
+        times = [s['start'] + "–" + s['end'] for s in slots[:3]]
+        if times:
+            alternatives = " / ".join(times[1:])
+            return both(label + " · 建议 " + times[0] + (" · 备选 " + alternatives if alternatives else ""),
+                        label + " · Suggested " + times[0] + (" · Alternatives " + alternatives if alternatives else ""))
+        result = both(label + " · 没有连续空档。", label + " · No continuous window fits.")
+        if halves := split_window(db, user, day, now, start, end, length):
+            result['zh'] += " 可分两段 " + halves + "。"
+            result['en'] += " Split across " + halves + "."
+        following = (selected + timedelta(days=1)).isoformat()
+        later = openings(following)
+        if later:
+            at = following + " " + later[0]['start'] + "–" + later[0]['end']
+            result['zh'] += " 也可改到 " + at + "。" if halves else " 可改到 " + at + "。"
+            result['en'] += " Or use " + at + "." if halves else " Try " + at + "."
+        return result
     if not re.search(r"上午|下午|morning|afternoon", text, re.I):
         start, end = "00:00", "24:00"
     events = [
@@ -304,6 +494,26 @@ def time_answer(db, user, text, now):
         )
         for lang in ("zh", "en")
     }
+
+
+def split_window(db, user, day, now, start, end, duration):
+    if duration < 2 or day < now.date().isoformat():
+        return ""
+    cursor = max(schedule.minutes(start), schedule._first_minute(day, now))
+    limit = schedule.minutes(end)
+    gaps = []
+    for a, b in sorted(life_calendar.local_windows(db, user, day)) + [(limit, limit)]:
+        if cursor >= limit:
+            break
+        if cursor < min(a, limit):
+            gaps.append((cursor, min(a, limit)))
+        cursor = max(cursor, b)
+    for i, (a, b) in enumerate(gaps):
+        for c, d in gaps[i + 1:]:
+            remainder = duration - (b - a)
+            if 0 < remainder <= d - c:
+                return f"{schedule.clock(a)}–{schedule.clock(b)} + {schedule.clock(c)}–{schedule.clock(c + remainder)}"
+    return ""
 
 
 def needs_departure(text):
@@ -418,9 +628,59 @@ def briefing(db, user, turn, now, low_energy=False):
     return {k: "\n".join(l[k] for l in lines) for k in ("zh", "en")}
 
 
-def answer(db, user, turn):
+_DAY_AGENDA = re.compile(
+    r"(?:请|麻烦)?(?:帮我|给我)?(?:梳理|整理|列出|看看|看|查|总结|回顾)?(?:一下|下)?"
+    r"(?:我(?:的)?)?(?:今天|今日|明天|后天)(?:我)?(?:的|有哪些|有什么)?(?:行程|日程|安排)(?:安排|有哪些|是什么)?"
+    r"|(?:please )?(?:(?:show|tell|give) me |what(?:['’]s| is) (?:on )?|summari[sz]e )?"
+    r"(?:my |the )?(?:(?:today|tomorrow)(?:['’]s)? (?:itinerary|schedule|agenda|plans)"
+    r"|(?:itinerary|schedule|agenda|plans) (?:for )?(?:today|tomorrow))",
+    re.I,
+)
+
+
+def day_agenda(db, user, day, trip_id):
+    """Use the calendar's personal timeline, never substitute the next trip for an empty day."""
+    zone = user["home_timezone"]
+    blocks = schedule.blocks_for_day(db, user["id"], day, zone)
+    inactive = {row["id"] for row in db.execute(
+        "SELECT p.id,p.status FROM projects p JOIN project_members m ON m.project_id=p.id "
+        "WHERE m.user_id=? AND p.domain='trip'", (user["id"],)
+    ) if row["status"] in trip_status.INACTIVE_STATUSES}
+    events = [b for b in blocks if b["track"] == "human" and b.get("trip_id") not in inactive
+              and (trip_id is None or b.get("trip_id") == trip_id)]
+    label = f"{day} · {zone}\n"
+    if not events:
+        return both(label + "这一天没有查到已排定时间的行程。", label + "No timed events found for this day.")
+    def line(b, lang):
+        # Calendar blocks use a display-only end for overnight and untimed arrivals.
+        when = b["start"] if b["kind"] == "trip" else f"{b['start']}–{b['end']}"
+        return f"{when}  {b['title'][lang]}"
+
+    return {
+        lang: label + "\n".join(
+            line(b, lang) for b in events
+        ) for lang in ("zh", "en")
+    }
+
+
+def answer(db, user, turn, *, trip_id=None):
     text = turn.text
     now = datetime.now(ZoneInfo(user["home_timezone"]))
+    if _DAY_AGENDA.fullmatch(text.strip().rstrip("？?！!。. ")):
+        day = agent_brain.requested_day(text, now.date()).isoformat()
+        return "navi", day_agenda(db, user, day, trip_id), ["Calendar", "Trips"]
+    if (re.search(r"到期|有效期|过期|换领|换发|续签|续办|续费|怎么更新|怎么办理|expir|\brenew(?:al|ing)?\b", text, re.I)
+            and (not agent_brain.has_write_verb(text) or agent_brain.is_read_only_question(text))
+            and (docs := personal_requests.vault_matches(db, user['id'], text)) is not None):
+        actions = [personal_requests.vault_action(doc, now.date()) for doc in docs]
+        if not actions:
+            term = re.search(r"护照|签证|驾照|驾驶证|居留证|证照|证件|订阅|续费|passport|\bvisa\b|document|subscription", text, re.I)
+            subject = term[0] if term else ""
+            return "iggy", both(f"生活金库没有匹配的{subject}记录。先添加记录或核对名称。",
+                                f"No matching record in Life Vault ({subject or 'renewal'}). Check the name or add the record."), ["Life Vault"]
+        return "iggy", both(
+            "\n".join(a['zh'] for a in actions[:5]), "\n".join(a['en'] for a in actions[:5]),
+        ), ["Life Vault"]
     if re.search(
         r"记住了我|记得我哪些|记住了哪些|关于我的记忆|what do you remember about me|为什么.*(安排|排会|没排)",
         text,
@@ -451,7 +711,8 @@ def answer(db, user, turn):
         re.I,
     ):
         return "navi", book_answer(db, user, turn, now.date().isoformat()), ["Ledger"]
-    if re.search(r"现在几点|当地时间|那边几点|有空|空闲|可约|空档|what time|available|is .*free", text, re.I):
+    if re.search(r"现在几点|当地时间|那边几点|有空|空闲|可约|空档|what time|available|is .*free|"
+                 r"(?:见面|开会|约会).*(?:可以|行吗)|\b(?:meet|call)\b.*\b(?:at|tomorrow)\b", text, re.I):
         result = contact_time(db, user, text, now)
         if result:
             return "tempo", result, ["Contacts"]
@@ -491,23 +752,39 @@ def answer(db, user, turn):
         re.I,
     ):
         return "tempo", time_answer(db, user, text, now), ["Calendar"]
-    if re.search(
-        r"有点累|太累|累了|生病|不舒服|暂停打卡|加班了|扛不住|就做到这里|疲劳|tired|exhausted|feeling sick",
-        text,
-        re.I,
-    ):
-        return "iggy", briefing(db, user, turn, now, True), ["Calendar", "Tasks", "Trips"]
+    if personal_requests.fatigued(text) or re.search(r"就做到这里|收工了|\b(?:done for today|wrap up)\b", text, re.I):
+        if re.search(r"出差|出行|旅行|飞机|航班|\b(?:trip|flight)\b", text, re.I):
+            return "iggy", briefing(db, user, turn, now, True), ["Calendar", "Tasks", "Trips"]
+        tomorrow = (now.date() + timedelta(days=1)).isoformat()
+        if re.search(r"明天|\btomorrow\b", text, re.I):
+            first = next((b for b in schedule.blocks_for_day(db, user['id'], tomorrow, user['home_timezone'])
+                          if b['track'] == 'human'), None)
+            if first:
+                return "iggy", both(f"今天可以收工。明天第一项是 {first['start']} 的「{first['title']['zh']}」。",
+                                    f"You can wrap up today. Tomorrow starts at {first['start']} with {first['title']['en']}."), ["Calendar"]
+        if re.search(r"先做什么|先处理什么|what (?:can|should) I do", text, re.I):
+            rec = recommendation(db, user, window(text)[2] if _DURATION.search(text) else None, now, low_energy=True)
+            if rec:
+                return "iggy", both(rec['title']['zh'] + "。" + rec['reason']['zh'],
+                                    rec['title']['en'] + ". " + rec['reason']['en']), ["Today", "Calendar"]
+        return "iggy", both("今天先休息，已有约会照常。若要减负，可先顺延一段私人专注时间。",
+                            "Rest for now and keep existing appointments. To lighten today, move a private focus block if one fits."), ["Calendar"]
     if re.search(r"(出差|出行|旅行|赶飞机|改签|航班取消|trip|flight)", text, re.I) and re.search(
         r"工作|调整|耽误|改计划|安排一下|项目|影响|affect.*work|reschedule|replan", text, re.I
     ):
         return "navi", briefing(db, user, turn, now), ["Trips", "Calendar", "Tasks"]
-    budget = re.search(r"(\d{1,3})\s*(?:分钟|min)", text, re.I)
-    if re.search(
+    ignore = bool(re.fullmatch(
+        rf"(?:请\s*)?(?:仅|就|只)?(?:这|本)次(?:先)?忽略(?:该|这条|这项|日程)?偏好(?:[，, ]+({_QUANTITY})\s*分钟)?[。！.! ]*|"
+        rf"(?:please )?ignore (?:this|the|my) (?:schedule )?preference (?:once|this time)(?:[, ]+({_QUANTITY})\s*minutes?)?[.! ]*",
+        text.strip(), re.I,
+    ))
+    budget = _DURATION.search(text)
+    if ignore or re.search(
         r"先做什么|先干什么|该做什么|从哪里开始|先处理什么|只有.*分钟|只剩.*分钟|what (?:can|should) I do|where to start",
         text,
         re.I,
     ):
-        rec = recommendation(db, user, int(budget[1]) if budget else None, now)
+        rec = recommendation(db, user, window(text)[2] if budget else None, now, ignore_preference=ignore)
         if not rec:
             return (
                 "forge",
@@ -517,12 +794,17 @@ def answer(db, user, turn):
                 ),
                 ["Today"],
             )
+        zh = f"建议先用 {rec['minutes']} 分钟处理「{rec['title']['zh']}」。{rec['reason']['zh']}"
+        en = f"Spend {rec['minutes']} min on {rec['title']['en']}. {rec['reason']['en']}"
+        if rec.get('preference'):
+            limit = window(text)[2] if budget else None
+            command_zh = f"仅本次忽略偏好，{limit} 分钟" if limit else "仅本次忽略偏好"
+            command_en = f"Ignore this preference once, {limit} minutes" if limit else "Ignore this preference once"
+            zh += f" 可回复「{command_zh}」。"
+            en += f' Reply “{command_en}” to recalculate.'
         return (
             "forge",
-            both(
-                f"建议先用 {rec['minutes']} 分钟处理「{rec['title']['zh']}」。{rec['reason']['zh']}",
-                f"Spend {rec['minutes']} min on {rec['title']['en']}. {rec['reason']['en']}",
-            ),
+            both(zh, en),
             ["Today", "Tasks"],
         )
     return None

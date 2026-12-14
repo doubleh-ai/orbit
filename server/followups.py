@@ -4,11 +4,12 @@ import json
 import re
 import time
 from datetime import datetime, timedelta
+from itertools import product
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
-from . import ledger, schedule, seed
+from . import ledger, personal_requests, schedule, seed
 from .assistant_queries import both, departure_times, after_arrival, needs_departure
 
 
@@ -52,6 +53,11 @@ def visible(db, uid, p):
             (p["vault_id"], uid, p["expiry"]),
         ).fetchone()
     ):
+        return False
+    if p.get('vault_kind') and not db.execute(
+        "SELECT 1 FROM life_vault WHERE id=? AND user_id=? AND kind=? AND title_zh=? AND title_en=?",
+        (p['vault_id'], uid, p['vault_kind'], p['vault_title']['zh'], p['vault_title']['en']),
+    ).fetchone():
         return False
     if p.get("ledger") and not ledger.member_book(db, p["ledger"], uid):
         return False
@@ -97,6 +103,9 @@ def due(db, uid=None):
             if not task or task[0] == "done":
                 update(db, row, p, status="done")
                 continue
+        if p.get('summary_only'):
+            db.execute("UPDATE assistant_followups SET updated_at=?,version=version+1 WHERE id=?", (now, row['id']))
+            continue
         reminder = seed.add_triage(
             db,
             row["user_id"],
@@ -203,7 +212,8 @@ def list_items(db, uid):
                     )
                 ]
             }
-            choices = [c for c in choices if c["value"].split("-")[-1] in allowed]
+            choices = [c for c in choices if c["value"].split("-")[-1] in allowed
+                       and current_expense_selection(db, p, c['value'])]
         detail = p.get("result", p["detail"]).copy()
         if row["kind"] == "expense" and row["status"] == "waiting" and not choices:
             detail = both(
@@ -212,6 +222,17 @@ def list_items(db, uid):
             )
         if p.get("note"):
             detail = {k: v + " · " + p["note"] for k, v in detail.items()}
+        if row['status'] == 'waiting' and p.get('summary_only'):
+            detail['zh'] += " · 此项只在「今天」汇总"
+            detail['en'] += " · This item appears in Today only"
+        if row['status'] == 'waiting' and row['kind'] == 'check' and row['check_at']:
+            tz = db.execute('SELECT home_timezone FROM users WHERE id=?', (uid,)).fetchone()[0]
+            when = datetime.fromtimestamp(row['check_at'], ZoneInfo(tz)).strftime('%Y-%m-%d %H:%M %Z')
+            detail['zh'] += f" · 下次核对 {when}"
+            detail['en'] += f" · Next check {when}"
+        elif row['status'] == 'waiting' and p.get('summary_only'):
+            detail['zh'] += " · 可在今天核对"
+            detail['en'] += " · Ready to review in Today"
         items.append(
             {
                 **{k: row[k] for k in ("id", "agent", "kind", "status", "version", "check_at")},
@@ -219,38 +240,88 @@ def list_items(db, uid):
                 "title": p["title"],
                 "detail": detail,
                 "ledger_id": p.get("ledger"),
+                **({'vault_id': p['vault_id']} if p.get('vault_id') else {}),
                 "updated_at": row["updated_at"],
             }
         )
     return items
 
 
+_MONEY = re.compile(
+    r"(?<![\d.,-])(\d{1,3}(?:,\d{3})+|\d{1,8})(\.\d{1,2})?\s*(日元|日币|人民币|元|美元|(?:JPY|USD|CNY|EUR)\b)", re.I,
+)
+_REFUND = re.compile(r"退款|退回|\b(?:refund|refunded)\b", re.I)
+_SELF_PAYS = re.compile(r"我(?:自己|先)?(?:垫|付)|我来付|\bI paid\b", re.I)
+_NAMED_PAYER = re.compile(
+    r"(?:^|[，。,；;]\s*|(?:日元|人民币|美元|JPY|USD|CNY|EUR)\s+|由|是)"
+    r"\s*(@?[\w.-]{1,32}(?: [A-Za-z][\w.-]*){0,2}?)\s*(?:垫付|垫了|付款|付了|付的|\bpaid\b)", re.I,
+)
+_SPLIT_WITH = re.compile(
+    r"(?:我\s*)?(?:和|与)\s*([^，。！!；;\n]{1,60}?)\s*(?:平摊|均摊|分摊|分(?=[，。！!；;\s]|$))|"
+    r"\bsplit (?:it )?with\s+([^，。,;!\n]{1,60})", re.I,
+)
+_SPLIT_BETWEEN = re.compile(r"由\s*([^，。！!；;\n]{1,60}?)\s*(?:平摊|均摊|分摊)|"
+                            r"\bsplit (?:it )?between\s+([^，。,;!\n]{1,60})", re.I)
+_TWO_WAYS = re.compile(r"两人(?:均摊|平摊|分)|split (?:it )?two ways", re.I)
+
+
+def expense_parties(text):
+    payer = _NAMED_PAYER.search(text)
+    between = _SPLIT_BETWEEN.search(text)
+    split = between or _SPLIT_WITH.search(text)
+    people = [name.strip().rstrip('.') for name in re.split(r"\s*(?:和|与|、|\band\b|&)\s*", split[1] or split[2], flags=re.I)] if split else []
+    if split and re.match(r'我\s*(?:和|与)', split[0]):
+        people.insert(0, '我')
+    name = payer[1].strip() if payer else ''
+    return (name if name.casefold() not in ('', '我', '我先', '我自己', 'i') else None), people, bool(between)
+
+
+def participant_matches(people, alias):
+    alias = alias.casefold()
+    return [key for key, _, name in people if alias.lstrip('@') == key.casefold()
+            or (not alias.startswith('@') and alias == name.casefold())]
+
+
 def propose_expense(db, user, text, turn, day):
-    money = re.search(
-        r"(?<![\d.,-])(\d{1,3}(?:,\d{3})+|\d{1,8})(\.\d{1,2})?\s*(日元|日币|人民币|元|美元|JPY|USD|CNY|EUR)",
-        text,
-        re.I,
-    )
-    if not money:
-        return None
+    amounts = list(_MONEY.finditer(text))
+    if len(amounts) != 1:
+        if amounts:
+            return None, both("请确认要记的一笔金额。", "Which single amount should I record?")
+        return None, both("请补充金额和币种，例如 1300 JPY。", "Include the amount and currency, such as 1300 JPY.")
+    money = amounts[0]
     cur = {"日元": "JPY", "日币": "JPY", "人民币": "CNY", "元": "CNY", "美元": "USD"}.get(
         money[3], money[3].upper()
     )
     amount = float(money[1].replace(",", "") + (money[2] or ""))
     if amount <= 0:
-        return None
+        return None, both("请确认正数金额。", "Enter a positive amount.")
+    payer_name, named_split, exact_split = expense_parties(text)
+    if re.search(r"转发|他说|她说|对方说|\bforwarded\b", text, re.I) or (payer_name and _SELF_PAYS.search(text)):
+        return None, both("请确认这笔实际由谁支付。", "Who actually paid this expense?")
+    # A bare fare can be saved as a private draft. Don't infer who advanced a
+    # named or shared payment, or post the draft from a book name alone.
+    needs_payer = not payer_name and not _SELF_PAYS.search(text)
+    if needs_payer and (named_split or _TWO_WAYS.search(text) or re.search(r"平摊|均摊|分摊|\bsplit\b", text, re.I)):
+        return None, both("请确认这笔实际由谁支付。", "Who actually paid this expense?")
+    if (payer_name or exact_split) and (len(named_split) == 1 or (not named_split and _TWO_WAYS.search(text))):
+        return None, both("请列出两位分摊人，可用 @账号 指定。", "Name both participants in the split. You can use @handles.")
     pid = turn.page.get("project_id") if turn.domain == "trip" else None
+    selected_book = turn.page.get('ledger_id')
     uid = user["id"]
     label = re.split(r"[,，。！;；\n]", text[: money.start()])[-1].strip()
     label = re.sub(r"^.*?(?:记一笔|记账|垫付|paid for)\s*", "", label, flags=re.I).strip()[:60]
+    label = re.sub(r"^我(?:先)?垫(?:了)?\s*", "", label)
     label = label or "费用 / Expense"
     choices = []
     books = {}
+    selections = {}
+    targeted = bool(payer_name or named_split or _TWO_WAYS.search(text))
+    unresolved_payer = bool(payer_name)
     for b in db.execute(
         f"SELECT l.* FROM ledgers l WHERE ({ledger.MEMBER_ROLE_SQL}) IN ('owner','editor') ORDER BY id",
         {"uid": uid},
     ):
-        if ledger.debt.is_debt(b) or (pid and b["project_id"] not in (pid, None)):
+        if ledger.debt.is_debt(b) or (pid and b["project_id"] not in (pid, None)) or (selected_book and selected_book != b['id']):
             continue
         people = list(
             db.execute(
@@ -264,6 +335,32 @@ def propose_expense(db, user, text, turn, day):
         key = str(b["id"])
         keys = [u[0] for u in people]
         books[key] = [me, keys, b["name_zh"]]
+        if targeted:
+            payers = participant_matches(people, payer_name) if payer_name else [me]
+            if not payers or len(payers) > 6:
+                continue
+            unresolved_payer = False
+            if named_split:
+                groups = [[me] if name.casefold() in ('我', '我自己', 'me', 'myself') else participant_matches(people, name)
+                          for name in named_split]
+                if any(not group or len(group) > 6 for group in groups) or sum(len(group) > 1 for group in groups) > 1:
+                    continue
+                splits = [list(dict.fromkeys(group if (payer_name or exact_split) else (me, *group))) for group in product(*groups)]
+            elif _TWO_WAYS.search(text):
+                splits = [[me, other] for other in keys if other != me]
+            elif re.search(r"大家|所有人|\beveryone\b", text, re.I):
+                splits = [keys]
+            else:
+                splits = [[me], keys] if len(keys) > 1 else [[me]]
+            for payer in payers:
+                for bens in splits:
+                    if len(bens) > 30 or (named_split and len(bens) < 2):
+                        continue
+                    value = f"custom{len(selections)}-{key}"
+                    selections[value] = {'payer': payer, 'beneficiaries': bens, 'people': [list(u) for u in people],
+                                         'book': both(b['name_zh'], b['name_en'])}
+                    choices.append(expense_choice(value, selections[value], amount, cur))
+            continue
         choices.append(
             choice("me-" + key, b["name_zh"] + " · 我付我承担", b["name_en"] + " · I pay for myself")
         )
@@ -286,8 +383,13 @@ def propose_expense(db, user, text, turn, day):
                             )
                         )
     if not choices:
-        return None
-    return {
+        if unresolved_payer:
+            return None, both("可写账本里没有匹配的付款人，请提供付款账号。", "Which payer account in a writable book should I use?")
+        if named_split:
+            return None, both("请确认同一个可写账本里的分摊对象，可用 @账号 指定。",
+                              "Confirm who should split this in the same writable book. You can specify an @handle.")
+        return None, both("请选中一个有权限的账本，并核对分摊人数。", "Select a writable book and confirm the split size.")
+    payload = {
         "title": both(f"{label} · {cur} {amount:g}", f"{label} · {cur} {amount:g}"),
         "detail": both(
             "待你选择账本与分摊。选择后立即记账，共享账本成员可见。",
@@ -301,6 +403,40 @@ def propose_expense(db, user, text, turn, day):
         "date": day,
         "project": pid,
     }
+    if needs_payer:
+        payload["needs_payer"] = True
+        payload["detail"] = both("谁付的？如果是你，请确认账本和分摊方式。共享账本成员可见。",
+                                 "Who paid? If it was you, confirm the book and split. Shared entries are visible to members.")
+    if selections:
+        payload['selections'] = selections
+        payload['detail'] = both("确认付款人、分摊对象和账本后记账。共享账本成员可见。",
+                                 "Confirm the payer, split and book to record. Shared entries are visible to book members.")
+    if selected_book:
+        payload['ledger'] = selected_book
+    return payload, None
+
+
+def expense_choice(value, selection, amount, currency):
+    payer, bens = selection['payer'], selection['beneficiaries']
+    labels = {k: f'{name} (@{k})' if sum(p[2] == name for p in selection['people']) > 1 else name
+              for k, _, name in selection['people']}
+    shares = ' / '.join(f'{labels[b]} → {labels[payer]}' for b in bens if b != payer)
+    each = f'{currency} {amount / len(bens):.2f}'
+    return choice(value,
+                  f"{selection['book']['zh']} · {labels[payer]} 付款 · " + (f"{shares}，各 {each}" if shares else "自己承担"),
+                  f"{selection['book']['en']} · Paid by {labels[payer]} · " + (f"{shares} ({each} each)" if shares else "self only"))
+
+
+def current_expense_selection(db, p, value):
+    selected = p.get('selections', {}).get(value)
+    if not selected:
+        return True
+    key = int(value.rsplit('-', 1)[-1])
+    names = db.execute('SELECT name_zh,name_en FROM ledgers WHERE id=?', (key,)).fetchone()
+    people = db.execute(
+        'SELECT member_key,user_id,display_name FROM ledger_participants WHERE ledger_id=? ORDER BY id', (key,),
+    )
+    return names and both(*names) == selected['book'] and selected['people'] == [list(person) for person in people]
 
 
 def expense_entry(db, user, p, selected, insert):
@@ -309,17 +445,24 @@ def expense_entry(db, user, p, selected, insert):
     me, keys, name = p["books"][key]
     book = ledger.member_book(db, int(key), uid)
     people = db.execute(
-        "SELECT member_key,user_id FROM ledger_participants WHERE ledger_id=? ORDER BY id", (int(key),)
+        "SELECT member_key,user_id,display_name FROM ledger_participants WHERE ledger_id=? ORDER BY id", (int(key),)
     ).fetchall()
     if (
         not ledger.can_write(book)
         or book["name_zh"] != name
         or ledger.debt.is_debt(book)
         or [x[0] for x in people] != keys
-        or (me, uid) not in map(tuple, people)
+        or not any(person[0] == me and person[1] == uid for person in people)
     ):
         raise HTTPException(409, "The book or its members changed. Review the expense again.")
-    bens = [me] if split == "me" else keys if split == "all" else [me, keys[int(split[4:])]]
+    if selected in p.get('selections', {}):
+        selection = p['selections'][selected]
+        if selection['people'] != [list(person) for person in people] or book['name_en'] != selection['book']['en']:
+            raise HTTPException(409, 'The book or its members changed. Review the expense again.')
+        payer, bens = selection['payer'], selection['beneficiaries']
+    else:
+        payer = me
+        bens = [me] if split == "me" else keys if split == "all" else [me, keys[int(split[4:])]]
     entry = insert(
         db,
         book,
@@ -327,7 +470,7 @@ def expense_entry(db, user, p, selected, insert):
             "amount": p["amount"],
             "currency": p["currency"],
             "title": p["label"],
-            "payer_key": me,
+            "payer_key": payer,
             "beneficiaries": bens,
             "spent_date": p["date"],
         },
@@ -352,7 +495,9 @@ def relief(db, user, day, now, flight_needed=False):
             (uid, day, now.strftime("%H:%M"), uid, uid),
         )
     )
-    choices = [choice("pause", "今天暂停习惯提醒", "Pause habit reminders today")]
+    choices = [] if db.execute('SELECT 1 FROM assistant_pauses WHERE user_id=? AND day=?', (uid, day)).fetchone() else [
+        choice("pause", "今天暂停习惯提醒", "Pause habit reminders today")
+    ]
     p = {
         "title": both("今天减负", "Lighten today"),
         "detail": both(
@@ -393,6 +538,24 @@ def relief(db, user, day, now, flight_needed=False):
     return p
 
 
+def pause_habits(db, uid, day):
+    db.execute("INSERT OR REPLACE INTO assistant_pauses(user_id,day) VALUES(?,?)", (uid, day))
+    db.execute(
+        "UPDATE triage_items SET status='dismissed',wake_at=NULL,focus_after=NULL "
+        "WHERE user_id=? AND kind='duty_reminder' AND status IN ('pending','snoozed') AND "
+        "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.duty_key') END GLOB ?",
+        (uid, f'habit_evening:*:{day}'),
+    )
+
+
+def postpone(db, row, p, at):
+    if row['kind'] == 'check':
+        p['snoozes'] = p.get('snoozes', 0) + 1
+        if p['snoozes'] == 2 and not p.get('summary_only'):
+            p['choices'].append(choice('summary-only', '此项只在「今天」汇总', 'Keep this item in Today only'))
+    update(db, row, p, at=at)
+
+
 def decide(db, user, fid, body, insert):
     uid = user["id"]
     row = db.execute("SELECT * FROM assistant_followups WHERE user_id=? AND id=?", (uid, fid)).fetchone()
@@ -410,7 +573,10 @@ def decide(db, user, fid, body, insert):
             p["note"] = body.note.strip()
         if body.check_at is not None and not time.time() < body.check_at < time.time() + 366 * 86400:
             raise HTTPException(422, "Choose a future date within a year.")
-        update(db, row, p, at=body.check_at or row["check_at"])
+        if body.check_at and (row['notified'] or (row['check_at'] and body.check_at > row['check_at'])):
+            postpone(db, row, p, body.check_at)
+        else:
+            update(db, row, p, at=body.check_at or row["check_at"])
         return p
     if pick not in [c["value"] for c in p["choices"]]:
         raise HTTPException(422, "Unknown choice")
@@ -422,7 +588,7 @@ def decide(db, user, fid, body, insert):
         if p["day"] != day:
             raise HTTPException(409, "Today's plan expired.")
         if pick == "pause":
-            db.execute("INSERT OR REPLACE INTO assistant_pauses(user_id,day) VALUES(?,?)", (uid, day))
+            pause_habits(db, uid, day)
             p["result"] = both("今天暂停习惯提醒，明天自动恢复。", "Habit prompts paused until tomorrow.")
         else:
             fresh = relief(db, user, day, now, p.get("flight_needed", False))
@@ -436,7 +602,12 @@ def decide(db, user, fid, body, insert):
                 schedule.recompute_conflicts(db, uid, d)
             p["result"] = both("已移动私人专注时段。", "Private focus block moved.")
     elif pick == "tomorrow":
-        update(db, row, p, at=int((now + timedelta(days=1)).timestamp()))
+        postpone(db, row, p, int((now + timedelta(days=1)).timestamp()))
+        return p
+    elif pick == 'summary-only':
+        p['summary_only'] = True
+        p['choices'] = [c for c in p['choices'] if c['value'] != pick]
+        update(db, row, p, at=row['check_at'])
         return p
     else:
         p["result"] = both("已完成跟进。", "Follow-up completed.")
@@ -455,23 +626,30 @@ def track(title, reason):
     }
 
 
-def check_requests(db, user, text, turn):
+def vault_check(db, user, text, now):
+    if not re.search(r"跟进|盯一下|续费提醒|\bfollow up\b", text, re.I):
+        return None
     uid = user["id"]
-    if re.search(r"证照|证件|续费|护照到期|renewal|expiring", text, re.I) and re.search(
-        r"跟进|办理|续费提醒|follow up", text, re.I
-    ):
-        kind = "subscription" if re.search("续费|subscription", text, re.I) else "document"
-        doc = db.execute(
-            "SELECT * FROM life_vault WHERE user_id=? AND kind=? AND expiry_date!='' ORDER BY expiry_date LIMIT 1",
-            (uid, kind),
-        ).fetchone()
-        if doc:
-            p = track(
-                both("办理 · " + doc["title_zh"], "Renew · " + doc["title_en"]),
-                both("个人证照库 · " + doc["expiry_date"], "Life vault · " + doc["expiry_date"]),
-            )
-            p.update(vault_id=doc["id"], expiry=doc["expiry_date"])
-            return p
+    docs = personal_requests.vault_matches(db, uid, text)
+    if docs is None:
+        return None
+    if not docs:
+        return None, both("生活金库没有匹配记录，请核对名称。", "No matching Life Vault record. Check its name.")
+    if len(docs) != 1:
+        names = [" / ".join(f"{r['title_' + lang]} {r['expiry_date']}".strip() for r in docs[:5]) for lang in ('zh', 'en')]
+        return None, both("请指定要办理的记录和到期日。" + names[0], "Which record and expiry date? " + names[1])
+    doc = docs[0]
+    detail = personal_requests.vault_action(doc, now.date())
+    if not doc['expiry_date']:
+        return None, detail
+    p = track(both("办理 · " + doc['title_zh'], "Renew · " + doc['title_en']), detail)
+    p.update(vault_id=doc['id'], expiry=doc['expiry_date'], vault_kind=doc['kind'],
+             vault_title=both(doc['title_zh'], doc['title_en']))
+    return p, detail
+
+
+def check_requests(db, user, text, turn):
+    uid = user['id']
     m = re.match(r"(?:请|帮我|请帮我)?(?:持续)?(?:跟进|盯一下|follow up on)\s*(.{1,120})$", text, re.I)
     if m:
         p = track(
@@ -495,13 +673,26 @@ def chat_context(db, user, body, turn, readonly, reported, expense, reminder):
     uid = user["id"]
     is_question = agent_brain.is_read_only_question(text)
     can_propose = not (readonly or is_question)
-    result = answer(db, user, turn)
+    selected_trip = (body.project_id or turn.page.get("project_id")) if turn.domain == "trip" else None
+    result = answer(db, user, turn, trip_id=selected_trip)
     channel = scope(body, turn)
     plan = {"reply": result, "channel": channel}
+    if not is_question and personal_requests.habit_refusal(text):
+        plan['pause_habits'] = True
+        plan['relief'] = personal_requests.fatigued(text)
+        plan['reply'] = ('iggy', both('', ''), ['Today'])
+        return plan
     correction = re.fullmatch(
         r"(?:把)?(?:刚才|刚刚|上一笔|那笔|这笔)(?:的|那笔|这笔|费用|车费|金额|账单|账|支出|\s)*(?:改成|改到|改为|应为|是)\s*(\d{1,8}(?:\.\d{1,2})?)\s*(日元|元|人民币|美元|CNY|JPY|USD)?[。!]?",
         text,
     )
+    # A short reply must include a currency. Reuse the same scoped,
+    # single-pending-item and version checks as an explicit correction.
+    if not correction:
+        correction = re.fullmatch(
+            r"(?:改成|改为|应为)\s*(\d{1,8}(?:\.\d{1,2})?)\s*(日元|元|人民币|美元|CNY|JPY|USD)[。!！]?",
+            text,
+        )
     cancel = re.fullmatch(
         r"(?:取消|撤回|先不记|不要记)(?:刚才|刚刚|的|这笔|那笔|上笔|上一笔|车费|费用|支出|账单|记账|账|吧|了|\s)+[。!]?",
         text,
@@ -535,7 +726,7 @@ def chat_context(db, user, body, turn, readonly, reported, expense, reminder):
         ).fetchall()
         if rows:
             p = json.loads(rows[0]["payload"])
-            if len(rows) == 1 and visible(db, uid, p):
+            if len(rows) == 1 and visible(db, uid, p) and (not p.get("needs_payer") or _SELF_PAYS.search(text)):
                 own = bool(re.search(r"个人|私人", text))
                 opts = []
                 for k, (me, keys, name) in p["books"].items():
@@ -563,12 +754,16 @@ def chat_context(db, user, body, turn, readonly, reported, expense, reminder):
                 ),
                 ["Today"],
             )
+    elif expense and _REFUND.search(text) and (can_propose or re.search(r"记|加|关联|\b(?:record|add|log|link)\b", text, re.I)):
+        plan['reply'] = ('navi', both("请在账本打开原支出并选择退款，保留原付款人和分摊。",
+                                     "Open the original expense in Ledger and choose Refund to keep its payer and split."), ['Ledger'])
     elif can_propose and (
         expense
         and (
             reported is not None
             or reminder
-            or re.search(r"我先垫|我垫|我自己付|我付.*(?:平摊|分)|自己付|我先付|我和.+分摊|两人分", text)
+            or (_MONEY.search(text) and re.search(r"记一笔|记一下|记账|\b(?:log|record)\b", text, re.I))
+            or any(pattern.search(text) for pattern in (_SELF_PAYS, _NAMED_PAYER, _SPLIT_WITH, _SPLIT_BETWEEN, _TWO_WAYS))
         )
     ):
         plan["expense"] = True
@@ -582,7 +777,7 @@ def chat_context(db, user, body, turn, readonly, reported, expense, reminder):
             ["Today"],
         )
     elif can_propose and re.search(
-        r"这类事以后汇总|非紧急.*只汇总|通知只汇总|summarize all notifications", text, re.I
+        r"非紧急.*只汇总|通知只汇总|summarize all notifications", text, re.I
     ):
         plan["summary"] = True
         plan["reply"] = (
@@ -590,10 +785,13 @@ def chat_context(db, user, body, turn, readonly, reported, expense, reminder):
             both("可在通知偏好里更改。", "Adjust this in notification settings."),
             ["Notifications"],
         )
-    elif (can_propose or (not is_question and re.search(r"别给我排满|不要排满", text))) and re.search(
-        r"有点累|太累|累了|生病|不舒服|暂停打卡|加班了|就做到这里|疲劳|tired|exhausted|feeling sick", text, re.I
-    ):
+    elif not is_question and (not readonly or re.search(r"别给我排满|不要排满", text)) and personal_requests.fatigued(text):
         plan["relief"] = True
+    elif can_propose and (vault := vault_check(db, user, text, datetime.now(ZoneInfo(user['home_timezone'])))):
+        check, detail = vault
+        if check:
+            plan['check'] = check
+        plan['reply'] = ('iggy', detail, ['Life Vault'])
     elif can_propose and (check := check_requests(db, user, text, turn)):
         plan["check"] = check
         plan["reply"] = ("navi", both("跟进事项已识别。", "Follow-up identified."), ["Today"])
@@ -625,8 +823,9 @@ def commit(db, user, body, turn, plan, origin, gear, reply, insert):
         return
     uid = user["id"]
     if gear == "shadow":
-        reply.zh += " 观察模式下没有执行改动。"
-        reply.en += " Observation only. No changes made."
+        if any(k != 'reply' and k != 'channel' for k in plan):
+            reply.zh += " 观察模式下没有执行改动。"
+            reply.en += " Observation only. No changes made."
         return
     channel = plan["channel"]
     now = datetime.now(ZoneInfo(user["home_timezone"]))
@@ -648,6 +847,8 @@ def commit(db, user, body, turn, plan, origin, gear, reply, insert):
         )
         label = f"{p['label']} · {cur} {amount:g}"
         p.update(title=both(label, label), amount=amount, currency=cur)
+        if p.get('selections'):
+            p['choices'] = [expense_choice(value, selection, amount, cur) for value, selection in p['selections'].items()]
         update(db, row, p, at=row["check_at"])
         reply.zh, reply.en = (
             f"待确认费用改为 {label}，还没有入账。",
@@ -659,19 +860,42 @@ def commit(db, user, body, turn, plan, origin, gear, reply, insert):
         reply.zh, reply.en = p["result"]["zh"], p["result"]["en"]
     if plan.get("expense"):
         ledger.ensure_ledgers_synced(db, user)
-        p = propose_expense(db, user, turn.text, turn, day)
+        p, issue = propose_expense(db, user, turn.text, turn, day)
         if p:
             create(db, uid, origin, channel, "expense", "navi", p)
-            reply.zh += "请在「今天」确认账本和分摊方式，或回复「记到个人账本」。"
-            reply.en += "Select the book and split in Today."
+            if p.get("needs_payer"):
+                reply.zh += "已保留待记费用。请在「今天」核对付款人和分摊。如果是你付的，也可回复「记到个人账本，我付」。"
+                reply.en += " Saved a draft. Check the payer and split in Today before recording."
+            elif p.get('selections'):
+                reply.zh += "请在「今天」核对付款人和分摊后确认。"
+                reply.en += " Review the payer and split in Today."
+            else:
+                reply.zh += "请在「今天」确认账本和分摊方式，或回复「记到个人账本」。"
+                reply.en += " Select the book and split in Today."
         else:
-            reply.zh += "请核对金额、币种及可写账本。"
-            reply.en += "Check the amount, currency and book access."
+            reply.zh += issue['zh']
+            reply.en += " " + issue['en']
+    if plan.get('pause_habits'):
+        pause_habits(db, uid, day)
+        reply.zh += "今天的习惯提醒已暂停，明天恢复。"
+        reply.en += "Habit reminders are paused for today and resume tomorrow."
     if plan.get("relief"):
-        p = relief(db, user, day, now, needs_departure(turn.text))
-        create(db, uid, origin, channel, "relief", "iggy", p)
-        reply.zh += "\n可在「今天」选择" + "或".join(c["label"]["zh"] for c in p["choices"]) + "。"
-        reply.en += "\nIn Today: " + " or ".join(c["label"]["en"] for c in p["choices"]) + "."
+        flight = needs_departure(turn.text)
+        existing = db.execute(
+            "SELECT * FROM assistant_followups WHERE user_id=? AND kind='relief' AND status IN ('waiting','done') "
+            "AND json_extract(payload,'$.day')=? AND json_extract(payload,'$.energy')=1 "
+            "AND json_extract(payload,'$.flight_needed')=? ORDER BY id DESC LIMIT 1", (uid, day, flight),
+        ).fetchone()
+        if not existing:
+            p = relief(db, user, day, now, flight)
+            p['energy'] = True
+            fid = create(db, uid, origin, channel, 'relief', 'iggy', p)
+            if not p['choices']:
+                db.execute("UPDATE assistant_followups SET status='done' WHERE id=?", (fid,))
+            if p['choices'] and not plan.get('pause_habits'):
+                option = p['choices'][-1]['label']
+                reply.zh += f"\n今天可确认「{option['zh']}」。"
+                reply.en += f"\nIn Today, confirm “{option['en']}”."
     if plan.get("check"):
         create(
             db, uid, origin, channel, "check", "navi", plan["check"], int((now + timedelta(days=1)).timestamp())

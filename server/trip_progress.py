@@ -19,7 +19,11 @@ _PROGRESS = re.compile(
     r"(?:what(?:'s| is) |where (?:is|am i going) )?next (?:on|in|for) (?:my|the) (?:trip|itinerary))\b",
     re.IGNORECASE,
 )
-_TRIPS_SHORT = re.compile(r"^(?:我现在在哪(?:儿|里)?|我到哪(?:儿|里)?了|现在到哪(?:儿|里)?了|我到了吗|where am i|have i landed)[?？。.! ]*$", re.I)
+_TRIPS_SHORT = re.compile(
+    r"(?:我现在在哪(?:儿|里)?|我到哪(?:儿|里)?了|现在到哪(?:儿|里)?了|我到了吗|"
+    r"(?:接下来|下一步|下一站)我?(?:该|要)?去哪(?:儿|里)?|where am i|have i landed)[?？。.! ]*",
+    re.I,
+)
 _REPORT_ZH = re.compile(
     r"^我(?P<recent>已经|已|刚刚|刚)?"
     r"(?P<verb>到达|抵达|落地(?:在|于)?|到了|下飞机|到(?!期|账|底|时候|几点|手|位|货|岗))"

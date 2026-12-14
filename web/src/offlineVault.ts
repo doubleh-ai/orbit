@@ -80,6 +80,7 @@ export function isCacheableApiGet(path: string): boolean {
     const u = new URL(path, base);
     const p = u.pathname;
     if (!p.startsWith("/api/")) return false;
+    if (/^\/api\/trips\/\d+\/watches(?:\/|$)/.test(p)) return false;
     if (p === "/api/events/stream" || p.startsWith("/api/pwa/notifications/pull")) return false;
     return (
       p === "/api/me" ||

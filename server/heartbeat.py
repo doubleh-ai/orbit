@@ -180,8 +180,6 @@ def _stalled_work_signal(db, user: Row, local_now: datetime) -> DutySignal | Non
 def _rhythm_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
     uid = user["id"]
     day = local_now.date().isoformat()
-    if db.execute("SELECT 1 FROM assistant_pauses WHERE user_id=? AND day=?", (uid, day)).fetchone():
-        return None
     since_iso = (datetime.now(UTC) - timedelta(days=3)).isoformat()
     focus_min = int(db.execute(
         "SELECT COALESCE(SUM(actual_min),0) FROM focus_sessions "
@@ -196,6 +194,8 @@ def _rhythm_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
              f"You logged {focus_min} min of focus in the last 3 days. Consider lighter blocks and recovery time today."),
         )
     if local_now.hour >= 18:
+        if db.execute("SELECT 1 FROM assistant_pauses WHERE user_id=? AND day=?", (uid, day)).fetchone():
+            return None
         unchecked = db.execute(
             "SELECT h.id, h.title FROM habits h WHERE h.user_id=? AND h.active=1 "
             "AND NOT EXISTS (SELECT 1 FROM habit_logs l WHERE l.habit_id=h.id AND l.user_id=h.user_id "

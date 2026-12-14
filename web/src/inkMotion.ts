@@ -39,6 +39,7 @@ type Drawing = {
   lids?: [string, string] | [string, string, string];
   blink?: number;
   doze?: (t: number) => number;
+  accent?: (ctx: CanvasRenderingContext2D, t: number, angles: number[]) => void;
   joints: Joint[];
 };
 
@@ -49,7 +50,58 @@ const pulse = (t: number, start: number, rise: number, hold: number, fall: numbe
   return phase * phase * (3 - 2 * phase);
 };
 
+const polarShoulder: [number, number] = [119, 153];
+
+// In the paw's local frame, the flake slows down, lands just above the
+// pads and melts. Keep its entire path inside the arm's redraw region.
+function catchSnow(ctx: CanvasRenderingContext2D, t: number, [angle]: number[]) {
+  const u = t % 4;
+  const drift = 1 - ease((u - .14) / 1.22);
+  const melt = ease((u - 1.66) / .69);
+  if (drift === 1 || melt === 1) return;
+  const [x, y] = polarShoulder;
+  const dx = 61 - x, dy = 81 - y;
+  const sway = (t < 4 ? 1 : -1) * 13 * Math.sin(2 * Math.PI * drift);
+  ctx.save();
+  ctx.translate(
+    x + dx * Math.cos(angle) - dy * Math.sin(angle) + sway,
+    y + dx * Math.sin(angle) + dy * Math.cos(angle) - 65 * drift,
+  );
+  ctx.rotate(angle + drift * 2);
+  ctx.scale(1 - melt * .8, 1 - melt * .8);
+  ctx.globalAlpha = ease((u - .14) / .28) * (1 - melt);
+  ctx.strokeStyle = "#77b8e0";
+  ctx.lineWidth = 1.9;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) {
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, 10);
+    ctx.moveTo(-2.8, 8);
+    ctx.lineTo(0, 5);
+    ctx.lineTo(2.8, 8);
+    ctx.rotate(Math.PI / 3);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
 const drawings: Partial<Record<string, Drawing>> = {
+  polarbear: {
+    eyes: [[157, 61, 5.5, 8.4, .69], [185.5, 80.5, 11.8, 12.4, .69]],
+    lids: ["#ffedd8", "#fff1df", "#563527"],
+    doze: t => pulse(t, 1.53, .19, .32, .32) + pulse(t, 5.42, .17, .15, .26),
+    joints: [{
+      root: polarShoulder,
+      region: {
+        bounds: [0, 0, 140, 187],
+        weight: (x, y) => ease(Math.min(187 - y, 140 - x, 112 + Math.max(0, y - 106) * .75 - x) / 36),
+      },
+      swing: t => (t < 4 ? .235 : .17) * pulse(t % 4, .03, 1.19, .42, 1.51)
+        - .044 * pulse(t % 4, 1.33, .19, 0, .36),
+    }],
+    accent: catchSnow,
+  },
   aby: {
     bounds: [257, 25, 980, 1228],
     eyes: [[638, 404, 66, 49, -.08], [804, 346, 43, 46, -.37]],
@@ -401,7 +453,7 @@ export function animateInk(id: string, canvas: HTMLCanvasElement, source: HTMLIm
         timer = window.setTimeout(() => { timer = 0; frame = requestAnimationFrame(draw); }, 60);
         return;
       }
-      if (active && !canvas.hidden && blink === lastBlink && angles.every((a, i) => a === lastAngles[i])) {
+      if (!art.accent && active && !canvas.hidden && blink === lastBlink && angles.every((a, i) => a === lastAngles[i])) {
         frame = requestAnimationFrame(draw);
         return;
       }
@@ -416,6 +468,10 @@ export function animateInk(id: string, canvas: HTMLCanvasElement, source: HTMLIm
         pose ??= bindPose(g, art.joints);
       }
       pose(angles);
+      if (art.accent) {
+        g.setTransform(size / 320, 0, 0, size / 320, 0, 0);
+        art.accent(g, t, angles);
+      }
       if (blink && art.eyes && art.lids) {
         g.setTransform(k, 0, 0, k, -x * k, -y * k);
         for (const eye of art.eyes) eyelid(g, eye, art.lids, blink);

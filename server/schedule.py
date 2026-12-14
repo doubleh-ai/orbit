@@ -532,11 +532,12 @@ def is_slot_free(db, user_id: int, day: str, start: str, end: str, exclude_block
     )
 
 
-def find_free_slots(db, user_id: int, day: str, duration_min: int = 60, day_start: str = "09:00", day_end: str = "20:30", *, project_id=None) -> list[dict]:
+def find_free_slots(db, user_id: int, day: str, duration_min: int = 60, day_start: str = "09:00", day_end: str = "20:30", *, project_id=None, extra_busy=()) -> list[dict]:
     """Return non-overlapping slots avoiding personal calendar blocks and active memory rules."""
     if duration_min <= 0:
         return []
     busy = _busy_windows(db, user_id, day, project_id=project_id)
+    busy.extend(extra_busy)
     cursor = minutes(day_start)
     limit = minutes(day_end)
     slots: list[dict] = []
@@ -572,14 +573,15 @@ def placement_error(db, uid, day, start, end, *, focus=True, project_id=None, lo
 
 
 def upcoming_slots(db, user_id: int, day: str, duration_min: int, *, capacity: float | None = None,
-                   day_start: str = "09:00", day_end: str = "20:30", local_now: datetime | None = None, project_id=None) -> list[dict]:
+                   day_start: str = "09:00", day_end: str = "20:30", local_now: datetime | None = None, project_id=None, extra_busy=()) -> list[dict]:
     """For automatic placement. Keep manual edits and historical calendar queries possible."""
     earliest = _first_minute(day, local_now or _local_now(db, user_id))
     if earliest + duration_min > minutes(day_end):
         return []
     if capacity is not None and round(planned_hours(db, user_id, day) * 60) + duration_min > round(capacity * 60):
         return []
-    return find_free_slots(db, user_id, day, duration_min, day_start=max(day_start, clock(earliest)), day_end=day_end, project_id=project_id)
+    return find_free_slots(db, user_id, day, duration_min, day_start=max(day_start, clock(earliest)), day_end=day_end,
+                           project_id=project_id, extra_busy=extra_busy)
 
 
 def _parse_ics_dt(raw: str, tzid: str | None, target_zone: ZoneInfo) -> datetime | None:

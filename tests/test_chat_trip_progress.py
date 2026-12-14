@@ -161,3 +161,31 @@ def test_scheduled_transit_handles_date_line_missing_zones_and_dst():
     for day, time in (("2031-03-09", "02:30"), ("2031-11-02", "01:30")):
         dst = {**unknown, "origin_tz": "America/Los_Angeles", "start_time": time}
         assert trip_status.scheduled_transit({"start_date": day}, dst) == (None, None)
+
+def test_day_agenda_keeps_the_date_traveler_and_selected_trip(tmp_path, monkeypatch):
+    from server import assistant_queries
+
+    maya, jo, pid = _setup(tmp_path, monkeypatch)
+    _flight(maya, pid, "mayademo", "MU111", "11:00", "13:00")
+    _flight(maya, pid, "jodemo", "MU222", "08:15", "12:20")
+    with db.get_db() as conn:
+        conn.execute("UPDATE users SET home_timezone='Asia/Tokyo'")
+        conn.execute(
+            "INSERT INTO schedule_blocks(user_id,date,start_time,end_time,title_zh,title_en,track,kind,created_at) "
+            "SELECT id,'2031-04-10','08:00','08:30','晨会','Team sync','human','meeting',1 "
+            "FROM users WHERE username='mayademo'"
+        )
+    clock = _clock(monkeypatch, datetime(2031, 4, 9, 12, tzinfo=UTC))
+    monkeypatch.setattr(assistant_queries, "datetime", clock)
+    prompt = "帮我梳理一下今天的行程"
+    empty = _send(maya, prompt, cabin="triage", web_search=True)["content"]["zh"]
+    assert "2031-04-09" in empty and "没有" in empty and "MU111" not in empty and "合计" not in empty
+    clock.current = datetime(2031, 4, 9, 22, tzinfo=UTC)
+    daily = _send(maya, prompt, cabin="triage", web_search=True)["content"]
+    assert "2031-04-10" in daily["zh"] and "Asia/Tokyo" in daily["zh"]
+    assert daily["zh"].index("晨会") < daily["zh"].index("MU111") and "MU222" not in daily["zh"]
+    assert "MU111" in daily["en"] and "Team sync" in daily["en"]
+    selected = _send(maya, "Show me today's itinerary", cabin="trips", project_id=pid)["content"]["en"]
+    assert "MU111" in selected and "Team sync" not in selected and "MU222" not in selected
+    other = _send(jo, "What's my schedule today?", cabin="triage")["content"]["en"]
+    assert "MU222" in other and "MU111" not in other and "Team sync" not in other
