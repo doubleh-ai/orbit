@@ -1,9 +1,13 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.20.0";
+export const CURRENT_VERSION = "v0.21.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
+  | "ledger_personal_report"
+  | "ledger_entry_split"
+  | "trip_tab_layout"
+  | "local_chat_draft"
   | "resume_pdf"
   | "phone_trip_navigation"
   | "companion_record_lookup"
@@ -85,6 +89,46 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.21.0",
+    date: "2026-12-14",
+    headline: { zh: "给每个人一份明白账", en: "A clear statement for everyone" },
+    intro: { zh: "一起出行后，可以把整本账发给大家，也可以只给一位朋友看与他有关的收支。", en: "Send everyone the full trip report or give one friend a statement of their own." },
+    features: [
+      {
+        id: "ledger-reports",
+        tag: { zh: "账本", en: "Ledger" },
+        title: { zh: "选好范围，再分享报表", en: "Choose what to share" },
+        summary: { zh: "打开「账本报表」，选整本或个人，核对分类、原币金额、退款和结算后，由账主生成只读链接。", en: "In Ledger reports, choose the book or one person. Review categories, original currencies, refunds and settlements before the owner creates a read-only link." },
+        points: { zh: ["拿到链接的人免登录即可查看和打印。分享前可修改称呼，记得检查账本名和账目标题。", "个人报表隐藏其他人的份额。备注和后续变动不会分享，账主可随时撤销链接。"], en: ["Anyone with the link can view and print it. Set display names and check the book and entry titles first.", "Personal reports hide others’ shares. Notes and later changes stay private. The owner can revoke links at any time."] },
+        visual: "ledger_personal_report", animated: false, jumpCabin: "ledger",
+      },
+      {
+        id: "expense-editing",
+        tag: { zh: "明细", en: "Details" },
+        title: { zh: "点开一笔，核对谁付了钱", en: "Open an expense to check who paid" },
+        summary: { zh: "查看每人的份额和记账汇率。账主或仍有写入权限的原记账人可以修改普通消费。", en: "Check each share and the exchange rate used. Owners and original authors with write access can edit regular expenses." },
+        points: { zh: ["在出行舱或账本修改同一笔，两边同步更新。", "已关联退款的消费、结算和借还记录保留原始明细。"], en: ["Edits in Trips and Ledger stay in sync.", "Expenses with refunds, settlements and loan records keep their original details."] },
+        visual: "ledger_entry_split", animated: false, jumpCabin: "ledger",
+      },
+      {
+        id: "trip-tab-layout",
+        tag: { zh: "出行", en: "Trips" },
+        title: { zh: "切换页签，位置不跳动", en: "Trip tabs stay in place" },
+        summary: { zh: "同行人筛选放在页签上方。手机上的行程名称和地址有一整行可用。", en: "Traveler filters sit above the tabs. Trip titles and addresses have room to wrap on phones." },
+        points: { zh: ["共享行程也能看清长地址。", "大屏侧栏给伙伴留出位置，方便编辑行程。"], en: ["Long addresses are easier to read in shared itineraries too.", "On larger screens your companion sits in the sidebar, clear of editing controls."] },
+        visual: "trip_tab_layout", animated: false, jumpCabin: "trips",
+      },
+      {
+        id: "local-inbox-drafts",
+        tag: { zh: "草稿", en: "Drafts" },
+        title: { zh: "离开对话，回来接着写", en: "Pick up where you left off" },
+        summary: { zh: "在常用设备上，聊天文字和附件自动暂存到本机，也可以从私人收件箱继续。", en: "On trusted devices, text and attachments save locally. Resume the draft from your private inbox." },
+        points: { zh: ["保存失败时会提醒你，临时会话不留本机草稿。", "正式收录前仍可核对内容和存放位置。"], en: ["You’ll see a warning if saving fails. Temporary chats leave no saved drafts.", "Review the content and destination before filing."] },
+        visual: "local_chat_draft", animated: false, jumpCabin: "triage",
+      },
+    ],
+  },
   {
     version: "v0.20.0",
     date: "2026-12-14",

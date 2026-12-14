@@ -85,3 +85,50 @@
   .trips-stage .trip-toolbar[data-compact="true"] .entity-pill { width: auto; flex: 1 1 0; }
   .trips-stage .trip-toolbar[data-compact="true"] .entity-switcher-tools .btn { min-height: 34px; }
 }
+
+/* Keep the tab baseline fixed across sections, even when the traveler strip disappears. */
+.trip-docked-tools { display: contents; }
+.trip-inline-tools { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
+.trip-inline-tools .trip-journey-actions { margin-inline-start: auto; flex: none; flex-wrap: nowrap; width: auto; }
+.trip-inline-tools .trip-journey-actions .btn { min-height: 36px; }
+.trip-inline-tools .trip-track-bar, .guest-traveler-strip .trip-track-bar {
+  min-width: 0; padding: 0; background: none; border: none; border-radius: 0;
+}
+.trip-inline-tools .trip-track-bar { flex: 1; }
+.trip-inline-tools .trip-track-note { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.trip-inline-tools .trip-track-bar-main, .guest-traveler-strip .trip-track-bar-main { flex-wrap: nowrap; min-width: 0; }
+.trip-inline-tools .trip-track-bar-main > button { flex: none; }
+:is(.trip-inline-tools, .guest-traveler-strip) .trip-track-pills, .guest-traveler-strip .chips {
+  min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; min-height: 36px; align-items: center;
+}
+:is(.trip-inline-tools, .guest-traveler-strip) .trip-track-pills > *, .guest-traveler-strip .chip { flex: none; white-space: nowrap; }
+:is(.trip-inline-tools, .guest-traveler-strip) .trip-track-tab > span:first-of-type {
+  max-width: 14em; overflow: hidden; text-overflow: ellipsis;
+}
+.trip-journey .trip-section-nav { width: 100%; min-width: 0; }
+.guest-traveler-strip { min-width: 0; }
+@container main-area (max-width: 960px) {
+  .trip-inline-tools .trip-track-label { display: none; }
+  .trip-inline-tools .trip-track-bar-main { gap: 8px; }
+  .trip-inline-tools .trip-track-pills { flex: 0 1 auto; }
+}
+@container main-area (max-width: 740px) {
+  .trip-inline-tools .trip-track-bar-main { overflow-x: auto; justify-content: flex-start; scrollbar-width: none; }
+  .trip-inline-tools .trip-track-pills { flex: none; }
+}
+@media (max-width: 680px) {
+  .trip-inline-tools { flex-direction: column-reverse; align-items: stretch; gap: 6px; }
+  .trip-inline-tools .trip-journey-actions { margin: 0; flex-wrap: wrap; }
+}
+
+/* Use the free space above the rail footer on tall desktops. The floating pet
+   otherwise covers itinerary controls as rows pass through the bottom corner. */
+@media (min-width: 1081px) and (min-height: 800px) {
+  #root:has(.trips-stage) .companion-perch {
+    left: 8px; right: auto; bottom: calc(106px + var(--safe-bottom)); width: calc(var(--rail-w) - 16px);
+    flex-direction: column-reverse; align-items: center; gap: 2px;
+  }
+  #root:has(.trips-stage) .perch-card { max-width: 100%; margin: 0; border-radius: 12px; padding: 7px 10px; }
+  #root:has(.trips-stage) .perch-tag { display: none; }
+  #root:has(.trips-stage) .perch-whisper { overflow-wrap: anywhere; }
+}

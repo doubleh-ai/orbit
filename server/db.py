@@ -517,6 +517,23 @@ CREATE TABLE IF NOT EXISTS ledger_participants (
   UNIQUE(ledger_id, member_key)
 );
 CREATE INDEX IF NOT EXISTS ledger_participants_user ON ledger_participants(user_id, ledger_id);
+CREATE TABLE IF NOT EXISTS ledger_report_shares (
+  ledger_id INTEGER NOT NULL REFERENCES ledgers(id) ON DELETE CASCADE,
+  member_key TEXT NOT NULL,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  report_json TEXT NOT NULL,
+  shared_at INTEGER NOT NULL,
+  PRIMARY KEY (ledger_id, member_key)
+);
+-- A departed person may also be a payer or settlement counterparty in another
+-- person's snapshot. Retire the entire book's links at the membership boundary.
+CREATE TRIGGER IF NOT EXISTS retire_participant_reports AFTER DELETE ON ledger_participants BEGIN
+  DELETE FROM ledger_report_shares WHERE ledger_id=OLD.ledger_id;
+END;
+CREATE TRIGGER IF NOT EXISTS retire_trip_member_reports AFTER DELETE ON project_members BEGIN
+  DELETE FROM ledger_report_shares WHERE ledger_id IN (SELECT id FROM ledgers WHERE project_id=OLD.project_id);
+END;
 CREATE TABLE IF NOT EXISTS ledger_entries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ledger_id INTEGER NOT NULL REFERENCES ledgers(id) ON DELETE CASCADE,
@@ -873,6 +890,9 @@ def init_db() -> None:
         _ensure_column(db, "triage_items", "snooze_count", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "schedule_blocks", "is_sample", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "ledger_entries", "refund_of", "INTEGER")
+        _ensure_column(db, "ledger_entries", "edit_revision", "INTEGER NOT NULL DEFAULT 0")
+        db.execute("CREATE INDEX IF NOT EXISTS ledger_trip_entries ON ledger_entries(source_trip_expense_id,ledger_id) "
+                   "WHERE source_trip_expense_id IS NOT NULL")
         db.execute("CREATE INDEX IF NOT EXISTS ledger_refunds ON ledger_entries(refund_of) WHERE refund_of IS NOT NULL")
         _ensure_column(db, "notification_channels", "webhook_url", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "agent_messages", "applied_refs_json", "TEXT NOT NULL DEFAULT '[]'")
@@ -964,6 +984,14 @@ def init_db() -> None:
         _ensure_column(db, "projects", "trip_memo_updated_by", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "projects", "trip_memo_updated_at", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "projects", "companions_json", "TEXT NOT NULL DEFAULT '[]'")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS retire_trip_companion_reports
+            AFTER UPDATE OF companions_json ON projects
+            WHEN OLD.companions_json != NEW.companions_json AND EXISTS (
+                SELECT value FROM json_each(CASE WHEN json_valid(OLD.companions_json) THEN OLD.companions_json ELSE '[null]' END)
+                EXCEPT SELECT value FROM json_each(CASE WHEN json_valid(NEW.companions_json) THEN NEW.companions_json ELSE '[]' END)
+            ) BEGIN
+                DELETE FROM ledger_report_shares WHERE ledger_id IN (SELECT id FROM ledgers WHERE project_id=OLD.id);
+            END""")
         _ensure_column(db, "trip_shares", "include_details", "INTEGER NOT NULL DEFAULT 0 CHECK(include_details IN (0,1))")
         if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='trip_documents'").fetchone():
             _ensure_column(db, "trip_documents", "visibility", "TEXT NOT NULL DEFAULT 'shared'")
