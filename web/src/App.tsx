@@ -8,6 +8,7 @@ import { ConnectionsView } from "./components/ConnectionsView";
 import { CopilotDock, LEAD } from "./components/CopilotDock";
 import { DailyRitualModal } from "./components/DailyRitualModal";
 import { GuestFriendView } from "./components/GuestFriendView";
+import { GuestLedgerReport } from "./components/LedgerReport";
 import { GuestLedgerView } from "./components/GuestLedgerView";
 import { GuestMeetView } from "./components/GuestMeetView";
 import { GuestPortalView } from "./components/GuestPortalView";
@@ -62,7 +63,20 @@ const readCabin = (): Cabin => {
 };
 const SPLIT_DOCK_MQ = "(min-width: 700px)";
 
+// A report link must never boot the account, its offline state, or its live stream.
+const reportToken = () => new URLSearchParams(window.location.hash.slice(1)).get("ledger_report");
+
 export default function App() {
+  const [token, setToken] = useState(reportToken);
+  useEffect(() => {
+    const onHash = () => setToken(reportToken());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  return token === null ? <OrbitApp /> : <GuestLedgerReport key={token} token={token} />;
+}
+
+function OrbitApp() {
   const query = useMemo(() => new URLSearchParams(window.location.search), []);
   const meetToken = query.get("meet");
   const tripToken = query.get("trip");

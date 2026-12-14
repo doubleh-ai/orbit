@@ -1,3 +1,6 @@
+import { EntryLink, LedgerEntryDetails } from "./LedgerEntryDetails";
+import { LedgerReportButton } from "./LedgerReport";
+import { CURRENCIES, CATEGORIES, SPLIT_MODES, computeCross } from "../ledgerFields";
 import { EntityPicker } from "./EntityPicker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api";
@@ -62,15 +65,6 @@ function RefundModal({ entry, onClose }: { entry: LedgerEntryItem; onClose: () =
   </Modal>;
 }
 
-const CURRENCIES = [
-  "CNY", "JPY", "USD", "EUR", "GBP", "HKD", "SGD",
-  "TWD", "KRW", "THB", "AUD", "CAD", "CHF", "MYR", "NZD",
-] as const;
-
-const CATEGORIES = [
-  "dining", "transit", "stay", "tickets", "shopping", "groceries", "utilities", "other",
-] as const;
-
 const COMMON_CURRENCIES = ["CNY", "JPY", "USD", "EUR", "HKD"] as const;
 
 const CATEGORY_ICON: Record<string, LucideIcon> = {
@@ -83,17 +77,7 @@ function CatIcon({ cat }: { cat: string }) {
   return <Icon size={13} strokeWidth={1.8} />;
 }
 
-const SPLIT_MODES: LedgerSplitMode[] = ["equal", "shares", "exact", "reimburse"];
 const LEDGER_KINDS: LedgerKind[] = ["personal", "shared", "debt", "household", "work"];
-
-function computeCross(fromCur: string, toCur: string, rates?: Record<string, number>): number {
-  const fc = (fromCur || "CNY").toUpperCase();
-  const tc = (toCur || "CNY").toUpperCase();
-  if (fc === tc) return 1;
-  const f = rates?.[fc] ?? 1;
-  const to = rates?.[tc] ?? 1;
-  return to > 0 ? Number((f / to).toFixed(4)) : 1;
-}
 
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -161,6 +145,8 @@ export function LedgerView() {
   const [newBookBudget, setNewBookBudget] = useState("0");
   const [converting, setConverting] = useState<number | null>(null);
 
+  const [detail, setDetail] = useState<{ bookId: number; entryId: number } | null>(null);
+  useEffect(() => setDetail(null), [book?.id]);
   const [refund, setRefund] = useState<LedgerEntryItem | null>(null);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [virtualName, setVirtualName] = useState("");
@@ -238,13 +224,18 @@ export function LedgerView() {
     if (!book || submitting) return;
     const amtNum = Number(amount);
     if (!title.trim() || !Number.isFinite(amtNum) || amtNum <= 0) return;
+    if (!beneficiaries.length) return toast(t("entrySelectMember"));
     const fxNum = Number(fxInput);
     const parsedSplits: Record<string, number> = {};
     if (splitMode === "shares" || splitMode === "exact") {
       for (const k of beneficiaries) {
         const v = Number(splits[k] || "0");
-        if (Number.isFinite(v) && v > 0) parsedSplits[k] = v;
+        if (!Number.isFinite(v) || v <= 0) return toast(t("entryInvalid"));
+        parsedSplits[k] = v;
       }
+    }
+    if (splitMode === "exact" && Object.values(parsedSplits).reduce((sum, n) => sum + Math.round(n * 100), 0) !== Math.round(amtNum * 100)) {
+      return toast(t("ledgerExactMismatch"));
     }
     setSubmitting(true);
     try {
@@ -266,7 +257,9 @@ export function LedgerView() {
       setDraft(null);
       setLastTranscript("");
       toast(t("ledgerSavedToast"));
-      await reload();
+      await reload().catch(() => toast(t("entryReloadFailed")));
+    } catch (err) {
+      toast(t(err instanceof ApiError && err.status === 422 ? "entryInvalid" : "ledgerEntryUnconfirmed"));
     } finally {
       setSubmitting(false);
     }
@@ -426,12 +419,14 @@ export function LedgerView() {
 
       <div className="ledger-book-toolbar">
         <EntityPicker label={t("navLedger")} activeId={book.id} onPick={setActiveId}
-          beforeMore={<button type="button" className="btn sm primary" onClick={() => setNewBookOpen(true)}><PlusIcon size={14} /> {t("ledgerNewBook")}</button>}
+          beforeMore={<><LedgerReportButton key={book.id} book={book} />
+            <button type="button" className="btn sm primary" onClick={() => setNewBookOpen(true)}><PlusIcon size={14} /> {t("ledgerNewBook")}</button></>}
           items={books.map((entry) => ({ id: entry.id, name: entry.name[locale], type: t(`ledgerKind_${entry.kind}`),
             detail: `${t(`ledgerKind_${entry.kind}`)} · ${entry.base_currency}`,
             date: entry.entries.map((row) => row.spent_date).filter(Boolean).sort().reverse()[0] }))} />
       </div>
 
+      {detail?.bookId === book.id && <LedgerEntryDetails book={book} entryId={detail.entryId} onClose={() => setDetail(null)} />}
       {book.kind === "debt" ? <DebtLedger key={book.id} book={book} onMembers={() => setShareModalOpen(true)} /> : <>
       {book.kind === "shared" && book.is_owner && !book.project_id && (
         <div><button type="button" className="btn sm" onClick={() => setConverting(book.id)}>{t("debtConvert")}</button></div>
@@ -601,8 +596,9 @@ export function LedgerView() {
                 <input
                   className="tnum"
                   type="number"
-                  step="0.0001"
-                  min="0.0001"
+                  step="0.000001"
+                  min="0.000001"
+                  readOnly={currency === book.base_currency}
                   value={fxInput}
                   onChange={(e) => setFxInput(e.target.value)}
                 />
@@ -695,8 +691,10 @@ export function LedgerView() {
                           <input
                             className="tnum"
                             type="number"
-                            step="0.01"
-                            min="0"
+                            step={splitMode === "exact" ? "0.01" : "0.0001"}
+                            min={splitMode === "exact" ? "0.01" : "0.0001"}
+                            aria-label={p.display_name}
+                            required
                             value={splits[p.member_key] ?? "1"}
                             onChange={(e) => setSplits((prev) => ({ ...prev, [p.member_key]: e.target.value }))}
                           />
@@ -773,7 +771,7 @@ export function LedgerView() {
                   >
                     <div className="ledger-entry-main">
                       <div className="ledger-entry-title">
-                        <span>{en.title[locale]}</span>
+                        <EntryLink title={en.title[locale]} onOpen={() => setDetail({ bookId: book.id, entryId: en.id })} />
                         <span className="ledger-cur-pill">
                           {en.entry_type === "settlement" ? t("ledgerSettlementTag") : t(`ledgerCat_${en.category}`)}
                         </span>

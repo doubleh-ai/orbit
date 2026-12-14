@@ -371,11 +371,17 @@ def restore_trash_item(db, user_id: int, trash_id: int) -> dict[str, Any]:
         if not db.execute("SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role IN ('owner','editor')",
                           (pid, user_id)).fetchone():
             raise ValueError("parent trip is no longer writable")
-        new_eid = int(_insert_row(db, "trip_expenses", te, keep_id=_id_available(db, "trip_expenses", te.get("id"))))
-        restored_id = new_eid
-        user_row = db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
-        if user_row:
-            ledger.ensure_ledgers_synced(db, user_row)
+        linked = dict(payload.get("entry") or {})
+        if linked:
+            book = ledger.member_book(db, linked["ledger_id"], user_id)
+            if (not ledger.can_write(book) or book["project_id"] != pid
+                    or payload["base_currency"] != book["base_currency"]):
+                raise ValueError("The linked trip ledger is missing or its currency changed.")
+        restored_id = int(_insert_row(db, "trip_expenses", te, keep_id=_id_available(db, "trip_expenses", te.get("id"))))
+        if linked:
+            linked["source_trip_expense_id"] = restored_id
+            _insert_row(db, "ledger_entries", linked, keep_id=_id_available(db, "ledger_entries", linked["id"]))
+        ledger.ensure_trip_ledger(db, pid, user_id)
 
     elif kind == "trip_document":
         td = dict(payload.get("trip_document") or {})
@@ -462,17 +468,18 @@ def restore_trash_item(db, user_id: int, trash_id: int) -> dict[str, Any]:
             ledger.debt.check_change(db, lid, adding=e)
         if e.get("refund_of"):
             remaining = db.execute(
-                "SELECT amount + COALESCE((SELECT SUM(amount) FROM ledger_entries WHERE refund_of=o.id),0) "
+                "SELECT amount + COALESCE((SELECT SUM(amount) FROM ledger_entries WHERE refund_of=o.id),0),o.edit_revision "
                 "FROM ledger_entries o WHERE o.id=? AND o.ledger_id=? AND o.currency=? AND o.amount>0",
                 (e["refund_of"], lid, e["currency"]),
             ).fetchone()
-            if not remaining or round(remaining[0]+e["amount"], 2) < 0:
+            if (not remaining or round(remaining[0]+e["amount"], 2) < 0
+                    or remaining["edit_revision"] != payload.get("refund_parent_revision", 0)):
                 raise ValueError("The original expense is missing or its refundable balance changed.")
         if book["project_id"] and e.get("source_trip_expense_id"):
             e["source_trip_expense_id"] = None
         restored_id = _insert_row(db, "ledger_entries", e, keep_id=_id_available(db, "ledger_entries", e.get("id")))
         new_entry = db.execute("SELECT * FROM ledger_entries WHERE id=?", (restored_id,)).fetchone()
-        ledger.sync_ledger_entry_to_trip_expense(db, book, new_entry, user_id)
+        ledger.sync_ledger_entry_to_trip_expense(db, book, new_entry, e.get("created_by_user_id"))
 
     elif kind == "vault_item":
         v = dict(payload.get("vault_item") or {})

@@ -40,7 +40,7 @@ from .db import get_db, init_db
 from . import resumable_upload
 from . import personal_requests, trip_progress, assistant_queries, followups
 from . import upload_trace, trip_changes
-from . import google_link, orbit_call, trip_watch
+from . import google_link, ledger_reports, orbit_call, trip_watch
 from .security import hash_password, new_token, throttled, token_hash, verify_password
 
 ROLES_WRITE = ("owner", "editor")
@@ -1496,6 +1496,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
             {"user_id": uid, "project_id": project_id},
         )]
         trip_items = []
+        ledger.ensure_ledgers_synced(db, user)
         expense_summaries: dict[int, dict] = {}
         by_id = {p["id"]: p for p in rows}
         proj_by_id = {p["id"]: p for p in projects}
@@ -1518,10 +1519,12 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                     trip_items.append(row_dict)
                 for tid in trip_ids:
                     exps = ledger.trip_expense_rows(db, tid)
-                    mnames = [tv["username"] for tv in (proj_by_id[tid].get("travelers") or proj_by_id[tid]["members"])]
+                    roster = proj_by_id[tid].get("travelers") or proj_by_id[tid]["members"]
+                    mnames = ledger.trip_expense_members(db, tid, roster) if exps else [tv["username"] for tv in roster]
                     expense_summaries[tid] = travel.summarize_expenses(exps, mnames)
                     for item, expense in zip(expense_summaries[tid]["items"], exps):
-                        item["can_delete"] = expense["user_id"] == uid and not expense["linked_refund"]
+                        item["can_delete"] = (by_id[tid]["role"] in ROLES_WRITE and expense["user_id"] == uid
+                                              and not expense["linked_refund"])
         blocks = schedule.blocks_for_day(db, uid, view_date, home)
         today_blocks = blocks if view_date == today else schedule.blocks_for_day(db, uid, today, home)
         focus_summary = schedule.focus_summary(db, uid, home, now_utc)
@@ -1626,7 +1629,6 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
         habits = _habits(db, uid, ref_today)
         journal_entries = _journal_entries(db, uid, limit=30)
         delegation = _delegation_state(db, uid, now_utc)
-        ledger.ensure_ledgers_synced(db, user)
         fx_map, fx_source, fx_updated_at = ledger.get_fx_to_cny(db)
         ledger_books = _user_ledgers_state(db, uid, today)
         work.enrich_work_projects(db, projects, by_id, tasks)
@@ -2224,8 +2226,12 @@ def public_expense_summary(token: str):
             raise HTTPException(404, "shared summary not found", headers=PUBLIC_LINK_HEADERS)
         roster = _trip_traveler_roster(db, project["id"], project)
         rows = ledger.trip_expense_rows(db, project["id"])
-        summary = travel.summarize_expenses(rows, [member["username"] for member in roster])
+        members = ledger.trip_expense_members(db, project["id"], roster) if rows else [m["username"] for m in roster]
+        summary = travel.summarize_expenses(rows, members)
         names = {member["username"]: member["display_name"] for member in roster}
+        # A shared trip summary must not reveal private book keys or former members' usernames.
+        for index, key in enumerate((k for k in summary["paid_cny"] if k not in names), 1):
+            names[key] = f"Guest {index}"
         payload = {"title": {"zh": project["name_zh"], "en": project["name_en"]},
                    "total_cny": summary["total_cny"],
                    "people": [{"name": names.get(key, key), "paid_cny": value,
@@ -3751,12 +3757,20 @@ def delete_trip_expense_api(project_id: int, expense_id: int, ctx=Depends(auth))
                       "(e.refund_of IS NOT NULL OR EXISTS (SELECT 1 FROM ledger_entries r WHERE r.refund_of=e.id))",
                       (expense_id,)).fetchone():
             raise HTTPException(409, "Review linked refunds in Ledger first.")
+        snapshot = {"trip_expense": dict(exp)}
+        linked = db.execute(
+            "SELECT e.* FROM ledger_entries e JOIN ledgers b ON b.id=e.ledger_id "
+            "WHERE e.source_trip_expense_id=? AND b.project_id=?", (expense_id, project_id),
+        ).fetchone()
+        if linked:
+            snapshot["entry"] = dict(linked)
+            snapshot["base_currency"] = _need_ledger(db, linked["ledger_id"], uid, write=True)["base_currency"]
         trash_id = trash.archive_item(
             db, user_id=uid, cabin="trips", entity_kind="trip_expense", original_id=expense_id,
             title_zh=exp["title_zh"], title_en=exp["title_en"],
             subtitle_zh=f"{exp['currency']} {exp['amount']}",
             subtitle_en=f"{exp['currency']} {exp['amount']}",
-            payload={"trip_expense": dict(exp)},
+            payload=snapshot,
         )
         db.execute("DELETE FROM trip_expenses WHERE id=? AND project_id=? AND user_id=?", (expense_id, project_id, uid))
         ledger.delete_trip_expense_from_ledger(db, expense_id)
@@ -3770,7 +3784,7 @@ def export_trip_expenses(project_id: int, ctx=Depends(auth)):
     with get_db() as db:
         db.execute("BEGIN")
         project = _need_trip(db, project_id, user["id"])
-        rows = db.execute("SELECT * FROM trip_expenses WHERE project_id=? ORDER BY created_at,id", (project_id,)).fetchall()
+        rows = sorted(ledger.trip_expense_rows(db, project_id), key=lambda r: (r["created_at"], r["id"]))
     tz = ZoneInfo(project["timezone"])
     stream = io.StringIO(newline="")
     writer = csv.writer(stream)
@@ -3780,7 +3794,7 @@ def export_trip_expenses(project_id: int, ctx=Depends(auth)):
         if unicodedata.normalize("NFKC", title).lstrip().startswith(("=", "+", "-", "@")):
             title = "'" + title
         writer.writerow((
-            datetime.fromtimestamp(row["created_at"], tz=tz).date().isoformat(),
+            row["spent_date"] or datetime.fromtimestamp(row["created_at"], tz=tz).date().isoformat(),
             row["category"], title, row["amount"], row["currency"],
         ))
     return Response(stream.getvalue(), media_type="text/csv", headers={
@@ -7554,6 +7568,21 @@ class LedgerEntryCreate(Body):
     guest_name: str = Field(default="", max_length=60)
 
 
+class LedgerEntryPatch(Body):
+    base_version: str = Field(pattern=r"^[a-f0-9]{64}$")
+    title: str | None = Field(None, min_length=1, max_length=100)
+    note: str | None = Field(None, max_length=300)
+    spent_date: str | None = Field(None, min_length=10, max_length=10)
+    payer_key: str | None = Field(None, min_length=1, max_length=48)
+    currency: str | None = Field(None, min_length=3, max_length=4)
+    amount: float | None = Field(None, strict=True, gt=0, le=100_000_000)
+    fx_rate_to_base: float | None = Field(None, strict=True, gt=0, le=1_000_000)
+    category: Literal["dining", "transit", "stay", "tickets", "shopping", "groceries", "utilities", "other"] | None = None
+    split_mode: Literal["equal", "shares", "exact", "reimburse"] | None = None
+    beneficiaries: list[str] | None = Field(None, max_length=30)
+    splits: dict[str, Annotated[float, Field(strict=True, gt=0, le=100_000_000)]] | None = Field(None, max_length=30)
+
+
 class LedgerParseReq(Body):
     text: str = Field(default="", max_length=4000)
     image_data_url: str = Field(default="", max_length=4_500_000)
@@ -7579,23 +7608,27 @@ def _need_ledger(db, ledger_id: int, uid: int, *, write: bool = False, owner_onl
     return row
 
 
+def _ledger_summary(db, row, uid: int, today_str: str = "") -> dict:
+    parts = [dict(p) for p in db.execute(
+        "SELECT * FROM ledger_participants WHERE ledger_id=? ORDER BY (role='owner') DESC, id ASC",
+        (row["id"],),
+    )]
+    entries = [dict(e) for e in db.execute(
+        "SELECT * FROM ledger_entries WHERE ledger_id=? ORDER BY spent_date DESC, id DESC",
+        (row["id"],),
+    )]
+    return ledger.summarize_ledger(row, parts, entries, viewer_uid=uid, today_str=today_str)
+
+
 def _user_ledgers_state(db, uid: int, today_str: str) -> list[dict]:
     rows = db.execute(
-        f"SELECT l.* FROM ledgers l WHERE ({ledger.MEMBER_ROLE_SQL}) IS NOT NULL "
-        "ORDER BY (l.project_id IS NOT NULL), l.updated_at DESC, l.id ASC",
+        f"SELECT * FROM (SELECT l.*, {ledger.MEMBER_ROLE_SQL} AS access_role FROM ledgers l) WHERE access_role IS NOT NULL "
+        "ORDER BY (project_id IS NOT NULL), updated_at DESC, id ASC",
         {"uid": uid},
     ).fetchall()
     out: list[dict] = []
     for r in rows:
-        parts = [dict(p) for p in db.execute(
-            "SELECT * FROM ledger_participants WHERE ledger_id=? ORDER BY (role='owner') DESC, id ASC",
-            (r["id"],),
-        ).fetchall()]
-        entries = [dict(e) for e in db.execute(
-            "SELECT * FROM ledger_entries WHERE ledger_id=? ORDER BY spent_date DESC, id DESC",
-            (r["id"],),
-        ).fetchall()]
-        book = ledger.summarize_ledger(r, parts, entries, viewer_uid=uid, today_str=today_str)
+        book = _ledger_summary(db, r, uid, today_str)
         book["entries"] = book["entries"][:200]
         out.append(book)
     return out
@@ -7651,8 +7684,13 @@ def _insert_ledger_entry(db, lrow, body: LedgerEntryCreate, *, creator_uid: int 
     else:
         fx, _, _ = ledger.get_fx_to_cny(db)
         rate = float(body.fx_rate_to_base) if body.fx_rate_to_base else ledger.compute_cross_rate(cur_code, lrow["base_currency"], fx)
-    amt_base = round(float(body.amount) * rate, 2)
+    amt_base = ledger.converted_amount(body.amount, rate)
     bens = [b for b in dict.fromkeys(body.beneficiaries) if b in valid_keys]
+    if body.entry_type == "expense" and body.split_mode in ("exact", "shares"):
+        try:
+            bens = ledger.checked_split(body.split_mode, body.amount, valid_keys, body.beneficiaries, body.splits)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
     if debt_book and body.entry_type == "settlement":
         ledger.debt.check_change(db, lrow["id"], adding={"entry_type": "settlement", "payer_key": payer_key,
                                  "beneficiaries_json": json.dumps(bens), "amount_base": amt_base})
@@ -7914,6 +7952,54 @@ def add_ledger_entry_api(ledger_id: int, body: LedgerEntryCreate, ctx=Depends(au
     return res
 
 
+def _ledger_entry_detail(db, book, entry_id: int, uid: int) -> dict:
+    for entry in _ledger_summary(db, book, uid)["entries"]:
+        if entry["id"] == entry_id:
+            return entry
+    raise HTTPException(404, "entry not found")
+
+
+@app.get("/api/ledgers/{ledger_id}/entries/{entry_id}")
+def get_ledger_entry_api(ledger_id: int, entry_id: int, ctx: Annotated[dict, Depends(auth)]):
+    uid = ctx["user"]["id"]
+    with get_db() as db:
+        db.execute("BEGIN")
+        return _ledger_entry_detail(db, _need_ledger(db, ledger_id, uid), entry_id, uid)
+
+
+@app.patch("/api/ledgers/{ledger_id}/entries/{entry_id}")
+def edit_ledger_entry_api(ledger_id: int, entry_id: int, body: LedgerEntryPatch, ctx: Annotated[dict, Depends(auth)]):
+    uid = ctx["user"]["id"]
+    changes = body.model_dump(exclude_unset=True, exclude={"base_version"})
+    if not changes or any(v is None for v in changes.values()):
+        raise HTTPException(422, "Supply non-null expense changes.")
+    with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        book = _need_ledger(db, ledger_id, uid, write=True)
+        row = db.execute("SELECT * FROM ledger_entries WHERE ledger_id=? AND id=?", (ledger_id, entry_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "entry not found")
+        if uid not in (book["owner_id"], row["created_by_user_id"]):
+            raise HTTPException(403, "Only the creator or book owner may edit this expense.")
+        current = _ledger_entry_detail(db, book, entry_id, uid)
+        if not current["can_edit"]:
+            raise HTTPException(409, "Refunds, refunded expenses, settlements and debt records cannot be edited.")
+        if current["version"] != body.base_version:
+            raise HTTPException(409, "Expense changed. Refresh and review the latest details.")
+        try:
+            ledger.edit_expense(db, book, dict(row), changes)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        updated = db.execute("SELECT * FROM ledger_entries WHERE id=?", (entry_id,)).fetchone()
+        try:
+            ledger.sync_ledger_entry_to_trip_expense(db, book, updated, row["created_by_user_id"])
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        detail = _ledger_entry_detail(db, book, entry_id, uid)
+    bump()
+    return detail
+
+
 class LedgerRefund(Body):
     amount: float = Field(gt=0, allow_inf_nan=False)
     refunded: float = Field(ge=0, default=0, allow_inf_nan=False)
@@ -7981,6 +8067,10 @@ def delete_ledger_entry_api(ledger_id: int, entry_id: int, ctx=Depends(auth)):
         snapshot = {"entry": dict(entry), "base_currency": lrow["base_currency"], "debt_entry": ledger.debt.is_debt(lrow)}
         if snapshot["debt_entry"]:
             snapshot["parties"] = ledger.debt.party_identities(db, ledger_id, entry)
+        if entry["refund_of"]:
+            parent = db.execute("SELECT edit_revision FROM ledger_entries WHERE id=? AND ledger_id=?",
+                                (entry["refund_of"], ledger_id)).fetchone()
+            snapshot["refund_parent_revision"] = parent["edit_revision"] if parent else None
         trash_id = trash.archive_item(
             db, user_id=uid, cabin="ledger", entity_kind="ledger_entry", original_id=entry_id,
             title_zh=entry["title_zh"], title_en=entry["title_en"],
@@ -8381,6 +8471,7 @@ app.include_router(ops.router)
 google_link.install(app, auth)
 orbit_call.install(app, auth)
 trip_watch.install(app, auth)
+ledger_reports.install(app, auth, _need_ledger, _ledger_summary, PUBLIC_LINK_HEADERS)
 
 
 # ---- connections cabin (联络舱: bidirectional friends, invite links & external network contacts) ----

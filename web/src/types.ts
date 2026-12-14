@@ -322,7 +322,7 @@ export interface JournalEntry {
   id: string; entry_date: string; mood: "energized" | "calm" | "focused" | "tired" | "stressed";
   title: string; body: string; source: "manual" | "shutdown"; created_at: string; updated_at: string;
 }
-export interface TripExpenseItem { id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi; can_delete: boolean; beneficiaries?: string[] }
+export interface TripExpenseItem { ledger_id: number | null; entry_id: number | null; owed_cny: Record<string, number>; id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi; can_delete: boolean; beneficiaries?: string[] }
 export interface ExpenseSummary { total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; owed_cny: Record<string, number>; balance_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
 export type LedgerKind = "personal" | "shared" | "trip" | "household" | "work" | "debt";
 export type LedgerSplitMode = "equal" | "shares" | "exact" | "reimburse";
@@ -336,6 +336,12 @@ export interface LedgerParticipant {
   paid_base: number;
   owed_base: number;
   net_base: number;
+}
+export interface LedgerEntryDetailsItem extends LedgerEntryItem {
+  can_edit: boolean;
+  version: string;
+  owed: Record<string, number>;
+  owed_base: Record<string, number>;
 }
 export interface LedgerEntryItem {
   can_refund?: boolean;

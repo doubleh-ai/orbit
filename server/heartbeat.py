@@ -404,7 +404,6 @@ _DELETE_TARGETS = {
     "delete_task": ("tasks", "task_id", _TASK_SCOPE),
     "delete_trip_item": ("trip_items", "item_id", _MEMBER_SCOPE),
     "delete_trip_todo": ("trip_todos", "todo_id", _MEMBER_SCOPE),
-    "delete_trip_expense": ("trip_expenses", "expense_id", _MEMBER_SCOPE),
     "delete_trip_project": ("projects", "project_id", "owner_id=? AND domain='trip'"),
     "delete_vault_item": ("life_vault", "item_id", "user_id=?"),
 }
@@ -438,13 +437,32 @@ def task_fingerprint(db, task_id: int) -> str:
 def reverse_run_action(db, user_id: int, payload: dict) -> None:
     """Reverse one recorded change with the same access checks as its forward action."""
     kind = payload.get("kind")
-    if kind == "delete_ledger_entry":
+    if kind in ("delete_ledger_entry", "delete_trip_expense"):
         from . import ledger
-        entry = db.execute("SELECT * FROM ledger_entries WHERE id=? AND created_by_user_id=?",
-                           (payload["entry_id"], user_id)).fetchone()
+        if kind == "delete_trip_expense":
+            expense_id = payload["expense_id"]
+            expense = db.execute(
+                f"SELECT * FROM trip_expenses WHERE id=? AND user_id=? AND {_MEMBER_SCOPE}",
+                (expense_id, user_id, user_id),
+            ).fetchone()
+            if not expense:
+                raise ValueError("trip expense is no longer available")
+            entry = db.execute(
+                "SELECT e.* FROM ledger_entries e JOIN ledgers b ON b.id=e.ledger_id "
+                "WHERE e.source_trip_expense_id=? AND b.project_id=?", (expense_id, expense["project_id"]),
+            ).fetchone()
+            if not entry:  # A new agent expense may not yet have been mirrored by /state.
+                db.execute("DELETE FROM trip_expenses WHERE id=?", (expense_id,))
+                return
+        else:
+            entry = db.execute("SELECT * FROM ledger_entries WHERE id=? AND created_by_user_id=?",
+                               (payload["entry_id"], user_id)).fetchone()
         row = ledger.member_book(db, entry["ledger_id"], user_id) if entry else None
         if not ledger.can_write(row):
             raise ValueError("ledger entry is no longer available")
+        if (entry["edit_revision"] or entry["refund_of"] or entry["created_by_user_id"] != user_id
+                or db.execute("SELECT 1 FROM ledger_entries WHERE refund_of=?", (entry["id"],)).fetchone()):
+            raise ValueError("expense changed after the run")
         if ledger.debt.is_debt(row):
             ledger.debt.check_change(db, entry["ledger_id"], excluding=entry["id"])
         ledger.delete_ledger_entry_from_trip_expense(db, entry)

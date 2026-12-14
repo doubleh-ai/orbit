@@ -13,7 +13,7 @@ import unicodedata
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import geo_catalog, ops, timezones, trip_locations
+from . import expense_split, geo_catalog, ops, timezones, trip_locations
 from .trip_calendar import ensure_trip_date as ensure_trip_date
 
 AIRPORTS: dict[str, dict] = {
@@ -1630,26 +1630,7 @@ def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
         cny = e["locked_cny"] if e.get("locked_cny") is not None else round(float(e["amount"]) * rate, 2)
         total_cny += cny
         paid[e["payer"]] = round(paid.get(e["payer"], 0.0) + cny, 2)
-        raw_bens = e.get("beneficiaries")
-        if raw_bens is None and e.get("beneficiaries_json"):
-            try:
-                raw_bens = json.loads(e["beneficiaries_json"])
-            except (TypeError, ValueError):
-                raw_bens = []
-        bens = [u for u in (raw_bens or []) if isinstance(u, str) and u in paid]
-        weights = {}
-        if e.get("split_mode") in ("shares", "exact"):
-            weights = {k:w for k,w in json.loads(e.get("splits_json") or "{}").items()
-                       if k in paid and isinstance(w,(int,float)) and w>0}
-        if weights:
-            bens = list(weights)
-        if not bens and e.get("split_mode") == "reimburse":
-            bens = [u for u in people if u != e["payer"]]
-        if not bens:
-            bens = list(people)
-        total_weight = sum(weights.values()) if weights else len(bens)
-        for u in bens:
-            owed[u] = round(owed.get(u, 0.0) + cny * weights.get(u,1) / total_weight, 4)
+        bens, weights = expense_split.participants(e, people, e["payer"])
         enriched.append({
             "id": e["id"],
             "project_id": e["project_id"],
@@ -1657,10 +1638,19 @@ def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
             "amount": float(e["amount"]),
             "currency": cur,
             "amount_cny": cny,
+            "entry_id": e.get("entry_id"),
+            "ledger_id": e.get("ledger_id"),
+            "refund_of": e.get("refund_of"),
+            "owed_cny": expense_split.allocate(cny, bens, weights),
             "category": e.get("category") or "other",
             "beneficiaries": bens,
             "title": {"zh": e["title_zh"], "en": e["title_en"]},
         })
+    expense_split.reconcile_refunds(enriched, "owed_cny", id_key="entry_id")
+    for item in enriched:
+        item.pop("refund_of")
+        for key, value in item["owed_cny"].items():
+            owed[key] = round(owed[key] + value, 2)
     share = round(total_cny / len(people), 2) if people else 0.0
     balances = {p: round(paid[p] - owed[p], 2) for p in people}
     debtors = [[p, -bal] for p, bal in balances.items() if bal <= -0.01]

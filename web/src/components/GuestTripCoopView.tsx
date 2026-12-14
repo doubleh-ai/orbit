@@ -424,14 +424,6 @@ export function GuestTripCoopView({
                 <span className="tnum"><CalendarDays size={14} /> {shortDate(trip.start_date, locale)} – {shortDate(trip.end_date, locale)}</span>
               )}
             </div>
-            <div className="chips">
-              {roster.map((m) => (
-                <span key={m.username} className="chip">
-                  <Monogram name={m.display_name} size={18} />
-                  <span>{m.display_name}</span>
-                </span>
-              ))}
-            </div>
           </div>
           <div className="row-gap wrap">
             {data.linked_ledger_path && (
@@ -453,6 +445,56 @@ export function GuestTripCoopView({
           </div>
         </section>
 
+        <div className="guest-traveler-strip">
+          {tab === "overview" && roster.length >= 2 ? (
+            <section className="trip-track-bar" aria-label={t("tripTrackBarLabel")}>
+              <div className="trip-track-bar-main">
+                <div className="trip-track-pills">
+                  <span className="trip-track-label"><Users size={13} strokeWidth={1.75} /> {t("tripTrackBarLabel")}</span>
+                  <button
+                    type="button"
+                    className="trip-track-tab"
+                    data-on={activeTrack === "all"}
+                    aria-pressed={activeTrack === "all"}
+                    onClick={() => setActiveTrack("all")}
+                  >
+                    <span>{t("tripTrackAll")}</span>
+                    <span className="trip-track-cnt tnum">{allItems.length}</span>
+                  </button>
+                  {roster.map((tv, idx) => {
+                    const cnt = allItems.filter((it) => !it.travelers || it.travelers.length === 0 || it.travelers.includes(tv.username)).length;
+                    return (
+                      <button
+                        key={tv.username}
+                        type="button"
+                        className="trip-track-tab"
+                        data-track-idx={idx % 4}
+                        data-on={activeTrack === tv.username}
+                        aria-pressed={activeTrack === tv.username}
+                        title={t("tripTrackOnlyOne", { name: tv.display_name })}
+                        onClick={() => setActiveTrack(tv.username)}
+                      >
+                        <i className="trip-track-dot" />
+                        <span>{t("tripTrackOnlyOne", { name: tv.display_name })}</span>
+                        <span className="trip-track-cnt tnum">{cnt}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          ) : (
+            <div className="chips">
+              {roster.map((m) => (
+                <span key={m.username} className="chip">
+                  <Monogram name={m.display_name} size={18} />
+                  <span>{m.display_name}</span>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
         {navOptions.length > 1 && (
           <div className="guest-coop-nav">
             <Seg value={tab} label={bi(trip.name)} onChange={setTab} options={navOptions} />
@@ -461,42 +503,6 @@ export function GuestTripCoopView({
 
         {tab === "overview" && (
           <div className="stack">
-            {roster.length >= 2 && (
-              <section className="trip-track-bar" aria-label={t("tripTrackBarLabel")}>
-                <div className="trip-track-bar-main">
-                  <div className="trip-track-pills">
-                    <span className="trip-track-label"><Users size={13} strokeWidth={1.75} /> {t("tripTrackBarLabel")}</span>
-                    <button
-                      type="button"
-                      className="trip-track-tab"
-                      data-on={activeTrack === "all"}
-                      onClick={() => setActiveTrack("all")}
-                    >
-                      <span>{t("tripTrackAll")}</span>
-                      <span className="trip-track-cnt tnum">{allItems.length}</span>
-                    </button>
-                    {roster.map((tv, idx) => {
-                      const cnt = allItems.filter((it) => !it.travelers || it.travelers.length === 0 || it.travelers.includes(tv.username)).length;
-                      return (
-                        <button
-                          key={tv.username}
-                          type="button"
-                          className="trip-track-tab"
-                          data-track-idx={idx % 4}
-                          data-on={activeTrack === tv.username}
-                          onClick={() => setActiveTrack(tv.username)}
-                        >
-                          <i className="trip-track-dot" />
-                          <span>{t("tripTrackOnlyOne", { name: tv.display_name })}</span>
-                          <span className="trip-track-cnt tnum">{cnt}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </section>
-            )}
-
             {days.length === 0 && <section className="card pad"><Empty>{t("noStops")}</Empty></section>}
             {days.map((dNum) => {
               const dItems = items.filter((it) => (it.day || 1) === dNum);

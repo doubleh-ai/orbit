@@ -1,3 +1,5 @@
+import { EntryLink, LedgerEntryDetails } from "./LedgerEntryDetails";
+import { LedgerReportButton } from "./LedgerReport";
 import { ExpenseShareModal, TripExpensePeople } from "./TripExpenseSummary";
 import { TripEntryHelper } from "./TripEntryHelper";
 import { TripWatch } from "./TripWatch";
@@ -310,6 +312,7 @@ export function TripsView() {
   const [hubSnapshot, setHub] = useState<TripHubState | null>(null);
   const [hubFailedFor, setHubFailedFor] = useState<number | null>(null);
   const hubRequest = useRef(0);
+  const [expenseDetail, setExpenseDetail] = useState<number | null>(null);
   const [expenseShareOpen, setExpenseShareOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [radarOverride, setRadarOverride] = useState<number | null>(null);
@@ -476,6 +479,7 @@ export function TripsView() {
     setManageOpen(false);
     setSharingPanel(null);
     setExpenseShareOpen(false);
+    setExpenseDetail(null);
     setRadarOverride(null);
     setExpPayer("");
     setExpBeneficiaries([]);
@@ -1238,7 +1242,7 @@ export function TripsView() {
   const personalDates = journey.start !== trip.start_date || journey.end !== trip.end_date;
   const ended = journey.phase === "ended";
   const onRoad = journey.traveling;
-  const showTracks = ["overview", "vault", "map"].includes(subTab);
+  const showTracks = (roster.length >= 2 || canWrite) && ["overview", "vault", "map"].includes(subTab);
 
   async function addItem(form: HTMLFormElement, kind: "activity" | "checklist", day: number) {
     const d = new FormData(form);
@@ -1266,6 +1270,7 @@ export function TripsView() {
       sectionAnchor.current?.nextElementSibling?.scrollIntoView({ block: "start", behavior: "instant" });
     });
   }
+  const inlineNav = !phoneDock && !desktopDock;
   const trackControls = (roster.length >= 2 || canWrite) && (
     <section className="trip-track-bar" aria-label={t("tripTrackBarLabel")}>
       <div className="trip-track-bar-main">
@@ -1293,6 +1298,7 @@ export function TripsView() {
                   type="button"
                   className="trip-track-tab"
                   data-track-idx={idx % 4}
+                  title={label}
                   data-on={activeTrack === tv.username}
                   aria-pressed={activeTrack === tv.username}
                   onClick={() => pickTrack(tv.username)}
@@ -1397,12 +1403,16 @@ export function TripsView() {
             {!!hub?.documents.length && <span className="small muted">{t("offlineTripVaultStatus", { cached: cachedCnt, total: hub.documents.length })}</span>}
           </div>
         </div>
-        <div className="trip-journey-actions">
-          {canWrite && <button type="button" className={journey.phase === "planning" ? "btn sm primary" : "btn sm"} aria-label={t("importBooking")}
-            onClick={() => setImporting(trip.id)}><PaperclipIcon size={14} /> {t("tripImportShort")}</button>}
-          {canShare && <button type="button" className="btn sm" onClick={() => setSharingPanel("choose")}><Users size={14} /> {t("tripShareShort")}</button>}
-          <button type="button" className="btn sm" onClick={() => setManageOpen(true)}><Pencil size={14} /> {t("tripManageShort")}</button>
+        <div className={inlineNav ? "trip-inline-tools" : "trip-docked-tools"}>
+          {inlineNav && showTracks && trackControls}
+          <div className="trip-journey-actions">
+            {canWrite && <button type="button" className={journey.phase === "planning" ? "btn sm primary" : "btn sm"} aria-label={t("importBooking")}
+              onClick={() => setImporting(trip.id)}><PaperclipIcon size={14} /> {t("tripImportShort")}</button>}
+            {canShare && <button type="button" className="btn sm" onClick={() => setSharingPanel("choose")}><Users size={14} /> {t("tripShareShort")}</button>}
+            <button type="button" className="btn sm" onClick={() => setManageOpen(true)}><Pencil size={14} /> {t("tripManageShort")}</button>
+          </div>
         </div>
+        {inlineNav && <div className="trip-section-nav" ref={sectionAnchor}>{sectionTabs}</div>}
         {subTab === "overview" && journey.phase !== "planning" && <div className="trip-journey-now">
           {nextItem && <button type="button" className="trip-next-stop" onClick={() => {
             if (!matchesTrack(nextItem)) setActiveTrack("all");
@@ -1518,8 +1528,6 @@ export function TripsView() {
         </div>
       </Modal>}
 
-      {!phoneDock && !desktopDock && showTracks && trackControls}
-
       {(() => {
         if (subTab !== "overview" || ended || onRoad) return null;
         const overlaps = (a: typeof trip, c: typeof trip) => {
@@ -1561,23 +1569,23 @@ export function TripsView() {
 
       {desktopDock && createPortal(
         <div className="trip-desktop-nav" data-tracks-visible={showTracks}>
-          <div className="trip-desktop-sections">{sectionTabs}</div>
           <div className="trip-track-expand">{roster.length >= 2 ? trackStrip : canWrite && <button type="button" className="trip-desktop-solo-add" onClick={() => setCompanionModalOpen(true)}>
             <UserPlus size={16} aria-hidden="true" /> {t("tripTrackAddCompanionBtn")}
           </button>}</div>
+          <div className="trip-desktop-sections">{sectionTabs}</div>
         </div>, desktopDock)}
 
-      <div ref={sectionAnchor} className="trip-section-nav">
+      {!inlineNav && <div ref={sectionAnchor} className="trip-section-nav">
         {phoneDock ? createPortal(
           <div className="trip-phone-nav">
-            {showTracks && roster.length >= 2 && trackStrip}
-            <div className="trip-phone-sections">
-              {sectionTabs}
-              {roster.length < 2 && canWrite && <button type="button" className="trip-phone-add" aria-label={t("tripTrackAddCompanionBtn")}
-                title={t("tripTrackAddCompanionBtn")} onClick={() => setCompanionModalOpen(true)}><UserPlus size={17} aria-hidden="true" /></button>}
-            </div>
-          </div>, phoneDock) : !desktopDock ? sectionTabs : null}
-      </div>
+            {showTracks && (roster.length >= 2 ? trackStrip : <div className="trip-phone-tracks">
+              <button type="button" className="trip-desktop-solo-add" onClick={() => setCompanionModalOpen(true)}>
+                <UserPlus size={16} aria-hidden="true" /> {t("tripTrackAddCompanionBtn")}
+              </button>
+            </div>)}
+            <div className="trip-phone-sections">{sectionTabs}</div>
+          </div>, phoneDock) : null}
+      </div>}
 
       {subTab === "vault" && (
         <TripVaultPanel
@@ -1778,12 +1786,14 @@ export function TripsView() {
           <div className="stack-lg trip-expense-view">
             <div className="trip-expense-toolbar">
               <strong>{t("tripTabLedger")}</strong>
+              {linked && <LedgerReportButton key={linked.id} book={linked} />}
               {canShare && <button type="button" className="btn sm" onClick={() => setExpenseShareOpen(true)}><Link2 size={14} /> {t("tripExpenseShareTitle")}</button>}
               {linked && <button type="button" className="btn sm" title={t("ledgerOpenInCabin")} onClick={() => {
                 try { sessionStorage.setItem("orbit.focus_ledger_id", String(linked.id)); } catch { /* ignore */ }
                 go("ledger");
               }}>{t("tripOpenLedger")} <ExternalIcon size={13} /></button>}
             </div>
+            {linked && expenseDetail !== null && <LedgerEntryDetails book={linked} entryId={expenseDetail} onClose={() => setExpenseDetail(null)} />}
             {expenseShareOpen && canShare && <ExpenseShareModal key={trip.id} tripId={trip.id} tripName={b(trip.name)} roster={roster} summary={expSum} t={t} onClose={() => setExpenseShareOpen(false)} />}
             {ended && summary}
             {canWrite && (
@@ -1855,7 +1865,9 @@ export function TripsView() {
               {(expSum?.items ?? []).map((ex) => (
                 <div key={ex.id} className="list-row trip-expense-row">
                   <span className="badge">{ex.payer}</span>
-                  <div className="grow"><strong>{b(ex.title)}</strong></div>
+                  <div className="grow">{ex.entry_id && linked && linked.id === ex.ledger_id
+                    ? <EntryLink title={b(ex.title)} onOpen={() => setExpenseDetail(ex.entry_id)} />
+                    : <strong>{b(ex.title)}</strong>}</div>
                   <span className="tnum small muted">{ex.amount.toLocaleString()} {ex.currency}</span>
                   <strong className="tnum">¥{ex.amount_cny.toFixed(2)}</strong>
                   {canWrite && ex.can_delete && (

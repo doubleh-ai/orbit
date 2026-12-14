@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import { Camera, ClipboardPaste, FileText, ImagePlus, Sparkles, X } from "lucide-react";
 import { isTemporaryDevice } from "../devicePrivacy";
-import { localDrafts, removeLocalDraft, savePrivateInbox, type LocalDraft } from "../privateInbox";
+import { localDrafts, removeLocalDraft, type LocalDraft } from "../privateInbox";
 import { api, newUploadId } from "../api";
 import { bookingFile, prepareBookingReview } from "../bookingImport";
-import { chatDraftKey, clearDraftReview, requestedDraftReview, stageSharedInput, useInputDraft, type DraftRoute, type IngestTarget } from "../chatDraft";
+import { chatDraftKey, clearDraftReview, discardInputDraft, requestedDraftReview, stageSharedInput, useInboxDrafts, useInputDraft, type DraftRoute, type IngestTarget } from "../chatDraft";
 import { currentOfflineEpoch } from "../offlineVault";
 import { isTripPdf, TRIP_FILE_ACCEPT, tripVaultFileFailure } from "../tripVaultUpload";
 import { useApp } from "../ctx";
@@ -73,13 +73,17 @@ function QuickIngestForm({ initial, onClose }: Props) {
   const [importingShare, setImportingShare] = useState(!!initial);
   const [inbox, setInbox] = useState<LocalDraft[]>([]);
   const [submitting, setSubmitting] = useState(false);
-  const [reviewing, setReviewing] = useState(false);
+  const [reviewing, setReviewing] = useState(!!source);
   const handledShare = useRef<QuickIngestInitial>();
   const active = useInputDraft(selected ?? source ?? base.key);
+  const drafts = useInboxDrafts(uid, !source).filter((entry) => entry.key !== active.key);
   const { text, setText } = active;
-  const route = active.info.route ?? DEFAULT_ROUTE;
-  const { target, tripId, visibility, inboxId } = route;
   const trips = state.projects.filter((p) => p.domain === "trip" && p.role !== "viewer");
+  const originalTrip = active.key.match(/\.project\.(\d+)$/)?.[1];
+  const route = active.info.route ?? (originalTrip && trips.some((trip) => String(trip.id) === originalTrip)
+    ? { ...DEFAULT_ROUTE, tripId: originalTrip } : DEFAULT_ROUTE);
+  const { target, tripId, visibility, inboxId } = route;
+  const imports = inbox.filter((entry) => entry.id !== inboxId && !drafts.some((draft) => draft.inboxId === entry.id));
   const destination = trips.find((p) => String(p.id) === tripId);
   const files = active.info.files;
   const file = files[0]?.file;
@@ -93,7 +97,10 @@ function QuickIngestForm({ initial, onClose }: Props) {
     || files.length > 1 || text.length > 6000 || (target === "expense" && !trips.length);
   const shareKeys = base.info.shares ?? [];
   const baseOccupied = !!base.text.trim() || !!base.info.files.length || !!base.info.route || base.busy;
-  const fromShare = active.key !== base.key && !source;
+  const fromShare = shareKeys.includes(active.key);
+  const standalone = active.key.startsWith(base.key + ".capture.");
+  const linkedChat = active.key !== base.key && !fromShare && !standalone && !source;
+  const moveToToday = fromShare || standalone;
 
   useEffect(() => { clearDraftReview(uid); }, [uid]);
   useEffect(() => {
@@ -122,7 +129,7 @@ function QuickIngestForm({ initial, onClose }: Props) {
   }, [uid]);
 
   function setRoute(patch: Partial<DraftRoute>) {
-    active.update((current) => ({ ...current, route: { ...(current.route ?? DEFAULT_ROUTE), ...patch } }));
+    active.update((current) => ({ ...current, route: { ...(current.route ?? route), ...patch } }));
   }
 
   function finish(sent: ReturnType<typeof active.snapshot>) {
@@ -142,19 +149,9 @@ function QuickIngestForm({ initial, onClose }: Props) {
     } catch { toast(t("actionFailed")); }
   }
 
-  async function saveLocal() {
-    const release = active.reserve();
-    if (!release) return;
-    const sent = active.snapshot();
-    setSubmitting(true);
-    try {
-      await savePrivateInbox(sent.text, sent.details.files.map((entry) => entry.file), uid, acceptsTrip ? destination?.id : undefined);
-      finish(sent);
-      if (inboxId) await discard(inboxId);
-      toast(t(sent.details.files.some((entry) => entry.uploaded) ? "inputSavedDraft" : "privateInboxSaved"));
-      onClose();
-    } catch { toast(t("tripDraftNotStored")); }
-    finally { release(); setSubmitting(false); }
+  function selectDraft(key: string) {
+    setSelected(key);
+    setReviewing(false);
   }
 
   function onPickFile(picked: File | undefined) {
@@ -212,15 +209,16 @@ function QuickIngestForm({ initial, onClose }: Props) {
   }
 
   function continueInChat() {
-    if (locked || !hasInput || text.length > 2000 || (fromShare && (baseOccupied || !base.restored))) return;
+    if (locked || linkedChat || !hasInput || text.length > 2000 || (moveToToday && (baseOccupied || !base.restored))) return;
     const sent = active.snapshot();
-    if (fromShare) {
+    if (moveToToday) {
       base.setText(sent.text);
       base.update((current) => ({ ...current, files: sent.details.files }));
       finish(sent);
     } else {
       active.update((current) => ({ ...current, route: undefined }));
     }
+    if (inboxId) void discard(inboxId);
     onClose();
     if (!source) { go("triage"); openDock("router"); }
   }
@@ -276,17 +274,28 @@ function QuickIngestForm({ initial, onClose }: Props) {
         go("agents");
         window.dispatchEvent(new Event("orbit:google"));
       }}>{t("gDetails")}</button>}
-      {!source && !!shareKeys.length && <Select ariaLabel={t("inputDraftChoice")} value={selected ?? base.key}
-        disabled={locked} onChange={(key) => { setSelected(key); setReviewing(false); }}
+      {!source && !!shareKeys.length && <Select ariaLabel={t("inputDraftChoice")} value={active.key}
+        disabled={locked} onChange={selectDraft}
         options={[{ value: base.key, label: t("inputTodayDraft") },
+          ...(linkedChat || standalone ? [{ value: active.key, label: t("inputEditing") }] : []),
           ...shareKeys.map((key, index) => ({ value: key, label: t("inputSharedDraft", { n: index + 1 }) }))]} />}
-      {inbox.length > 0 && <details className="private-inbox small">
+      {!source && (imports.length > 0 || drafts.length > 0) && <details className="private-inbox small">
         <summary>{t("privateInboxTitle")}</summary>
-        <p>{t("privateInboxHint")}</p>
+        <p>{t("inputPrivateHint")}</p>
         <div className="private-inbox-list">
-          {inbox.map((entry) => <div key={entry.id} className="private-inbox-item">
+          {drafts.map((entry) => <div key={entry.key} className="private-inbox-item">
+            <div><strong>{entry.label}</strong>{!!entry.created && <p className="muted">{new Date(entry.created).toLocaleString(locale)}</p>}</div>
+            <button type="button" className="btn sm" disabled={locked}
+              onClick={() => selectDraft(entry.key)}>{t("privateInboxOpen")}</button>
+            <button type="button" className="btn ghost sm" disabled={locked}
+              onClick={() => {
+                discardInputDraft(uid, entry.key);
+                if (entry.inboxId) void discard(entry.inboxId);
+              }}>{t("privateInboxRemove")}</button>
+          </div>)}
+          {imports.map((entry) => <div key={entry.id} className="private-inbox-item">
             <div><strong>{entry.file?.name || entry.text.slice(0, 60)}</strong><p className="muted">{new Date(entry.created).toLocaleString(locale)}</p></div>
-            <button type="button" className="btn sm" disabled={locked || hasInput} onClick={() => {
+            <button type="button" className="btn sm" disabled={locked || hasInput || linkedChat} onClick={() => {
               setText(entry.text);
               active.update((current) => ({ ...current, files: entry.file ? [{ id: newUploadId(), file: entry.file }] : [],
                 route: { ...DEFAULT_ROUTE, tripId: String(entry.tripId ?? ""), inboxId: entry.id } }));
@@ -298,13 +307,17 @@ function QuickIngestForm({ initial, onClose }: Props) {
       <textarea className="area" rows={4} value={text} onChange={(event) => {
         const value = event.target.value;
         setText(value);
-        if (!value.trim() && !files.length && !inboxId) active.update((current) => ({ ...current, route: undefined }));
+        if (!value.trim() && !files.length && inboxId) {
+          active.update((current) => ({ ...current, route: undefined }));
+          void discard(inboxId);
+        }
       }} onPaste={onPaste}
         aria-label={t("pwaQuickImportTitle")} placeholder={t("pwaQuickImportPh")} maxLength={Math.max(6000, text.length)} disabled={locked} autoFocus />
       {files.map((entry) => <IngestAttachment key={entry.id} file={entry.file} disabled={locked} remove={() => {
         active.update((current) => ({ ...current, files: current.files.filter((item) => item.id !== entry.id),
-          route: current.route && (text.trim() || current.files.length > 1 || inboxId)
+          route: current.route && (text.trim() || current.files.length > 1)
             ? { ...current.route, visibility: "private" } : undefined }));
+        if (inboxId && !text.trim() && files.length === 1) void discard(inboxId);
       }} />)}
       {invalid && <p role="alert" className="notice warn small">{t(invalid.reason)}</p>}
       {files.length > 1 && <p className="muted small">{t("inputOneFile")}</p>}
@@ -353,11 +366,14 @@ function QuickIngestForm({ initial, onClose }: Props) {
       </section>}
       {fromShare && baseOccupied && <p className="muted small">{t("inputCaptureOccupied")}</p>}
       {text.length > 2000 && <p className="muted small">{t("inputChatLength")}</p>}
+      {hasInput && <div className="row-gap wrap">
+        <span className="muted small" role="status">{t(active.saveLabel)}</span>
+        {!source && !reviewing && !isTemporaryDevice() && <button type="button" className="today-text-link" disabled={locked}
+          onClick={() => selectDraft(base.key + ".capture." + newUploadId())}>{t("inputNewDraft")}</button>}
+      </div>}
       <div className="row-gap wrap">
-        {!isTemporaryDevice() && <button type="button" className="btn sm"
-          disabled={locked || !hasInput || files.length > 1 || !!invalid} onClick={() => void saveLocal()}>{t("privateInboxSave")}</button>}
-        <button type="button" className="btn sm" disabled={locked || !hasInput || text.length > 2000 || (fromShare && (baseOccupied || !base.restored))}
-          onClick={continueInChat}>{t(source ? "inputReturnChat" : "inputTodayChat")}</button>
+        {!linkedChat && <button type="button" className="btn sm" disabled={locked || !hasInput || text.length > 2000 || (moveToToday && (baseOccupied || !base.restored))}
+          onClick={continueInChat}>{t(source ? "inputReturnChat" : "inputTodayChat")}</button>}
         {reviewing ? <button type="button" className="btn primary" disabled={blocked} onClick={() => void submit()}>
           <Sparkles size={14} strokeWidth={1.65} /> {submitting ? t("parsing") : file ? t(trips.length ? "tripOrderReview" : "tripCreateImport") : t("pwaQuickImportRun")}
         </button> : <button type="button" className="btn primary" disabled={locked || !hasInput}

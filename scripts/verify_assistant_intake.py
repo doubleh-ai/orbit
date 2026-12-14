@@ -28,6 +28,7 @@ import { TriageView } from "./components/TriageView";
 import { QuickIngestModal, type QuickIngestInitial } from "./components/QuickIngestModal";
 import { OrbitActionBusProvider } from "./components/OrbitActionBus";
 import { clearEphemeralDrafts } from "./chatDraft";
+import { clearPrivateInbox, savePrivateInbox } from "./privateInbox";
 import "./styles/prism-design.css";
 import "./styles/premium.css";
 
@@ -63,13 +64,19 @@ function Harness() {
   const [status, setStatus] = useState("");
   const [quiet, setQuiet] = useState(params.get("quiet") === "1");
   const [candidate, setCandidate] = useState(33);
-  const page = useRef(null);
+  const page = useRef<Ctx["agentPage"]["current"]>(null);
   const openDock: Ctx["openDock"] = (next, seat) => { if (next) setMode(next); if (seat) setTarget(seat); setDock(true); };
   const openQuickImport = () => { setInitial(null); setCapture(true); };
   const openShare = (input: QuickIngestInitial) => { setInitial(input); setCapture(true); };
-  const fixture = { openDock, openShare, setCabin, setQuiet, setCandidate, setUid: (id: number) => {
-    clearEphemeralDrafts(); setDock(false); setCapture(false); setUid(id);
-  } };
+  const fixture = { openDock, openShare, openQuickImport, clearPrivateInbox, savePrivateInbox, setCabin, setQuiet, setCandidate,
+    selectTrip: (id: number) => {
+      page.current = id ? { userId: uid, cabin, selection: { project_id: id } } : null;
+      window.dispatchEvent(new Event("orbit:selection"));
+    },
+    setUid: (id: number) => {
+      clearEphemeralDrafts(); setDock(false); setCapture(false); setUid(id);
+    },
+  };
   useEffect(() => { Object.assign(window, { fixture }); });
   const trip = (id: number, name: string) => ({
     id, role: "owner", domain: "trip", visibility: "shared", name: bi(name),
@@ -130,6 +137,14 @@ LABELS = {
     "draft_reminder": ("Draft a first reminder", "起草第一个提醒"),
     "reply": ("Open reply draft", "查看回复草稿"),
     "restore": ("Restore today's skipped suggestions", "恢复今天跳过的建议"),
+    "saved": ("Autosaved on device", "已自动暂存到本机"),
+    "new_draft": ("New draft", "新建草稿"),
+    "save": ("Save on device", "暂存到本机"),
+    "file": ("Review and file", "核对后收录"),
+    "confirm": ("Smart Import", "智能识别并导入"),
+    "task": ("Task", "待办任务"),
+    "memory_only": ("Draft stays on this page", "草稿仅保留在本页"),
+    "failed": ("Draft not fully saved. Back it up before leaving.", "草稿未完整保存，离开前请备份"),
 }
 
 
@@ -229,6 +244,20 @@ def scenario(browser, dist, width, height, lang, theme, deep=False):
         modal = page.get_by_role("dialog")
         dock = page.locator(".copilot-shell")
         chat = dock.locator("textarea")
+        if width in (1440, 390) and theme == "light":
+            move("router")
+            multiline = "Kyoto Station\nCentral entrance"
+            chat.fill(multiline)
+            expect(dock.get_by_text(label("saved"), exact=True)).to_be_visible()
+            page.reload()
+            page.wait_for_function("!!window.fixture")
+            expect(chat).to_have_value(multiline)
+            move("router")
+            assert chat.evaluate("el => el.scrollHeight <= el.clientHeight + 2"), "Restored draft is clipped"
+            chat.fill("")
+            expect(chat).to_have_value("")
+            page.reload()
+            page.wait_for_function("!!window.fixture")
         geometry(page.locator(".today-hero"), width)
         assert page.locator(".today-decision").count() == 2
         assert page.locator(".today-follow").count() == 2
@@ -323,6 +352,119 @@ def scenario(browser, dist, width, height, lang, theme, deep=False):
             page.evaluate("fixture.setUid(3); fixture.setQuiet(true)")
             button("draft_reminder").click()
             expect(chat).to_have_value("Remind me tomorrow morning to bring my ID." if lang == "en" else "明天上午提醒我带证件")
+        if width in (1440, 390) and theme == "light":
+            page.evaluate("fixture.setUid(11); fixture.setCabin('triage')")
+            move("direct", "roam")
+            chat.fill("Unfinished")
+            chat.fill("Unfinished itinerary")
+            expect(dock.get_by_text(label("saved"), exact=True)).to_be_visible()
+            expect(button("save")).to_have_count(0)
+            expect(button("file")).to_be_visible()
+            page.reload()
+            page.wait_for_function("!!window.fixture")
+            page.evaluate("fixture.setUid(11)")
+            page.evaluate("fixture.openQuickImport()")
+            editor = modal.locator("textarea")
+            rows = modal.locator(".private-inbox-item")
+            modal.locator(".private-inbox summary").click()
+            expect(rows).to_have_count(1)
+            expect(rows).to_contain_text("Unfinished itinerary")
+            rows.get_by_role("button").first.click()
+            expect(editor).to_have_value("Unfinished itinerary")
+            editor.fill("Revised itinerary")
+            button("new_draft").click()
+            expect(editor).to_have_value("")
+            editor.fill("Independent draft")
+            expect(modal.get_by_text(label("saved"), exact=True)).to_be_visible()
+            close_modal()
+            move("direct", "roam")
+            expect(chat).to_have_value("Revised itinerary")
+            button("file").click()
+            expect(editor).to_have_value("Revised itinerary")
+            expect(modal.locator(".input-route")).to_be_visible()
+            close_modal()
+            chat.fill("")
+            page.evaluate("fixture.openQuickImport()")
+            modal.locator(".private-inbox summary").click()
+            expect(rows).to_have_count(1)
+            expect(rows).to_contain_text("Independent draft")
+            rows.get_by_role("button").last.click()
+            expect(rows).to_have_count(0)
+            close_modal()
+            filed = []
+            def file_draft(route):
+                filed.append(route.request.post_data_json)
+                route.fulfill(json={"ok": True, "kind": "task", "summary": "Filed"})
+            page.route("**/api/pwa/quick-ingest", file_draft)
+            page.evaluate("fixture.selectTrip(8)")
+            expect(dock.locator(".chat-destination")).to_contain_text("Trip B")
+            chat.fill("Confirm this task")
+            button("file").click()
+            geometry(modal, width, height)
+            expect(modal.locator(".input-route .select-btn").nth(1)).to_contain_text("Trip B")
+            modal.locator(".input-route .select-btn").first.click()
+            page.get_by_role("option", name=label("task"), exact=True).click()
+            assert not filed
+            button("confirm").click()
+            expect(modal).to_have_count(0)
+            expect(chat).to_have_value("")
+            assert [item["text"] for item in filed] == ["Confirm this task"]
+            page.evaluate("fixture.selectTrip(0)")
+            page.evaluate("fixture.openQuickImport()")
+            expect(editor).to_be_enabled()
+            expect(rows).to_have_count(0)
+            close_modal()
+            page.evaluate("fixture.savePrivateInbox('Imported mail', [], 11, 7)")
+            page.evaluate("fixture.openQuickImport()")
+            modal.locator(".private-inbox summary").click()
+            expect(rows).to_have_count(1)
+            rows.get_by_role("button").first.click()
+            expect(editor).to_have_value("Imported mail")
+            expect(rows).to_have_count(0)
+            button("review").click()
+            expect(modal.locator(".input-route .select-btn").nth(1)).to_contain_text("Trip A")
+            button("confirm").click()
+            expect(modal).to_have_count(0)
+            assert filed[-1]["trip_id"] == 7 and filed[-1]["text"] == "Imported mail"
+            page.evaluate("fixture.openQuickImport()")
+            expect(editor).to_be_enabled()
+            expect(rows).to_have_count(0)
+            close_modal()
+            chat.fill("Remove on sign-out")
+            expect(dock.get_by_text(label("saved"), exact=True)).to_be_visible()
+            page.evaluate("fixture.clearPrivateInbox(11)")
+            page.reload()
+            page.wait_for_function("!!window.fixture")
+            page.evaluate("fixture.setUid(11)")
+            move("direct", "roam")
+            expect(chat).to_have_value("")
+            page.evaluate("fixture.openQuickImport()")
+            expect(editor).to_be_enabled()
+            expect(rows).to_have_count(0)
+            close_modal()
+            if deep:
+                page.evaluate("fixture.setUid(1)")
+                move("direct", "roam")
+                expect(chat).to_have_value("Roam draft")
+            page.evaluate("localStorage.setItem('orbit.device.no-cache', '1'); fixture.setUid(12)")
+            expect(dock).to_have_attribute("data-state", "closed")
+            move("direct", "roam")
+            chat.fill("Temporary input")
+            expect(dock.get_by_text(label("memory_only"), exact=True)).to_be_visible()
+            assert not page.evaluate("Object.keys(localStorage).some(key => key.startsWith('orbit.chat.draft.12.'))")
+            page.evaluate("localStorage.removeItem('orbit.device.no-cache')")
+            page.add_init_script("""
+                Object.defineProperty(window, "indexedDB", { value: undefined });
+                Storage.prototype.setItem = () => { throw new DOMException("Storage denied", "QuotaExceededError"); };
+            """)
+            page.reload()
+            page.wait_for_function("!!window.fixture")
+            page.evaluate("fixture.setUid(12)")
+            move("direct", "roam")
+            expect(chat).to_have_value("")
+            chat.fill("Unsaved draft")
+            expect(dock.get_by_text(label("failed"), exact=True)).to_be_visible()
+            expect(chat).to_have_value("Unsaved draft")
         assert not errors, errors
     finally:
         context.close()

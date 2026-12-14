@@ -1,4 +1,6 @@
-// Only explicitly saved drafts go to IndexedDB. Browser Files stay local until their owner reviews a destination.
+// Imported items (including Gmail) and older manually saved drafts have their
+// own records. Unsent chat drafts stay in the per-conversation store.
+import { clearInputDrafts } from "./chatDraft";
 import { isTemporaryDevice } from "./devicePrivacy";
 
 const STORE = "inbox";
@@ -48,9 +50,11 @@ export async function removeLocalDraft(uid: number, id: string) {
 }
 
 export async function clearPrivateInbox(uid?: number) {
-  if (typeof indexedDB === "undefined") return;
-  await transaction(store => uid === undefined ? store.clear() :
-    store.delete(IDBKeyRange.bound(uid + ":", uid + ":\uffff")));
+  await Promise.all([
+    clearInputDrafts(uid),
+    typeof indexedDB !== "undefined" && transaction(store => uid === undefined ? store.clear() :
+      store.delete(IDBKeyRange.bound(uid + ":", uid + ":\uffff"))),
+  ]);
 }
 
 export async function readEdit<T>(uid: number, target: string) {

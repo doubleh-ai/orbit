@@ -106,7 +106,11 @@
   .guest-trip-person { padding: 9px 8px; gap: 7px; }
   .guest-trip-avatar { width: 28px; height: 28px; }
   .guest-trip-timeline { padding-inline: 14px; }
-  .guest-trip-event { grid-template-columns: 52px minmax(0, 1fr); gap: 9px; }
+  .guest-trip-event { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  .guest-trip-time { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; color: var(--accent); }
+  .guest-trip-time strong { color: inherit; }
+  .guest-trip-event-top strong { font-size: 15px; line-height: 1.45; }
+  .guest-trip-meta, .guest-trip-route { font-size: 13px; }
 }
 @media print {
   .guest-trip-screen { --bg: #fff; --surface: #fff; --bg2: #fff; --text: #222; --text2: #444; --border: #ccc; --accent: #264d40; --accent-bg: #eee; padding: 0; background: #fff; }

@@ -1,10 +1,9 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, ArrowUpRight, Camera, Check, ChevronLeft, Download, FileText, FolderArchive, Globe, Paperclip, ChevronDown, Play, Square, TriangleAlert } from "lucide-react";
 import { ApiError, api, apiStream, uploadFile, newUploadId, hasPendingUpload, sha256 } from "../api";
 import { uploadFailureReason, uploadStatusLabel, type UploadStatus } from "../uploadUi";
 import { useApp, useChatSelection } from "../ctx";
 import { isTemporaryDevice } from "../devicePrivacy";
-import { savePrivateInbox } from "../privateInbox";
 import { chatDraftKey, requestDraftReview, useInputDraft } from "../chatDraft";
 import { cacheBlobDirect, currentOfflineEpoch, readOrFetchFileBlob } from "../offlineVault";
 import { useSwipeDismiss } from "../swipeBack";
@@ -597,16 +596,17 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
     if (body) body.scrollTop = body.scrollHeight;
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = textareaRef.current;
-    if (!el) return;
+    // A draft may have been restored while the closed dock had no layout.
+    if (!open || !el) return;
     if (!text) {
       el.style.removeProperty("height");
       return;
     }
     el.style.height = "auto";
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 38), 156)}px`;
-  }, [text]);
+  }, [text, open]);
 
   useEffect(() => {
     if (open) scrollToEnd(false);
@@ -1572,19 +1572,14 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
           {temporary && <button type="button" className="today-text-link" disabled={busy} onClick={endTemporary}>{t("chatEphemeralExit")}</button>}
           {!temporary && (ledger || selectedProject || offline || text.trim() || files.length || captureWaiting) && <div className="chat-destination">
             <div><span>{ledger ? b(ledger.name) : selectedProject ? b(selectedProject.name) : recipient}</span>
-              {offline && !isTemporaryDevice() && <small role="status">{t("chatPrivateOnly")}</small>}
+              {text.trim() || files.length
+                ? <span role="status" title={draft.saveLabel === "inputAutosaved" ? t("chatPrivateHint") : undefined}>{t(draft.saveLabel)}</span>
+                : null}
+              {offline && draft.saveLabel === "inputAutosaved" && <small role="status">{t("chatPrivateOnly")}</small>}
             </div>
             {captureWaiting ? <button type="button" className="today-text-link" disabled={disabled} onClick={() => reviewInput(true)}>{t("inputOpenCapture")}</button> : null}
             {(text.trim() || files.length) && <button type="button" className="today-text-link" disabled={disabled || !draft.restored || !!receipt}
               onClick={() => reviewInput()}>{t("inputReview")}</button>}
-            {text.trim() && !disabled && !reviewRequired && !files.length && !receipt && !isTemporaryDevice() && <button type="button" className="today-text-link" onClick={async () => {
-              const sent = draftSnapshot();
-              try {
-                await savePrivateInbox(text, [], state.user.id, selectedProject?.domain === "trip" ? selectedProject.id : undefined);
-                clearSentDraft(sent);
-                toast(t("chatPrivateHint"));
-              } catch { toast(t("actionFailed")); }
-            }}>{t("chatPrivateStore")}</button>}
           </div>}
           {reviewRequired && !temporary && <p className="muted small" role="status">{t("inputReviewNeeded")}</p>}
           {text.length > 2000 && <p className="muted small">{t("inputChatLength")}</p>}

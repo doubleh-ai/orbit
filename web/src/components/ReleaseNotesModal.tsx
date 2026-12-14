@@ -19,6 +19,56 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "ledger_entry_split":
+    case "ledger_personal_report": {
+      const split = visual === "ledger_entry_split";
+      const heading = split ? (zh ? "晚餐 · 小雨付款" : "Dinner · Paid by Rain") : (zh ? "小雨的个人报表" : "Rain’s statement");
+      const labels = split ? (zh ? ["小雨", "阿宁", "合计"] : ["Rain", "Ning", "Total"])
+        : (zh ? ["实际付款", "个人承担", "待收"] : ["Paid", "Your share", "Due to you"]);
+      const amounts = split ? ["120.00", "60.00", "180.00"] : ["180.00", "120.00", "60.00"];
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <text x="30" y="35" className="rn-txt-bold">{heading}</text>
+          <text x="328" y="35" textAnchor="end" className="rn-mono-accent">{split ? (zh ? "编辑分摊" : "Edit split") : (zh ? "只读" : "Read only")}</text>
+          <rect x="30" y="45" width="300" height="58" rx="8" className="rn-card-surface" />
+          {labels.map((label, i) => (
+            <g key={label} transform={`translate(0 ${[67, 89, 127][i]})`}>
+              <text x="44" className={i === 2 ? "rn-txt-bold" : "rn-txt-sm"}>{label}</text>
+              <text x="315" textAnchor="end" className={i === 2 ? "rn-mono-accent" : "rn-txt-sm"}>CNY {amounts[i]}</text>
+            </g>
+          ))}
+        </svg>
+      );
+    }
+    case "trip_tab_layout":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <rect x="30" y="22" width="100" height="21" rx="10" className="rn-pill-accent" />
+          <text x="80" y="36" textAnchor="middle" className="rn-pill-txt">{zh ? "全部同行人" : "All travelers"}</text>
+          {(zh ? ["总览", "存根", "备忘", "地图", "账本"] : ["Overview", "Vault", "Memos", "Map", "Ledger"]).map((label, i) => (
+            <text key={label} x={57 + i * 61} y="65" textAnchor="middle" className={i === 0 ? "rn-mono-accent" : "rn-txt-sm"}>{label}</text>
+          ))}
+          <rect x="36" y="71" width="42" height="2" rx="1" className="rn-accent-fill" />
+          <rect x="30" y="83" width="300" height="51" rx="8" className="rn-card-surface" />
+          <text x="44" y="103" className="rn-mono-accent">08:30 – 09:00</text>
+          <text x="44" y="122" className="rn-txt-bold">{zh ? "京都站 · 在中央入口集合" : "Kyoto Station · Meet at the central entrance"}</text>
+        </svg>
+      );
+    case "local_chat_draft":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="12" className="rn-panel" />
+          <text x="30" y="36" className="rn-txt-bold">{zh ? "私人收件箱" : "Private inbox"}</text>
+          <text x="328" y="36" textAnchor="end" className="rn-mono-accent">{zh ? "已暂存到本机" : "Saved on this device"}</text>
+          <rect x="30" y="48" width="300" height="80" rx="8" className="rn-card-surface" />
+          <text x="44" y="74" className="rn-txt-bold">{zh ? "帮我整理京都的住宿和车票…" : "Organize my hotel and tickets for Kyoto…"}</text>
+          <rect x="44" y="90" width="104" height="23" rx="6" className="rn-card-tint" />
+          <text x="96" y="105" textAnchor="middle" className="rn-txt-sm">{zh ? "京都车票.pdf" : "Kyoto-ticket.pdf"}</text>
+          <text x="315" y="105" textAnchor="end" className="rn-mono-accent">{zh ? "继续编辑" : "Resume draft"}</text>
+        </svg>
+      );
     case "resume_pdf":
       return (
         <svg viewBox="0 0 360 156" className="rn-svg" aria-hidden="true">
