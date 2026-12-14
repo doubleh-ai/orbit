@@ -21,6 +21,7 @@ ANIMALS = {
     "iggy": ("小灵缇", "Italian Greyhound"),
     "schnauzer": ("雪纳瑞", "Miniature Schnauzer"),
     "westie": ("西高地白梗", "West Highland White Terrier"),
+    "polarbear": ("北极熊", "Polar Bear"),
 }
 AVATAR_STYLES = {
     "cel": ("灵动国漫", "Cel companion"),

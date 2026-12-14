@@ -2,7 +2,7 @@
 name = "orbit"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["fastapi", "uvicorn", "httpx"]
+dependencies = ["fastapi", "uvicorn", "httpx", "cryptography>=44"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

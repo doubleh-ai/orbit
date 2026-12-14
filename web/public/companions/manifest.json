@@ -194,6 +194,15 @@
       },
       "prism_seat": null,
       "orbit_seat": null
+    },
+    {
+      "id": "polarbear",
+      "name": {
+        "zh": "北极熊",
+        "en": "Polar Bear"
+      },
+      "prism_seat": null,
+      "orbit_seat": null
     }
   ],
   "styles": [
@@ -33393,6 +33402,82 @@
         "floating": "cutouts/floating/full_sit_cel_westie.png",
         "medallion_bytes": 922047,
         "floating_bytes": 922047
+      },
+      "anchors": {},
+      "rig": {
+        "calibrated": false
+      },
+      "sequences": {},
+      "sequences_total_bytes": 0
+    },
+    "cel_polarbear": {
+      "animal": "polarbear",
+      "style": "cel",
+      "variant": "bust",
+      "pose": "bust",
+      "pilot": false,
+      "cutouts": {
+        "medallion": "cutouts/medallion/bust_cel_polarbear.webp",
+        "floating": "cutouts/medallion/bust_cel_polarbear.webp",
+        "medallion_bytes": 52522,
+        "floating_bytes": 52522
+      },
+      "anchors": {},
+      "rig": {
+        "calibrated": false
+      },
+      "sequences": {},
+      "sequences_total_bytes": 0
+    },
+    "cel_full_sit_polarbear": {
+      "animal": "polarbear",
+      "style": "cel",
+      "variant": "full",
+      "pose": "sit",
+      "pilot": false,
+      "cutouts": {
+        "medallion": "cutouts/medallion/full_sit_cel_polarbear.webp",
+        "floating": "cutouts/medallion/full_sit_cel_polarbear.webp",
+        "medallion_bytes": 51874,
+        "floating_bytes": 51874
+      },
+      "anchors": {},
+      "rig": {
+        "calibrated": false
+      },
+      "sequences": {},
+      "sequences_total_bytes": 0
+    },
+    "cel_full_work_polarbear": {
+      "animal": "polarbear",
+      "style": "cel",
+      "variant": "full",
+      "pose": "work",
+      "pilot": false,
+      "cutouts": {
+        "medallion": "cutouts/medallion/full_sit_cel_polarbear.webp",
+        "floating": "cutouts/medallion/full_sit_cel_polarbear.webp",
+        "medallion_bytes": 51874,
+        "floating_bytes": 51874
+      },
+      "anchors": {},
+      "rig": {
+        "calibrated": false
+      },
+      "sequences": {},
+      "sequences_total_bytes": 0
+    },
+    "cel_full_rest_polarbear": {
+      "animal": "polarbear",
+      "style": "cel",
+      "variant": "full",
+      "pose": "rest",
+      "pilot": false,
+      "cutouts": {
+        "medallion": "cutouts/medallion/full_sit_cel_polarbear.webp",
+        "floating": "cutouts/medallion/full_sit_cel_polarbear.webp",
+        "medallion_bytes": 51874,
+        "floating_bytes": 51874
       },
       "anchors": {},
       "rig": {

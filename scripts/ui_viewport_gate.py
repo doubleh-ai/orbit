@@ -266,6 +266,7 @@ def _start_ephemeral_orbit() -> tuple[str, subprocess.Popen[str], tempfile.Tempo
             "-m",
             "uvicorn",
             "server.app:app",
+            "--no-access-log",
             "--host",
             "127.0.0.1",
             "--port",
@@ -273,7 +274,8 @@ def _start_ephemeral_orbit() -> tuple[str, subprocess.Popen[str], tempfile.Tempo
         ],
         cwd=str(ROOT),
         env=env,
-        stdout=subprocess.PIPE,
+        # Long mixed-language runs can fill an undrained access-log pipe.
+        stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
     )

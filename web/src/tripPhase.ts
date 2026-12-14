@@ -4,6 +4,51 @@ import { dateIn, zonedInstant } from "./time";
 type Phase = "planning" | "upcoming" | "away" | "returning" | "ended";
 const DAY_MS = 86400000;
 
+/** Keep bookings and the day timeline in sync without filtering the map or shared data. */
+export function tripHistory(items: TripItem[], zone: string, now: number, closed: boolean) {
+  const past = new Set<number>();
+  const remainingDays = new Set<number>();
+  const localDates = new Map<string, string>();
+  function today(tz: string) {
+    if (!localDates.has(tz)) localDates.set(tz, dateIn(now, tz));
+    return localDates.get(tz)!;
+  }
+  for (const item of items) {
+    if (item.kind === "checklist") continue;
+    const stay = item.kind === "stay";
+    const lastDay = stay ? Math.max(item.day + 1, item.end_day || 0) : item.day;
+    const offset = stay ? lastDay - item.day : item.day_offset || 0;
+    const tz = item.dest_tz || item.origin_tz || zone;
+    const start = Date.parse(item.date);
+    if (closed) {
+      past.add(item.id);
+      continue;
+    }
+    if (!Number.isFinite(start)) {
+      // An undated plan has no trustworthy cutoff.
+      for (let day = item.day; day <= lastDay; day++) remainingDays.add(day);
+      continue;
+    }
+    const dayAt = (delta: number) => new Date(start + delta * DAY_MS).toISOString().slice(0, 10);
+    const endDate = dayAt(offset);
+    const localDay = today(tz);
+    // Arrival is in the destination zone. Without a checkout/finish time, keep the day visible.
+    const finished = endDate < localDay || (endDate === localDay && /^\d{2}:\d{2}$/.test(item.end)
+      && zonedInstant(endDate, item.end, tz) <= now);
+    if (finished) {
+      past.add(item.id);
+    } else if (stay) {
+      // A multi-night booking stays visible, but earlier nights shouldn't reopen old days.
+      for (let day = item.day; day <= lastDay; day++) {
+        if (dayAt(day - item.day) >= localDay) remainingDays.add(day);
+      }
+    } else {
+      remainingDays.add(item.day);
+    }
+  }
+  return { past, remainingDays };
+}
+
 export function tripPhase(trip: Project, items: TripItem[], username: string, home: string, now: number, shield: Shield | null) {
   const mine = items.filter((item) => item.kind !== "checklist" && !item.packing_category
     && (!item.travelers?.length || item.travelers.includes(username)) && item.date);

@@ -202,6 +202,53 @@ def test_correct_pending_expense_in_scope_and_cancel(owner):
     assert state(owner)["followups"][0]["status"] == "cancelled"
 
 
+def test_short_amount_correction_stays_with_the_pending_expense(owner):
+    send(owner, "机场快线 1200 日元我先垫，只有两人分。", cabin="trips")
+    pending, = state(owner)["followups"]
+    send(owner, "改成 1300 日元", cabin="life")
+    assert state(owner)["followups"][0]["title"] == pending["title"]
+    answer = send(owner, "改成 1300 日元", cabin="trips")
+    modified, = state(owner)["followups"]
+    assert "1300" in modified["title"]["zh"]
+    assert not answer["action"] and modified["id"] == pending["id"]
+    assert modified["status"] == "waiting"
+
+
+def test_schedule_subject_and_interval_are_not_silently_replaced(owner):
+    def ask(text):
+        result = send(owner, text)
+        assert not result["action"] and not result["action_results"]
+        return result["content"]["zh"]
+
+    unknown = ask("小蓝明天下午有空吗？")
+    assert "联系人" in unknown and "Asia/Shanghai" not in unknown
+    assert "联系人" in ask("明天下午小蓝有空吗？")
+    assert "联系人" in ask("小蓝明天下午有 45 分钟的空档吗？")
+    assert "联系人" in ask("Is Zarah free tomorrow?")
+    assert "Asia/Shanghai" in ask("我明天下午有空吗？")
+    assert "120 min" in ask("我明天下午有两个小时的空档吗？")
+    assert "90 min" in ask("后天上午有 1 小时 30 分钟的空档吗？")
+    result = ask("明天下午 3 点到 5 点有 90 分钟的空档吗？")
+    assert "90 min" in result and "12:00" not in result and "13:30" not in result
+    from server.assistant_queries import window
+    assert window("明天下午 3 点到 5 点有 90 分钟的空档吗？") == ("15:00", "17:00", 90)
+
+
+def test_passport_query_uses_only_matching_documents(owner):
+    passport = next(v for v in state(owner)["life_vault"] if "护照" in v["title"]["zh"])
+    reply = send(owner, "我的护照什么时候过期？")["content"]["zh"]
+    assert passport["expiry_date"] in reply and "体检" not in reply
+    assert owner.delete(f"/api/life/vault/{passport['id']}").status_code == 200
+    reply = send(owner, "护照有效期到哪天？")["content"]["zh"]
+    assert "护照" in reply and "没有" in reply and "体检" not in reply
+
+
+def test_arrival_followup_uses_the_report_without_claiming_live_location(owner):
+    send(owner, "我到北海道了。", cabin="trips")
+    reply = send(owner, "接下来我去哪？", cabin="trips")["content"]["zh"]
+    assert "北海道" in reply and "没有核实" in reply
+
+
 def test_booking_and_schedule_changes_invalidate_light_day_plan(owner):
     from server import followups, seed
     from datetime import datetime

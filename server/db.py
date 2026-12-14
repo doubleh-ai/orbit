@@ -858,16 +858,19 @@ def _care_schema(db):
 
 
 def init_db() -> None:
+    from . import google_link, trip_watch
     with get_db() as db:
         db.executescript(
             "BEGIN IMMEDIATE;\n"
             "CREATE TEMP TABLE legacy_trip_vault AS SELECT "
             "(EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='trip_documents') "
             "AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='trip_document_items')) AS needs_upgrade;\n"
-            + SCHEMA
+            + SCHEMA + "\n" + trip_watch.SCHEMA
         )
+        google_link.init(db)
         _ensure_column(db, "tasks", "is_sample", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "triage_items", "is_sample", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(db, "triage_items", "snooze_count", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "schedule_blocks", "is_sample", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "ledger_entries", "refund_of", "INTEGER")
         db.execute("CREATE INDEX IF NOT EXISTS ledger_refunds ON ledger_entries(refund_of) WHERE refund_of IS NOT NULL")

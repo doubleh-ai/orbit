@@ -78,6 +78,7 @@ def verify(context, origin, width):
     page.locator(".perch-stage").first.click()
     composer.fill("我到京都了，机场快线 1200 日元，提醒我一小时后联系 Lin，别发到群里。")
     page.locator(".dock-send-circle").click()
+    expect(page.locator(".dock-stop-btn")).to_be_hidden()
     expect(composer).to_have_value("")
     page.goto(origin + "/#triage")
     page.reload()

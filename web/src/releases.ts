@@ -1,6 +1,6 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.19.0";
+export const CURRENT_VERSION = "v0.20.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
@@ -85,6 +85,46 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.20.0",
+    date: "2026-12-14",
+    headline: { zh: "接着写，接着走", en: "Keep writing, keep moving" },
+    intro: { zh: "等伙伴回复时可以写下一条。路上打开出行舱，先看还没走完的行程。", en: "Draft the next message while you wait. Open Trips to see what’s still ahead." },
+    features: [
+      {
+        id: "pending-chat",
+        tag: { zh: "聊天", en: "Chat" },
+        title: { zh: "发出消息，腾出输入框", en: "A fresh composer after sending" },
+        summary: { zh: "发送失败时自动恢复原文。如果你已经在写下一条，保留你刚写的内容。", en: "A failed send restores the original unless you’ve started another draft." },
+        points: { zh: ["切换伙伴后，附件和重试留在原对话。", "快捷导入保留原来的目标和共享范围，目标不明时先放进私人收件箱。"], en: ["Attachments and retries stay with their conversation.", "Quick import keeps your destination and sharing choices. Unclear items go to your private inbox."] },
+        visual: "editorial_chat", animated: false, jumpCabin: "triage",
+      },
+      {
+        id: "travel-ahead",
+        tag: { zh: "出行", en: "Trips" },
+        title: { zh: "走过的行程自动收起", en: "Past stops fold away" },
+        summary: { zh: "跨夜航班和还在入住的酒店继续显示。展开历史或搜索就能找到之前的安排。", en: "Overnight flights and active hotel stays stay visible. Expand or search past plans." },
+        points: { zh: ["按纸卡或 Visit Japan Web 核对日本入境资料，支持英日对照和脱敏打印。", "新增泰国、新加坡入境准备。报备晚点后可先看接驳建议再决定。"], en: ["Review Japanese arrival details in English and Japanese for paper or Visit Japan Web. Print a redacted copy.", "Prepare for Thailand or Singapore. Report a delay to review connection options before making changes."] },
+        visual: "phone_trip_navigation", animated: false, jumpCabin: "trips",
+      },
+      {
+        id: "time-that-fits",
+        tag: { zh: "今天", en: "Today" },
+        title: { zh: "按空档和精力选一件事", en: "One task that fits your energy" },
+        summary: { zh: "调整可用时间和精力，看看伙伴为什么推荐这件事。也可以略过。", en: "Set your available time and energy. See why a task fits or skip it." },
+        points: { zh: ["问「今天的行程」按时间查看自己的日程和航段。周视图完整显示副时区。", "安排跨时区约会、暂停习惯提醒、核对证件期限。", "核对退款后的分摊，在原对话里改正待记金额。"], en: ["Ask for today’s itinerary to see your own events and flights. Secondary times wrap in week view.", "Plan across time zones, pause habits and check document expiry.", "Check splits after a refund and correct a pending expense in chat."] },
+        visual: "triage_current_duties", animated: false, jumpCabin: "triage",
+      },
+      {
+        id: "snow-bear",
+        tag: { zh: "伙伴", en: "Companions" },
+        title: { zh: "北极熊来接雪花了", en: "Meet the polar bear" },
+        summary: { zh: "小熊伸出爪子，看雪花在掌心融化。到伙伴设置里就能预览。", en: "Watch a snowflake melt in a bear’s paw in companion settings." },
+        points: { zh: ["手绘版和经典版都有独立头像。", "开启减少动态效果时显示静态原画。"], en: ["Choose the illustrated or classic portrait.", "Reduced motion shows the still artwork."] },
+        visual: "companions_cast", animated: false, jumpCabin: "agents",
+      },
+    ],
+  },
   {
     version: "v0.19.0",
     date: "2026-12-13",

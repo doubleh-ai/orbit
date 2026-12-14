@@ -1,0 +1,91 @@
+"""Keep sent text out of the editor while waiting, without losing unsent edits."""
+
+from playwright.sync_api import expect, sync_playwright
+
+from ui_viewport_gate import _launch_browser, _start_ephemeral_orbit, _stop_ephemeral_orbit
+
+
+def verify(context, origin, mobile):
+    assert context.request.post(origin + "/api/auth/demo").ok
+    page = context.new_page()
+    page.set_default_timeout(8000)
+    page.goto(origin + "/#triage")
+    page.locator(".perch-stage").first.click()
+    editor = page.locator(".dock-composer textarea")
+    send = page.locator(".dock-send-circle")
+    stop = page.locator(".dock-stop-btn")
+    pending = []
+    page.route("**/api/chat/stream", lambda route: pending.append(route))
+    message = "帮我梳理一下今天的行程"
+
+    def submit():
+        editor.fill(message)
+        if mobile:
+            page.evaluate("""() => {
+              Object.defineProperty(visualViewport, 'height', {configurable:true, value:457});
+              visualViewport.dispatchEvent(new Event('resize'));
+            }""")
+        with page.expect_request("**/api/chat/stream"):
+            send.tap() if mobile else send.click()
+        expect(stop).to_be_visible()
+        last = page.locator(".dock-body .msg.user").last
+        expect(last).to_have_text(message)
+        expect(editor).to_have_value("", timeout=1600)
+        header = page.locator(".dock-hd").bounding_box()
+        box = last.bounding_box()
+        form = page.locator(".dock-composer").bounding_box()
+        assert header["y"] + header["height"] <= box["y"] + 1
+        assert box["y"] + box["height"] <= form["y"] + 1
+        if mobile:
+            assert form["y"] + form["height"] <= 458, form
+        assert len(pending) == 1
+        return pending.pop()
+
+    cancelled = submit()
+    stop.click()
+    expect(editor).to_have_value(message)
+    expect(send).to_be_enabled()
+    cancelled.abort()
+    first = submit()
+    first.fulfill(status=422, json={"detail": "rejected"})
+    expect(editor).to_have_value(message)
+    expect(send).to_be_enabled()
+    second = submit()
+    editor.fill("下一条草稿")
+    second.fulfill(status=422, json={"detail": "rejected"})
+    expect(send).to_be_enabled()
+    expect(editor).to_have_value("下一条草稿")
+    third = submit()
+    # Pasting identical text is a new edit, even when an old receipt arrives.
+    editor.fill(message)
+    third.continue_()
+    expect(stop).to_be_hidden()
+    expect(page.locator(".dock-body .msg.agent").last).to_be_visible()
+    expect(editor).to_have_value(message)
+    fourth = submit()
+    fourth.continue_()
+    expect(stop).to_be_hidden()
+    expect(editor).to_have_value("")
+    page.reload()
+    page.locator(".perch-stage").first.click()
+    expect(editor).to_have_value("")
+    print(page.viewport_size, "pending, cancelled, rejected, identical next draft, success and reload OK", flush=True)
+
+
+def main():
+    with sync_playwright() as playwright:
+        browser = _launch_browser(playwright)
+        for width, height in [(390, 844), (1440, 900)]:
+            origin, proc, tmpdir = _start_ephemeral_orbit()
+            try:
+                ctx = browser.new_context(viewport={"width": width, "height": height},
+                                          is_mobile=width < 500, has_touch=width < 500, service_workers="block")
+                verify(ctx, origin, width < 500)
+                ctx.close()
+            finally:
+                _stop_ephemeral_orbit(proc, tmpdir)
+        browser.close()
+
+
+if __name__ == "__main__":
+    main()

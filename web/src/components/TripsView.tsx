@@ -1,8 +1,9 @@
 import { ExpenseShareModal, TripExpensePeople } from "./TripExpenseSummary";
 import { TripEntryHelper } from "./TripEntryHelper";
+import { TripWatch } from "./TripWatch";
 import { EntityPicker } from "./EntityPicker";
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent } from "react";
-import { AlertTriangle, Check, Download, FileText, GitBranch, GitMerge, HardDrive, Link2, PackageCheck, Pencil, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, Download, FileText, GitBranch, GitMerge, HardDrive, History, Link2, PackageCheck, Pencil, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useTripPhoneDock } from "../useTripPhoneDock";
 import { keepEdit, pendingEdits, removeLocalDraft } from "../privateInbox";
@@ -12,7 +13,7 @@ import { isTripPdf, TRIP_FILE_ACCEPT, tripVaultFileFailure } from "../tripVaultU
 import { uploadFailureReason } from "../uploadUi";
 import { useAgentPage, useApp } from "../ctx";
 import { cacheTripOfflinePack, canonicalFileCacheUrl, useOfflineVaultStats } from "../offlineVault";
-import { fmtDuration, offsetLabel, tzCity, zonedInstant, useNowTick } from "../time";
+import { dateIn, fmtDuration, offsetLabel, tzCity, zonedInstant, useNowTick } from "../time";
 import { itemStubs, linkedTripItemIds, tripDocumentsByItem } from "../tripDocuments";
 import { buildExternalMapLinks, searchExternalMapLinks } from "../geo/worldLand";
 import { RouteMapCanvas, type MapStyleMode } from "./RouteMapCanvas";
@@ -20,7 +21,7 @@ import type { BookingDraft, BookingParseResponse, ChatEngineMeta, DocumentVisibi
 import { Empty, Modal, Seg, Select, Switch, TzDot } from "../ui";
 import { useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
-import { tripPhase } from "../tripPhase";
+import { tripHistory, tripPhase } from "../tripPhase";
 import "../styles/trip-journey.css";
 import { TripVisibilityChoice } from "./TripFileVisibility";
 import { TripCoopShareModal, TripDocPreviewModal, TripPassShareModal, TripStubButtons, TripTodosMemoPanel, TripVaultPanel, TripUploadSummary } from "./TripHubPanels";
@@ -164,7 +165,7 @@ function Transit({
     <article className="pass card" data-trip-item-id={item.id} aria-label={b(item.title)}>
       <div className="pass-main">
         <div className="pass-end">
-          <small>{item.origin_tz.split("/").pop()?.replace("_", " ")}</small>
+          <small>{t("tripDeparture")}</small>
           <strong className="tnum">{originCode}</strong>
           <span className="tnum big">{item.start || "—"}</span>
           {date && <time className="small tnum" dateTime={date}>{date}</time>}
@@ -176,7 +177,7 @@ function Transit({
           <small className="tnum">{item.duration_min !== null ? fmtDuration(item.duration_min) : ""}</small>
         </div>
         <div className="pass-end right">
-          <small>{item.dest_tz.split("/").pop()?.replace("_", " ")}</small>
+          <small>{t("tripArrival")}</small>
           <strong className="tnum">{destCode}</strong>
           <span className="tnum big">{item.end || "—"}{item.day_offset > 0 && <sup>+{item.day_offset}d</sup>}</span>
           {arriveDate && <time className="small tnum" dateTime={arriveDate}>{arriveDate}</time>}
@@ -244,13 +245,22 @@ function ReturnFlightModal({ tripId, lookup, onClose }: { tripId: number; lookup
 export function TripsView() {
   const { state, t, b, locale, run, reload, go, toast } = useApp();
   const uid = state.user.id;
+  const now = useNowTick();
   const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
   const isClosedTrip = (p: typeof state.projects[number]) => ["completed", "archived", "cancelled", "canceled"].includes(p.status.toLowerCase());
+  const localDates = new Map<string, string>();
+  const todayAt = (zone: string) => {
+    if (!localDates.has(zone)) localDates.set(zone, dateIn(now, zone));
+    return localDates.get(zone)!;
+  };
   const tripGroup = (p: typeof state.projects[number]) => {
     if (isClosedTrip(p)) return 3;
-    if (p.end_date && p.end_date < state.today) return 3;
-    if (p.start_date && p.start_date > state.today) return 0;
-    if (p.start_date && p.end_date && p.start_date <= state.today && p.end_date >= state.today) return 1;
+    const today = todayAt(p.timezone || state.timezones.home.tz);
+    const shield = state.travel_shield;
+    if (shield?.project_id === p.id && shield.active && (!shield.ends_at || now < Date.parse(shield.ends_at))) return 1;
+    if (p.end_date && p.end_date < today) return 3;
+    if (p.start_date && p.start_date > today) return 0;
+    if (p.start_date && p.end_date && p.start_date <= today && p.end_date >= today) return 1;
     return 2;
   };
   const trips = state.projects.filter((p) => p.domain === "trip").sort((a, c) => {
@@ -260,7 +270,15 @@ export function TripsView() {
     const dateB = tripGroup(c) === 3 ? c.end_date : c.start_date;
     return (tripGroup(a) === 3 ? dateB.localeCompare(dateA) : dateA.localeCompare(dateB)) || a.id - c.id;
   });
-  const [pid, setPid] = useUiState<number | null>(uid, "trips.pid", null);
+  const [subTab, setSubTab] = useUiState<"overview" | "vault" | "memo" | "map" | "ledger">(uid, "trips.subTab", "overview");
+  const [pid, rememberTrip] = useUiState<number | null>(uid, "trips.pid", null);
+  const [pickedTrip, setPickedTrip] = useState<number | null>(subTab === "overview" ? null : pid);
+  const [historyFor, setHistoryFor] = useState<number | null>(null);
+  const setPid = useCallback((id: number | null) => {
+    setPickedTrip(id);
+    rememberTrip(id);
+    setHistoryFor(null);
+  }, [rememberTrip]);
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState<number | null>(null);
   const importRequest = useRef(0);
@@ -297,7 +315,6 @@ export function TripsView() {
   const [radarOverride, setRadarOverride] = useState<number | null>(null);
   const [sharingPanel, setSharingPanel] = useState<"choose" | "collaboration" | "pass" | null>(null);
   const [previewDoc, setPreviewDoc] = useState<(TripDocument | TripLinkedDoc) | null>(null);
-  const [subTab, setSubTab] = useUiState<"overview" | "vault" | "memo" | "map" | "ledger">(uid, "trips.subTab", "overview");
   const { phone: phoneDock, desktop: desktopDock } = useTripPhoneDock();
   const sectionAnchor = useRef<HTMLDivElement>(null);
   const phoneTrackScroll = useRef<HTMLDivElement>(null);
@@ -351,7 +368,11 @@ export function TripsView() {
   const [newPackingScope, setNewPackingScope] = useState<"shared" | "personal">("shared");
   const offlineVault = useOfflineVaultStats();
 
-  const trip = trips.find((p) => p.id === pid) ?? trips.find((p) => p.id === state.travel_shield?.project_id) ?? trips[0];
+  // A deliberate visit to an old trip is valid, but don't reopen it on the next visit.
+  const currentTrip = trips.find((p) => p.id === state.travel_shield?.project_id && tripGroup(p) === 1)
+    ?? trips.find((p) => tripGroup(p) === 1) ?? trips.find((p) => tripGroup(p) !== 3);
+  const trip = trips.find((p) => p.id === pid && (p.id === pickedTrip || tripGroup(p) !== 3 || !currentTrip))
+    ?? currentTrip ?? trips[0];
   const hub = hubSnapshot?.project_id === trip?.id ? hubSnapshot : null;
   const tripItems = trip ? state.trip_items.filter((i) => i.project_id === trip.id) : [];
   const routeItems = tripItems.filter((i) => !i.packing_category && i.kind !== "checklist" && (activeTrack === "all" || !i.travelers?.length || i.travelers.includes(activeTrack)));
@@ -414,7 +435,6 @@ export function TripsView() {
       : trip.members.map((m) => ({ username: m.username.toLowerCase(), display_name: m.display_name, role: m.role })))
     : [];
   const myUsername = state.user.username.toLowerCase();
-  const now = useNowTick();
   const shield = trip && !isClosedTrip(trip) && state.travel_shield?.project_id === trip.id ? state.travel_shield : null;
   const journey = trip && tripPhase(trip, items, myUsername, state.timezones.home.tz, now, shield);
   const showRadar = subTab === "overview" && (journey?.phase !== "ended" || radarOverride === trip?.id);
@@ -489,24 +509,39 @@ export function TripsView() {
     }
   }, [trip?.id, roster.length, activeTrack]);
 
+  const [focusItemId, setFocusItemId] = useState<number | null>(null);
   useEffect(() => {
-    try {
-      const focusId = sessionStorage.getItem("orbit.focus_trip_id");
-      if (focusId) {
-        const numeric = Number(focusId);
-        if (trips.some((p) => p.id === numeric)) setPid(numeric);
+    const focusTrip = () => {
+      try {
+        const id = Number(sessionStorage.getItem("orbit.focus_trip_id"));
+        if (!id) return;
+        const target = Number(sessionStorage.getItem("orbit.focus_trip_item_id"));
         sessionStorage.removeItem("orbit.focus_trip_id");
-      }
-      const focusItem = sessionStorage.getItem("orbit.focus_trip_item_id");
-      if (focusItem) {
         sessionStorage.removeItem("orbit.focus_trip_item_id");
-        window.setTimeout(() => {
-          const el = document.querySelector(`[data-trip-item-id="${focusItem}"]`);
-          el?.scrollIntoView({ behavior: "smooth", block: "center" });
-        }, 120);
-      }
-    } catch { /* ignore */ }
-  }, [trips.length]);
+        if (!trips.some((p) => p.id === id)) return;
+        setPid(id);
+        setSubTab("overview");
+        if (state.trip_items.some((item) => item.id === target && item.project_id === id)) {
+          setActiveTrack("all");
+          setPackingFilter("all");
+          setFocusItemId(target);
+        }
+      } catch { /* storage may be disabled */ }
+    };
+    focusTrip();
+    window.addEventListener("orbit:focus-trip", focusTrip);
+    return () => window.removeEventListener("orbit:focus-trip", focusTrip);
+  }, [state.projects, state.trip_items, setPid, setSubTab]);
+  useEffect(() => {
+    if (!focusItemId || !trip || subTab !== "overview") return;
+    const target = document.querySelector(`[data-trip-item-id="${focusItemId}"]`);
+    if (!target?.getClientRects().length && historyFor !== trip.id) {
+      setHistoryFor(trip.id);
+      return;
+    }
+    target?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setFocusItemId(null);
+  }, [focusItemId, subTab, trip?.id, historyFor]);
   useEffect(() => {
     const consumeReminder = () => {
       const url = new URL(window.location.href);
@@ -1175,6 +1210,16 @@ export function TripsView() {
   }
   const days = Array.from(daySet).sort((a, c) => a - c);
   const dayDate = (n: number) => calendarDay(trip.start_date, n);
+  const groupEnded = tripGroup(trip) === 3;
+  const tripZone = trip.timezone || state.timezones.home.tz;
+  const tripToday = todayAt(tripZone);
+  const { past, remainingDays } = tripHistory(visibleItems, tripZone, now, groupEnded);
+  const hasHistory = groupEnded || past.size > 0 || days.some((day) => !remainingDays.has(day));
+  const expanded = hasHistory && historyFor === trip.id;
+  const inOverview = (item: TripItem) => expanded || !past.has(item.id);
+  const shownDays = expanded ? days : days.filter((day) => remainingDays.has(day));
+  const shownTransit = transit.filter(inOverview);
+  const shownStays = stays.filter(inOverview);
   const firstDepartures = new Map<string, string>();
   const flightDocuments = new Set(hub?.documents.filter((doc) => doc.doc_kind === "flight").flatMap(linkedTripItemIds));
   for (const segment of transit) {
@@ -1212,6 +1257,7 @@ export function TripsView() {
   }
 
   function pickTrack(track: string) {
+    setHistoryFor(null);
     setActiveTrack(track);
   }
   function selectSection(section: typeof subTab) {
@@ -1341,7 +1387,7 @@ export function TripsView() {
             <span className="badge">{t(`tripPhase_${journey.phase}`)}</span>
           </div>
           <p className="muted"><MapPinIcon size={14} /> {b(trip.destination)}{(trip.start_date || trip.end_date) && (
-            <> · {t(roster.length > 1 ? "tripGroupDates" : "tripDates")} <span className="tnum">{[trip.start_date, trip.end_date].filter(Boolean).join(" – ")}</span></>
+            <> · {t(roster.length > 1 ? "tripGroupDates" : "tripDates")} <span className="tnum trip-range">{[trip.start_date, trip.end_date].filter(Boolean).join(" – ")}</span></>
           )}</p>
           {personalDates && <p className="small">{t("tripMyDates")} · {[journey.start, journey.end].filter(Boolean).join(" – ")}</p>}
           <div className="row-gap wrap trip-journey-meta">
@@ -1381,6 +1427,9 @@ export function TripsView() {
               {t(ended || !canWrite ? "tripSettleNow" : "tripQuickLog")}
             </button>}
             {ended && <button type="button" className="btn sm" onClick={() => selectSection("vault")}>{t("tripTabVaultShort")}</button>}
+            {groupEnded && currentTrip && <button type="button" className="btn sm" onClick={() => setPid(currentTrip.id)}>
+              {t(tripGroup(currentTrip) === 1 ? "tripBackCurrent" : "tripBackNext")}
+            </button>}
             {ended && <button type="button" className="btn sm ghost" aria-expanded={showRadar} onClick={() => setRadarOverride(showRadar ? null : trip.id)}>{t(showRadar ? "tripRadarHide" : "tripRadarShow")}</button>}
           </div>
         </div>}
@@ -1549,10 +1598,10 @@ export function TripsView() {
         />
       )}
 
-      {subTab === "memo" && <TripEntryHelper key={trip.id} trip={trip} items={tripItems} travelers={roster} />}
+      {subTab === "memo" && <TripEntryHelper key={`entry:${trip.id}`} trip={trip} items={tripItems} travelers={roster} />}
 
       {subTab === "memo" && (
-        <TripTodosMemoPanel key={trip.id}
+        <TripTodosMemoPanel key={`todos:${trip.id}`}
           tripId={trip.id}
           hub={hub}
           canWrite={canWrite}
@@ -1868,11 +1917,25 @@ export function TripsView() {
         </section>
       )}
 
+      {subTab === "overview" && <TripWatch key={`watch:${uid}:${trip.id}`} trip={trip} items={tripItems} />}
+
+      {subTab === "overview" && hasHistory && (
+        <button type="button" className="card trip-history" aria-expanded={expanded} aria-controls="trip-overview"
+          onClick={() => setHistoryFor(expanded ? null : trip.id)}>
+          <History size={16} strokeWidth={1.65} aria-hidden="true" />
+          <span>{t(groupEnded ? "tripHistoryWhole" : "tripHistoryEarlier")}
+            {past.size > 0 && <small className="muted tnum"> · {t("tripHistoryCount", { n: past.size })}</small>}
+          </span>
+          <strong>{t(expanded ? "tripHistoryHide" : "tripHistoryShow")}</strong>
+          <ChevronDown size={16} strokeWidth={1.65} aria-hidden="true" />
+        </button>
+      )}
       {subTab === "overview" && (
-      <div className="grid-2 trip-grid">
+      <div id="trip-overview" className="grid-2 trip-grid" hidden={groupEnded && !expanded}
+        data-current={!groupEnded && hasHistory && shownDays.length > 0}>
         <section className="stack">
           <div className="sec-hd"><h3>{t("flightsStays")}</h3></div>
-          {transit.map((i) => (
+          {shownTransit.map((i) => (
             <Transit
               key={i.id}
               item={i}
@@ -1884,7 +1947,7 @@ export function TripsView() {
               onOpenStub={(doc) => setPreviewDoc(doc)}
             />
           ))}
-          {stays.map((i) => {
+          {shownStays.map((i) => {
             const stop = routeMap?.stops.find((st) => st.kind === i.kind && st.id === i.id)
               ?? routeMap?.unlocated_stops?.find((st) => st.id === i.id);
             const stayEnd = i.end_day && i.end_day > i.day ? i.end_day : 0;
@@ -1925,7 +1988,7 @@ export function TripsView() {
               </article>
             );
           })}
-          {transit.length + stays.length === 0 && <Empty>{t("noBookings")}</Empty>}
+          {shownTransit.length + shownStays.length === 0 && <Empty>{t(transit.length + stays.length ? "tripBookingsPast" : "noBookings")}</Empty>}
 
           <div className="sec-hd trip-packing-heading">
             <h3>{t("checklist")}</h3>
@@ -1959,7 +2022,7 @@ export function TripsView() {
                   </div>
                 )}
                 {sharedChecklist.map((c) => (
-                  <div key={c.id} className="list-row trip-packing-row">
+                  <div key={c.id} className="list-row trip-packing-row" data-trip-item-id={c.id}>
                     <label className="check row-gap grow">
                       <input type="checkbox" checked={c.checked} disabled={!canWrite} onChange={(e) => run(() => api(`/api/trips/items/${c.id}`, "PATCH", { checked: e.target.checked, base_version: c.version }))} />
                       <span className="box"><CheckIcon size={14} /></span>
@@ -1999,7 +2062,7 @@ export function TripsView() {
                     <div key={category.id} className="trip-packing-group">
                       {category.label && <h4 className="trip-packing-category">{t(category.label)}</h4>}
                       {group.map((c) => (
-                        <div key={c.id} className="list-row trip-packing-row">
+                        <div key={c.id} className="list-row trip-packing-row" data-trip-item-id={c.id}>
                           <label className="check row-gap grow">
                             <input type="checkbox" checked={c.checked} disabled={!canWrite} onChange={(e) => run(() => api(`/api/trips/items/${c.id}`, "PATCH", { checked: e.target.checked, base_version: c.version }))} />
                             <span className="box"><CheckIcon size={14} /></span>
@@ -2041,16 +2104,19 @@ export function TripsView() {
 
         <section className="stack">
           <div className="sec-hd"><h3>{t("itinerary")}</h3><span className="muted">{t("destLocal", { tz: trip.timezone.split("/").pop() ?? "" })}</span></div>
-          {days.length === 0 && <Empty>{t("noStops")}</Empty>}
-          {days.map((n) => {
+          {shownDays.length === 0 && <Empty>{t(days.length ? "tripStopsPast" : "noStops")}</Empty>}
+          {shownDays.map((n) => {
             const dayConvergences = (radar?.convergences ?? []).filter(
               (cv) => cv.day === n && (activeTrack === "all" || cv.travelers.includes(activeTrack)),
             );
-            const tonightStays = stays.filter((s) => n >= s.day && n < Math.max(s.end_day || 0, s.day + 1));
-            const checkoutStays = stays.filter((s) => (s.end_day || 0) > s.day && s.end_day === n);
+            const tonightStays = shownStays.filter((s) => n >= s.day && n < Math.max(s.end_day || 0, s.day + 1));
+            const checkoutStays = shownStays.filter((s) => (s.end_day || 0) > s.day && s.end_day === n);
             return (
             <div key={n} className="card day">
-              <header><strong>{t("dayN", { n })}</strong><small className="tnum">{dayDate(n)}</small></header>
+              <header>
+                <strong>{t("dayN", { n })}{dayDate(n) === tripToday && <span className="trip-day-today">{t("tripDayToday")}</span>}</strong>
+                <small className="tnum">{dayDate(n)}</small>
+              </header>
               {dayConvergences.map((cv, cIdx) => (
                 <div key={cIdx} className="trip-converge-banner" data-kind={cv.kind}>
                   <div className="trip-converge-top">
@@ -2081,7 +2147,7 @@ export function TripsView() {
                 </div>
               ))}
               <ol>
-                {visibleItems.filter((i) => i.day === n && i.kind !== "checklist").map((i) => {
+                {visibleItems.filter((i) => i.day === n && i.kind !== "checklist" && inOverview(i)).map((i) => {
                   const whenLabel = i.start && i.end && i.kind === "transit" ? `${i.start}–${i.end}` : (i.start || "—");
                   const note = i.location_note?.[locale] ?? b(i.meta);
                   return (

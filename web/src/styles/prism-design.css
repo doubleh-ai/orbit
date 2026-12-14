@@ -556,6 +556,7 @@ input.plain:focus-visible { outline: none; }
 .seat-meta { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
 .seat-meta h3 { flex: 1 1 140px; }
 .seat .seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; }
+.seat .field .seg button { min-width: 0; height: auto; min-height: 30px; padding: 5px 4px; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
 .seat-toggle { margin-top: auto; display: flex; align-items: center; justify-content: space-between; width: 100%; height: 34px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg2); color: var(--text2); font-size: 12.5px; font-weight: 550; transition: border-color 0.14s, color 0.14s; }
 .seat-toggle:hover, .seat-toggle[aria-expanded="true"] { border-color: var(--border2); color: var(--accent); }
 .seat-drawer { padding-top: 10px; border-top: 1px solid var(--border); }
@@ -904,7 +905,22 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
 /* finops responsive table & driver actions */
 .finops-table { min-width: 470px; }
 .finops-table th, .finops-table td { white-space: nowrap; }
+.finops-table td { padding-block: 8px; }
 .finops-route-sub { display: block; font-size: 11px; }
+.finops-label { display: none; }
+.finops-wrap { container-type: inline-size; }
+@container (max-width: 500px) {
+  .finops-table { min-width: 0; width: 100%; }
+  .finops-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .finops-table tbody { display: block; }
+  .finops-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: center; gap: 6px 8px; padding: 12px 0; }
+  .finops-table tr + tr { border-top: 1px solid var(--border); }
+  .finops-table tr td { min-width: 0; padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .finops-table td:first-child, .finops-table td:nth-child(2) { grid-column: 1 / 3; }
+  .finops-table td:nth-child(2) { color: var(--text2); font-size: 12px; }
+  .finops-table td:last-child { grid-column: 3; grid-row: 1 / 3; }
+  .finops-label { display: block; font-size: 12px; color: var(--text2); }
+}
 .map-filter-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 @media (max-width: 520px) {
   .driver-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -1323,6 +1339,7 @@ html.dark .map-land { fill: #1d2c28; stroke: #447261; stroke-width: 1.35; }
   align-items: center;
   gap: 10px;
 }
+.toast:not(:has(button)) { pointer-events: none; }
 .toast-undo {
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   background: color-mix(in srgb, var(--accent) 16%, transparent);

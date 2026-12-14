@@ -40,6 +40,7 @@ from .db import get_db, init_db
 from . import resumable_upload
 from . import personal_requests, trip_progress, assistant_queries, followups
 from . import upload_trace, trip_changes
+from . import google_link, orbit_call, trip_watch
 from .security import hash_password, new_token, throttled, token_hash, verify_password
 
 ROLES_WRITE = ("owner", "editor")
@@ -523,6 +524,7 @@ class Decision(Body):
 
 
 class TriageDecision(Decision):
+    summary_only: bool = False
     wake_at: int | None = Field(default=None, gt=0, le=253402214399)
     wake_on_focus: bool = False
     new_due: str | None = Field(default=None, pattern=r"^\d{4}-\d\d-\d\d$")
@@ -1009,6 +1011,8 @@ def _trip_notification_pass() -> bool:
             "WHERE u.is_active=1 AND t.status='snoozed' AND t.wake_at<=unixepoch()"
         ).fetchall()
         changed = followups.due(db)
+        google_link.expire(db)
+        changed = trip_watch.tick(db) or changed
         for account in db.execute("SELECT * FROM users WHERE is_active=1 AND id IN "
                                   "(SELECT user_id FROM notification_holds WHERE due_at<=unixepoch())").fetchall():
             changed = notify.flush_holds(db, dict(account)) or changed
@@ -1118,6 +1122,7 @@ async def _expire_uploads_loop(stopped: asyncio.Event) -> None:
 async def lifespan(_app):
     init_db()
     with get_db() as db:
+        google_link.expire(db)
         if config.demo_enabled():
             seed.seed_demo(db)
         for user in db.execute("SELECT id, home_timezone FROM users WHERE is_active=1"):
@@ -1272,6 +1277,9 @@ def logout(request: Request, response: Response, ctx=Depends(auth)):
     raw = request.cookies.get(config.SESSION_COOKIE, "")
     with get_db() as db:
         db.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash(raw),))
+        for table in ("google_state", "google_grants"):
+            db.execute(f"DELETE FROM {table} WHERE uid=? AND session_hash=?",
+                       (ctx["user"]["id"], google_link.digest(ctx["csrf"])))
     response.delete_cookie(config.SESSION_COOKIE, path="/")
     return {"ok": True}
 
@@ -1541,6 +1549,7 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
             card = {"stale": stale, "is_sample": bool(t["is_sample"]), "task_id": details.get("task_id"), "new_due": details.get("new_due", ""),
                     "old_due": details.get("old_due", ""), "missed": bool(t["missed"]),
                     "wake_on_focus": t["focus_after"] is not None, "wake_at": t["wake_at"],
+                    "snooze_count": t["snooze_count"],
                     "id": t["id"], "tier": t["tier"], "agent": t["source_agent"], "kind": t["kind"],
                     "project_id": t["project_id"], "title": {"zh": t["title_zh"], "en": t["title_en"]},
                     "bullets": json.loads(t["bullets_json"]), "repeat": t["repeat_count"]}
@@ -3926,8 +3935,12 @@ def decide(item_id: int, body: TriageDecision, ctx=Depends(auth)):
                 payload={"triage_item": dict(item)},
             )
         wake_at = focus_after = None
-        if body.action == "snooze":
+        if body.summary_only and (body.action != "snooze" or body.wake_at or body.wake_on_focus
+                                  or item["snooze_count"] < 2):
+            raise HTTPException(422, "choose one reminder option after two snoozes")
+        if body.action == "snooze" and not body.summary_only:
             now_ts = int(time.time())
+            db.execute("UPDATE triage_items SET snooze_count=snooze_count+1 WHERE id=?", (item_id,))
             if body.wake_on_focus:
                 focus_after = now_ts
                 wake_at = body.wake_at
@@ -8365,6 +8378,9 @@ async def events(request: Request, ctx=Depends(auth)):
 
 
 app.include_router(ops.router)
+google_link.install(app, auth)
+orbit_call.install(app, auth)
+trip_watch.install(app, auth)
 
 
 # ---- connections cabin (联络舱: bidirectional friends, invite links & external network contacts) ----

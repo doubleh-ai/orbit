@@ -151,8 +151,8 @@
 }
 .illustrated-caption strong { font-size: 16px; overflow-wrap: anywhere; }
 .illustrated-caption span { flex: none; font: 12px var(--mono, monospace); color: var(--text2); }
-.illustrated-picker .animals { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px; }
-.illustrated-picker .animals .animal { width: 100%; padding: 2px; transition: border-color .14s; }
+.illustrated-picker .animals { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.illustrated-picker .animals .animal { width: 100%; max-width: 54px; justify-self: center; padding: 2px; transition: border-color .14s; }
 .illustrated-picker .animals .animal:hover { transform: none; border-color: var(--accent); }
 .illustrated-actions {
   display: flex; flex-wrap: wrap; gap: 10px; justify-content: end;
@@ -161,8 +161,7 @@
 .illustrated-actions .btn { min-height: 36px; white-space: normal; }
 .illustrated-actions .btn:disabled { color: var(--text2); background: var(--bg2); opacity: 1; }
 @container (max-width: 431px) {
-  .illustrated-picker .animals { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px 8px; }
-  .illustrated-picker .animals .animal { max-width: 52px; justify-self: center; }
+  .illustrated-picker .animals { gap: 3px; }
   .illustrated-actions .btn:last-child { flex: 1 1 auto; }
 }
 @media (max-height: 710px) {

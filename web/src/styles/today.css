@@ -93,3 +93,26 @@
 .follow-options span { overflow-wrap:anywhere; }
 .follow-options input[type=radio] { width:16px; height:16px; flex:none; accent-color:var(--accent); }
 .msg[data-message-id]:focus { outline:2px solid var(--accent); outline-offset:2px; }
+
+.today-hero { flex-wrap:wrap; gap:12px; padding:15px 18px; }
+.today-hero[data-quiet] { background:var(--surface-raised); border-color:var(--border); }
+.today-hero[data-quiet] h3 { margin-top:0; }
+.today-hero-main { flex:1 1 240px; }
+.today-hero-actions, .today-focus-readout {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:6px 12px;
+}
+.today-hero-actions { min-width:0; }
+.today-hero-actions .btn { max-width:100%; }
+.today-focus-readout { color:var(--text2); font-size:13px; padding:0 4px; }
+.today-focus-readout > span { display:inline-flex; align-items:center; gap:5px; }
+.today-focus-readout small { color:var(--text3); }
+.today-focus-readout .today-text-link { margin-inline-start:auto; }
+.today-preferences, .today-preferences .field { min-width:0; }
+.today-preferences .switch { flex-wrap:wrap; }
+@container main-area (max-width:700px) {
+  .today-hero-main { flex:auto; }
+  .today-focus-readout .today-text-link { margin-inline-start:0; }
+}

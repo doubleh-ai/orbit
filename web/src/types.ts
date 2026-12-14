@@ -275,7 +275,7 @@ export interface Followup {
   stale?: boolean;
 }
 export interface TriageItem {
-  is_sample?: boolean; stale?: boolean; missed?: boolean; wake_on_focus?: boolean; wake_at?: number | null;
+  is_sample?: boolean; stale?: boolean; missed?: boolean; wake_on_focus?: boolean; wake_at?: number | null; snooze_count?: number;
   task_id?: number | null; old_due?: string; new_due?: string;
   id: number; tier: "action" | "briefing" | "pulse"; agent: string; kind: string; project_id: number | null;
   title: Bi; bullets: { zh: string[]; en: string[] }; repeat: number;
@@ -783,7 +783,7 @@ export interface PublicFriendLinkData {
   registration_mode: "open" | "invite_only" | "closed" | "bootstrap";
 }
 export interface OrbitState {
-  recommendation?: { is_sample?: boolean; title: Bi; reason: Bi; minutes: number; task_id?: number; triage_id?: number } | null;
+  recommendation?: { is_sample?: boolean; title: Bi; reason: Bi; minutes: number; task_id?: number; triage_id?: number; preference?: string } | null;
   followups?: Followup[];
   notification_policy?: { summary_only: boolean; urgent: "all" | "travel" | "none" };
   snoozed?: (TriageItem & { wake_at: number | null })[];

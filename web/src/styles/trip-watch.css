@@ -1,0 +1,69 @@
+.trip-watch {
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.trip-watch > summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  list-style: none;
+  padding: 12px 15px;
+  font-weight: 650;
+}
+
+.trip-watch > summary::-webkit-details-marker { display: none; }
+.trip-watch > summary > svg { flex: 0 0 auto; color: var(--accent); }
+.trip-watch > summary > svg:last-child { margin-inline-start: auto; }
+.trip-watch[open] > summary > svg:last-child { transform: rotate(180deg); }
+.trip-watch > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+
+.trip-watch-body {
+  display: grid;
+  gap: 12px;
+  padding: 0 15px 15px;
+}
+
+.trip-watch-body p, .trip-watch-body dl, .trip-watch-body dd { margin: 0; }
+
+.trip-watch-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+@media (max-width: 720px) {
+  .trip-watch-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.trip-watch-grid > div, .trip-watch-status, .trip-watch-change, .trip-watch-form,
+.trip-watch-form label, .trip-watch-field, .trip-watch-span > div {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.trip-watch-status { border-top: 1px solid var(--border); padding-top: 10px; }
+.trip-watch-grid dt, .trip-watch-field > span, .trip-watch-form label { color: var(--text2); font-weight: 550; }
+.trip-watch-time { overflow-wrap: anywhere; }
+.trip-watch-time small { display: block; }
+.trip-watch-span { display: grid; gap: 7px; }
+.trip-watch-hint, .trip-watch-time small, .trip-watch-span small { color: var(--text2); font-size: 0.85em; }
+.trip-watch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.trip-watch-form, .trip-watch-change {
+  gap: 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+}
+
+.trip-watch-proposal { border-color: var(--accent); }
+.trip-watch-change > .btn { justify-self: start; }
+
+.trip-watch-form input, .trip-watch-field .select-wrap {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+}

@@ -78,12 +78,23 @@ def check_reselect(browser, base, pdf, *, chat):
     page.wait_for_function("() => !(" + PENDING + ").length")
     if chat:
         expect(page.locator(".dock-attachments li")).to_have_count(1)
+        expect(page.locator(".dock-composer")).not_to_contain_text("等待上传")
         expect(page.locator(".dock-composer")).not_to_contain_text("24 小时")
     else:
         document = saved["document"]
         assert document["original_name"] == pdf.name
         expect(page.locator(".trip-doc-card").filter(has_text=document["title"])).to_have_count(1)
     assert chunks == [(chunks[0][0], n * MIB) for n in range(9)], chunks
+    if chat:
+        # Same filename and byte count, but a revised itinerary is a new file.
+        raw = make_flate_pdf(["Booking"]).replace(b"%%EOF", b"%original\n%%EOF")
+        revision = raw.replace(b"%original", b"%revision")
+        assert revision != raw and len(revision) == len(raw)
+        page.locator(".dock-file-overlay").first.set_input_files([
+            {"name": "booking.pdf", "mimeType": "application/pdf", "buffer": data}
+            for data in (raw, raw, revision)])
+        expect(page.locator(".dock-attachments li")).to_have_count(3, timeout=15000)
+        expect(page.locator(".dock-composer")).not_to_contain_text("等待上传")
     assert not downloads, "Uploading a chat PDF must not download the same original to cache it"
     page.unroute_all(behavior="wait")
     context.close()

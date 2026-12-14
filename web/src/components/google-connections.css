@@ -1,0 +1,34 @@
+.orbit-google { margin-block: 12px; overflow-wrap: anywhere; }
+.orbit-google :is(.og-nav,.og-pane,.field,.og-sheet,input,textarea,button,.stack) { min-width: 0; max-width: 100%; }
+.orbit-google button { white-space: normal; height: auto; }
+.orbit-google .btn { min-height: 38px; }
+@media (pointer: coarse), (max-width: 760px) {
+  .orbit-google .btn { min-height: 44px; }
+}
+.orbit-google .og-summary,.orbit-google .og-nav button,.orbit-google .og-mail {
+  display: flex; gap: 10px; align-items: center; text-align: start; border: 0; color: var(--text);
+  background: transparent; min-height: 44px; border-radius: 12px; padding: 9px; cursor: pointer; font: inherit;
+}
+.orbit-google :is(.og-nav button,.og-mail) { font-size: 13px; line-height: 1.45; }
+.orbit-google .og-summary { padding: 0; width: 100%; }
+.orbit-google .og-summary span { flex: 1; }
+.orbit-google svg { flex: none; color: var(--accent); }
+.orbit-google small { display: block; color: var(--text2); }
+.orbit-google .og-summary[aria-expanded=true] svg:last-child { transform: rotate(90deg); }
+.og-grid { display: grid; gap: 20px; grid-template-columns: minmax(164px, 27%) minmax(0, 1fr); }
+.orbit-google .og-nav { display: grid; align-content: start; gap: 5px; }
+.orbit-google .og-nav button:is(:hover,[aria-pressed=true]),.orbit-google .og-banner { background: var(--accent-bg); }
+.orbit-google .og-nav button[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--accent); }
+.orbit-google .og-banner { padding: 12px; border-radius: 12px; }
+.orbit-google .og-mail { background: var(--bg); align-items: stretch; flex-direction: column; gap: 2px; }
+.og-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.og-row span { flex: 1 1 240px; }
+.og-pane { padding: 4px; align-self: start; }
+.og-pane :is(input,textarea) { width: 100%; }
+.og-sheet { overflow: auto; max-height: 200px; }
+.og-sheet td { border: 1px solid var(--border); padding: 5px; }
+@media (max-width: 760px) {
+  .og-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .orbit-google .og-nav { grid-template-columns: repeat(2,minmax(0, 1fr)); }
+  .orbit-google .og-nav button { padding: 8px; gap: 6px; }
+}

@@ -283,7 +283,7 @@ def run_suite() -> dict:
                     # Schedule add focus block
                     page.goto(f"{base_url}/#schedule", wait_until="networkidle")
                     page.wait_for_timeout(150)
-                    page.get_by_role("button", name="添加专注块").click()
+                    page.get_by_role("button", name="新建日程", exact=True).click()
                     page.locator("form input[name='title']").fill("E2E 专注测试块")
                     page.locator("form input[name='start']").fill("19:00")
                     page.locator("form input[name='end']").fill("20:00")
@@ -317,7 +317,7 @@ def run_suite() -> dict:
                     # Agents Minimal + Warm Stone persistence + English mode check
                     page.goto(f"{base_url}/#agents", wait_until="networkidle")
                     page.wait_for_timeout(150)
-                    page.locator(".agents-nav [role='tab']").nth(2).click()
+                    page.locator(".agents-nav").get_by_role("tab", name=re.compile("时区")).click()
                     page.wait_for_timeout(140)
                     page.get_by_role("tab", name="简约办公").click()
                     page.wait_for_timeout(140)

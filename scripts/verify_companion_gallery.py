@@ -192,13 +192,14 @@ MOTION = """async (canvas, name) => {
     return ctx.getImageData(0, 0, 96, 96).data;
   };
   const first = snapshot();
-  const checkFeet = name === 'westie';
+  const checkFeet = name === 'westie' || name === 'polarbear';
   const checkEars = name === 'devon';
   // Native-pixel crops across the moving seams. In these areas both the
   // drawing and the background should stay connected to the crop edge.
   // Avoid intentional gaps between legs and the ink marks beside a paw.
   const seam = {
     westie: [328, 292, 100, 80], snowleopard: [250, 220, 260, 140],
+    polarbear: [175, 214, 137, 164],
     siamese: [55, 85, 210, 160], cheetahcub: [390, 146, 110, 100],
     schnauzer: [370, 224, 150, 120], ragdoll: [25, 340, 154, 122],
     tiger: [110, 226, 146, 160], bengal: [32, 14, 340, 280],
@@ -228,7 +229,7 @@ MOTION = """async (canvas, name) => {
       }
     }
   };
-  let moved = false;
+  let moved = false, snow = false;
   // Compare the full-resolution paws. A second read of the main canvas
   // can change the browser's sampling filter on a 96px thumbnail.
   const readPaws = () => canvas.getContext("2d").getImageData(0, 532, 640, 108).data;
@@ -241,9 +242,13 @@ MOTION = """async (canvas, name) => {
     await new Promise(resolve => setTimeout(resolve, 65));
     if (canvas.hidden) continue;
     const frame = snapshot();
+    if (name === 'polarbear' && !snow) {
+      // Blue ice above the white paw, sampled after scaling to perch size.
+      snow = frame.some((v, i) => i % 4 === 0 && frame[i + 3] > 80 && frame[i + 2] - v > 50);
+    }
     if (seam) checkSeam(...seam);
     if (checkFeet && readPaws().some((v, i) => v !== paws[i])) {
-      throw new Error("Westie paws moved during the head tilt");
+      throw new Error(name + " grounded paws moved");
     }
     if (checkEars) {
       // Inspect at native resolution so a one-pixel slit cannot disappear
@@ -259,6 +264,7 @@ MOTION = """async (canvas, name) => {
     moved ||= frame.some((v, i) => Math.abs(v - first[i]) > 18);
     if (moved && !checkEars && !seam) return true;
   }
+  if (name === 'polarbear' && !snow) throw new Error("Missing snowflake");
   return moved;
 }"""
 
@@ -308,7 +314,7 @@ def check_illustrations(context, origin, animals, width):
     expect(stage).to_have_attribute("data-animal", initial)
     assert not updates
     seat.locator(".seat-toggle").click()
-    other = next(a for a in animals if a != initial)
+    other = "polarbear" if initial != "polarbear" else "westie"
     picker.locator(f'.animal:has([data-animal="{other}"])').click()
     picker.locator(".illustrated-actions button").last.click()
     expect(stage).to_have_attribute("data-animal", other)
@@ -316,6 +322,11 @@ def check_illustrations(context, origin, animals, width):
     assert len(updates) == 1
     page.reload()
     expect(stage).to_have_attribute("data-animal", other)
+    page.emulate_media(reduced_motion="reduce")
+    expect(stage.locator("canvas")).to_be_hidden()
+    expect(stage.locator("img")).to_be_visible()
+    page.emulate_media(reduced_motion="no-preference")
+    expect(stage.locator("canvas")).to_be_visible()
     page.locator(".companion-edition .seg button").last.click()
     expect(stage).to_have_attribute("data-edition", "classic")
     page.reload()

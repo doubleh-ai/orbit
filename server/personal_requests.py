@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from . import agent_brain, seed, timezones
@@ -13,6 +13,15 @@ _ZONES.update({timezones.city_name(zone)["en"].lower() + " time": zone for zone 
 _ZONES.update({"日本时间": "Asia/Tokyo", "北京时间": "Asia/Shanghai", "中国时间": "Asia/Shanghai"})
 
 
+def named_timezones(text, home):
+    lower = text.casefold()
+    zones = {zone for name, zone in _ZONES.items() if name.casefold() in lower}
+    zones.update(zone for zone in re.findall(r"\b[A-Z][A-Za-z_]+/[A-Za-z_/]+\b", text) if timezones.valid_tz(zone))
+    if re.search(r"我这边|我的时间|\bmy (?:local )?time\b", text, re.I):
+        zones.add(home)
+    return zones
+
+
 @dataclass(frozen=True)
 class Reminder:
     title: str
@@ -20,6 +29,8 @@ class Reminder:
 
 
 def read_only(text: str) -> bool:
+    if habit_refusal(text) and not agent_brain.is_read_only_question(text):
+        return False
     return bool(re.search(
         r"只(?:告诉我|查询|看一下|读|看看)|(?:别|不要|不用|不许|无需|禁止|先不|暂不)(?:再|帮我|给我|自动|直接|替我|\s)*"
         r"(?:加|增|建|新建|创建|提醒|记|写|录|安排|排|提交|保存|导入|更新|修改|删除|动)|"
@@ -35,7 +46,7 @@ def unsupported_change(text: str) -> bool:
     ))
 
 
-def _number(token: str) -> int:
+def parse_number(token: str) -> int:
     if token.isdigit():
         return int(token)
     if token in ("a", "an", "one"):
@@ -51,10 +62,87 @@ def _number(token: str) -> int:
     return -1
 
 
+_FATIGUE = re.compile(r"有点累|太累|累了|生病|不舒服|加班了|扛不住|疲劳|\b(?:tired|exhausted|feeling sick)\b", re.I)
+_HABIT_REFUSAL = re.compile(
+    r"(?:别|不要|不用|不再)(?:再|给我|\s)*提醒(?:我)?(?:去|做)?\s*(?:习惯(?:打卡)?|打卡)|"
+    r"暂停(?:今天的?)?(?:打卡|习惯提醒)|\b(?:don['’]t|do not|stop) (?:remind(?:ing)? me (?:about|to log)|"
+    r"(?:sending )?)\s*(?:my )?(?:habit|check-in)|\b(?:don['’]t|do not|stop) remind(?:ing)? me to check in|"
+    r"\bpause (?:today's )?habit reminders", re.I,
+)
+
+
+def fatigued(text):
+    return bool(_FATIGUE.search(text))
+
+
+def habit_refusal(text):
+    return any(_HABIT_REFUSAL.search(clause) and not re.search(
+        r"明天|明早|后天|以后|永远|永久|下周|每天|\b(?:tomorrow|forever|every day|from now on|next week)\b", clause, re.I,
+    ) for clause in re.split(r"[，。；;,.!?！？\n]", text))
+
+
+_VAULT_TERMS = (
+    (r"护照|\bpassport\b", "document", ("护照", "passport")),
+    (r"签证|\bvisa\b", "document", ("签证", "visa")),
+    (r"驾照|驾驶证|\bdriv(?:er['’]?s?|ing) licen[cs]e\b", "document", ("驾照", "驾驶证", "licence", "license")),
+    (r"居留许可|居留证|\bresidence permit\b", "document", ("居留许可", "居留证", "residence permit")),
+    (r"证照|证件|\bdocument\b", "document", ()),
+    (r"续费|订阅|\bsubscription\b", "subscription", ()),
+)
+
+
+def vault_matches(db, uid, text):
+    kinds = [(kind, aliases) for pattern, kind, aliases in _VAULT_TERMS if re.search(pattern, text, re.I)]
+    items = db.execute("SELECT * FROM life_vault WHERE user_id=? ORDER BY expiry_date='',expiry_date,id", (uid,)).fetchall()
+    lower = text.casefold()
+    titles = [(r['id'], title.casefold()) for r in items for title in (r['title_zh'], r['title_en'])
+              if title and title.casefold() in lower]
+    labels = {title for _, title in titles}
+    named_ids = {id_ for id_, title in titles if not any(title != other and title in other for other in labels)}
+    dates = set(re.findall(r"\b\d{4}-\d{2}-\d{2}\b", text))
+    if named_ids:
+        return [r for r in items if r['id'] in named_ids and (not dates or r['expiry_date'] in dates)]
+    if not kinds:
+        return None
+    specific = [(k, a) for k, a in kinds if a]
+    return [r for r in items if (not dates or r['expiry_date'] in dates) and any(
+        r['kind'] == kind and (not aliases or any(a in (r['title_zh'] + ' ' + r['title_en']).casefold() for a in aliases))
+        for kind, aliases in (specific or kinds)
+    )]
+
+
+def vault_action(row, today):
+    try:
+        expiry = date.fromisoformat(row['expiry_date'])
+    except ValueError:
+        expiry = None
+    zh, en = row['title_zh'] or row['title_en'], row['title_en'] or row['title_zh']
+    if expiry is None:
+        return {"zh": f"{zh} · 未登记到期日。先核对原件或账单，再补录日期。",
+                "en": f"{en} · No expiry recorded. Check the original or bill, then add the date."}
+    days = (expiry - today).days
+    if days < 0:
+        status = (f"已过期 {abs(days)} 天", f"Expired {abs(days)} days ago")
+    elif days == 0:
+        status = ("今天到期", "Expires today")
+    else:
+        status = (f"还有 {days} 天", f"{days} days remaining")
+    if row['kind'] == 'document':
+        next_step = ("先确认办理地，再向主管机构核对材料、预约入口和当前处理时间。",
+                     "Choose where to renew, then check the issuing authority for documents, appointments and current processing times.")
+    elif row['kind'] == 'subscription':
+        next_step = ("到服务商账单页核对自动续费和扣款日期，再决定是否续费。",
+                     "Check auto-renewal and the billing date with the provider, then decide whether to renew.")
+    else:
+        next_step = ("核对下次办理日期。", "Verify the date of the next action.")
+    return {"zh": f"{zh} · {expiry} · {status[0]}。{next_step[0]}",
+            "en": f"{en} · {expiry} · {status[1]}. {next_step[1]}"}
+
+
 def reminder(text: str, zone: str, now: datetime | None = None) -> Reminder | None:
     """An explicit request creates an in-app reminder. Never guess an incomplete or ambiguous time."""
     keyword = re.search(r"提醒我|\bremind me\b", text, re.I)
-    if not keyword or re.search(r"[?？]|能不能|可不可以|会不会|可以吗|别提醒|不要提醒|\b(?:can|could|would) you\b", text, re.I):
+    if not keyword or habit_refusal(text) or re.search(r"[?？]|能不能|可不可以|会不会|可以吗|别提醒|不要提醒|\b(?:can|could|would) you\b", text, re.I):
         return None
     prefix = re.split(r"[，。！!,;\n；]", text[:keyword.start()])[-1]
     suffix = re.split(r"[，。！!,;\n；]", text[keyword.end():].strip(" ，,。:："))[0]
@@ -80,12 +168,12 @@ def reminder(text: str, zone: str, now: datetime | None = None) -> Reminder | No
             return unclear
         amount, unit = delta[1] or delta[3], delta[2] or delta[4]
         hours = unit.startswith(("小时", "hour"))
-        minutes = 30 if amount == "半" and hours else _number(amount) * (60 if hours else 1)
+        minutes = 30 if amount == "半" and hours else parse_number(amount) * (60 if hours else 1)
         if not 0 < minutes <= 7 * 1440:
             return unclear
         when = (now.astimezone(UTC) + timedelta(minutes=minutes)).astimezone(here)
     elif absolute:
-        hour = _number(absolute[1])
+        hour = parse_number(absolute[1])
         minute = 30 if absolute[2] == "半" else int(absolute[2] or absolute[3] or 0)
         if not (0 <= hour <= 23 and 0 <= minute <= 59):
             return unclear

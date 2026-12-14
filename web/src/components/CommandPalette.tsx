@@ -220,6 +220,7 @@ export function CommandPalette({ onClose, onReflow, onTimezones, onOpenReleases 
               sessionStorage.setItem("orbit.focus_trip_item_id", String(ti.id));
             } catch { /* ignore */ }
             go("trips");
+            window.dispatchEvent(new Event("orbit:focus-trip"));
           },
         });
       }
@@ -237,6 +238,7 @@ export function CommandPalette({ onClose, onReflow, onTimezones, onOpenReleases 
             if (pr.domain === "trip") {
               try { sessionStorage.setItem("orbit.focus_trip_id", String(pr.id)); } catch { /* ignore */ }
               go("trips");
+              window.dispatchEvent(new Event("orbit:focus-trip"));
             } else {
               go("work");
             }
