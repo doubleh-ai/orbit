@@ -232,6 +232,10 @@ def book_answer(db, user, turn, today):
         zh = lang == "zh"
         lines = [book["name"][lang] + " · " + book["base_currency"]]
         lines.extend(f"{s['from_name']} → {s['to_name']} {s['amount_base']:.2f}" for s in book["settlements"])
+        if book.get("pending_base"):
+            amount = book["pending_base"]
+            lines.append(f"另有 {amount:.2f} 尚未确定分摊，暂未计入结算。" if zh
+                         else f"{amount:.2f} is awaiting allocation and excluded from settlements.")
         if len(lines) == 1:
             lines.append("已结清" if zh else "Settled")
         if not book.get("debt_summary"):

@@ -356,7 +356,8 @@ def main():
         origin, proc, tmp = _start_ephemeral_orbit()
         try:
             for stream in (proc.stdout, proc.stderr):
-                Thread(target=stream.read, daemon=True).start()
+                if stream is not None:
+                    Thread(target=stream.read, daemon=True).start()
             page = browser.new_page()
             animals, motions = inventory(page, origin)
             page.close()

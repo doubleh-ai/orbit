@@ -1,6 +1,6 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.21.0";
+export const CURRENT_VERSION = "v0.22.0";
 export const SEEN_RELEASE_KEY = "orbit.seen_release";
 
 export type ReleaseVisualId =
@@ -89,6 +89,70 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.22.0",
+    date: "2026-12-15",
+    headline: { zh: "先记一笔，慢慢算清", en: "Capture the cost now, fill in the details later" },
+    intro: { zh: "手头只有大概价格，或拿到小票还没空拆？先记下来，等有空再确认金额和分摊。", en: "Save a rough estimate or a receipt total now. Confirm the amount and split it when you have time." },
+    features: [
+      {
+        id: "expense-stages",
+        tag: { zh: "账本", en: "Ledger" },
+        title: { zh: "预估、待拆分和实账分开记", en: "Keep estimates separate from actual spending" },
+        summary: { zh: "预计车费 80 元，拿到票据后改成 76 元确认入账。预估不计入支出、结算或分享报表。", en: "Estimate a fare at 80, then book the actual 76. Estimates stay out of spending, settlements and shared reports." },
+        points: { zh: ["先记总额，分次补齐小票明细。未拆金额随时可见，待分摊的费用暂不结算。", "记账和确认时都能写备注。账本成员能看，分享链接不包含备注。"], en: ["Itemize a total in stages and see what remains. Unallocated costs wait for settlement.", "Add notes as you go. Only book members can see them."] },
+        visual: "ledger_entry_split", animated: false, jumpCabin: "ledger",
+      },
+      {
+        id: "statement-details",
+        tag: { zh: "报表", en: "Reports" },
+        title: { zh: "逐笔核对每个人的分摊", en: "Review each person’s share line by line" },
+        summary: { zh: "在账本或同行账本打开「账本报表」，按天、分类、原币和每笔分摊查看整本或个人明细。", en: "Open Ledger reports from a book or a trip to review daily totals, categories, original currencies and each split." },
+        points: { zh: ["支持打印和下载长图。分享支出汇总只展示消费和退款。", "结算考虑已付款和退款，重复点击或断线重试不会重复记账。"], en: ["Print or download an image. Shared expense summaries show purchases and refunds only.", "Settlements account for past transfers and refunds and handle repeated submissions."] },
+        visual: "ledger_personal_report", animated: false, jumpCabin: "ledger",
+      },
+      {
+        id: "flight-local-time",
+        tag: { zh: "日程", en: "Schedule" },
+        title: { zh: "起降时间跟票面一致", en: "Flight times match your ticket" },
+        summary: { zh: "上海和东京的整点并排对齐，城市名固定在上方。航班按两地当地时间展示起降，并标出时差和时长。", en: "Compare aligned hours under fixed city labels. Flights show local departure and arrival times, the time difference and duration." },
+        points: { zh: ["跨夜航班在到达日也能看到。", "追问航班沿用日期和航班号，关闭联网后仍保持离线。"], en: ["Overnight flights appear on the arrival day too.", "Follow-ups keep the flight number, date and your choice to stay offline."] },
+        visual: "live_wallclock_sync", animated: true, jumpCabin: "schedule",
+      },
+      {
+        id: "today-reminders",
+        tag: { zh: "今天", en: "Today" },
+        title: { zh: "一项停滞任务只提醒一次", en: "One reminder per stalled task" },
+        summary: { zh: "同一轮停滞只更新天数，保留你的延后或处理结果。点开提醒可以核对原任务。", en: "A reminder updates its day count without losing a snooze or decision. Open it to check the original task." },
+        points: { zh: ["重名任务独立显示，聊天提案附上时间。", "晨报中途重启后，只补发仍有效、尚未尝试的渠道。"], en: ["Tasks with matching titles stay distinct. Chat proposals show the time.", "After a restart, briefings resume only on eligible channels that have not been tried."] },
+        visual: "triage_current_duties", animated: false, jumpCabin: "triage",
+      },
+      {
+        id: "project-controls",
+        tag: { zh: "工作", en: "Work" },
+        title: { zh: "项目切换和新建放在一起", en: "Create projects beside the project switcher" },
+        summary: { zh: "邀请和分享靠在一起。手机点更多即可打开周报和项目设置。", en: "Invite and share sit together. On phones, open More for the weekly report and project settings." },
+        points: { zh: ["周报按当前项目、无所属或全部项目分别汇总。", "在电脑上按 Esc 可以关闭分享窗口。"], en: ["Weekly reports follow the selected project, unassigned tasks or all projects.", "Press Esc to close the share dialog on desktop."] },
+        visual: "work_linear_workspace", animated: true, jumpCabin: "work",
+      },
+      {
+        id: "trip-history-recovery",
+        tag: { zh: "出行", en: "Trips" },
+        title: { zh: "改错行程可以撤销", en: "Undo a change to your itinerary" },
+        summary: { zh: "先看历史版本，再决定是否恢复。误删行程的原件暂缺时，可以先找回可用内容。", en: "Preview an earlier version before restoring it. Recover available parts of a deleted trip while a file is missing." },
+        points: { zh: ["旧链接和已撤销的协作权限不会恢复。多人改签前会核对旅客与当前版本。", "桌面出行舱的伙伴回到右下角。"], en: ["Old links and revoked access stay disabled. Group changes check the travelers and the latest version.", "Desktop companions are back in the lower-right corner of Trips."] },
+        visual: "trip_tab_layout", animated: false, jumpCabin: "trips",
+      },
+      {
+        id: "assistant-share-method",
+        tag: { zh: "伙伴", en: "Companions" },
+        title: { zh: "把好用的方法分享给朋友", en: "Share a useful method with a friend" },
+        summary: { zh: "在聊天里编辑方法，预览并去掉私人内容，再分享给已登录用户。之后可以随时撤回。", en: "Edit a method in chat, remove personal details in preview and share it with signed-in users. Revoke access at any time." },
+        points: { zh: ["常用设备可以导出和导入收录草稿及附件。", "聊天确认费用时，其他设备已修改的账目会请你重新核对。"], en: ["Move intake drafts and attachments between trusted devices.", "If an expense changes on another device, chat asks you to review it again."] },
+        visual: "local_chat_draft", animated: false, jumpCabin: "agents",
+      },
+    ],
+  },
   {
     version: "v0.21.0",
     date: "2026-12-14",

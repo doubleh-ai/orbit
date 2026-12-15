@@ -1,6 +1,7 @@
 import { EntryLink, LedgerEntryDetails } from "./LedgerEntryDetails";
+import { EntryFilters, ExpenseOptions, ExpenseStatus, matchesFilter, useExpenseOptions, type EntryFilter } from "./ExpenseWorkflow";
 import { LedgerReportButton } from "./LedgerReport";
-import { CURRENCIES, CATEGORIES, SPLIT_MODES, computeCross } from "../ledgerFields";
+import { CURRENCIES, CATEGORIES, SPLIT_MODES, computeCross, requestId } from "../ledgerFields";
 import { EntityPicker } from "./EntityPicker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api";
@@ -129,7 +130,13 @@ export function LedgerView() {
   const [beneficiaries, setBeneficiaries] = useState<string[]>([]);
   const [splits, setSplits] = useState<Record<string, string>>({});
   const [spentDate, setSpentDate] = useState(state.today);
+  const activeMembers = useMemo(() => book?.participants.filter(p => !p.historical) ?? [], [book]);
+  const options = useExpenseOptions(activeMembers.length > 1);
+  const [stageFilter, setStageFilter] = useState<EntryFilter>("all");
   const [submitting, setSubmitting] = useState(false);
+  const pendingEntry = useRef<{ fingerprint: string; id: string } | null>(null);
+  const settlementLock = useRef(false);
+  const [settling, setSettling] = useState(false);
 
   // AI Draft state (from voice or receipt camera/gallery)
   const [parsing, setParsing] = useState(false);
@@ -158,9 +165,16 @@ export function LedgerView() {
 
   useEffect(() => {
     if (!book) return;
+    options.reset();
+    setStageFilter("all");
+    setTitle("");
+    setAmount("");
+    setDraft(null);
+    setLastTranscript("");
+    pendingEntry.current = null;
     setCurrency(book.base_currency);
     setFxInput("1");
-    const keys = book.participants.map((p) => p.member_key);
+    const keys = activeMembers.map((p) => p.member_key);
     setBeneficiaries(keys);
     const me = keys.includes(state.user.username) ? state.user.username : keys[0] ?? "";
     setPayerKey(me);
@@ -173,6 +187,13 @@ export function LedgerView() {
     if (!book) return;
     setFxInput(String(computeCross(currency, book.base_currency, fxRates)));
   }, [currency, book?.base_currency, fxRates]);
+
+  // An older device can still have the editor open when a member leaves.
+  useEffect(() => {
+    const active = new Set(activeMembers.map(p => p.member_key));
+    setBeneficiaries(prev => prev.every(k => active.has(k)) ? prev : prev.filter(k => active.has(k)));
+    setPayerKey(prev => active.has(prev) ? prev : "");
+  }, [activeMembers]);
 
   const applyDraftToForm = (d: LedgerDraft) => {
     setTitle(d.title || "");
@@ -223,40 +244,49 @@ export function LedgerView() {
     e?.preventDefault();
     if (!book || submitting) return;
     const amtNum = Number(amount);
-    if (!title.trim() || !Number.isFinite(amtNum) || amtNum <= 0) return;
-    if (!beneficiaries.length) return toast(t("entrySelectMember"));
+    if (!options.title(title) || !Number.isFinite(amtNum) || amtNum <= 0) return;
+    if (!payerKey || (!options.deferred && !beneficiaries.length)) return toast(t("entrySelectMember"));
     const fxNum = Number(fxInput);
     const parsedSplits: Record<string, number> = {};
-    if (splitMode === "shares" || splitMode === "exact") {
+    if (!options.deferred && (splitMode === "shares" || splitMode === "exact")) {
       for (const k of beneficiaries) {
         const v = Number(splits[k] || "0");
         if (!Number.isFinite(v) || v <= 0) return toast(t("entryInvalid"));
         parsedSplits[k] = v;
       }
     }
-    if (splitMode === "exact" && Object.values(parsedSplits).reduce((sum, n) => sum + Math.round(n * 100), 0) !== Math.round(amtNum * 100)) {
+    if (!options.deferred && splitMode === "exact" && Object.values(parsedSplits).reduce((sum, n) => sum + Math.round(n * 100), 0) !== Math.round(amtNum * 100)) {
       return toast(t("ledgerExactMismatch"));
     }
     setSubmitting(true);
     try {
-      await api(`/api/ledgers/${book.id}/entries`, "POST", {
+      const entry = {
         entry_type: "expense",
         payer_key: payerKey,
         amount: amtNum,
         currency,
         fx_rate_to_base: Number.isFinite(fxNum) && fxNum > 0 ? fxNum : undefined,
         category,
-        split_mode: splitMode,
+        split_mode: options.deferred ? "equal" : splitMode,
         splits: parsedSplits,
-        beneficiaries,
-        title: title.trim(),
+        beneficiaries: options.deferred ? [] : beneficiaries,
+        title: options.title(title),
+        ...options.payload,
         spent_date: spentDate || state.today,
-      });
+      };
+      const fingerprint = JSON.stringify([book.id, entry]);
+      if (pendingEntry.current?.fingerprint !== fingerprint) pendingEntry.current = { fingerprint, id: requestId() };
+      await api(`/api/ledgers/${book.id}/entries`, "POST", { ...entry, request_id: pendingEntry.current.id });
+      if (pendingEntry.current?.fingerprint !== fingerprint) { await reload(); return; }
+      pendingEntry.current = null;
+      options.reset();
+      setCatFilter("all");
+      setStageFilter("all");
       setTitle("");
       setAmount("");
       setDraft(null);
       setLastTranscript("");
-      toast(t("ledgerSavedToast"));
+      toast(t(options.estimate ? "expenseEstimateSaved" : "ledgerSavedToast"), { dismissOnAction: true });
       await reload().catch(() => toast(t("entryReloadFailed")));
     } catch (err) {
       toast(t(err instanceof ApiError && err.status === 422 ? "entryInvalid" : "ledgerEntryUnconfirmed"));
@@ -266,27 +296,37 @@ export function LedgerView() {
   };
 
   const handleSettle = async (fromKey: string, fromName: string, toKey: string, toName: string, amtBase: number) => {
-    if (!book) return;
-    await api(`/api/ledgers/${book.id}/entries`, "POST", {
-      entry_type: "settlement",
-      payer_key: fromKey,
-      amount: amtBase,
-      currency: book.base_currency,
-      fx_rate_to_base: 1,
-      category: "other",
-      split_mode: "reimburse",
-      beneficiaries: [toKey],
-      title: `${fromName} -> ${toName}`,
-      spent_date: state.today,
-    });
-    toast(t("ledgerSettledToast"));
-    await reload();
+    if (!book || settlementLock.current) return;
+    settlementLock.current = true;
+    setSettling(true);
+    try {
+      await api(`/api/ledgers/${book.id}/entries`, "POST", {
+        request_id: requestId(), settle_suggestion: true,
+        entry_type: "settlement", payer_key: fromKey, amount: amtBase,
+        currency: book.base_currency, fx_rate_to_base: 1, category: "other",
+        split_mode: "reimburse", beneficiaries: [toKey],
+        title: `${fromName} -> ${toName}`, spent_date: state.today,
+      });
+      toast(t("ledgerSettledToast"));
+      await reload().catch(() => toast(t("entryReloadFailed")));
+    } catch (error) {
+      toast(t(error instanceof ApiError && error.status === 409 ? "ledgerSettlementChanged" : "ledgerEntryUnconfirmed"));
+      await reload().catch(() => {});
+    } finally {
+      settlementLock.current = false;
+      setSettling(false);
+    }
   };
 
-  const handleDeleteEntry = async (entryId: number) => {
+  const handleDeleteEntry = async (entry: LedgerEntryItem) => {
     if (!book) return;
-    await api(`/api/ledgers/${book.id}/entries/${entryId}`, "DELETE");
-    await reload();
+    try {
+      const query = entry.version ? "?version=" + encodeURIComponent(entry.version) : "";
+      await api(`/api/ledgers/${book.id}/entries/${entry.id}${query}`, "DELETE");
+    } catch (error) {
+      toast(t(error instanceof ApiError && error.status === 409 ? "entryConflict" : "actionFailed"));
+    }
+    await reload().catch(() => toast(t("entryReloadFailed")));
   };
 
   const handleRefreshFx = async () => {
@@ -376,11 +416,14 @@ export function LedgerView() {
     );
   };
 
+  const categories = CATEGORIES.filter(c => book?.entries.some(e =>
+    matchesFilter(e, stageFilter) && (e.stage === "estimate" || !e.category_base ? e.category === c : c in e.category_base)));
+  const activeCategory = categories.some(cat => cat === catFilter) ? catFilter : "all";
   const filteredEntries = useMemo(() => {
     if (!book) return [];
-    if (catFilter === "all") return book.entries;
-    return book.entries.filter((en) => en.category === catFilter);
-  }, [book, catFilter]);
+    return book.entries.filter(en => matchesFilter(en, stageFilter) &&
+      (activeCategory === "all" || (en.category_base && en.stage !== "estimate" ? activeCategory in en.category_base : en.category === activeCategory)));
+  }, [book, activeCategory, stageFilter]);
 
   if (!book) {
     return (
@@ -472,21 +515,21 @@ export function LedgerView() {
         <div className="ledger-kpi-card">
           <div className="ledger-kpi-label">
             <span>{t("ledgerPendingSettle")}</span>
-            <span className="tnum">{book.participants.length}P</span>
+            <span className="tnum">{activeMembers.length}P</span>
           </div>
           <div className="ledger-kpi-value tnum">
-            {book.settlements.length === 0 ? t("ledgerAllSettled") : `${book.settlements.length}`}
+            {book.settlements.length === 0 ? t(book.pending_base ? "expenseUnallocated" : "ledgerAllSettled") : `${book.settlements.length}`}
           </div>
           <div className="ledger-kpi-sub">
-            {book.project_id ? t("ledgerTripSyncedHint") : `${book.entries.length} ${t("ledgerEntriesTitle")}`}
+            {book.project_id ? t("ledgerTripSyncedHint") : `${book.entries.filter(e => e.stage !== "estimate").length} ${t("ledgerEntriesTitle")}`}
           </div>
         </div>
 
         <div className="ledger-kpi-card">
           <div className="ledger-kpi-label">
             <span>{t("ledgerFxRate")}</span>
-            <button type="button" className="btn sm ghost" onClick={() => void handleRefreshFx()}>
-              <RefreshIcon size={12} /> {t("ledgerFxRefresh")}
+            <button type="button" className="btn sm ghost ledger-fx-refresh" title={t("ledgerFxRefresh")} aria-label={t("ledgerFxRefresh")} onClick={() => void handleRefreshFx()}>
+              <RefreshIcon size={14} /> <span>{t("ledgerFxRefresh")}</span>
             </button>
           </div>
           <div className="ledger-kpi-value tnum" style={{ fontSize: 15 }}>
@@ -562,6 +605,7 @@ export function LedgerView() {
               </a>
             </div>
 
+            <ExpenseOptions options={options} disabled={submitting} />
             <div className="ledger-form-grid">
               <div className="ledger-field span-2">
                 <label>{t("ledgerItemTitle")}</label>
@@ -569,7 +613,8 @@ export function LedgerView() {
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder={t("ledgerItemTitlePh")}
-                  required
+                  required={options.stage === "posted"}
+                  maxLength={100}
                 />
                 {title.trim() && !amount && /[0-9]/.test(title) && <button type="button" className="btn sm"
                   disabled={parsing} onClick={() => void handleVoiceTranscript(title)}>
@@ -635,7 +680,7 @@ export function LedgerView() {
               <div className="ledger-field span-2">
                 <label>{t("ledgerPayer")}</label>
                 <div className="ledger-chip-row">
-                  {book.participants.map((p) => (
+                  {activeMembers.map((p) => (
                     <button
                       key={p.member_key}
                       type="button"
@@ -648,6 +693,7 @@ export function LedgerView() {
                 </div>
               </div>
 
+              {!options.deferred && <>
               <div className="ledger-field span-2">
                 <label>{t("ledgerSplitMode")}</label>
                 <div className="ledger-chip-row">
@@ -667,7 +713,7 @@ export function LedgerView() {
               <div className="ledger-field span-2">
                 <label>{t("ledgerParticipants")}</label>
                 <div className="ledger-chip-row">
-                  {book.participants.map((p) => (
+                  {activeMembers.map((p) => (
                     <button
                       key={p.member_key}
                       type="button"
@@ -683,7 +729,7 @@ export function LedgerView() {
               {(splitMode === "shares" || splitMode === "exact") && (
                 <div className="ledger-field span-2">
                   <div className="ledger-split-inputs">
-                    {book.participants
+                    {activeMembers
                       .filter((p) => beneficiaries.includes(p.member_key))
                       .map((p) => (
                         <div key={p.member_key} className="ledger-split-row">
@@ -704,6 +750,7 @@ export function LedgerView() {
                 </div>
               )}
 
+              </>}
               <div className="ledger-field span-2">
                 <div className="ledger-chip-row">
                   {CATEGORIES.map((cat) => (
@@ -730,7 +777,7 @@ export function LedgerView() {
                 locale={locale}
               />
               <button type="submit" className="btn primary" disabled={submitting}>
-                {t("ledgerQuickAdd")}
+                {options.action("ledgerQuickAdd")}
               </button>
             </div>
           </form>
@@ -741,16 +788,16 @@ export function LedgerView() {
               <div className="ledger-chip-row">
                 <button
                   type="button"
-                  className={`ledger-chip${catFilter === "all" ? " is-active" : ""}`}
+                  className={`ledger-chip${activeCategory === "all" ? " is-active" : ""}`}
                   onClick={() => setCatFilter("all")}
                 >
                   {t("ledgerAllCats")}
                 </button>
-                {CATEGORIES.filter((c) => book.by_category[c] > 0).map((cat) => (
+                {categories.map((cat) => (
                   <button
                     key={cat}
                     type="button"
-                    className={`ledger-chip${catFilter === cat ? " is-active" : ""}`}
+                    className={`ledger-chip${activeCategory === cat ? " is-active" : ""}`}
                     onClick={() => setCatFilter(cat)}
                   >
                     <CatIcon cat={cat} />
@@ -760,6 +807,7 @@ export function LedgerView() {
               </div>
             </div>
 
+            <EntryFilters book={book} value={stageFilter} onChange={filter => { setStageFilter(filter); setCatFilter("all"); }} />
             {filteredEntries.length === 0 ? (
               <div className="empty">{t("ledgerEmptyEntries")}</div>
             ) : (
@@ -776,12 +824,13 @@ export function LedgerView() {
                           {en.entry_type === "settlement" ? t("ledgerSettlementTag") : t(`ledgerCat_${en.category}`)}
                         </span>
                       </div>
+                      <ExpenseStatus entry={en} />
                       <div className="ledger-entry-meta">
                         {en.refund_of && <span>{t("ledgerRefundFrom")} #{en.refund_of}</span>}
                         {!!en.refunded && <span className="tnum">{t("ledgerRefunded")} {en.currency} {en.refunded.toFixed(2)}</span>}
                         <span className="tnum">{en.spent_date}</span>
                         <span>· {en.payer_name}</span>
-                        <span>· {t(`ledgerSplit_${en.split_mode}`)}</span>
+                        {!en.allocation_pending && en.stage !== "estimate" && <span>· {t(`ledgerSplit_${en.split_mode}`)}</span>}
                         {en.currency !== book.base_currency && (
                           <span className="tnum">· FX {en.fx_rate_to_base}</span>
                         )}
@@ -789,7 +838,7 @@ export function LedgerView() {
                     </div>
                     <div className="ledger-entry-amt">
                       <span className="ledger-entry-native tnum">
-                        {en.currency} {en.amount.toLocaleString()}
+                        {en.stage === "estimate" && t("expenseApprox")}{en.currency} {en.amount.toLocaleString()}
                       </span>
                       {en.currency !== book.base_currency && (
                         <span className="ledger-entry-base tnum">
@@ -800,11 +849,11 @@ export function LedgerView() {
                         {en.can_refund && en.entry_type === "expense" && !en.refund_of && en.amount > (en.refunded ?? 0) && (
                           <button type="button" className="btn sm ghost" onClick={() => setRefund(en)}>{t("ledgerRefund")}</button>
                         )}
-                        {en.can_delete && (
+                        {en.can_delete && en.stage !== "estimate" && (
                           <button
                             type="button"
                             className="icon-btn"
-                            onClick={() => void handleDeleteEntry(en.id)}
+                            onClick={() => void handleDeleteEntry(en)}
                             aria-label={t("delete")}
                           >
                             <CloseIcon size={12} />
@@ -825,19 +874,24 @@ export function LedgerView() {
             <span className="tnum muted small">{book.base_currency}</span>
           </div>
 
+          {!!book.pending_base && <div className="workflow-hint">
+            <strong>{t("expenseUnallocated")} · {book.base_currency} {book.pending_base.toFixed(2)}</strong>
+            <small>{t("expenseDeferredHint")}</small>
+          </div>}
           <div className="ledger-balance-list">
             {book.participants.map((p) => (
               <div key={p.member_key} className="ledger-balance-row">
                 <div className="ledger-balance-name">
                   <span>{p.display_name}</span>
-                  {p.is_virtual && <span className="ledger-book-kind">Guest</span>}
+                  {p.historical ? <span className="ledger-book-kind">{t("expenseFormerMember")}</span> :
+                    p.is_virtual && <span className="ledger-book-kind">Guest</span>}
                 </div>
                 <div style={{ textAlign: "right" }}>
                   <div className={`tnum ${p.net_base >= 0 ? "ledger-net-pos" : "ledger-net-neg"}`}>
                     {p.net_base >= 0 ? "+" : ""}{p.net_base.toFixed(2)}
                   </div>
                   <div className="ledger-entry-base tnum">
-                    {p.paid_base.toFixed(0)} / {p.owed_base.toFixed(0)}
+                    {p.paid_base.toFixed(2)} / {p.owed_base.toFixed(2)}
                   </div>
                 </div>
               </div>
@@ -857,6 +911,7 @@ export function LedgerView() {
                   <button
                     type="button"
                     className="btn sm primary"
+                    disabled={settling}
                     onClick={() => void handleSettle(s.from_key, s.from_name, s.to_key, s.to_name, s.amount_base)}
                   >
                     {t("ledgerSettleNow")}
@@ -947,8 +1002,8 @@ export function LedgerView() {
             </form>}
 
             {(() => {
-              const existingKeys = new Set(book.participants.map((p) => p.member_key.toLowerCase()));
-              const existingNames = new Set(book.participants.map((p) => p.display_name.toLowerCase()));
+              const existingKeys = new Set(activeMembers.map((p) => p.member_key.toLowerCase()));
+              const existingNames = new Set(activeMembers.map((p) => p.display_name.toLowerCase()));
               const availFriends = (state.connections?.friends ?? []).filter(
                 (f) => !existingKeys.has(f.username.toLowerCase()),
               );
@@ -990,7 +1045,7 @@ export function LedgerView() {
             })()}
 
             <div className="ledger-balance-list">
-              {book.participants.map((p) => (
+              {activeMembers.map((p) => (
                 <div key={p.member_key} className="ledger-balance-row">
                   <span>{p.display_name} {p.is_virtual ? "(Guest)" : `(@${p.member_key})`}</span>
                   {book.is_owner && p.role !== "owner" && (
@@ -1011,7 +1066,7 @@ export function LedgerView() {
                   <strong>{t("ledgerSharePreview")}</strong>
                   <p>{t(book.share_has_passcode ? "ledgerShareGuarded" : "ledgerShareAudience")} · {t(book.kind !== "debt" && book.share_allow_write ? "ledgerShareWrite" : "ledgerShareRead")}</p>
                   <p>{t("ledgerShareEntries")}</p>
-                  <p>{book.name[locale]} · {book.participants.map(person => person.display_name).join("、")} · {Math.min(200, book.entries.length)} {t("ledgerEntriesTitle")}</p>
+                  <p>{book.name[locale]} · {book.participants.map(person => person.display_name).join("、")} · {Math.min(200, book.entries.filter(e => e.stage !== "estimate").length)} {t("ledgerEntriesTitle")}</p>
                 </div>
                 <div className="ledger-chip-row">
                   <button

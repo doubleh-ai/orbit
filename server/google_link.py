@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import time
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from typing import Literal
 from urllib.parse import urlencode, urlsplit
@@ -19,6 +20,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import config
 from .db import get_db
 
+# Only the current authenticated request can use a session-only snapshot.
+request_session: ContextVar[str] = ContextVar("google_request_session", default="")
 SCOPE = "https://www.googleapis.com/auth/"
 SCOPES = {
     "busy": "calendar.freebusy", "events": "calendar.events.readonly",
@@ -63,15 +66,47 @@ def env(key):
     return os.getenv("ORBIT_GOOGLE_" + key, "").strip()
 
 
-def ready():
+def callback_issues():
+    issues = {"ORBIT_GOOGLE_" + key: "missing" for key in ("CLIENT_ID", "CLIENT_SECRET") if not env(key)}
+    key = "ORBIT_GOOGLE_REDIRECT_URI"
+    value = env("REDIRECT_URI")
+    if not value:
+        return {**issues, key: "missing"}
     try:
-        u = urlsplit(env("REDIRECT_URI"))
-        Fernet(env("TOKEN_KEY").encode())
-        return bool(env("CLIENT_ID") and env("CLIENT_SECRET") and u.path == CALLBACK
-                    and u.hostname and not (u.query or u.fragment or u.username or u.password)
-                    and (u.scheme == "https" or (u.scheme == "http" and u.hostname in {"localhost", "127.0.0.1"})))
-    except (ValueError, TypeError):
-        return False
+        u = urlsplit(value)
+        if (u.path != CALLBACK or not u.hostname or u.username is not None or u.port == 0
+                or any(char.isspace() or ord(char) < 32 or char in "?#\\" for char in value)
+                or not (u.scheme == "https" or (u.scheme == "http" and u.hostname in {"localhost", "127.0.0.1"}))):
+            issues[key] = "invalid"
+    except ValueError:
+        issues[key] = "invalid"
+    return issues
+
+
+def token_key_issues():
+    key = env("TOKEN_KEY")
+    if not key:
+        return {"ORBIT_GOOGLE_TOKEN_KEY": "missing"}
+    try:
+        base64.b64decode(key, altchars=b"-_", validate=True)
+        Fernet(key.encode())
+    except ValueError:
+        return {"ORBIT_GOOGLE_TOKEN_KEY": "invalid"}
+    return {}
+
+
+def picker_issues():
+    issues = {"ORBIT_GOOGLE_PICKER_KEY": "missing"} if not env("PICKER_KEY") else {}
+    app_id = env("APP_ID")
+    if not app_id:
+        issues["ORBIT_GOOGLE_APP_ID"] = "missing"
+    elif not (app_id.isascii() and app_id.isdecimal() and app_id.lstrip("0")):
+        issues["ORBIT_GOOGLE_APP_ID"] = "invalid"
+    return issues
+
+
+def ready():
+    return not callback_issues() and not token_key_issues()
 
 
 def seal(value, demo):
@@ -105,9 +140,13 @@ def busy_window(db, uid):
         AND (until=0 OR until>?) AND demo=?""", (uid, now(), int(config.demo_enabled()))).fetchone()
     if not row:
         return None
-    if row["session_hash"] and not any(digest(x[0]) == row["session_hash"] for x in db.execute(
-            "SELECT csrf_token FROM sessions WHERE user_id=? AND expires_at>?", (uid, now()))):
-        return None
+    if row["session_hash"]:
+        current = db.execute(
+            "SELECT csrf_token FROM sessions WHERE user_id=? AND token_hash=? AND expires_at>?",
+            (uid, request_session.get(), now()),
+        ).fetchone()
+        if not current or not secrets.compare_digest(digest(current["csrf_token"]), row["session_hash"]):
+            return None
     try:
         return get(db, row, "window")
     except HTTPException:
@@ -142,12 +181,17 @@ def busy_minutes(db, uid, day, zone):
     return windows
 
 
+def session_active(db, ctx):
+    return db.execute("SELECT 1 FROM sessions WHERE user_id=? AND csrf_token=? AND expires_at>?",
+                      (ctx["user"]["id"], ctx["csrf"], now())).fetchone() is not None
+
+
 def checked(db, ctx, kind, generation=None):
     row = db.execute("SELECT * FROM google_grants WHERE uid=? AND kind=?",
                      (ctx["user"]["id"], kind)).fetchone()
     if (not row or row["paused"] or (row["until"] and row["until"] <= now())
             or row["demo"] != config.demo_enabled()
-            or (generation and row["generation"] != generation)
+            or (generation and row["generation"] != generation) or not session_active(db, ctx)
             or (row["session_hash"] and row["session_hash"] != digest(ctx["csrf"]))):
         raise HTTPException(403, "google_inactive")
     return row
@@ -284,7 +328,7 @@ def status(ctx):
                 email = ""
             grants.append({k: row[k] for k in ("kind", "paused", "last_used", "until")})
     return {"configured": ready() and not config.demo_enabled(), "demo": config.demo_enabled(),
-            "email": email, "grants": grants, "picker": bool(env("PICKER_KEY") and env("APP_ID"))}
+            "email": email, "grants": grants, "picker": not picker_issues()}
 
 
 def install(app, auth):
@@ -300,6 +344,9 @@ def install(app, auth):
             raise HTTPException(403, "google_temporary")
         with get_db() as db:
             init(db)
+            db.execute("BEGIN IMMEDIATE")
+            if not session_active(db, ctx):
+                raise HTTPException(403, "google_inactive")
             expire(db)
             until = ttl(db, uid, body.lifetime, body.trip_id)
             if config.demo_enabled() and body.demo:
@@ -308,6 +355,7 @@ def install(app, auth):
             if config.demo_enabled() or body.demo or not ready():
                 raise HTTPException(503, "google_unconfigured")
             state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
+            db.execute("DELETE FROM google_state WHERE kind=? AND uid=?", (body.kind, uid))
             db.execute("INSERT INTO google_state VALUES (?,?,?,?,?,?,?,?)",
                        (digest(state), uid, body.kind, verifier, digest(ctx["csrf"]), now() + 600, until, session))
         params = dict(client_id=env("CLIENT_ID"), redirect_uri=env("REDIRECT_URI"), response_type="code",
@@ -367,7 +415,8 @@ def install(app, auth):
             raise HTTPException(403, "google_reconnect")
         with get_db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if not db.execute("DELETE FROM google_state WHERE state=? AND expires>?", (claim, now())).rowcount:
+            if (not session_active(db, ctx) or (row["until"] and row["until"] <= now())
+                    or not db.execute("DELETE FROM google_state WHERE state=? AND expires>?", (claim, now())).rowcount):
                 raise HTTPException(403, "google_inactive")
             save(db, ctx, row["kind"], {"sub": info["sub"], "email": info["email"]}, token,
                  row["until"], row["once_only"])
@@ -380,6 +429,8 @@ def install(app, auth):
         with get_db() as db:
             init(db)
             db.execute("BEGIN IMMEDIATE")
+            if not session_active(db, ctx):
+                raise HTTPException(403, "google_inactive")
             if db.execute("SELECT 1 FROM google_grants WHERE uid=? AND demo<>?",
                           (uid, int(config.demo_enabled()))).fetchone():
                 raise HTTPException(409, "google_mismatch")
@@ -400,10 +451,21 @@ def install(app, auth):
                 if body.action == "remove":
                     db.execute("DELETE FROM google_grants WHERE kind=? AND uid=?", (body.kind, uid))
                 else:
-                    db.execute("UPDATE google_grants SET paused=? WHERE uid=? AND kind=?",
-                               (body.action == "pause", uid, body.kind))
                     db.execute("""DELETE FROM google_cache WHERE generation IN
                        (SELECT generation FROM google_grants WHERE uid=? AND kind=?) AND expires<>0""", (uid, body.kind))
+                    if body.action == "pause":
+                        # Invalidate in-flight requests even if another device immediately resumes.
+                        # Keep durable cache entries such as the Orbit-created calendar ID.
+                        db.execute("PRAGMA defer_foreign_keys=ON")
+                        generation = secrets.token_hex(18)
+                        row = db.execute("SELECT generation FROM google_grants WHERE uid=? AND kind=?",
+                                         (uid, body.kind)).fetchone()
+                        if row:
+                            db.execute("UPDATE google_cache SET generation=? WHERE generation=?", (generation, row[0]))
+                            db.execute("UPDATE google_grants SET paused=1, generation=? WHERE generation=?",
+                                       (generation, row[0]))
+                    else:
+                        db.execute("UPDATE google_grants SET paused=0 WHERE uid=? AND kind=?", (uid, body.kind))
         if revoke is not None:
             try:
                 if not revoke:

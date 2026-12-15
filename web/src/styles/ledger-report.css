@@ -1,10 +1,14 @@
-.modal:has(.report-dialog) { width: min(700px, 100%); }
+.modal:has(.report-dialog) { width: min(760px, 100%); }
 .report-dialog, .statement { min-width: 0; overflow-wrap: anywhere; }
 .report-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; font-size: 13px; color: var(--text2); line-height: 1.5; }
 .report-controls p, .statement p, .statement h2, .statement h3, .statement dl, .statement dd { margin: 0; }
 .report-controls input { min-width: 0; border-radius: var(--r-sm); padding: 8px; border: 1px solid var(--border); color: var(--text); background: var(--bg2); }
 .report-controls > .ghost { justify-self: start; padding: 0; color: var(--accent); }
 .report-controls a { text-decoration: none; }
+.report-owner-context { display: grid; justify-items: start; gap: 6px; padding-block: 6px; }
+.report-owner-context > div { width: 100%; border-inline-start: 2px solid var(--border); padding-inline-start: 10px; }
+.statement-actions { margin-block-end: 12px; }
+.statement-downloads a { text-decoration: none; }
 .statement { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; font-size: 14px; line-height: 1.5; color: var(--text); }
 .statement header { padding: 16px; background: var(--accent-bg); border-radius: 14px; }
 .statement h2 { font-size: 20px; }
@@ -19,6 +23,18 @@
 .statement-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding-block: 3px; }
 .statement-line > :last-child { text-align: end; max-width: 55%; }
 .statement-line b { color: var(--accent); }
+.statement-reconciliation { border-inline-start: 2px solid var(--accent); padding-inline-start: 12px; }
+.statement-reconciliation p + p { margin-block-start: 5px; }
+.statement-chart { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+.statement-chart-row { break-inside: avoid; }
+.statement-track { position: relative; height: 6px; border-radius: 6px; background: var(--bg2); overflow: hidden; }
+.statement-track i { position: absolute; inset-block: 0; border-radius: inherit; background: var(--accent); }
+.statement-track[data-negative="true"] i { background: #a2705a; }
+.statement-day { margin-block-start: 12px; }
+.statement-day-heading { padding: 6px 9px; background: var(--accent-bg); border-radius: 6px; break-after: avoid; }
+.statement-day-heading h4 { margin: 0; font-size: 13px; }
+.statement-day-heading b { font-size: 12px; }
+.statement-split { display: block; }
 .statement-person, .statement-item { padding-block: 8px; }
 .statement-person + .statement-person, .statement-item + .statement-item { border-top: 1px solid var(--border); }
 .statement-item .statement-line + .statement-line, .statement-item small + .statement-line:has(> span) { font-size: 13px; color: var(--text2); }
@@ -28,9 +44,13 @@
 .guest-statement > .row-gap strong { margin-inline-end: auto; }
 .guest-statement .statement { padding: clamp(12px, 3vw, 28px); border: 1px solid var(--border); background: var(--surface); border-radius: 16px; }
 @media print {
-  body:has(.guest-statement), #root:has(.guest-statement) { overflow: visible; height: auto; background: white; }
-  .guest-statement > .row-gap { display: none; }
-  .guest-statement, .guest-statement .statement { margin: 0; padding: 0; max-width: none; display: block; border: none; }
+  body:has(.guest-statement), #root:has(.guest-statement), body:has(.report-dialog .statement) { overflow: visible; height: auto; background: white; }
+  body:has(.report-dialog .statement) > :not(.scrim:has(.report-dialog)) { display: none !important; }
+  .scrim:has(.report-dialog .statement) { position: static; display: block; padding: 0; background: none; backdrop-filter: none; }
+  .scrim .modal:has(.report-dialog .statement) { width: auto; max-height: none; overflow: visible; display: block; padding: 0; border: 0; box-shadow: none; background: white; transform: none; }
+  .modal:has(.report-dialog .statement) > .modal-hd, .report-dialog > :not(.statement-export), .guest-statement > .row-gap, .statement-actions { display: none; }
+  .guest-statement, .guest-statement .statement, .report-dialog, .report-dialog .statement { margin: 0; padding: 0; max-width: none; display: block; border: none; }
+  .statement { --text: #242d28; --text2: #45534a; --accent: #2d6b58; --accent-bg: #e9f0e7; --surface: white; --bg2: #e9f0e7; --border: #cbd6ce; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .statement header, .statement-person, .statement-item, .statement-line { break-inside: avoid; }
   .statement h3 { break-after: avoid; margin-top: 15px; }
 }

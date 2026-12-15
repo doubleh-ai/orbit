@@ -10,6 +10,7 @@ import time
 import urllib.parse
 import urllib.request
 import unicodedata
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -1616,11 +1617,14 @@ def build_route_map(project: dict, items: list[dict]) -> dict:
     return out
 
 
-def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
-    people = list(dict.fromkeys([m for m in members if m] + [e["payer"] for e in expenses if e.get("payer")]))
+def summarize_expenses(expenses: list[dict], members: list[str], *, payments: Sequence[dict] = ()) -> dict:
+    """Calculate trip spending and apply recorded transfers to the participant balances."""
+    payers = [row["payer"] for row in (*expenses, *payments) if row.get("payer")]
+    people = list(dict.fromkeys([m for m in members if m] + payers))
     if not people:
         people = ["me"]
     paid = {p: 0.0 for p in people}
+    pending = dict.fromkeys(people, 0.0)
     owed = {p: 0.0 for p in people}
     total_cny = 0.0
     enriched = []
@@ -1630,6 +1634,8 @@ def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
         cny = e["locked_cny"] if e.get("locked_cny") is not None else round(float(e["amount"]) * rate, 2)
         total_cny += cny
         paid[e["payer"]] = round(paid.get(e["payer"], 0.0) + cny, 2)
+        if e.get("allocation_pending"):
+            pending[e["payer"]] = round(pending[e["payer"]] + cny, 2)
         bens, weights = expense_split.participants(e, people, e["payer"])
         enriched.append({
             "id": e["id"],
@@ -1651,8 +1657,19 @@ def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
         item.pop("refund_of")
         for key, value in item["owed_cny"].items():
             owed[key] = round(owed[key] + value, 2)
-    share = round(total_cny / len(people), 2) if people else 0.0
-    balances = {p: round(paid[p] - owed[p], 2) for p in people}
+    # A transfer clears a balance but never increases a person's purchases or share.
+    balances = {p: round(paid[p] - pending[p] - owed[p], 2) for p in people}
+    for payment in payments:
+        payer = payment["payer"]
+        cny = payment["locked_cny"]
+        if cny is None:
+            cny = round(payment["amount"] * FX_TO_CNY.get(payment["currency"], 1.0), 2)
+        balances[payer] = round(balances[payer] + cny, 2)
+        recipients, weights = expense_split.participants(payment, people, payer)
+        for key, value in expense_split.allocate(cny, recipients, weights).items():
+            balances[key] = round(balances[key] - value, 2)
+    pending_total = round(sum(pending.values()), 2)
+    share = round((total_cny - pending_total) / len(people), 2) if people else 0.0
     debtors = [[p, -bal] for p, bal in balances.items() if bal <= -0.01]
     creditors = [[p, bal] for p, bal in balances.items() if bal >= 0.01]
     settlements: list[dict] = []
@@ -1670,6 +1687,7 @@ def summarize_expenses(expenses: list[dict], members: list[str]) -> dict:
     return {
         "total_cny": round(total_cny, 2),
         "fair_share_cny": share,
+        **({"pending_cny": pending_total} if pending_total else {}),
         "paid_cny": paid,
         "owed_cny": {person: round(value, 2) for person, value in owed.items()},
         "balance_cny": balances,

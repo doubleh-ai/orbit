@@ -7,15 +7,21 @@ from decimal import Decimal
 from .debt import cents
 
 
-def participants(row, people, payer):
+def participants(row, people, payer, *, keep_recorded=False):
     """Read legacy rows defensively and resolve implicit equal/reimbursement groups."""
+    if row.get("stage") == "estimate" or row.get("allocation_pending"):
+        return [], {}
     try:
         raw = row.get("beneficiaries")
         if raw is None:
             raw = json.loads(row.get("beneficiaries_json") or "[]")
     except (TypeError, ValueError):
         raw = []
-    selected = list(dict.fromkeys(k for k in raw if isinstance(k, str) and k in people)) if isinstance(raw, list) else []
+
+    def eligible(key):
+        return isinstance(key, str) and bool(key) and (keep_recorded or key in people)
+
+    selected = list(dict.fromkeys(k for k in raw if eligible(k))) if isinstance(raw, list) else []
     if row.get("entry_type") == "settlement":
         recipient = selected[0] if selected else next((k for k in people if k != payer), payer)
         return [recipient], {}
@@ -26,7 +32,7 @@ def participants(row, people, payer):
         except (TypeError, ValueError):
             parts = {}
         if isinstance(parts, dict):
-            weights = {k: v for k, v in parts.items() if k in people and type(v) in (int, float)
+            weights = {k: v for k, v in parts.items() if eligible(k) and type(v) in (int, float)
                        and v > 0 and (isinstance(v, int) or math.isfinite(v))}
             if weights:
                 return list(weights), weights
@@ -46,6 +52,8 @@ def _divide(total, weights):
 
 
 def allocate(amount, targets, weights):
+    if not targets:
+        return {}
     units = {k: max(1, int(Decimal(str(weights.get(k, 1))) * 10000)) for k in targets}
     return {k: v / 100 for k, v in _divide(cents(amount), units).items()}
 
@@ -72,3 +80,52 @@ def reconcile_refunds(items, *fields, id_key="id"):
                 item[field] = {k: -v / 100 for k, v in distribution.items()}
                 for key, value in distribution.items():
                     remaining[key] -= value
+
+
+def category_amounts(entries, member=None):
+    """Allocate the same locked cents across categories, members and successive partial refunds."""
+    totals, outstanding = {}, {}
+    for entry in entries:
+        if entry.get("stage") == "estimate" or entry["entry_type"] == "settlement":
+            continue
+        categories, owed = entry["category_base"], entry["owed_base"]
+        # A payment awaiting allocation is part of book spending, but nobody's
+        # personal cost yet. The payer's cash outflow is reported separately.
+        if not member:
+            totals[entry["id"]] = categories
+        elif not entry["allocation_pending"] and owed.get(member):
+            totals[entry["id"]] = {next(iter(categories)): owed[member]}
+        else:
+            totals[entry["id"]] = {}
+        if entry["refund_of"] or len(categories) == 1 or entry["allocation_pending"]:
+            continue
+
+        # The original payment fixes both margins. Draw from remaining category
+        # cents so independent rounding cannot overcharge the last participant.
+        available = {key: cents(value) for key, value in categories.items()}
+        shares = {}
+        for key in sorted(owed):
+            if not owed[key]:
+                continue
+            shares[key] = _divide(cents(owed[key]), available)
+            for name, value in shares[key].items():
+                available[name] -= value
+        if member:
+            totals[entry["id"]] = {k: v / 100 for k, v in shares.get(member, {}).items() if v}
+        if entry["refunded"]:
+            outstanding[entry["id"]] = shares
+
+    if outstanding:
+        credits = (e for e in entries if e["refund_of"] in outstanding)
+        for credit in sorted(credits, key=lambda e: e["id"]):
+            rows = outstanding[credit["refund_of"]]
+            distribution = {}
+            for person, value in credit["owed_base"].items():
+                if not value or (member and person != member):
+                    continue
+                remaining = rows[person]
+                for name, part in _divide(cents(value), remaining).items():
+                    remaining[name] += part
+                    distribution[name] = distribution.get(name, 0) + part
+            totals[credit["id"]] = {k: v / 100 for k, v in distribution.items() if v}
+    return totals

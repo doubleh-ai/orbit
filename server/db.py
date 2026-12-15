@@ -265,6 +265,13 @@ CREATE TABLE IF NOT EXISTS notification_logs (
   detail TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pending_briefing_targets (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  local_day TEXT NOT NULL,
+  home_timezone TEXT NOT NULL,
+  target BLOB NOT NULL,
+  PRIMARY KEY (user_id, local_day, target)
+);
 CREATE TABLE IF NOT EXISTS trip_notification_claims (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   item_id INTEGER NOT NULL REFERENCES trip_items(id) ON DELETE CASCADE,
@@ -272,6 +279,17 @@ CREATE TABLE IF NOT EXISTS trip_notification_claims (
   scheduled_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, item_id, kind, scheduled_at)
 );
+CREATE TABLE IF NOT EXISTS trip_notification_targets (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  item_id INTEGER NOT NULL REFERENCES trip_items(id) ON DELETE CASCADE,
+  tag TEXT NOT NULL,
+  target BLOB NOT NULL,
+  expires_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','attempted','failed')),
+  PRIMARY KEY (user_id, tag, target)
+);
+CREATE INDEX IF NOT EXISTS trip_notification_targets_expiry ON trip_notification_targets(user_id, expires_at);
 CREATE TABLE IF NOT EXISTS booking_links (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -875,14 +893,14 @@ def _care_schema(db):
 
 
 def init_db() -> None:
-    from . import google_link, trip_watch
+    from . import google_link, shared_skills, trip_watch
     with get_db() as db:
         db.executescript(
             "BEGIN IMMEDIATE;\n"
             "CREATE TEMP TABLE legacy_trip_vault AS SELECT "
             "(EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='trip_documents') "
             "AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='trip_document_items')) AS needs_upgrade;\n"
-            + SCHEMA + "\n" + trip_watch.SCHEMA
+            + SCHEMA + "\n" + trip_watch.SCHEMA + "\n" + shared_skills.SCHEMA
         )
         google_link.init(db)
         _ensure_column(db, "tasks", "is_sample", "INTEGER NOT NULL DEFAULT 0")
@@ -891,6 +909,13 @@ def init_db() -> None:
         _ensure_column(db, "schedule_blocks", "is_sample", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "ledger_entries", "refund_of", "INTEGER")
         _ensure_column(db, "ledger_entries", "edit_revision", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(db, "ledger_entries", "stage",
+                       "TEXT NOT NULL DEFAULT 'posted' CHECK(stage IN ('posted','itemizing','estimate'))")
+        _ensure_column(db, "ledger_entries", "allocation_pending",
+                       "INTEGER NOT NULL DEFAULT 0 CHECK(allocation_pending IN (0,1))")
+        _ensure_column(db, "ledger_entries", "items_json", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(db, "ledger_entries", "estimated_amount", "REAL")
+        _ensure_column(db, "ledger_entries", "estimated_currency", "TEXT")
         db.execute("CREATE INDEX IF NOT EXISTS ledger_trip_entries ON ledger_entries(source_trip_expense_id,ledger_id) "
                    "WHERE source_trip_expense_id IS NOT NULL")
         db.execute("CREATE INDEX IF NOT EXISTS ledger_refunds ON ledger_entries(refund_of) WHERE refund_of IS NOT NULL")
@@ -900,6 +925,7 @@ def init_db() -> None:
         _ensure_column(db, "agent_messages", "meta_json", "TEXT NOT NULL DEFAULT '{}'")
         _ensure_column(db, "triage_items", "wake_at", "INTEGER")
         _care_schema(db)
+        db.execute("CREATE INDEX IF NOT EXISTS triage_user_kind ON triage_items(user_id,kind,status)")
         db.execute("CREATE INDEX IF NOT EXISTS triage_wake ON triage_items(wake_at,user_id) WHERE status='snoozed'")
         _ensure_column(db, "users", "is_owner", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "users", "is_active", "INTEGER NOT NULL DEFAULT 1")

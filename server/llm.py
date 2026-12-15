@@ -9,7 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPException as HTTPClientError
 from typing import Callable, Literal, TypedDict
 
@@ -125,6 +125,7 @@ For a debt ledger choose entry_type "expense" for an advance or "settlement" for
 When the user states a lasting preference or recurring scheduling rule (e.g. "no meetings on Friday", "prefer morning deep work"), you may emit save_memory alongside your reply.
 Shared trips list their travelers in workspace.trips[].travelers as username(display name). Flights and trains belong to specific people: set travelers to the usernames of whoever the ticket is for (the requester by default, or the named companion such as "Avery's flights"). Hotels and activities shared by the whole group use travelers []. Prefer an existing shared trip the user is a member of over creating a new trip.
 Whenever actions are returned, set reply_kind to "proposal" (even on web-search turns) so the confirmation card is shown; never say a card is waiting for confirmation when actions is empty.
+For compound questions, cover each relevant part with its workspace or public source and the date or time it applies to. Distinguish an itinerary plan or a user's report from dated external evidence. Claim a web search only when supported by an actual tool result.
 When the user asks to open or jump to a cabin or ritual, you may also include optional "navigate_to":"triage|schedule|work|trips|ledger|life|connections|agents" or "open_ritual":"kickoff|shutdown".
 Outer format: {"reply":"...","actions":[]}.
 """
@@ -196,7 +197,7 @@ def _extract_responses_output(data: dict) -> tuple[str, list[str]]:
             if part.get("type") in ("output_text", "text") and isinstance(part.get("text"), str) and not text_parts:
                 text_parts.append(part["text"])
             for ann in part.get("annotations") or []:
-                if not isinstance(ann, dict):
+                if not isinstance(ann, dict) or ann.get("type") != "url_citation":
                     continue
                 url = _clean_citation_url(str(ann.get("url") or ""))
                 if not url or url in seen_urls:
@@ -386,7 +387,7 @@ def _request_completion(cfg: dict, model: str, system: str, request_data: str,
                          "User-Agent": "Orbit-LivingOS/1.0"}, method="POST",
             )
             with ops.build_llm_opener(target, cfg["effective_proxy"]).open(req, timeout=timeout) as resp:
-                if on_delta is None or not hasattr(resp, "readline"):
+                if not payload.get("stream") or not hasattr(resp, "readline"):
                     raw_response = resp.read(_MAX_RESPONSE_BYTES)
                     data = json.loads(raw_response, parse_constant=_reject_constant)
                     try:
@@ -571,6 +572,7 @@ def _request_responses_web_search(
     attachments=None,
     on_delta: Callable[[str], None] | None = None,
     on_stage: Callable[[str], None] | None = None,
+    require_search: bool = False,
 ) -> tuple[str, dict, list[str]]:
     """Call OpenAI Responses API with native web_search tool (streaming or sync)."""
     if attachments:
@@ -591,14 +593,23 @@ def _request_responses_web_search(
         "tools": [{"type": "web_search"}],
         "max_output_tokens": max(max_tokens, 2500),
     }
-    if on_delta is not None:
+    if on_delta is not None or (require_search and on_stage is not None):
         payload["stream"] = True
+    if require_search:
+        payload["tool_choice"] = "required"
 
     target = f"{cfg['base_url']}/responses"
     content = ""
     usage: dict = {}
     citations: list[str] = []
     web_stage_emitted = False
+    searched = False
+
+    def extract(data):
+        nonlocal searched
+        searched = any(isinstance(item, dict) and item.get("type") == "web_search_call"
+                       and item.get("status") == "completed" for item in data.get("output") or [])
+        return _extract_responses_output(data)
 
     for _ in range(3):
         try:
@@ -613,28 +624,28 @@ def _request_responses_web_search(
                 method="POST",
             )
             with ops.build_llm_opener(target, cfg["effective_proxy"]).open(req, timeout=WEB_SEARCH_TIMEOUT_SEC) as resp:
-                if on_delta is None or not hasattr(resp, "readline"):
+                if not payload.get("stream") or not hasattr(resp, "readline"):
                     raw_response = resp.read(_MAX_RESPONSE_BYTES)
                     data = json.loads(raw_response, parse_constant=_reject_constant)
-                    if isinstance(data, dict) and "choices" in data and "output" not in data:
+                    if not require_search and isinstance(data, dict) and "choices" in data and "output" not in data:
                         # Gateway returned chat/completions schema (e.g. proxy or fixture)
                         raw_msg = data["choices"][0]["message"]["content"]
                         content = raw_msg if isinstance(raw_msg, str) else ""
                         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
                     elif isinstance(data, dict):
-                        content, citations = _extract_responses_output(data)
+                        content, citations = extract(data)
                         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
                 else:
                     first_line = resp.readline(_MAX_RESPONSE_BYTES)
                     if first_line.lstrip().startswith(b"{"):
                         rest = resp.read(max(0, _MAX_RESPONSE_BYTES - len(first_line)))
                         data = json.loads(first_line + rest, parse_constant=_reject_constant)
-                        if isinstance(data, dict) and "choices" in data and "output" not in data:
+                        if not require_search and isinstance(data, dict) and "choices" in data and "output" not in data:
                             raw_msg = data["choices"][0]["message"]["content"]
                             content = raw_msg if isinstance(raw_msg, str) else ""
                             usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
                         elif isinstance(data, dict):
-                            content, citations = _extract_responses_output(data)
+                            content, citations = extract(data)
                             usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
                     else:
                         decoder = _ProgressiveReplyDecoder()
@@ -662,16 +673,17 @@ def _request_responses_web_search(
                                             piece = ev.get("delta")
                                             if isinstance(piece, str) and piece:
                                                 parts.append(piece)
-                                                emitted = decoder.feed("".join(parts))
-                                                if emitted:
-                                                    on_delta(emitted)
+                                                if on_delta is not None:
+                                                    emitted = decoder.feed("".join(parts))
+                                                    if emitted:
+                                                        on_delta(emitted)
                                         elif ev_type == "response.completed":
                                             resp_obj = ev.get("response") if isinstance(ev.get("response"), dict) else {}
                                             if isinstance(resp_obj.get("usage"), dict):
                                                 usage = resp_obj["usage"]
-                                            full_text, citations = _extract_responses_output(resp_obj)
-                                            if full_text and not parts:
-                                                parts.append(full_text)
+                                            full_text, citations = extract(resp_obj)
+                                            if full_text and (require_search or not parts):
+                                                parts = [full_text]
                             if total_bytes >= _MAX_RESPONSE_BYTES:
                                 break
                             line = resp.readline(_MAX_RESPONSE_BYTES - total_bytes)
@@ -707,7 +719,96 @@ def _request_responses_web_search(
 
     prompt_toks = _wire_tokens(usage, "input_tokens", _wire_tokens(usage, "prompt_tokens", max(48, (len(request_data) + len(system)) // 2)))
     comp_toks = _wire_tokens(usage, "output_tokens", _wire_tokens(usage, "completion_tokens", max(1, len(content) // 2)))
-    return content, {"model": model, "prompt_tokens": prompt_toks, "completion_tokens": comp_toks}, citations
+    if require_search and searched and on_stage is not None and not web_stage_emitted:
+        on_stage("web_searching")
+    return content, {"model": model, "prompt_tokens": prompt_toks, "completion_tokens": comp_toks,
+                     "web_searched": searched}, citations
+
+
+_FLIGHT_SEARCH_INSTRUCTIONS = (
+    "Verify the public flight instance for the supplied flight number and local departure date. "
+    "First search the operating airline or relevant airport's dated status page; if missing, stale, schedule-only "
+    "or conflicting, make a separate search for a dated flight tracker or the other airport and compare results. "
+    "Open the matching result where available. Watch for recurring flight numbers, codeshares, different service "
+    "dates, and local time zones. A timetable, expected time, or search snippet cannot prove an actual event. "
+    "Return only one JSON object with keys flight_number, departure_date, status, event_time, source_updated_at, "
+    "source_url. Status must be landed, departed, delayed, cancelled, diverted, estimated_arrival, scheduled, "
+    "or unknown. Use ISO 8601 timestamps with offset for event_time and source_updated_at, or null when unavailable. "
+    "Use event_time only for the observed actual event or explicitly estimated arrival. Copy source_url from the "
+    "consulted citation supporting this exact status. Use unknown for a mismatched date, conflicting or insufficient "
+    "evidence. Never infer a traveler's location or rely on a previous status."
+)
+
+
+def _flight_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+        return stamp if stamp.tzinfo is not None else None
+    except ValueError:
+        return None
+
+
+def _validated_flight_status(content, citations, number, departure_day, checked_at):
+    obj = extract_json_object(content) or {}
+    if obj.get("flight_number") != number or obj.get("departure_date") != departure_day.isoformat():
+        return None
+    url = obj.get("source_url")
+    cited = next((entry for entry in citations if isinstance(url, str)
+                  and entry.rpartition(" | ")[2] == _clean_citation_url(url)), None)
+    status = obj.get("status")
+    if not cited or status not in ("landed", "departed", "delayed", "cancelled", "diverted", "estimated_arrival", "scheduled"):
+        return None
+    event_time = _flight_timestamp(obj.get("event_time"))
+    updated = _flight_timestamp(obj.get("source_updated_at"))
+    if status in ("landed", "departed", "estimated_arrival"):
+        if event_time is None or not -1 <= (event_time.date() - departure_day).days <= 2:
+            return None
+        if status != "estimated_arrival" and event_time > checked_at:
+            return None
+        if status == "estimated_arrival" and event_time <= checked_at:
+            return None
+    if status in ("delayed", "cancelled", "diverted", "estimated_arrival"):
+        if updated is None or not -1 <= (updated.date() - departure_day).days <= 2 or updated > checked_at:
+            return None
+        if status in ("delayed", "estimated_arrival") and checked_at - updated > timedelta(hours=12):
+            return None
+    elif updated and updated > checked_at:
+        updated = None
+    return {"status": status, "event_time": event_time, "source_updated_at": updated, "citation": cited}
+
+
+def try_live_flight_status(db, uid, agent, number: str, departure_day: date, *, on_stage=None):
+    """Send only an allowlisted public flight number and service date to Responses."""
+    if not re.fullmatch(r"(?:[A-Z][A-Z0-9]|[0-9][A-Z])\d{2,4}", number):
+        return None
+    config = _live_config(db, uid, agent)
+    if config is None:
+        return None
+    cfg, model = config
+    request = json.dumps({"flight_number": number, "departure_date": departure_day.isoformat()})
+    models = [model]
+    if cfg["fallback_model"]:
+        fallback = ops.resolve_model_for_provider(cfg["provider"], cfg["base_url"], cfg["fallback_model"], "")
+        if fallback != model:
+            models.append(fallback)
+    for candidate in models:
+        try:
+            content, usage, citations = _request_responses_web_search(
+                cfg, candidate, _FLIGHT_SEARCH_INSTRUCTIONS, request, 1500, require_search=True, on_stage=on_stage,
+            )
+        except _GatewayFailure as exc:
+            _diagnostic.set(_engine("gateway_error", cfg, candidate, exc.reason))
+            if exc.retryable or exc.reason == "responses_unsupported":
+                continue
+            return None
+        _diagnostic.set(_engine("live_gateway", cfg, candidate))
+        checked_at = datetime.now(timezone.utc)
+        searched = usage["web_searched"]
+        evidence = _validated_flight_status(content, citations, number, departure_day, checked_at) if searched else None
+        return {**usage, "flight_status": evidence, "flight_citations": citations if searched else [], "checked_at": checked_at}
+    return None
 
 
 def _chat_completion(cfg: dict, model: str, system: str, request_data: str,
@@ -775,11 +876,39 @@ _PUBLIC_LOOKUP = re.compile(
 
 
 def _use_chat_web(prompt, history, slug, preference):
-    if preference is False or _TRIVIAL_NO_WEB_RE.match((prompt or "").strip()):
+    if preference is False or agent_brain.chat_web_disabled(prompt) or _TRIVIAL_NO_WEB_RE.match((prompt or "").strip()):
         return False
     if _WORKSPACE_SUBJECT.search(prompt) and not _PUBLIC_LOOKUP.search(prompt):
         return False
     return preference is True or should_use_web_search(prompt, history, slug)
+
+
+def _public_weather_request(payload):
+    text = agent_brain.flight_public_text(payload["request"])
+    airport = travel.resolve_airport(text)
+    day = re.search(r"\d{4}-\d\d-\d\d|\d{1,2}月\d{1,2}[日号]|今天|明天|\b(?:today|tomorrow)\b", text, re.I)
+    return {"language": payload["language"], "airport": airport[0] if airport else "", "date": day[0] if day else ""}
+
+
+def _weather_only_content(content, citations, language):
+    limitation = ("航班实际状态尚未核实。" if language == "zh" else "Actual flight status is unverified.")
+    obj = extract_json_object(content) or {}
+
+    def clean(plan):
+        reply = plan.get("reply", "")
+        clauses = re.split(r"(?<=[。！？.!?])\s*|[，；,;]", reply) if isinstance(reply, str) else []
+        weather = [part for part in clauses if not (agent_brain.flight_numbers(part) or re.search(
+            r"航班|落地|起飞|延误|准点|正点|\b(?:flight|arrival|departure|landed|delayed)\b", part, re.I,
+        ))]
+        plan.update(reply=(" ".join(weather).strip() + " " + limitation).strip() if citations else limitation,
+                    actions=[], bullets=[], citations=citations, reply_kind="grounded_qa")
+
+    if isinstance(obj.get("turns"), list):
+        for plan in obj["turns"]:
+            if isinstance(plan, dict):
+                clean(plan)
+    clean(obj)
+    return json.dumps(obj, ensure_ascii=False)
 
 
 def _ground_trip_progress(db, uid, project_id, cabin, seat, mode, context):
@@ -806,6 +935,7 @@ def _workspace_completion(db, uid, participants, config, system, payload, attach
     deadline = time.monotonic() + 60
     cfg, model = config
     allow_reads = not use_web and not attachments
+    weather_only = use_web and agent_brain.flight_weather_lookup(payload["request"])
     # Pure web and attachment turns retain their original single-call pathway. A local
     # read never places its results on a web-search request.
     if allow_reads:
@@ -816,14 +946,24 @@ def _workspace_completion(db, uid, participants, config, system, payload, attach
         instructions = system
         if final_round:
             instructions += "\nRead budget exhausted. Give a final answer using the returned records; no more reads."
+        request_payload, request_attachments, delta = payload, attachments, on_delta
+        if weather_only:
+            request_payload, request_attachments = _public_weather_request(payload), None
+            instructions = _WEB_SEARCH_INSTRUCTIONS + "\nLook up only public weather for the supplied airport and date."
+            if payload.get("seats"):
+                instructions += f" Return a turns array with a seat and reply for each of {payload['seats']}."
+            if on_delta is not None:
+                delta = lambda _: None  # Deliver only text checked against the returned weather sources.
         result = _chat_completion(
-            cfg, model, instructions, json.dumps(payload, ensure_ascii=False), attachments, max_tokens,
-            on_delta=on_delta, web_search=use_web, on_stage=on_stage,
+            cfg, model, instructions, json.dumps(request_payload, ensure_ascii=False), request_attachments, max_tokens,
+            on_delta=delta, web_search=use_web, on_stage=on_stage,
         )
         if not result:
             break
         content, usage = result
         usages.append(usage)
+        if weather_only:
+            content = _weather_only_content(content, usage.get("web_citations", []), payload["language"])
         obj = extract_json_object(content)
         if not isinstance(obj, dict) or "read" not in obj:
             if reads:

@@ -35,6 +35,18 @@ def item_version(item, project):
     return version(dict(item), project["start_date"], project["timezone"])
 
 
+def transit_version(item, project):
+    """Keep a leg's revision stable when an earlier booking shifts the trip's day numbers."""
+    fields = dict(item)
+    day = fields.pop("day_index")
+    start = project["start_date"]
+    try:
+        departure = (date.fromisoformat(start) + timedelta(days=day - 1)).isoformat() if start and day > 0 else (start, day)
+    except (ValueError, OverflowError):
+        departure = (start, day)
+    return version(fields, departure, project["timezone"])
+
+
 def supersede_alerts(db, pid, item_id):
     db.execute(
         "UPDATE triage_items SET status='dismissed' WHERE project_id=? AND kind='trip_change' "
@@ -79,6 +91,9 @@ def after_edit(db, previous, project):
                 zh.append(f"计划出发 {departure:%Y-%m-%d %H:%M %Z}，请核对出发及接驳时间。")
                 en.append(f"Scheduled for {departure:%Y-%m-%d %H:%M %Z}. Recheck your transfers.")
             if arrival:
+                if arrival != old_arrival:
+                    zh.append(f"计划到达 {arrival:%Y-%m-%d %H:%M %Z}。")
+                    en.append(f"Scheduled arrival {arrival:%Y-%m-%d %H:%M %Z}.")
                 upcoming = db.execute(
                     "SELECT * FROM trip_items WHERE project_id=? AND id!=? AND kind IN "
                     "('activity','transit') AND day_index>=? ORDER BY day_index,start_time",

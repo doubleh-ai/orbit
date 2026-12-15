@@ -2,7 +2,8 @@ import { isTemporaryDevice } from "./devicePrivacy";
 import { useEffect, useSyncExternalStore } from "react";
 import type { ChatAttachment, DocumentVisibility } from "./types";
 
-type DraftRecord = { text: string; version: string };
+type ExpenseRef = { id: number; version: number };
+type DraftRecord = { text: string; version: string; expenseRef?: ExpenseRef };
 type DraftSnapshot = DraftRecord & { key: string };
 export type DraftFile = { id: string; file: File; uploaded?: ChatAttachment };
 export type IngestTarget = "auto" | "booking" | "expense" | "vault" | "task";
@@ -39,7 +40,10 @@ function parse(raw: string | null): DraftRecord {
     const value: unknown = JSON.parse(raw);
     if (value && typeof value === "object" && "text" in value && "version" in value &&
         typeof value.text === "string" && typeof value.version === "string") {
-      return { text: value.text, version: value.version };
+      const ref = (value as DraftRecord).expenseRef;
+      return { text: value.text, version: value.version,
+        ...(ref && Number.isSafeInteger(ref.id) && Number.isSafeInteger(ref.version)
+          ? { expenseRef: { id: ref.id, version: ref.version } } : {}) };
     }
   } catch { /* legacy plain text */ }
   return { text: raw, version: "" };
@@ -56,7 +60,10 @@ function openDatabase(): Promise<IDBDatabase | null> {
     try {
       const request = indexedDB.open("orbit-chat-drafts", 1);
       request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains("drafts")) request.result.createObjectStore("drafts"); };
-      request.onsuccess = () => resolve(request.result);
+      request.onsuccess = () => {
+        request.result.onversionchange = () => { request.result.close(); database = undefined; };
+        resolve(request.result);
+      };
       request.onerror = () => resolve(null);
       request.onblocked = () => resolve(null);
     } catch { resolve(null); }
@@ -202,8 +209,8 @@ function receiveDraftUpdate(event: StorageEvent) {
     notify();
   }
 }
-function write(key: string, text: string) {
-  const record = { text, version: nextVersion(read(key).version) };
+function write(key: string, text: string, expenseRef?: ExpenseRef) {
+  const record = { text, version: nextVersion(read(key).version), ...(expenseRef ? { expenseRef } : {}) };
   memory.set(key, record);
   if (key.startsWith("volatile.")) {notify();return;}
   void persist(key, record, localWrite(key, record)); // immediate fallback; retain tombstones
@@ -311,7 +318,7 @@ export function requestDraftReview(uid: number, key: string) { review = { uid, k
 export function requestedDraftReview(uid: number) { return review?.uid === uid ? review.key : undefined; }
 export function clearDraftReview(uid: number) { if (review?.uid === uid) review = undefined; }
 
-export function useInputDraft(key: string) {
+export function useInputDraft(key: string, pendingExpense?: ExpenseRef) {
   const volatile = key.startsWith("volatile.");
   const generation = volatileGeneration;
   // Keep the submitted version recoverable until receipt. An edit while waiting
@@ -348,11 +355,24 @@ export function useInputDraft(key: string) {
     const current = editorText();
     const next = typeof change === "string" ? change : change(current);
     if (next === current) return;
-    write(key, next);
+    // Bind when composing begins. Edits, reloads and retries must never target
+    // a different expense just because another device refreshed the account.
+    const ref = current.trim() ? read(key).expenseRef : pendingExpense;
+    write(key, next, next.trim() ? ref : undefined);
     const info = readDetails(key);
     if (!next.trim() && !info.files.length && info.route && !info.route.inboxId) {
       writeDetails(key, { ...info, route: undefined });
     }
+  }
+  async function retrySave() {
+    if (!live() || volatile || !ready.has(key)) return;
+    if (database && !(await database)) database = undefined;
+    if (!live()) return;
+    const metaKey = key + "~input";
+    const textTask = writes.get(key) === "failed" ? persist(key, read(key), localWrite(key, read(key))) : undefined;
+    const detailsTask = writes.get(metaKey) === "failed" ? persist(metaKey, readDetails(key)) : undefined;
+    notify();
+    await Promise.all([textTask, detailsTask]);
   }
   function snapshot(): DraftState { return { key, ...read(key), details: readDetails(key) }; }
   function update(change: (current: DraftDetails) => Omit<DraftDetails, "version">) {
@@ -373,7 +393,15 @@ export function useInputDraft(key: string) {
       return { ...value, route, files: files.length === value.files.length ? value.files : files };
     });
   }
-  return { key, text, setText, snapshot, clearSent, info, update, restored, busy, reserve, saveLabel };
+  return { key, text, setText, snapshot, clearSent, info, update, restored, busy, reserve, saveLabel, retrySave };
+}
+
+export async function restoreInputBackup(key: string, text: string, files: DraftFile[], isCurrent: () => boolean) {
+  await hydrate(key);
+  if (!isCurrent() || isTemporaryDevice() || key.startsWith("volatile.") || read(key).text || readDetails(key).files.length) return false;
+  write(key, text);
+  if (files.length) writeDetails(key, { files });
+  return true;
 }
 
 export async function stageSharedInput(base: string, shareId: string, text: string, files: DraftFile[], isCurrent: () => boolean) {

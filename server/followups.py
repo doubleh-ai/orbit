@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
-from . import ledger, personal_requests, schedule, seed
+from . import ledger, personal_requests, schedule, seed, travel
 from .assistant_queries import both, departure_times, after_arrival, needs_departure
 
 
@@ -126,18 +126,67 @@ def due(db, uid=None):
     return changed
 
 
+def readable_flight(db, uid, reference):
+    """An inferred itinerary can belong to a different project than the open chat."""
+    if not reference or ("trip_id" not in reference and "item_id" not in reference):
+        return True
+    item = db.execute(
+        "SELECT t.travelers_json,u.username FROM trip_items t "
+        "JOIN project_members m ON m.project_id=t.project_id JOIN users u ON u.id=m.user_id "
+        "WHERE t.id=? AND t.project_id=? AND t.kind='transit' AND u.id=?",
+        (reference.get("item_id"), reference.get("trip_id"), uid),
+    ).fetchone()
+    return bool(item and travel.item_applies_to_traveler(dict(item), item["username"]))
+
+
 def readable_chat(db, uid, row):
     meta = json.loads(row["meta_json"])
     project = meta.get("scope_project") or row["project_id"]
-    return visible(db, uid, {"project": project, "ledger": meta.get("ledger_id")})
+    return visible(db, uid, {"project": project, "ledger": meta.get("ledger_id")}) and readable_flight(
+        db, uid, meta.get("flight_lookup")
+    )
+
+
+def _plan_key(row, plan, meta):
+    """A chat may repeat generic copy. Match only a replay of the same proposed actions in one request."""
+    origin = plan.get("user_message_id")
+    if plan.get("kind") != "structured_plan" or type(origin) is not int or origin <= 0:
+        return None
+    return (origin, row["mode"], row["speaker_slug"], row["project_id"], meta.get("scope_project"),
+            meta.get("ledger_id"), meta.get("cabin"), meta.get("direct_target"),
+            json.dumps(plan.get("queued"), sort_keys=True))
+
+
+def retire_plan_replays(db, uid, message, plan):
+    """Called in the approval transaction, before applying or clearing the queued actions."""
+    key = _plan_key(message, plan, json.loads(message["meta_json"]))
+    if key is None:
+        return
+    candidates = db.execute("""
+        SELECT id,project_id,mode,speaker_slug,action_state,action_json,meta_json
+        FROM agent_messages WHERE user_id=? AND sender_kind='agent' AND id>? AND id!=?
+        AND CASE WHEN json_valid(action_json) THEN json_extract(action_json,'$.user_message_id') END=?
+    """, (uid, plan["user_message_id"], message["id"], plan["user_message_id"])).fetchall()
+    for other in candidates:
+        copy = json.loads(other["action_json"])
+        if _plan_key(other, copy, json.loads(other["meta_json"])) != key:
+            continue
+        if other["action_state"]:
+            raise HTTPException(409, "this proposal has already been handled")
+        # Keep the message, original proposal and its link to the reviewed copy.
+        # Even an all-skipped approval must not resurrect a second approval button.
+        copy["replayed_by"] = message["id"]
+        copy["replayed_queue"], copy["queued"] = copy["queued"], []
+        db.execute("UPDATE agent_messages SET action_json=? WHERE user_id=? AND id=?",
+                   (json.dumps(copy, ensure_ascii=False), uid, other["id"]))
 
 
 def pending_plans(db, uid):
-    """Expose only a summary. Re-open the original approval rather than copying its actions."""
+    """Expose only a summary. A handled copy takes precedence over an older pending replay."""
+    pending, origins = [], []
     for row in db.execute(
         "SELECT * FROM agent_messages WHERE user_id=? AND sender_kind='agent' "
-        "AND action_state='' AND action_json!='' ORDER BY id DESC",
-        (uid,),
+        "AND action_state='' AND action_json!='' ORDER BY id DESC", (uid,),
     ):
         if not readable_chat(db, uid, row):
             continue
@@ -145,6 +194,26 @@ def pending_plans(db, uid):
         if plan.get("kind") == "structured_plan" and not plan.get("queued"):
             continue
         meta = json.loads(row["meta_json"])
+        key = _plan_key(row, plan, meta)
+        if key is not None:
+            origins.append(plan["user_message_id"])
+        pending.append((row, meta, key))
+
+    # Replies always follow their originating user message. Only inspect handled
+    # replies that could be siblings of a still-open proposal, never the entire history.
+    seen = set()
+    if origins:
+        for row in db.execute(
+            "SELECT project_id,mode,speaker_slug,action_json,meta_json FROM agent_messages "
+            "WHERE user_id=? AND id>? AND sender_kind='agent' AND action_state!='' AND action_json!=''",
+            (uid, min(origins)),
+        ):
+            seen.add(_plan_key(row, json.loads(row["action_json"]), json.loads(row["meta_json"])))
+    for row, meta, key in pending:
+        if key is not None:
+            if key in seen:
+                continue
+            seen.add(key)
         yield {
             "id": -row["id"],
             "message_id": row["id"],
@@ -244,6 +313,10 @@ def list_items(db, uid):
                 "updated_at": row["updated_at"],
             }
         )
+        if row["kind"] == "expense" and row["status"] == "waiting":
+            mode, target, cabin, project, book = json.loads(row["scope"])
+            items[-1]["expense_scope"] = {"mode": mode, "target": target, "cabin": cabin,
+                                         "project_id": project, "ledger_id": book}
     return items
 
 
@@ -664,6 +737,21 @@ def check_requests(db, user, text, turn):
     return None
 
 
+def _pending_expense(db, uid, channel, ref):
+    """A delayed reply can only act on the single draft reviewed on that device."""
+    if not ref:
+        return None
+    rows = db.execute(
+        "SELECT * FROM assistant_followups WHERE user_id=? AND scope=? AND kind='expense' AND status='waiting' LIMIT 2",
+        (uid, channel),
+    ).fetchall()
+    if len(rows) != 1 or rows[0]["id"] != ref.id or rows[0]["version"] != ref.version:
+        return None
+    if visible(db, uid, json.loads(rows[0]["payload"])):
+        return rows[0]
+    return None
+
+
 def chat_context(db, user, body, turn, readonly, reported, expense, reminder):
     """Plan without writing. commit() runs after cancellation and deduplication checks."""
     from .assistant_queries import answer
@@ -698,10 +786,6 @@ def chat_context(db, user, body, turn, readonly, reported, expense, reminder):
         text,
     )
     if (correction or cancel) and not is_question:
-        pending = db.execute(
-            "SELECT * FROM assistant_followups WHERE user_id=? AND scope=? AND kind='expense' AND status='waiting' ORDER BY id DESC LIMIT 2",
-            (uid, channel),
-        ).fetchall()
         plan["reply"] = (
             "navi",
             both(
@@ -710,8 +794,7 @@ def chat_context(db, user, body, turn, readonly, reported, expense, reminder):
             ),
             ["Today"],
         )
-        if len(pending) == 1 and visible(db, uid, json.loads(pending[0]["payload"])):
-            entry = pending[0]
+        if entry := _pending_expense(db, uid, channel, body.expense_ref):
             if correction and float(correction[1]) > 0 and can_propose:
                 plan["correct"] = (entry["id"], entry["version"], float(correction[1]), correction[2])
             elif cancel:
@@ -720,13 +803,9 @@ def chat_context(db, user, body, turn, readonly, reported, expense, reminder):
         r"(?:请|帮我|就|记到|记在|放到|放在|确认|选择|\s)*(?:个人账本|个人账|私人账本|同行账本|同行账|行程账本)(?:[，, ]*(?:我付|我自己付|我自己承担|我承担|大家均摊|两人均摊|均摊|平摊|自己付))*[。!！]?",
         text,
     ):
-        rows = db.execute(
-            "SELECT * FROM assistant_followups WHERE user_id=? AND scope=? AND kind='expense' AND status='waiting' ORDER BY id DESC LIMIT 2",
-            (uid, channel),
-        ).fetchall()
-        if rows:
-            p = json.loads(rows[0]["payload"])
-            if len(rows) == 1 and visible(db, uid, p) and (not p.get("needs_payer") or _SELF_PAYS.search(text)):
+        if entry := _pending_expense(db, uid, channel, body.expense_ref):
+            p = json.loads(entry["payload"])
+            if not p.get("needs_payer") or _SELF_PAYS.search(text):
                 own = bool(re.search(r"个人|私人", text))
                 opts = []
                 for k, (me, keys, name) in p["books"].items():
@@ -745,15 +824,15 @@ def chat_context(db, user, body, turn, readonly, reported, expense, reminder):
                         if "两人" not in text or len(keys) == 2:
                             opts.append("all-" + k)
                 if len(opts) == 1 and any(c["value"] == opts[0] for c in p["choices"]):
-                    plan["resume"] = (rows[0]["id"], rows[0]["version"], opts[0])
-            plan["reply"] = (
-                "navi",
-                both(
-                    "请在「今天」选择对应的待记费用及分摊方式，尚未记账。",
-                    "Review the expense and split in Today. Not recorded yet.",
-                ),
-                ["Today"],
-            )
+                    plan["resume"] = (entry["id"], entry["version"], opts[0])
+        plan["reply"] = (
+            "navi",
+            both(
+                "请在「今天」选择对应的待记费用及分摊方式，尚未记账。",
+                "Review the expense and split in Today. Not recorded yet.",
+            ),
+            ["Today"],
+        )
     elif expense and _REFUND.search(text) and (can_propose or re.search(r"记|加|关联|\b(?:record|add|log|link)\b", text, re.I)):
         plan['reply'] = ('navi', both("请在账本打开原支出并选择退款，保留原付款人和分摊。",
                                      "Open the original expense in Ledger and choose Refund to keep its payer and split."), ['Ledger'])
@@ -828,6 +907,11 @@ def commit(db, user, body, turn, plan, origin, gear, reply, insert):
             reply.en += " Observation only. No changes made."
         return
     channel = plan["channel"]
+    if any(key in plan for key in ("cancel", "correct", "resume")):
+        # Recheck under the chat write lock in case another device changed the
+        # draft or added a second expense while the reply was being prepared.
+        if not _pending_expense(db, uid, channel, body.expense_ref):
+            raise HTTPException(409, "Review the pending expense again.")
     now = datetime.now(ZoneInfo(user["home_timezone"]))
     day = now.date().isoformat()
     if "cancel" in plan:

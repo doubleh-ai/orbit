@@ -1,12 +1,12 @@
 import { useState, type ReactNode } from "react";
-import { MoreHorizontal, Search } from "lucide-react";
+import { ChevronDown, MoreHorizontal, Search } from "lucide-react";
 import { Modal, Select } from "../ui";
 import { useApp } from "../ctx";
 
 export type PickerItem = { id: number; name: string; detail?: string; date?: string; dateIsCreated?: boolean; type?: string; group?: string; groupCollapsed?: boolean };
 
-export function EntityPicker({ items, activeId, onPick, label, leading, beforeMore, afterMore, maxVisible = 9 }: {
-  items: PickerItem[]; activeId?: number; onPick: (id: number) => void; label: string; leading?: ReactNode; beforeMore?: ReactNode; afterMore?: ReactNode; maxVisible?: number;
+export function EntityPicker({ items, activeId, onPick, label, leading, beforeMore, afterMore, compactLabel, maxVisible = 9 }: {
+  items: PickerItem[]; activeId?: number; onPick: (id: number) => void; label: string; leading?: ReactNode; beforeMore?: ReactNode; afterMore?: ReactNode; compactLabel?: string; maxVisible?: number;
 }) {
   const { t } = useApp();
   const [open, setOpen] = useState(false);
@@ -23,7 +23,11 @@ export function EntityPicker({ items, activeId, onPick, label, leading, beforeMo
     return matchName && (!kind || item.type === kind) && (!from || !!item.date && item.date >= from) && (!to || !!item.date && item.date <= to);
   });
   return (
-    <div className="entity-switcher">
+    <div className="entity-switcher" data-compact-trigger={compactLabel ? true : undefined}>
+      {compactLabel && <button type="button" className="entity-pill entity-compact-trigger" data-active="true"
+        aria-haspopup="dialog" title={t("entityBrowse", { label })} onClick={() => setOpen(true)}>
+        <span className="entity-pill-name">{compactLabel}</span><ChevronDown size={15} strokeWidth={1.7} />
+      </button>}
       <div className="entity-switcher-items" aria-label={label}>
         {leading}
         {visible.slice(0, maxVisible).map((item) => (
@@ -40,6 +44,7 @@ export function EntityPicker({ items, activeId, onPick, label, leading, beforeMo
         aria-label={t("entityBrowse", { label })} title={t("entityBrowse", { label })}><MoreHorizontal size={16} /> <span>{t("entityMore")}</span></button>}
       {open && <Modal title={t("entityBrowse", { label })} closeLabel={t("close")} onClose={() => setOpen(false)}>
         <div className="stack entity-dialog">
+          {compactLabel && leading && <div className="row-gap wrap entity-quick-scopes" onClick={(event) => { if ((event.target as Element).closest("button")) setOpen(false); }}>{leading}</div>}
           <label className="entity-search"><Search size={15} /><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("entitySearch")} aria-label={t("entitySearch")} /></label>
           <div className="entity-filters">
             {types.length > 1 && <Select ariaLabel={t("entityType")} value={kind} onChange={setKind}

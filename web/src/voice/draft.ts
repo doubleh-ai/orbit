@@ -101,6 +101,18 @@ export function reviseDraft(draft: CallDraft, input: string): CallDraft {
   if (!speech) return draft;
   const next = { ...draft, revision: draft.revision + 1 };
   const cancels = cancelMessage.test(speech);
+  if (!draft.text.trim() && cancels) {
+    // Recognition can deliver the original expense and its correction as
+    // one final transcript. Apply the same rules as two separate utterances.
+    const boundary = Math.min(...[speech.search(correction), speech.search(cancelMessage)].filter(i => i >= 0));
+    const original = speech.slice(0, boundary).replace(/[，,;；。.!！\s]+$/, "");
+    if (moneyContext.test(original) && amounts(original, true).length === 1) {
+      const revised = reviseDraft({ ...draft, text: original }, speech.slice(boundary));
+      if (revised.text && !revised.needsReview) return revised;
+    }
+    // Ambiguous boundaries need a manual edit before any handoff.
+    return { ...next, text: speech, cancelledMessage: true, needsReview: true };
+  }
   const corrects = correction.test(speech) || (cancels && yen.test(draft.text) && amounts(speech, false).length > 0);
   const removeMessage = (text: string) => text.split("\n").map((line) => {
     const clause = messageClause.exec(line);

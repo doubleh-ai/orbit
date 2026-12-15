@@ -121,14 +121,16 @@
   .trip-inline-tools .trip-journey-actions { margin: 0; flex-wrap: wrap; }
 }
 
-/* Use the free space above the rail footer on tall desktops. The floating pet
-   otherwise covers itinerary controls as rows pass through the bottom corner. */
-@media (min-width: 1081px) and (min-height: 800px) {
-  #root:has(.trips-stage) .companion-perch {
-    left: 8px; right: auto; bottom: calc(106px + var(--safe-bottom)); width: calc(var(--rail-w) - 16px);
+/* Keep the global bottom-right anchor. Reserve only the space the actual
+   figure needs, including when the trip navigation lives above the list. */
+@media (min-width: 1081px) {
+  #root:has(.trips-stage) .companion-perch:not(.is-minimal) {
     flex-direction: column-reverse; align-items: center; gap: 2px;
   }
-  #root:has(.trips-stage) .perch-card { max-width: 100%; margin: 0; border-radius: 12px; padding: 7px 10px; }
+  #root:has(.trips-stage) .perch-card { max-width: 124px; margin: 0; padding: 6px 9px; border-radius: 12px; }
   #root:has(.trips-stage) .perch-tag { display: none; }
   #root:has(.trips-stage) .perch-whisper { overflow-wrap: anywhere; }
+  #root:has(.companion-perch[data-hidden="false"]) .main-scroll:has(.trips-stage) {
+    padding-right: max(0px, calc(var(--trip-perch-width, 110px) + 10px - max(0px, (100% - 1180px) / 2)));
+  }
 }

@@ -1,4 +1,6 @@
 import { EntryLink, LedgerEntryDetails } from "./LedgerEntryDetails";
+import { EntryFilters, ExpenseOptions, ExpenseStatus, matchesFilter, useExpenseOptions, type EntryFilter } from "./ExpenseWorkflow";
+import { requestId } from "../ledgerFields";
 import { LedgerReportButton } from "./LedgerReport";
 import { ExpenseShareModal, TripExpensePeople } from "./TripExpenseSummary";
 import { TripEntryHelper } from "./TripEntryHelper";
@@ -20,7 +22,7 @@ import { itemStubs, linkedTripItemIds, tripDocumentsByItem } from "../tripDocume
 import { buildExternalMapLinks, searchExternalMapLinks } from "../geo/worldLand";
 import { RouteMapCanvas, type MapStyleMode } from "./RouteMapCanvas";
 import type { BookingDraft, BookingParseResponse, ChatEngineMeta, DocumentVisibility, FlightSearchResult, RadarAlert, RadarData, RouteMapData, RouteStop, TripDocument, TripExpenseItem, TripHubState, TripItem, TripLinkedDoc, TripTraveler, UnlocatedRouteStop } from "../types";
-import { Empty, Modal, Seg, Select, Switch, TzDot } from "../ui";
+import { DatePill, Empty, Modal, Seg, Select, Switch, TzDot } from "../ui";
 import { useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { tripHistory, tripPhase } from "../tripPhase";
@@ -341,6 +343,9 @@ export function TripsView() {
   const [expPayer, setExpPayer] = useState("");
   const [expBeneficiaries, setExpBeneficiaries] = useState<string[]>([]);
   const [addingExpense, setAddingExpense] = useState(false);
+  const [expenseDate, setExpenseDate] = useState(state.today);
+  const [expenseFilter, setExpenseFilter] = useState<EntryFilter>("all");
+  const pendingExpense = useRef<{ fingerprint: string; id: string } | null>(null);
   const [returnLookup, setReturnLookup] = useState<FlightLookup | null>(null);
   const [packing, setPacking] = useState(false);
   const [expenseToDelete, setExpenseToDelete] = useState<TripExpenseItem | null>(null);
@@ -438,6 +443,7 @@ export function TripsView() {
       : trip.members.map((m) => ({ username: m.username.toLowerCase(), display_name: m.display_name, role: m.role })))
     : [];
   const myUsername = state.user.username.toLowerCase();
+  const expenseOptions = useExpenseOptions(roster.length > 1);
   const shield = trip && !isClosedTrip(trip) && state.travel_shield?.project_id === trip.id ? state.travel_shield : null;
   const journey = trip && tripPhase(trip, items, myUsername, state.timezones.home.tz, now, shield);
   const showRadar = subTab === "overview" && (journey?.phase !== "ended" || radarOverride === trip?.id);
@@ -480,6 +486,10 @@ export function TripsView() {
     setSharingPanel(null);
     setExpenseShareOpen(false);
     setExpenseDetail(null);
+    expenseOptions.reset();
+    setExpenseDate(state.today);
+    setExpenseFilter("all");
+    pendingExpense.current = null;
     setRadarOverride(null);
     setExpPayer("");
     setExpBeneficiaries([]);
@@ -1781,40 +1791,59 @@ export function TripsView() {
           : [{ value: state.user.username, label: state.user.display_name }];
         const payer = payerOptions.some((option) => option.value === expPayer) ? expPayer : state.user.username;
         const linked = state.ledgers?.find((l) => l.project_id === trip.id);
+        const byId = new Map(linked?.entries.map(entry => [entry.id, entry]));
+        const estimates = linked?.entries.filter(e => e.stage === "estimate" && matchesFilter(e, expenseFilter)) ?? [];
+        const actual = (expSum?.items ?? []).filter(ex => matchesFilter(byId.get(ex.entry_id ?? -1), expenseFilter));
         const summary = expSum && <TripExpensePeople summary={expSum} roster={roster} t={t} />;
         return (
           <div className="stack-lg trip-expense-view">
             <div className="trip-expense-toolbar">
               <strong>{t("tripTabLedger")}</strong>
               {linked && <LedgerReportButton key={linked.id} book={linked} />}
-              {canShare && <button type="button" className="btn sm" onClick={() => setExpenseShareOpen(true)}><Link2 size={14} /> {t("tripExpenseShareTitle")}</button>}
+              {canShare && <button type="button" className="btn sm" onClick={() => setExpenseShareOpen(true)}><Link2 size={14} /> {t("reportTripSummary")}</button>}
               {linked && <button type="button" className="btn sm" title={t("ledgerOpenInCabin")} onClick={() => {
                 try { sessionStorage.setItem("orbit.focus_ledger_id", String(linked.id)); } catch { /* ignore */ }
                 go("ledger");
               }}>{t("tripOpenLedger")} <ExternalIcon size={13} /></button>}
             </div>
             {linked && expenseDetail !== null && <LedgerEntryDetails book={linked} entryId={expenseDetail} onClose={() => setExpenseDetail(null)} />}
-            {expenseShareOpen && canShare && <ExpenseShareModal key={trip.id} tripId={trip.id} tripName={b(trip.name)} roster={roster} summary={expSum} t={t} onClose={() => setExpenseShareOpen(false)} />}
+            {expenseShareOpen && canShare && <ExpenseShareModal key={trip.id} tripId={trip.id} tripName={b(trip.name)} t={t} onClose={() => setExpenseShareOpen(false)} />}
             {ended && summary}
             {canWrite && (
               <section className="card pad stack">
+                {linked && <ExpenseOptions options={expenseOptions} disabled={addingExpense} />}
                 <form className="expense-form" onSubmit={async (e) => {
                   e.preventDefault();
                   const amt = Number(expAmt);
-                  if (addingExpense || !expTitle.trim() || !Number.isFinite(amt) || amt <= 0) return;
+                  const title = expenseOptions.title(expTitle);
+                  if (addingExpense || !title || !Number.isFinite(amt) || amt <= 0) return;
                   setAddingExpense(true);
                   try {
-                    const ok = await run(() => api(`/api/trips/${trip.id}/expenses`, "POST", {
-                      payer, amount: amt, currency: expCur, category: expCat, title: expTitle.trim(),
-                      beneficiaries: expBeneficiaries,
-                    }));
-                    if (ok) { setExpTitle(""); setExpAmt(""); setExpBeneficiaries([]); }
+                    const body = { amount: amt, currency: expCur, category: expCat, title, beneficiaries:
+                      expenseOptions.deferred ? [] : expBeneficiaries.length ? expBeneficiaries : roster.map(m => m.username) };
+                    if (linked) {
+                      const entry = { ...body, payer_key: payer, spent_date: expenseDate, ...expenseOptions.payload };
+                      const fingerprint = JSON.stringify([linked.id, entry]);
+                      if (pendingExpense.current?.fingerprint !== fingerprint) pendingExpense.current = { fingerprint, id: requestId() };
+                      await api(`/api/ledgers/${linked.id}/entries`, "POST", { ...entry, request_id: pendingExpense.current.id });
+                      if (pendingExpense.current?.fingerprint !== fingerprint) return;
+                      pendingExpense.current = null;
+                    } else {
+                      await api(`/api/trips/${trip.id}/expenses`, "POST", { ...body, payer });
+                    }
+                    setExpTitle(""); setExpAmt(""); setExpBeneficiaries([]);
+                    expenseOptions.reset();
+                    setExpenseFilter("all");
+                    toast(t(expenseOptions.estimate ? "expenseEstimateSaved" : "ledgerSavedToast"), { dismissOnAction: true });
+                    await reload().catch(() => toast(t("entryReloadFailed")));
+                  } catch (error) {
+                    toast(t(error instanceof ApiError && error.status === 422 ? "entryInvalid" : "ledgerEntryUnconfirmed"));
                   } finally {
                     setAddingExpense(false);
                   }
                 }}>
-                  <input value={expTitle} onChange={(e) => setExpTitle(e.target.value)} placeholder={t("expenseTitlePh")} aria-label={t("expenseTitlePh")} maxLength={100} required disabled={addingExpense} />
-                  <input type="number" step="any" min="0" max="10000000" value={expAmt} onChange={(e) => setExpAmt(e.target.value)} placeholder="12000" aria-label={t("expenseAmount")} required disabled={addingExpense} />
+                  <input value={expTitle} onChange={(e) => setExpTitle(e.target.value)} placeholder={t("expenseTitlePh")} aria-label={t("expenseTitlePh")} maxLength={100} required={expenseOptions.stage === "posted"} disabled={addingExpense} />
+                  <input type="number" inputMode="decimal" step="0.01" min="0.01" max="10000000" value={expAmt} onChange={(e) => setExpAmt(e.target.value)} placeholder="12000" aria-label={t("expenseAmount")} required disabled={addingExpense} />
                   <Select ariaLabel={t("expenseCurrency")} value={expCur} onChange={setExpCur} disabled={addingExpense} options={["JPY", "CNY", "USD", "EUR", "GBP", "HKD", "SGD"].map((c) => ({ value: c, label: c }))} />
                   <Select ariaLabel={t("expenseCategory")} value={expCat} onChange={setExpCat} disabled={addingExpense} options={[
                     { value: "dining", label: t("expCat_dining") },
@@ -1825,9 +1854,12 @@ export function TripsView() {
                     { value: "other", label: t("expCat_other") },
                   ]} />
                   <Select ariaLabel={t("expensePayer")} value={payer} onChange={setExpPayer} disabled={addingExpense} options={payerOptions} />
-                  <button className="btn primary" disabled={addingExpense || !expTitle.trim() || Number(expAmt) <= 0}>{t("addExpense")}</button>
+                  <button className="btn primary" disabled={addingExpense || !expenseOptions.title(expTitle) || Number(expAmt) <= 0}>{expenseOptions.action("addExpense")}</button>
                 </form>
-                {roster.length > 1 && (
+                {linked && <div className="row-gap">
+                  <DatePill value={expenseDate} onChange={setExpenseDate} ariaLabel={t("ledgerSpentDate")} placeholder={t("datePick")} locale={locale} />
+                </div>}
+                {roster.length > 1 && !expenseOptions.deferred && (
                   <details className="trip-expense-advanced">
                     <summary>{t("tripPayerSplit")} · {expBeneficiaries.length
                       ? roster.filter((m) => expBeneficiaries.includes(m.username)).map((m) => m.display_name).join(", ")
@@ -1861,13 +1893,24 @@ export function TripsView() {
                 <h3>{t("tripSpendingList")}</h3>
                 <a className="btn sm" href={`/api/trips/${trip.id}/expenses.csv`}><Download size={14} strokeWidth={1.65} /> {t("exportExpenseCsv")}</a>
               </div>
-              {!expSum?.items.length && <Empty>{t("noExpenses")}</Empty>}
-              {(expSum?.items ?? []).map((ex) => (
+              {linked && <EntryFilters book={linked} value={expenseFilter} onChange={setExpenseFilter} />}
+              {!actual.length && !estimates.length && <Empty>{t("noExpenses")}</Empty>}
+              {estimates.map(entry => (
+                <div key={"estimate-" + entry.id} className="list-row trip-expense-row">
+                  <span className="badge">{entry.payer_name}</span>
+                  <div className="grow"><EntryLink title={b(entry.title)} onOpen={() => setExpenseDetail(entry.id)} />
+                    <ExpenseStatus entry={entry} /></div>
+                  <span className="tnum small muted">{entry.spent_date}</span>
+                  <strong className="tnum">{t("expenseApprox")}{entry.currency} {entry.amount.toFixed(2)}</strong>
+                </div>
+              ))}
+              {actual.map((ex) => (
                 <div key={ex.id} className="list-row trip-expense-row">
                   <span className="badge">{ex.payer}</span>
                   <div className="grow">{ex.entry_id && linked && linked.id === ex.ledger_id
                     ? <EntryLink title={b(ex.title)} onOpen={() => setExpenseDetail(ex.entry_id)} />
-                    : <strong>{b(ex.title)}</strong>}</div>
+                    : <strong>{b(ex.title)}</strong>}
+                    {ex.entry_id && byId.has(ex.entry_id) && <ExpenseStatus entry={byId.get(ex.entry_id)!} />}</div>
                   <span className="tnum small muted">{ex.amount.toLocaleString()} {ex.currency}</span>
                   <strong className="tnum">¥{ex.amount_cny.toFixed(2)}</strong>
                   {canWrite && ex.can_delete && (

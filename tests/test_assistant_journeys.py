@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from uuid import uuid4
 
 from server import db
-from test_orbit_api import register
+from test_orbit_api import Session, register
 from test_orbit_api import app, owner  # noqa: F401,F811
 
 
@@ -17,6 +17,10 @@ def send(person, message, **kwargs):
 
 def state(person):
     return person.get("/api/state").json()
+
+
+def expense_ref(item):
+    return {"id": item["id"], "version": item["version"]}
 
 
 def test_arrival_request_can_recover_and_continue_without_replay(owner, app):
@@ -42,7 +46,7 @@ def test_arrival_request_can_recover_and_continue_without_replay(owner, app):
         )
     finally:
         other.close()
-    assert "已记录" in send(owner, "记到个人账本")["content"]["zh"]
+    assert "已记录" in send(owner, "记到个人账本", expense_ref=expense_ref(pending))["content"]["zh"]
     book = next(b for b in state(owner)["ledgers"] if b["kind"] == "personal")
     (entry,) = [e for e in book["entries"] if e["title"]["zh"] == "机场快线"]
     assert entry["amount"] == 1200 and entry["currency"] == "JPY"
@@ -192,26 +196,65 @@ def test_partial_refund_respects_non_default_fx_and_split_in_trip_preview(owner)
 def test_correct_pending_expense_in_scope_and_cancel(owner):
     send(owner, "机场快线 1200 日元我先垫，只有两人分。", cabin="trips")
     (pending,) = state(owner)["followups"]
-    send(owner, "刚才那笔改成 890 日元", cabin="life")
+    send(owner, "刚才那笔改成 890 日元", cabin="life", expense_ref=expense_ref(pending))
     assert state(owner)["followups"][0]["title"] == pending["title"]
-    send(owner, "刚才那笔改成 890 日元", cabin="trips")
+    send(owner, "刚才那笔改成 890 日元", cabin="trips", expense_ref=expense_ref(pending))
     (modified,) = state(owner)["followups"]
     assert "890" in modified["title"]["zh"]
     assert modified["version"] > pending["version"]
-    send(owner, "取消刚才那笔", cabin="trips")
+    send(owner, "取消刚才那笔", cabin="trips", expense_ref=expense_ref(modified))
     assert state(owner)["followups"][0]["status"] == "cancelled"
 
 
 def test_short_amount_correction_stays_with_the_pending_expense(owner):
     send(owner, "机场快线 1200 日元我先垫，只有两人分。", cabin="trips")
     pending, = state(owner)["followups"]
-    send(owner, "改成 1300 日元", cabin="life")
+    send(owner, "改成 1300 日元", cabin="life", expense_ref=expense_ref(pending))
     assert state(owner)["followups"][0]["title"] == pending["title"]
-    answer = send(owner, "改成 1300 日元", cabin="trips")
+    answer = send(owner, "改成 1300 日元", cabin="trips", expense_ref=expense_ref(pending))
     modified, = state(owner)["followups"]
     assert "1300" in modified["title"]["zh"]
     assert not answer["action"] and modified["id"] == pending["id"]
     assert modified["status"] == "waiting"
+
+
+def test_two_devices_never_retarget_expense_reply_after_revision_or_replacement(owner, app):
+    other = Session(app)
+    try:
+        other.start(other.c.post("/api/auth/demo"))
+        assert state(owner)["user"]["id"] == state(other)["user"]["id"]
+        send(owner, "我到大阪了，帮我记一下机场大巴1300日元")
+        original, = state(owner)["followups"]
+        assert original["expense_scope"] == {
+            "mode": "router", "cabin": "triage", "target": "", "project_id": None, "ledger_id": None,
+        }
+        stale = expense_ref(original)
+        send(other, "改成 1200 日元", expense_ref=stale)
+        revised, = state(other)["followups"]
+        assert revised["version"] > stale["version"] and "1200" in revised["title"]["zh"]
+
+        def reject_outdated():
+            before = state(owner)
+            for binding in ({}, {"expense_ref": stale}):
+                for command in ("记到个人账本，我付", "改成 999 日元", "取消刚才那笔"):
+                    reply = send(owner, command, **binding)
+                    assert "今天" in reply["content"]["zh"] and not reply["action"]
+                    after = state(other)
+                    assert after["followups"] == before["followups"]
+                    assert after["ledgers"] == before["ledgers"]
+
+        reject_outdated()
+        send(other, "记到个人账本，我付", expense_ref=expense_ref(revised))
+        send(other, "帮我记一下晚餐5000日元，我自己付。")
+        replacement, = [row for row in state(owner)["followups"] if row["status"] == "waiting"]
+        assert replacement["id"] != stale["id"] and replacement["version"] == stale["version"]
+        reject_outdated()
+        ledger = next(book for book in state(owner)["ledgers"] if book["kind"] == "personal")
+        assert [e["amount"] for e in ledger["entries"] if e["currency"] == "JPY"] == [1200]
+        with db.get_db() as conn:
+            assert not conn.execute("SELECT 1 FROM direct_notification_queue").fetchone()
+    finally:
+        other.close()
 
 
 def test_schedule_subject_and_interval_are_not_silently_replaced(owner):

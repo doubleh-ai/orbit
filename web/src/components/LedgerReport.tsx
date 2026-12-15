@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Copy, FileText, Printer, Share2 } from "lucide-react";
+import { Copy, Download, FileText, Printer, Share2, UserRound } from "lucide-react";
 import { api, ApiError } from "../api";
 import { useApp, type Ctx } from "../ctx";
 import { makeT } from "../i18n/dictionary";
@@ -9,37 +9,85 @@ import { copyTripPassLink } from "./GuestTripView";
 import "../styles/ledger-report.css";
 
 type Amounts = {
-  paid: number; owed: number; refunded: number; refund_share: number;
+  pending?: number; paid: number; owed: number; refunded: number; refund_share: number;
   settled_out: number; settled_in: number; net: number;
+};
+type StatementEntry = {
+  spent_date: string; title: Bi; entry_type: "expense" | "refund" | "settlement"; category: string;
+  currency: string; amount: number; amount_base: number; fx_rate_to_base: number; payer_name: string;
+  allocation_pending?: boolean;
+  split_method?: "equal" | "shares" | "exact" | "reimburse" | null;
+  shares: { name: string; amount: number; amount_base: number; weight?: number }[];
 };
 type Statement = {
   name: Bi; kind: string; base_currency: string; scope: "summary" | "member"; member_name: string | null;
   generated_at: number; start_date: string; end_date: string; entry_count: number;
   totals: Amounts; people: (Amounts & { name: string })[];
   by_category: Record<string, number>; by_currency: Record<string, Amounts>;
+  settlements_partial?: boolean;
   settlements: { from_name: string; to_name: string; amount_base: number }[];
-  entries: {
-    spent_date: string; title: Bi; entry_type: "expense" | "refund" | "settlement"; category: string;
-    currency: string; amount: number; amount_base: number; fx_rate_to_base: number; payer_name: string;
-    shares: { name: string; amount: number; amount_base: number }[];
-  }[];
+  entries: StatementEntry[];
 };
-type Preview = { report: Statement; preview_token: string; can_share: boolean; shared_at: number | null };
+type PurchaseContext = { index: number; amount: number; count: number };
+type Preview = { report: Statement; preview_token: string; can_share: boolean; shared_at: number | null; purchase_context?: PurchaseContext[] };
 type T = Ctx["t"];
 
 const timestamp = (seconds: number, locale: Locale) => new Date(seconds * 1000)
   .toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { dateStyle: "medium", timeStyle: "short" });
 const money = (n: number) => n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const cents = (n: number) => Math.round(n * 100);
+
+function Chart({ values }: { values: { label: string; value: number }[] }) {
+  const min = values.reduce((limit, row) => Math.min(limit, row.value), 0);
+  const max = values.reduce((limit, row) => Math.max(limit, row.value), 0);
+  const range = max - min || 1;
+  return <div className="statement-chart">{values.map(({ label, value }) => {
+    const start = (Math.min(0, value) - min) / range;
+    const width = Math.abs(value) / range;
+    return <div className="statement-chart-row" key={label}>
+      <div className="statement-line"><span>{label}</span><strong>{money(value)}</strong></div>
+      <div className="statement-track" aria-hidden="true" data-chart-start={start} data-chart-width={width} data-negative={value < 0}>
+        <i style={{ insetInlineStart: `${start * 100}%`, width: `${width * 100}%` }} />
+      </div>
+    </div>;
+  })}</div>;
+}
+
+function Entry({ item, report: r, t, locale }: { item: StatementEntry; report: Statement; t: T; locale: Locale }) {
+  const transfer = item.entry_type === "settlement";
+  const refund = item.entry_type === "refund";
+  const debt = r.kind === "debt";
+  const portion = r.scope === "member" && item.payer_name !== r.member_name && !transfer && !debt;
+  const type = transfer ? (debt ? "reportRepaid" : "ledgerSettlementTag")
+    : refund ? "entryRefund" : debt ? "reportLent" : item.split_method === "reimburse" ? "reportAdvance" : "reportExpense";
+  const original = item.currency !== r.base_currency;
+  return <div className="statement-item">
+    <small>{t(type)}{!transfer && !debt && ` · ${t(`ledgerCat_${item.category}`)}`} · {t(refund ? "entryRefundTo" : transfer ? "reportSender" : "ledgerPayer")} {item.payer_name}</small>
+    <div className="statement-line">
+      <strong>{item.title[locale]}</strong>
+      <b>{portion && t(refund ? "entryRefundSplit" : "reportOwnShare") + " "}{refund && "−"}{item.currency} {money(item.amount)}</b>
+    </div>
+    {original && <small>{r.base_currency} {money(item.amount_base)} · {t("ledgerFxRate")} {item.fx_rate_to_base}</small>}
+    {!transfer && !debt && <small className="statement-split">
+      {item.allocation_pending ? t("expenseUnallocated") : refund ? t("reportRefundMethod") : item.split_method ? `${t("ledgerSplitMode")} · ${t(`ledgerSplit_${item.split_method}`)}` : t("reportRecordedSplit")}
+    </small>}
+    {!portion && !!item.shares.length && item.shares.map(s => <div className="statement-line" key={s.name}>
+      <span>{t(transfer ? "entryRecipient" : debt ? "reportBorrowed" : refund ? "entryRefundSplit" : r.scope === "member" ? "reportOwnShare" : "tripExpenseOwed")} · {s.name}
+        {s.weight !== undefined && ` · ${t("reportWeight", { n: s.weight })}`}</span>
+      <span>{item.currency} {money(s.amount)}{original && ` / ${r.base_currency} ${money(s.amount_base)}`}</span>
+    </div>)}
+  </div>;
+}
 
 function Totals({ row, debt, t }: { row: Amounts; debt: boolean; t: T }) {
   const fields: [keyof Amounts, string][] = [
     ["paid", debt ? "reportLent" : "tripExpensePaid"], ["owed", debt ? "reportBorrowed" : "tripExpenseOwed"],
-    ["refunded", "reportRefunded"], ["refund_share", "entryRefundSplit"],
+    ["pending", "expenseUnallocated"], ["refunded", "reportRefunded"], ["refund_share", "entryRefundSplit"],
     ["settled_out", debt ? "reportRepaid" : "reportOut"], ["settled_in", debt ? "reportRecovered" : "reportIn"],
   ];
   return <dl className="statement-totals">{fields.map(([key, label]) =>
     (row[key] || key === "paid" || key === "owed") ? <div key={key}>
-      <dt>{t(label)}</dt><dd>{money(row[key])}</dd>
+      <dt>{t(label)}</dt><dd>{money(row[key] ?? 0)}</dd>
     </div> : null)}</dl>;
 }
 
@@ -47,8 +95,27 @@ function StatementBody({ report: r, locale, t }: { report: Statement; locale: Lo
   const debt = r.kind === "debt";
   const personal = r.scope === "member";
   const base = r.base_currency;
-  const outstanding = r.settlements.reduce((sum, item) => sum + Math.round(item.amount_base * 100), 0) / 100;
-  const balance = (value: number) => value === 0 ? t("ledgerAllSettled")
+  const outstanding = r.settlements.reduce((sum, item) => sum + cents(item.amount_base), 0) / 100;
+  const totals = r.totals;
+  const pending = totals.pending ?? 0;
+  const settledLabel = t(pending ? "expenseNoSettlements" : "ledgerAllSettled");
+  const cost = (cents(totals.owed) - cents(totals.refund_share) + (personal ? 0 : cents(pending))) / 100;
+  const days = new Map<string, { rows: StatementEntry[]; net: number }>();
+  for (const item of r.entries) {
+    const day = days.get(item.spent_date) ?? { rows: [], net: 0 };
+    day.rows.push(item);
+    if (debt) {
+      const sent = item.payer_name === r.member_name;
+      day.net += cents(item.amount_base) * (personal ? (sent ? 1 : -1) : (item.entry_type === "settlement" ? -1 : 1));
+    } else if (item.entry_type !== "settlement") {
+      const allocated = item.shares.reduce((sum, share) => sum + cents(share.amount_base), 0);
+      day.net += item.entry_type === "refund" ? -allocated
+        : !personal && item.allocation_pending ? cents(item.amount_base) : allocated;
+    }
+    days.set(item.spent_date, day);
+  }
+  const dated = [...days].sort(([a], [b]) => b.localeCompare(a));
+  const balance = (value: number) => value === 0 ? settledLabel
     : t(value > 0 ? "reportCollect" : "reportPay") + " " + money(Math.abs(value));
   return <article className="statement tnum">
     <header>
@@ -58,22 +125,35 @@ function StatementBody({ report: r, locale, t }: { report: Statement; locale: Lo
         {t("reportCount", { n: r.entry_count })}</small>
       <div className="statement-hero">
         <span>{t(debt ? "reportOutstanding" : "reportSpend")} · {base}</span>
-        <strong>{money(debt ? outstanding : r.totals.owed - r.totals.refund_share)}</strong>
+        <strong>{money(debt ? outstanding : cost)}</strong>
         {personal && !debt && <b>{balance(r.totals.net)}</b>}
       </div>
-      {personal || debt ? <Totals row={r.totals} t={t} debt={debt} /> : <dl className="statement-totals">
-        <div><dt>{t("tripExpensePaid")}</dt><dd>{money(r.totals.paid)}</dd></div>
-        {!!r.totals.refunded && <div><dt>{t("reportRefunded")}</dt><dd>{money(r.totals.refunded)}</dd></div>}
-        {!!r.totals.settled_out && <div><dt>{t("ledgerSettlementTag")}</dt><dd>{money(r.totals.settled_out)}</dd></div>}
+      {personal || debt ? <Totals row={totals} t={t} debt={debt} /> : <dl className="statement-totals">
+        <div><dt>{t("tripExpensePaid")}</dt><dd>{money(totals.paid)}</dd></div>
+        {!!pending && <div><dt>{t("expenseUnallocated")}</dt><dd>{money(pending)}</dd></div>}
+        {!!totals.refunded && <div><dt>{t("reportRefunded")}</dt><dd>{money(totals.refunded)}</dd></div>}
+        {!!totals.settled_out && <div><dt>{t("ledgerSettlementTag")}</dt><dd>{money(totals.settled_out)}</dd></div>}
         <div><dt>{t("reportPending")}</dt><dd>{money(outstanding)}</dd></div>
       </dl>}
     </header>
+    <section className="statement-reconciliation">
+      <h3>{t("reportReconciliation")} · {base}</h3>
+      {!debt && <p>{t(!personal && pending ? "expenseBookCost" : "reportCostFormula", { pending: money(pending), owed: money(totals.owed), refund: money(totals.refund_share), net: money(cost) })}</p>}
+      {personal && <p>{t(debt ? "reportDebtFormula" : pending ? "expensePersonBalance" : "reportBalanceFormula", {
+        pending: money(pending),
+        paid: money(totals.paid), refunded: money(totals.refunded), cost: money(debt ? totals.owed : cost),
+        sent: money(totals.settled_out), received: money(totals.settled_in), net: money(totals.net),
+      })}</p>}
+      {!personal && debt && <p>{t("reportPrincipalFormula", { paid: money(totals.paid), received: money(totals.settled_in), net: money(outstanding) })}</p>}
+    </section>
     <section>
       <h3>{t(debt ? "reportOutstanding" : "reportTransfers")} · {base}</h3>
-      {!r.settlements.length && <p>{t("ledgerAllSettled")}</p>}
+      {!!pending && <p>{t("expenseDeferredHint")}</p>}
+      {!r.settlements.length && !r.settlements_partial && <p>{settledLabel}</p>}
       {r.settlements.map((s, i) => <div className="statement-line" key={i}>
         <span>{s.from_name} → {s.to_name}</span><b>{money(s.amount_base)}</b>
       </div>)}
+      {r.settlements_partial && <p>{t("reportConfirmTransfers")}</p>}
     </section>
     {!personal && <section>
       <h3>{t("reportPeople")} · {base}</h3>
@@ -84,8 +164,12 @@ function StatementBody({ report: r, locale, t }: { report: Statement; locale: Lo
     </section>}
     {!debt && !!Object.keys(r.by_category).length && <section>
       <h3>{t("reportCategories")} · {base}</h3>
-      {Object.entries(r.by_category).sort((a, b) => b[1] - a[1]).map(([key, value]) =>
-        <div className="statement-line" key={key}><span>{t(`ledgerCat_${key}`)}</span><strong>{money(value)}</strong></div>)}
+      <Chart values={Object.entries(r.by_category).sort((a, b) => b[1] - a[1])
+        .map(([key, value]) => ({ label: t(`ledgerCat_${key}`), value }))} />
+    </section>}
+    {dated.some(([date]) => date) && <section>
+      <h3>{t(debt ? "reportDailyDebtTrend" : "reportDailyTrend")} · {base}</h3>
+      <Chart values={dated.filter(([date]) => date).reverse().map(([date, day]) => ({ label: date, value: day.net / 100 }))} />
     </section>}
     {Object.keys(r.by_currency).some(cur => cur !== base) && <section>
       <h3>{t("ledgerNativeTotals")}</h3>
@@ -96,45 +180,182 @@ function StatementBody({ report: r, locale, t }: { report: Statement; locale: Lo
     <section>
       <h3>{t("ledgerEntriesTitle")}</h3>
       {personal && !debt && <p>{t("reportIndividualHint")}</p>}
-      {r.entries.map((item, i) => {
-        const transfer = item.entry_type === "settlement";
-        const refund = item.entry_type === "refund";
-        const portion = personal && item.payer_name !== r.member_name && !transfer && !debt;
-        const type = transfer ? (debt ? "reportRepaid" : "ledgerSettlementTag")
-          : refund ? "entryRefund" : debt ? "reportLent" : `ledgerCat_${item.category}`;
-        const original = item.currency !== base;
-        return <div key={i} className="statement-item">
-          <small>{item.spent_date} · {t(type)} · {t(refund ? "entryRefundTo" : "ledgerPayer")} {item.payer_name}</small>
-          <div className="statement-line">
-            <strong>{item.title[locale]}</strong>
-            <b>{portion && t(refund ? "entryRefundSplit" : "tripExpenseOwed") + " "}{refund && "−"}{item.currency} {money(item.amount)}</b>
-          </div>
-          {original && <small>{base} {money(item.amount_base)} · {t("ledgerFxRate")} {item.fx_rate_to_base}</small>}
-          {!portion && item.shares.map(s => <div className="statement-line" key={s.name}>
-            <span>{t(transfer ? "entryRecipient" : debt ? "reportBorrowed" : refund ? "entryRefundSplit" : "tripExpenseOwed")} · {s.name}</span>
-            <span>{item.currency} {money(s.amount)}{original && " / " + base + " " + money(s.amount_base)}</span>
-          </div>)}
-        </div>;
-      })}
+      {!dated.length && <p>{t("reportEmpty")}</p>}
+      {dated.map(([date, day]) => <div className="statement-day" key={date}>
+        <div className="statement-line statement-day-heading">
+          <h4>{date || t("reportUndated")}</h4>
+          <b>{t(debt ? "reportDailyDebtSubtotal" : "reportDailySubtotal")} · {base} {money(day.net / 100)}</b>
+        </div>
+        {day.rows.map((item, i) => <Entry key={i} item={item} report={r} t={t} locale={locale} />)}
+      </div>)}
     </section>
     <footer>Orbit · {t("reportGenerated")} {timestamp(r.generated_at, locale)}</footer>
   </article>;
 }
 
+type ImageLine = { text: string; size: number; strong: boolean; track?: { start: number; width: number; negative: boolean } };
+
+function imageLines(element: HTMLElement): ImageLine[] {
+  if (element.classList.contains("statement-track")) {
+    return [{ text: "", size: 10, strong: false, track: {
+      start: Number(element.dataset.chartStart), width: Number(element.dataset.chartWidth),
+      negative: element.dataset.negative === "true",
+    } }];
+  }
+  if (element.matches(".statement-line, .statement-hero, dl")) {
+    if (element.matches("dl")) return Array.from(element.children).map(child => ({
+      text: Array.from(child.children).map(node => (node as HTMLElement).innerText).join("  "), size: 15, strong: false,
+    }));
+    const text = Array.from(element.children).map(child => (child as HTMLElement).innerText.trim()).join("  ·  ");
+    return [{ text, size: element.matches(".statement-hero") ? 23 : 16, strong: !!element.querySelector("strong, h4") }];
+  }
+  if (!element.children.length) {
+    const strong = element.matches("h2, h3, h4, strong");
+    return [{ text: element.innerText, size: element.matches("h2") ? 30 : strong ? 21 : 15, strong }];
+  }
+  const lines = Array.from(element.children).flatMap(child => child instanceof HTMLElement ? imageLines(child) : []);
+  if (element.matches("header, section, .statement-item, .statement-day-heading")) lines.push({ text: "", size: 10, strong: false });
+  return lines;
+}
+
+async function makeStatementImages(article: HTMLElement) {
+  await document.fonts.ready;
+  const width = 760;
+  const gutter = 30;
+  const scale = 2;
+  const maxHeight = 4800;
+  const canvas = document.createElement("canvas");
+  const pen = canvas.getContext("2d");
+  if (!pen) throw new Error("Canvas unavailable");
+  const font = (line: ImageLine) => `${line.strong ? 650 : 400} ${line.size}px system-ui, sans-serif`;
+  const pages: (ImageLine & { y: number })[][] = [[]];
+  let y = gutter;
+  for (const line of imageLines(article)) {
+    pen.font = font(line);
+    const wrapped: string[] = [];
+    let row = "";
+    for (const word of line.text.match(/\s+|[^\s]+/gu) ?? []) {
+      if (pen.measureText(row + word).width > width - 2 * gutter) {
+        if (row.trim()) wrapped.push(row.trimEnd());
+        row = "";
+        for (const char of word.trimStart()) {
+          if (pen.measureText(row + char).width > width - 2 * gutter) { wrapped.push(row); row = ""; }
+          row += char;
+        }
+      } else if (row || word.trim()) row += word;
+    }
+    wrapped.push(row.trimEnd());
+    for (const text of wrapped) {
+      if (y + line.size * 1.5 > maxHeight - gutter) { pages.push([]); y = gutter; }
+      pages[pages.length - 1].push({ ...line, text, y });
+      y += Math.ceil(line.size * 1.5);
+    }
+  }
+  const images: Blob[] = [];
+  for (const page of pages) {
+    const last = page[page.length - 1];
+    canvas.width = width * scale;
+    canvas.height = (last.y + last.size * 2 + gutter) * scale;
+    pen.scale(scale, scale);
+    pen.fillStyle = "#f7f8f4";
+    pen.fillRect(0, 0, width, canvas.height / scale);
+    pen.textBaseline = "top";
+    for (const line of page) {
+      const track = line.track;
+      if (track) {
+        const inner = width - 2 * gutter;
+        pen.fillStyle = "#dfe8df";
+        pen.fillRect(gutter, line.y, inner, 6);
+        pen.fillStyle = track.negative ? "#9c654e" : "#2d6b58";
+        pen.fillRect(gutter + track.start * inner, line.y, track.width * inner, 6);
+      } else {
+        pen.font = font(line);
+        pen.fillStyle = line.strong ? "#234d41" : "#242d28";
+        pen.fillText(line.text, gutter, line.y);
+      }
+    }
+    images.push(await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => {
+      if (blob) resolve(blob); else reject(new Error("PNG unavailable"));
+    }, "image/png")));
+  }
+  return images;
+}
+
+function ExportableStatement({ report, locale, t }: { report: Statement; locale: Locale; t: T }) {
+  const view = useRef<HTMLDivElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const [images, setImages] = useState<string[]>([]);
+  const urls = useRef<string[]>([]);
+  const revision = useRef(0);
+  useEffect(() => {
+    setImages([]);
+    setBusy(false);
+    setError(false);
+    return () => {
+      revision.current++;
+      urls.current.forEach(url => URL.revokeObjectURL(url));
+      urls.current = [];
+    };
+  }, [report, locale]);
+
+  async function save() {
+    const article = view.current?.querySelector<HTMLElement>(".statement");
+    if (!article || busy) return;
+    const current = revision.current;
+    setBusy(true);
+    setError(false);
+    try {
+      const blobs = await makeStatementImages(article);
+      if (current !== revision.current) return;
+      urls.current.forEach(url => URL.revokeObjectURL(url));
+      urls.current = blobs.map(blob => URL.createObjectURL(blob));
+      setImages(urls.current);
+      if (urls.current.length === 1) {
+        const link = document.createElement("a");
+        link.href = urls.current[0];
+        link.download = "orbit-ledger-report.png";
+        link.click();
+      }
+    } catch {
+      if (current === revision.current) setError(true);
+    } finally {
+      if (current === revision.current) setBusy(false);
+    }
+  }
+
+  return <div className="statement-export" ref={view}>
+    <div className="statement-actions row-gap wrap">
+      <button type="button" className="btn sm" onClick={() => window.print()}><Printer size={14} /> {t("tripPassPrint")}</button>
+      <button type="button" className="btn sm" disabled={busy} onClick={() => void save()}><Download size={14} /> {t(busy ? "reportImageBusy" : "reportImage")}</button>
+      {images.length > 0 && <div className="statement-downloads row-gap wrap">
+        {images.map((url, index) => <a className="btn sm" href={url} download={`orbit-ledger-report-${index + 1}.png`} key={url}>
+          {t(images.length === 1 ? "reportImageAgain" : "reportImagePart", { n: index + 1 })}</a>)}
+      </div>}
+      {error && <span role="alert">{t("reportImageFailed")}</span>}
+    </div>
+    <StatementBody report={report} locale={locale} t={t} />
+  </div>;
+}
+
 export function LedgerReportButton({ book }: { book: LedgerBook }) {
-  const { t } = useApp();
-  const [open, setOpen] = useState(false);
+  const { t, state } = useApp();
+  const [scope, setScope] = useState<string>();
+  const own = book.participants.find(p => p.user_id === state.user?.id);
   return <>
-    <button type="button" className="btn sm ledger-report-button" onClick={() => setOpen(true)}>
-      <FileText size={14} /> {t("reportTitle")}
+    <button type="button" className="btn sm ledger-report-button" onClick={() => setScope("")}>
+      <FileText size={14} /> {t("reportAll")}
     </button>
-    {open && <ReportDialog book={book} close={() => setOpen(false)} />}
+    {own && <button type="button" className="btn sm" onClick={() => setScope(own.member_key)}>
+      <UserRound size={14} /> {t("reportMine")}
+    </button>}
+    {scope !== undefined && <ReportDialog book={book} initialScope={scope} close={() => setScope(undefined)} />}
   </>;
 }
 
-function ReportDialog({ book, close }: { book: LedgerBook; close: () => void }) {
+function ReportDialog({ book, initialScope, close }: { book: LedgerBook; initialScope: string; close: () => void }) {
   const { t, locale } = useApp();
-  const [member, setMember] = useState("");
+  const [member, setMember] = useState(initialScope);
   const names = useRef<Record<string, string>>({});
   const [draftNames, setDraftNames] = useState<Record<string, string>>();
   const [nameError, setNameError] = useState(false);
@@ -144,6 +365,7 @@ function ReportDialog({ book, close }: { book: LedgerBook; close: () => void }) 
   const [notice, setNotice] = useState("");
   const [link, setLink] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [showContext, setShowContext] = useState(false);
   const path = "/api/ledgers/" + book.id + "/report";
   const query = "?member_key=" + encodeURIComponent(member);
 
@@ -155,6 +377,7 @@ function ReportDialog({ book, close }: { book: LedgerBook; close: () => void }) 
     setPreview(undefined);
     setFailure("");
     setNotice("");
+    setShowContext(false);
     setRefresh(n => n + 1);
   }
   useEffect(() => {
@@ -176,9 +399,32 @@ function ReportDialog({ book, close }: { book: LedgerBook; close: () => void }) 
       setDraftNames(undefined);
       setNotice("");
       setFailure("");
+      setShowContext(false);
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) setNameError(true);
       else setFailure("actionFailed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleContext() {
+    if (!preview?.can_share || !member || busy) return;
+    if (showContext) { setShowContext(false); return; }
+    setBusy(true);
+    setFailure("");
+    try {
+      const data = await api<Preview>(path + "/preview", "POST", {
+        member_key: member, public_names: names.current, include_purchase_context: true,
+      });
+      if (data.preview_token !== preview.preview_token) {
+        setFailure("reportChanged");
+        return;
+      }
+      setPreview({ ...preview, purchase_context: data.purchase_context });
+      setShowContext(true);
+    } catch {
+      setFailure("actionFailed");
     } finally {
       setBusy(false);
     }
@@ -251,11 +497,28 @@ function ReportDialog({ book, close }: { book: LedgerBook; close: () => void }) 
           {!!preview.shared_at && <button type="button" className="btn sm" disabled={busy} onClick={() => void updateLink(true)}>{t("reportRevoke")}</button>}
         </div>
         {notice && <span role="status">{t(notice)}</span>}
+        {member && preview.report.kind !== "debt" && <div className="report-owner-context">
+          <button type="button" className="btn sm" disabled={busy} aria-expanded={showContext} onClick={() => void toggleContext()}>
+            {t("reportOwnerContext")}
+          </button>
+          {showContext && <div>
+            <p>{t("reportOwnerContextHint")}</p>
+            {!preview.purchase_context?.length && <p>{t("reportNoOwnerContext")}</p>}
+            {preview.purchase_context?.map(row => {
+              const entry = preview.report.entries[row.index];
+              if (!entry) return null;
+              return <div className="statement-line" key={row.index}>
+                <span>{entry.spent_date} · {entry.title[locale]}</span>
+                <b>{t("reportOriginalAmount", { currency: entry.currency, amount: money(row.amount), n: row.count })}</b>
+              </div>;
+            })}
+          </div>}
+        </div>}
       </div>}
       {failure && <div className="notice warn" role="alert">{t(failure)}
         <button type="button" className="btn sm" onClick={() => load(member)}>{t("entryRefresh")}</button>
       </div>}
-      {preview && <StatementBody report={preview.report} locale={locale} t={t} />}
+      {preview && <ExportableStatement report={preview.report} locale={locale} t={t} />}
     </div>
   </Modal>;
 }
@@ -281,9 +544,8 @@ export function GuestLedgerReport({ token }: { token: string }) {
     <div className="row-gap wrap">
       <strong>Orbit</strong>
       <button type="button" className="btn sm" onClick={() => setLocale(locale === "zh" ? "en" : "zh")}>{locale === "zh" ? "English" : "中文"}</button>
-      {report && <button type="button" className="btn sm" onClick={() => window.print()}><Printer size={14} /> {t("tripPassPrint")}</button>}
     </div>
-    {report && <StatementBody report={report} t={t} locale={locale} />}
+    {report && <ExportableStatement report={report} t={t} locale={locale} />}
     {!report && !failure && <p role="status">{t("loading")}</p>}
     {failure && <p role="alert">{t(failure)} {failure === "actionFailed" && <button type="button" className="btn" onClick={() => setAttempt(n => n + 1)}>{t("entryRefresh")}</button>}</p>}
   </main>;

@@ -115,6 +115,7 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
     <div className="scrim share-scrim" onMouseDown={onClose}>
       <div
         ref={modalRef}
+        tabIndex={-1}
         className="modal share-modal"
         role="dialog"
         aria-modal="true"

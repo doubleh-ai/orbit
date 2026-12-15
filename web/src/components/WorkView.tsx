@@ -19,6 +19,7 @@ import {
   Settings,
   Share2,
   Trash2,
+  UserRoundPlus,
   XCircle,
 } from "lucide-react";
 import { api, ApiError } from "../api";
@@ -56,8 +57,18 @@ export function WorkView() {
     const onPointer = (event: PointerEvent) => {
       if (moreRef.current && !moreRef.current.contains(event.target as Node)) setMoreOpen(false);
     };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMoreOpen(false);
+        moreRef.current?.querySelector("button")?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
     window.addEventListener("pointerdown", onPointer, true);
-    return () => window.removeEventListener("pointerdown", onPointer, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPointer, true);
+    };
   }, [moreOpen]);
   const uid = state.user.id;
   const projects = state.projects.filter((p) => p.domain === "work");
@@ -81,6 +92,7 @@ export function WorkView() {
 
   const [drag, setDrag] = useState<number | null>(null);
   const [over, setOver] = useState<string | null>(null);
+  const reportRequest = useRef(0);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportData, setReportData] = useState<{ report: { markdown: string; engine: string }; stats: { done_count: number; active_count: number; overdue_count: number; focus_min: number } } | null>(null);
@@ -149,18 +161,29 @@ export function WorkView() {
   const move = (id: number, status: Task["status"]) => run(() => api(`/api/tasks/${id}`, "PATCH", { status }));
   const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
 
+  function closeWeeklyReport() {
+    reportRequest.current++;
+    setReportOpen(false);
+    setReportData(null);
+  }
+
   async function openWeeklyReport() {
+    const request = ++reportRequest.current;
+    setReportData(null);
     setReportOpen(true);
     setReportBusy(true);
     try {
       const res = await api<{ report: { markdown: string; engine: string }; stats: { done_count: number; active_count: number; overdue_count: number; focus_min: number } }>(
-        "/api/work/weekly-report", "POST", { days: 7, project_id: project ? project.id : null },
+        "/api/work/weekly-report", "POST", { days: 7, project_id: project?.id ?? null, unassigned_only: scope === "unassigned" },
       );
-      setReportData(res);
+      if (request === reportRequest.current) setReportData(res);
     } catch {
-      toast(t("actionFailed"));
+      if (request === reportRequest.current) {
+        setReportOpen(false);
+        toast(t("actionFailed"));
+      }
     } finally {
-      setReportBusy(false);
+      if (request === reportRequest.current) setReportBusy(false);
     }
   }
 
@@ -307,6 +330,13 @@ export function WorkView() {
 
   const projHealth: ProjectHealth = project?.health ?? "on_track";
   const hasUnassigned = workTasks.some((tk) => tk.project_id == null);
+  const hasChoices = projects.length > 1 || hasUnassigned;
+  const scopeName = project ? b(project.name) : scope === "unassigned" ? t("workNoProject") : t("workAllProjects");
+  function chooseScope(next: string) {
+    setProjectFilter(next);
+    setMilestoneFilter("");
+    setMoreOpen(false);
+  }
 
   // Timeline items: milestones + dated tasks sorted chronologically
   const timelineTasks = [...tasks].filter((tk) => tk.due_date || tk.milestone_id).sort((a, z) => (a.due_date || "9999").localeCompare(z.due_date || "9999"));
@@ -316,41 +346,46 @@ export function WorkView() {
   return (
     <div className="stack-lg work-view">
       {/* Row 1: Unified Project Switcher & Compact Actions */}
-      <section className="toolbar work-projects">
+      <section className="toolbar work-projects" data-aggregate={!project || undefined}>
         <div className="work-switcher">
-          <EntityPicker label={t("navWork")} activeId={project?.id} onPick={(id) => { setProjectFilter(String(id)); setMilestoneFilter(""); }}
-            leading={(projects.length > 1 || hasUnassigned) && <button type="button" className="entity-pill work-all-projects" data-active={scope === "all"}
-              aria-pressed={scope === "all"} onClick={() => { setProjectFilter("all"); setMilestoneFilter(""); }}><span className="entity-pill-name">{t("workAllProjects")}</span></button>}
-            items={projects.map((entry) => ({ id: entry.id, name: b(entry.name), date: entry.target_date || entry.start_date }))} />
-          {hasUnassigned && <button type="button" className="chip pick" data-on={scope === "unassigned"}
-            onClick={() => { setProjectFilter("unassigned"); setMilestoneFilter(""); }}>{t("workNoProject")}</button>}
+          {(projects.length > 0 || hasUnassigned) && <EntityPicker label={t("navWork")} activeId={project?.id}
+            onPick={(id) => chooseScope(String(id))} compactLabel={hasChoices ? scopeName : undefined} maxVisible={hasUnassigned ? 1 : 2}
+            leading={hasChoices && <>
+              <button type="button" className="entity-pill work-all-projects" data-active={scope === "all"}
+                aria-pressed={scope === "all"} onClick={() => chooseScope("all")}><span className="entity-pill-name">{t("workAllProjects")}</span></button>
+              {hasUnassigned && <button type="button" className="entity-pill work-unassigned" data-active={scope === "unassigned"}
+                aria-pressed={scope === "unassigned"} onClick={() => chooseScope("unassigned")}>{t("workNoProject")}</button>}
+            </>}
+            items={projects.map((entry) => ({ id: entry.id, name: b(entry.name), date: entry.target_date || entry.start_date }))} />}
+          <button type="button" className="btn sm work-new-proj-btn" onClick={() => setNewProject(true)}>
+            <Plus size={15} strokeWidth={1.75} /> {t("newProject")}
+          </button>
         </div>
 
-        <div className="row-gap wrap work-top-actions">
-          <button type="button" className="btn sm primary work-new-proj-btn" onClick={() => setNewProject(true)}>
-            <Plus size={14} strokeWidth={1.75} /> {t("newProject")}
-          </button>
-          {project && project.members.length > 0 && (
-            <div className="work-avatar-stack" aria-label={t("inviteTitle")}>
-              {project.members.slice(0, 4).map((m) => (
-                <span
-                  key={m.username}
-                  className="work-avatar-item"
-                  title={`${m.display_name} · ${tzCity(m.timezone, locale)} ${m.timezone.local_time} · ${t(`role_${m.role}`)}`}
-                >
-                  <Monogram name={m.display_name} size={24} />
-                </span>
-              ))}
-              {project.members.length > 4 && (
-                <span className="work-avatar-more tnum">+{project.members.length - 4}</span>
-              )}
-            </div>
-          )}
-          {project && project.role === "owner" && (
-            <button type="button" className="btn sm ghost work-act-2nd" onClick={() => setInvite(true)} title={t("invite")}>
-              <PlusIcon size={13} /> {t("invite")}
-            </button>
-          )}
+        <div className="work-top-actions">
+          <div className="work-collaboration">
+            {project && project.members.length > 0 && (
+              <div className="work-avatar-stack" aria-label={t("inviteTitle")}>
+                {project.members.slice(0, 4).map((m) => (
+                  <span
+                    key={m.username}
+                    className="work-avatar-item"
+                    title={`${m.display_name} · ${tzCity(m.timezone, locale)} ${m.timezone.local_time} · ${t(`role_${m.role}`)}`}
+                  >
+                    <Monogram name={m.display_name} size={24} />
+                  </span>
+                ))}
+                {project.members.length > 4 && (
+                  <span className="work-avatar-more tnum">+{project.members.length - 4}</span>
+                )}
+              </div>
+            )}
+            {project && project.role === "owner" && (
+              <button type="button" className="btn sm ghost work-invite-btn" onClick={() => setInvite(true)} title={t("invite")}>
+                <UserRoundPlus size={15} strokeWidth={1.7} /> {t("invite")}
+              </button>
+            )}
+          </div>
           {project && project.role !== "viewer" && (
             <button
               type="button"
@@ -363,18 +398,19 @@ export function WorkView() {
               {project.share?.enabled && <i className="work-live-dot" aria-hidden="true" />}
             </button>
           )}
-          <button type="button" className="btn sm ghost work-act-2nd" onClick={() => void openWeeklyReport()}>
-            <FileText size={14} strokeWidth={1.65} aria-hidden="true" /> {t("workWeeklyReport")}
+          <button type="button" className="btn sm ghost work-act-2nd work-report-btn" onClick={() => void openWeeklyReport()}
+            aria-label={t("workWeeklyReport")} title={t("workWeeklyReport")}>
+            <FileText size={15} strokeWidth={1.65} aria-hidden="true" /> <span>{t("workWeeklyReport")}</span>
           </button>
           {project && project.role === "owner" && (
             <button
               type="button"
-              className="btn sm ghost work-act-2nd"
+              className="btn sm ghost work-act-2nd work-settings-btn"
               onClick={() => { setConfirmDeleteProj(false); setSettingsOpen(true); }}
               aria-label={t("workProjectSettings")}
               title={t("workProjectSettings")}
             >
-              <Settings size={14} strokeWidth={1.7} /> {t("workProjectSettings")}
+              <Settings size={16} strokeWidth={1.7} />
             </button>
           )}
           <div className="work-more" ref={moreRef}>
@@ -391,11 +427,6 @@ export function WorkView() {
             </button>
             {moreOpen && (
               <div className="td-menu work-more-menu" role="menu">
-                {project && project.role === "owner" && (
-                  <button type="button" role="menuitem" className="td-menu-item" onClick={() => { setMoreOpen(false); setInvite(true); }}>
-                    <PlusIcon size={14} /> <span>{t("invite")}</span>
-                  </button>
-                )}
                 <button type="button" role="menuitem" className="td-menu-item" onClick={() => { setMoreOpen(false); void openWeeklyReport(); }}>
                   <FileText size={14} strokeWidth={1.7} /> <span>{t("workWeeklyReport")}</span>
                 </button>
@@ -417,7 +448,7 @@ export function WorkView() {
         <section className="proj-card work-context-bar" aria-label={t("workCycleVelocity")}>
           <div className="work-context-main">
             <div className="work-context-left">
-              <h2>{project ? b(project.name) : scope === "unassigned" ? t("workNoProject") : t("workAllProjects")}</h2>
+              <h2>{scopeName}</h2>
               {project && (
                 <button
                   type="button"
@@ -899,7 +930,7 @@ export function WorkView() {
       )}
 
       {reportOpen && (
-        <Modal title={t("workWeeklyReport")} closeLabel={t("close")} onClose={() => setReportOpen(false)}>
+        <Modal title={t("workWeeklyReport")} closeLabel={t("close")} onClose={closeWeeklyReport}>
           {reportBusy || !reportData ? (
             <p className="muted">{t("workWeeklyGenerating")}</p>
           ) : (

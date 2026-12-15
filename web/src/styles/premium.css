@@ -618,14 +618,6 @@ html[data-skin="minimal"] .sec-count { background: var(--bg2); color: var(--text
   to { opacity: 0; transform: translateY(-6px) scale(0.97); }
 }
 
-/* ---------- work: mobile overflow menu ---------- */
-.work-more { position: relative; display: none; }
-.work-more-menu { right: 0; left: auto; }
-@media (max-width: 640px) {
-  .work-top-actions .work-act-2nd { display: none !important; }
-  .work-more { display: inline-flex; }
-}
-
 /* ---------- palette: group headers + enter hint ---------- */
 .palette-group {
   padding: 10px 12px 4px;

@@ -1295,7 +1295,6 @@ html.dark:root .trip-desktop-sections .seg button.is-on {
 .ledger-book-toolbar .entity-switcher { display: flex; flex-direction: column; align-items: stretch; flex: 1 1 100%; }
 .ledger-book-toolbar .entity-switcher-items { flex: 0 1 auto; }
 .entity-switcher-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.work-switcher { display: flex; flex: 1 1 440px; flex-wrap: wrap; align-items: center; gap: 7px; min-width: 0; }
 .work-context-main, .work-context-left, .work-telemetry-inline { max-width: 100%; min-width: 0; }
 .work-context-left { flex-basis: 0; }
 @container main-area (min-width: 760px) {
@@ -1311,7 +1310,6 @@ html.dark:root .trip-desktop-sections .seg button.is-on {
   .entity-pill small { display: none; }
   .entity-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .entity-filters > :first-child:nth-last-child(3) { grid-column: 1 / -1; }
-  .work-switcher { flex-basis: 100%; }
 }
 .entity-switcher-items { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); flex: 1 1 auto; }
 .entity-pill { width: 100%; justify-content: flex-start; }
@@ -1346,12 +1344,6 @@ html.dark:root .trip-desktop-sections .seg button.is-on {
 .trip-desktop-nav[data-tracks-visible="false"] .trip-track-expand { max-height: 0; opacity: 0; visibility: hidden; border-bottom: 0; }
 @media (max-width: 639px) {
   .trip-desktop-sections { padding: 4px 3px 2px; }
-  .work-switcher .entity-switcher-items { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); max-height: 114px; }
-  .work-switcher .entity-pill { width: 100%; max-width: none; min-width: 0; }
-  .work-view .work-projects { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .work-switcher { width: 100%; }
-  .work-top-actions { display: flex; align-items: center; gap: 6px; }
-  .work-top-actions .work-avatar-stack { margin-left: auto; }
   .trip-toolbar .entity-switcher-items { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .trip-toolbar .entity-pill { width: 100%; max-width: none; min-width: 0; }
   .trip-toolbar-actions .trip-action-group { grid-template-columns: repeat(2, minmax(0, 1fr)) 36px; }

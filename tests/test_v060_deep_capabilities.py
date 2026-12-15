@@ -223,6 +223,38 @@ def test_wave_c_reflow_dry_run_persistent_ics_and_weekly_report(owner, morning_c
     assert "markdown" in rep.json()["report"]
 
 
+def test_weekly_report_matches_selected_work_scope(owner):
+    from server import seed
+    from server.db import get_db
+
+    uid = owner.get("/api/me").json()["user"]["id"]
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with get_db() as db:
+        pid = seed.add_project(db, uid, "scope", "Scope", "Scope", "", "", "")
+        task = seed.add_task(db, pid, "Scoped", "Scoped", "in_progress")
+        personal = seed.add_task(db, pid, "Personal", "Personal", "in_progress")
+        db.execute("UPDATE tasks SET project_id=NULL WHERE id=?", (personal,))
+        trip = seed.add_project(db, uid, "trip-scope", "Trip", "Trip", "", "", "", domain="trip")
+        seed.add_task(db, trip, "Private trip", "Private trip", "in_progress")
+    for tid, minutes in [(task, 11), (personal, 24)]:
+        owner.post("/api/schedule/focus-sessions", {
+            "title": "Focus", "planned_min": 25, "actual_min": minutes, "status": "completed",
+            "task_id": tid, "started_at": now, "ended_at": now,
+        }).raise_for_status()
+    path = "/api/work/weekly-report"
+    single = owner.post(path, {"project_id": pid}).json()["stats"]
+    assert single["focus_min"] == 11 and single["active_count"] == 1
+    private = owner.post(path, {"unassigned_only": True}).json()["stats"]
+    assert private["focus_min"] == 24
+    assert any("Personal" in title for title in private["active_titles"])
+    assert all("Scoped" not in title for title in private["active_titles"])
+    combined = owner.post(path, {}).json()["stats"]
+    assert combined["focus_min"] >= 35
+    assert all("Private trip" not in title for title in combined["active_titles"])
+    assert owner.post(path, {"project_id": pid, "unassigned_only": True}).status_code == 422
+    assert owner.post(path, {"project_id": trip}).status_code == 404
+
+
 def test_wave_d_proactive_signals_and_live_prism_sync(owner, monkeypatch):
     # Production mode (ORBIT_DEMO=0) prism sync must NOT inject fake CPI/cotton cards
     monkeypatch.setenv("ORBIT_DEMO", "0")

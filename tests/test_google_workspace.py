@@ -1,5 +1,8 @@
 """No provider traffic. Exercise the real Orbit session and CSRF dependencies."""
 import json
+from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -28,6 +31,17 @@ def connect(c, kind, **extra):
     assert r.status_code == 200, r.text
 
 
+@contextmanager
+def as_request(client):
+    from server import config
+    from server.security import token_hash
+    bound = gl.request_session.set(token_hash(client.cookies.get(config.SESSION_COOKIE)))
+    try:
+        yield
+    finally:
+        gl.request_session.reset(bound)
+
+
 def test_scope_and_privacy(client):
     c = client
     assert c.get("/api/google/status").json()["grants"] == []
@@ -43,7 +57,7 @@ def test_scope_and_privacy(client):
     a, b = data["intervals"][0]
     assert b - a == 1800 and "title" not in str(data)
     uid = c.get("/api/me").json()["user"]["id"]
-    with get_db() as db:
+    with get_db() as db, as_request(c):
         assert gl.cached_busy(db, uid, a - 20, a) is False
         assert gl.cached_busy(db, uid, a, b) is True
         assert gl.cached_busy(db, uid, 10, 15) is None
@@ -51,7 +65,7 @@ def test_scope_and_privacy(client):
     c.post("/api/google/manage", json={"action": "pause", "kind": "busy"}).raise_for_status()
     assert c.post("/api/google/day", json=day).status_code == 403
     c.post("/api/google/manage", json={"action": "resume", "kind": "busy"}).raise_for_status()
-    with get_db() as db:
+    with get_db() as db, as_request(c):
         assert gl.cached_busy(db, uid, a, b) is None
     assert c.post("/api/google/day", json=day).status_code == 200
     c.post("/api/google/manage", json={"action": "disconnect"}).raise_for_status()
@@ -150,8 +164,10 @@ def test_session_grants_expire_with_logout_and_busy_converts_zone(client):
     uid = client.get("/api/me").json()["user"]["id"]
     client.post("/api/google/day", json={"day":"2030-04-02","zone":"Asia/Tokyo"}).raise_for_status()
     with get_db() as conn:
-        assert gl.busy_minutes(conn, uid, "2030-04-02", "Asia/Shanghai") == [(1080, 1110)]
-        assert gl.busy_minutes(conn, uid, "2030-04-03", "Asia/Shanghai") == []
+        assert gl.busy_window(conn, uid) is None  # No request in a background job.
+        with as_request(client):
+            assert gl.busy_minutes(conn, uid, "2030-04-02", "Asia/Shanghai") == [(1080, 1110)]
+            assert gl.busy_minutes(conn, uid, "2030-04-03", "Asia/Shanghai") == []
     client.post("/api/auth/logout").raise_for_status()
     with get_db() as conn:
         assert not gl.busy_window(conn, uid)
@@ -174,6 +190,99 @@ def test_disconnect_cancels_inflight_grant(client, monkeypatch):
     monkeypatch.setattr(gl, "request", remote)
     assert client.post("/api/google/finish",json={"state":nonce,"code":"example"}).status_code == 403
     assert client.get("/api/google/status").json()["grants"] == []
+
+
+@pytest.fixture
+def oauth_devices(client, monkeypatch):
+    with TestClient(client.app, base_url="http://localhost") as other:
+        other.headers["X-Orbit-CSRF"] = other.post("/api/auth/demo").json()["csrf"]
+        assert client.get("/api/me").json()["user"]["id"] == other.get("/api/me").json()["user"]["id"]
+        monkeypatch.setenv("ORBIT_DEMO", "0")
+        for key, value in {"CLIENT_ID": "fixture-client", "CLIENT_SECRET": "fixture-secret",
+                           "TOKEN_KEY": Fernet.generate_key().decode(),
+                           "REDIRECT_URI": "http://localhost/api/google/callback"}.items():
+            monkeypatch.setenv("ORBIT_GOOGLE_" + key, value)
+        yield client, other
+
+
+def oauth_form(device, kind):
+    response = device.post("/api/google/begin", json={"kind": kind, "lifetime": "ongoing"})
+    state = parse_qs(urlsplit(response.raise_for_status().json()["url"]).query)["state"][0]
+    return {"state": state, "code": "fixture-code"}
+
+
+def test_new_device_authorization_supersedes_an_exchange_in_progress(oauth_devices, monkeypatch):
+    old, new = oauth_devices
+    entered, respond = Event(), Event()
+
+    def remote(method, url, **kwargs):
+        if url == gl.TOKEN:
+            code = kwargs["data"]["code"]
+            return json.dumps({"access_token": code, "scope": gl.SCOPE + gl.SCOPES["busy"]}).encode()
+        assert url == gl.USER
+        if kwargs["headers"]["Authorization"] == "Bearer older-code":
+            entered.set()
+            assert respond.wait(5)
+        return b'{"sub":"fixture-owner","email":"fixture@example.invalid","email_verified":true}'
+
+    monkeypatch.setattr(gl, "request", remote)
+    form = {**oauth_form(old, "busy"), "code": "older-code"}
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(old.post, "/api/google/finish", json=form)
+        try:
+            assert entered.wait(5)
+            new.post("/api/google/finish", json=oauth_form(new, "busy")).raise_for_status()
+        finally:
+            respond.set()
+        assert pending.result(timeout=5).json() == {"detail": "google_inactive"}
+    assert [grant["kind"] for grant in old.get("/api/google/status").json()["grants"]] == ["busy"]
+
+
+@pytest.mark.parametrize("change", ["remove", "pause_resume", "logout"])
+def test_google_document_result_is_checked_after_provider_reply(oauth_devices, monkeypatch, change):
+    reader, manager = oauth_devices
+    entered, respond = Event(), Event()
+
+    def remote(method, url, **kwargs):
+        if url == gl.TOKEN:
+            return json.dumps({"access_token": "fixture-token", "scope": gl.SCOPE + gl.SCOPES["files"]}).encode()
+        if url == gl.USER:
+            return b'{"sub":"fixture-owner","email":"fixture@example.invalid","email_verified":true}'
+        if url == gw.DRIVE + "test-file":
+            return b'{"id":"test-file","name":"Fixture","mimeType":"application/vnd.google-apps.document"}'
+        assert url == gw.DRIVE + "test-file/export"
+        if not respond.is_set():
+            entered.set()
+            assert respond.wait(5)
+        return b"synthetic document contents"
+
+    monkeypatch.setattr(gl, "request", remote)
+    reader.post("/api/google/finish", json=oauth_form(reader, "files")).raise_for_status()
+    with get_db() as db:
+        grant = db.execute("SELECT * FROM google_grants WHERE kind='files'").fetchone()
+        gl.put(db, grant, "test-durable", "fixture-value", 0)
+        gl.put(db, grant, "test-temporary", "fixture-preview")
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        body = {"file_id": "test-file"}
+        pending = executor.submit(reader.post, "/api/google/file", json=body)
+        try:
+            assert entered.wait(5)
+            if change == "logout":
+                reader.post("/api/auth/logout").raise_for_status()
+            else:
+                for action in (["pause", "resume"] if change == "pause_resume" else ["remove"]):
+                    manager.post("/api/google/manage", json={"kind": "files", "action": action}).raise_for_status()
+        finally:
+            respond.set()
+        reply = pending.result(timeout=5)
+    assert reply.status_code == 403 and reply.json() == {"detail": "google_inactive"}
+    if change == "pause_resume":
+        with get_db() as db:
+            grant = db.execute("SELECT * FROM google_grants WHERE kind='files'").fetchone()
+            assert gl.get(db, grant, "test-durable") == "fixture-value"
+            assert gl.get(db, grant, "test-temporary") is None
+    if change != "remove":
+        assert manager.post("/api/google/file", json=body).json()["text"] == "synthetic document contents"
 
 
 def test_sheet_preview_bound_to_range_and_sharing(client, monkeypatch):
@@ -206,7 +315,8 @@ def test_calendar_unknown_is_not_retried(client, monkeypatch):
     assert calls == [ticket]
 
 
-def test_busy_day_drives_personal_connection_and_revocation_cancels_old_choice(client):
+@pytest.mark.parametrize("lifetime", ["trip", "session"])
+def test_busy_day_drives_personal_connection_and_revocation_cancels_old_choice(client, lifetime):
     from datetime import date, timedelta
     from server import seed
     from uuid import uuid4
@@ -235,10 +345,19 @@ def test_busy_day_drives_personal_connection_and_revocation_cancels_old_choice(c
     client.put(path+"/option",json={"version":changed["version"],"connection_version":changed["connection"]["version"],
                "departure_local":day+"T18:30","arrival_local":day+"T19:15"}).raise_for_status()
     assert current()["proposal"]["conflict"]["google"] is None
-    connect(client,"busy",lifetime="trip",trip_id=trip)
+    connect(client, "busy", lifetime=lifetime, **({"trip_id": trip} if lifetime == "trip" else {}))
     client.post("/api/google/day",json={"day":day,"zone":"Asia/Tokyo"}).raise_for_status()
     option = current()
     assert option["proposal"]["conflict"]["google"] is True
+    peer = TestClient(client.app, base_url="http://localhost")
+    try:
+        peer.headers["X-Orbit-CSRF"] = peer.post("/api/auth/demo").json()["csrf"]
+        assert peer.get("/api/me").json()["user"]["id"] == user["id"]
+        other = peer.get(base).json()["watches"][0]
+        assert other["proposal"]["conflict"]["google"] is (True if lifetime == "trip" else None)
+        assert current()["proposal"]["conflict"]["google"] is True
+    finally:
+        peer.close()
     action = {"version":option["version"],"operation_id":uuid4().hex,"target":option["proposal"]["version"]}
     client.post("/api/google/manage",json={"action":"remove","kind":"busy"}).raise_for_status()
     assert client.post(path+"/apply",json=action).status_code == 409

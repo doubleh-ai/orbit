@@ -98,8 +98,6 @@ def trip_schedule_blocks(db, user_id: int, start_iso: str, end_iso: str, home_tz
     home_zone = ZoneInfo(htz)
     req_start = date.fromisoformat(start_iso)
     req_end = date.fromisoformat(end_iso)
-    pad_start = date.fromordinal(max(date.min.toordinal(), req_start.toordinal() - 2))
-    pad_end = date.fromordinal(min(date.max.toordinal(), req_end.toordinal() + 2))
     rows = db.execute(
         "SELECT t.*, p.start_date, p.timezone AS trip_tz FROM trip_items t "
         "JOIN projects p ON p.id=t.project_id JOIN project_members m ON m.project_id=p.id "
@@ -118,35 +116,43 @@ def trip_schedule_blocks(db, user_id: int, start_iso: str, end_iso: str, home_tz
         try:
             trip_start = date.fromisoformat(r["start_date"])
             item_local_date = trip_start + timedelta(days=max(int(r["day_index"] or 1) - 1, 0))
+            offset = max(int(r["day_offset"] or 0), 0)
         except (ValueError, OverflowError):
             continue
-        if item_local_date < pad_start or item_local_date > pad_end:
+        # A trip can start before the requested week and arrive within it.
+        # Leave two extra civil days for the largest IANA zone differences.
+        if (req_start - item_local_date).days > offset + 2 or (item_local_date - req_end).days > 2:
             continue
         orig_tz = r["origin_tz"] if timezones.valid_tz(r["origin_tz"]) else (r["trip_tz"] if timezones.valid_tz(r["trip_tz"]) else htz)
         dest_tz = r["dest_tz"] if timezones.valid_tz(r["dest_tz"]) else orig_tz
         sh, sm = int(m_start.group(1)), int(m_start.group(2))
         dt_start_local = datetime.combine(item_local_date, time(sh, sm), tzinfo=ZoneInfo(orig_tz))
         m_end = _HHMM_RE.match((r["end_time"] or "").strip())
+        arrival = None
         if m_end:
             eh, em = int(m_end.group(1)), int(m_end.group(2))
             try:
-                arr_date = item_local_date + timedelta(days=max(int(r["day_offset"] or 0), 0))
+                arr_date = item_local_date + timedelta(days=offset)
             except OverflowError:
                 arr_date = item_local_date
             dt_end_local = datetime.combine(arr_date, time(eh, em), tzinfo=ZoneInfo(dest_tz))
-            if dt_end_local <= dt_start_local:
+            if dt_end_local.astimezone(UTC) > dt_start_local.astimezone(UTC):
+                arrival = dt_end_local
+            else:
                 dt_end_local = dt_start_local + timedelta(minutes=60)
         else:
             dt_end_local = dt_start_local + timedelta(minutes=90 if r["kind"] == "transit" else 60)
         dt_start_home = dt_start_local.astimezone(home_zone)
         dt_end_home = dt_end_local.astimezone(home_zone)
-        home_date = dt_start_home.date().isoformat()
-        if not (start_iso <= home_date <= end_iso):
+        # A clock rollback can put an actual arrival before the start on
+        # our single 24-hour wall-clock axis. Keep the elapsed interval visible.
+        if dt_end_home <= dt_start_home:
+            elapsed = dt_end_local.astimezone(UTC) - dt_start_local.astimezone(UTC)
+            dt_end_home = dt_start_home + elapsed
+        first = max(req_start, dt_start_home.date())
+        last = min(req_end, dt_end_home.date())
+        if first > last:
             continue
-        home_start = dt_start_home.strftime("%H:%M")
-        home_end = dt_end_home.strftime("%H:%M") if dt_end_home.date() == dt_start_home.date() else "23:55"
-        if minutes(home_end) < minutes(home_start) + 20:
-            home_end = clock(min(minutes(home_start) + 30, 23 * 60 + 55))
         if orig_tz != htz or dest_tz != htz:
             oc, dc = timezones.city_code(orig_tz), timezones.city_code(dest_tz)
             local_s = dt_start_local.strftime("%H:%M")
@@ -157,13 +163,8 @@ def trip_schedule_blocks(db, user_id: int, start_iso: str, end_iso: str, home_tz
         badge = (r["code_badge"] or "").strip()
         t_zh = f"{badge} · {r['title_zh']}" if badge and badge not in r["title_zh"] else r["title_zh"]
         t_en = f"{badge} · {r['title_en']}" if badge and badge not in r["title_en"] else r["title_en"]
-        blocks.append({
+        item = {
             "id": -int(r["id"]),
-            "date": home_date,
-            "start": home_start,
-            "end": home_end,
-            "start_time": home_start,
-            "end_time": home_end,
             "task_id": None,
             "trip_id": int(r["project_id"]),
             "trip_item_id": int(r["id"]),
@@ -175,7 +176,23 @@ def trip_schedule_blocks(db, user_id: int, start_iso: str, end_iso: str, home_tz
             "source": "trip",
             "agent": "roam",
             "conflict": False,
-        })
+        }
+        if r["kind"] == "transit":
+            # Each date shows the original ticket, including its true duration.
+            item["transit"] = {
+                "departure": dt_start_local.isoformat(timespec="minutes"),
+                "arrival": arrival.isoformat(timespec="minutes") if arrival else None,
+            }
+        # Busy windows are half-open. Midnight ends the previous day at 24:00
+        # without reserving even a minute on the day of arrival. Only the UI
+        # should enlarge short segments to provide a minimum click target.
+        for index in range((last - first).days + 1):
+            day = first + timedelta(days=index)
+            start = dt_start_home.strftime("%H:%M") if day == dt_start_home.date() else "00:00"
+            end = dt_end_home.strftime("%H:%M") if day == dt_end_home.date() else "24:00"
+            if start < end:
+                blocks.append({**item, "date": day.isoformat(), "start": start, "end": end,
+                               "start_time": start, "end_time": end})
     return blocks
 
 

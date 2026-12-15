@@ -2,13 +2,14 @@
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from sqlite3 import Row
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from . import schedule, seed, travel
+from . import schedule, seed, travel, trip_changes
 
 
 def _run_row(row) -> dict:
@@ -154,22 +155,89 @@ def _trip_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
     return None
 
 
-def _stalled_work_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
-    uid = user["id"]
-    cutoff = int(datetime.now(UTC).timestamp()) - 3 * 86400
-    stalled = db.execute(
-        "SELECT t.* FROM tasks t LEFT JOIN projects p ON p.id=t.project_id "
+_STALL_SECONDS = 3 * 86400
+
+
+def _stalled_tasks(db, uid: int, now: int):
+    return db.execute(
+        "SELECT t.id,t.project_id,t.updated_at,t.title_zh,t.title_en FROM tasks t "
+        "LEFT JOIN projects p ON p.id=t.project_id "
         "LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=? "
         "WHERE ((m.role IN ('owner','editor') AND p.domain='work') OR (t.project_id IS NULL AND t.owner_id=?)) "
-        "AND t.status='in_progress' AND t.updated_at>0 AND t.updated_at<? "
-        "ORDER BY t.updated_at ASC, t.id LIMIT 1",
-        (uid, uid, cutoff),
-    ).fetchone()
-    if stalled:
-        days_idle = max(3, int((int(datetime.now(UTC).timestamp()) - int(stalled["updated_at"])) // 86400))
+        "AND t.status='in_progress' AND t.updated_at>0 AND t.updated_at<=? "
+        "ORDER BY t.updated_at, t.id", (uid, uid, now - _STALL_SECONDS),
+    )
+
+
+def _stall_key(task: Row) -> str:
+    # An edit ends a stall. Midnight and time zone changes do not.
+    return f"stalled_task:{task['id']}:v{task['updated_at']}"
+
+
+def _stall_title(task: Row, now: int) -> tuple[str, str]:
+    days = (now - task["updated_at"]) // 86400
+    return f"「{task['title_zh']}」已停滞 {days} 天", f"“{task['title_en']}” stalled for {days}d"
+
+
+def reconcile_stalled(db, user_id: int) -> int:
+    """Repair old date-keyed reminders under the same write lock as wake/decide/inspection."""
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    rows = db.execute("""
+        SELECT id,project_id,status,title_zh,title_en,created_at,snooze_count,payload_json,
+               CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.duty_key') END AS signal
+        FROM triage_items WHERE user_id=? AND kind='duty_reminder' AND signal GLOB 'stalled_task:*'
+        ORDER BY status IN ('approved','dismissed') DESC, status='snoozed' DESC, snooze_count DESC, id
+    """, (user_id,)).fetchall()
+    if not rows:
+        return 0
+    now = int(datetime.now(UTC).timestamp())
+    tasks = {task["id"]: task for task in _stalled_tasks(db, user_id, now)}
+    before = db.total_changes
+    retained = set()
+    for row in rows:
+        match = re.fullmatch(r"stalled_task:([0-9]+):(?:v([0-9]+)|[0-9]{4}-[0-9]{2}-[0-9]{2})", row["signal"])
+        if not match:
+            continue
+        task = tasks.get(int(match[1]))
+        active = row["status"] in ("pending", "snoozed")
+        # An old date key belongs to this episode only if the task was already
+        # stalled when the card was created. Never carry a decision past an edit.
+        current = task and task["project_id"] == row["project_id"] and (
+            int(match[2]) == task["updated_at"] if match[2]
+            else row["created_at"] >= task["updated_at"] + _STALL_SECONDS
+        )
+        if not current or task["id"] in retained:
+            if active:
+                # Match expiration semantics, leaving prior runs and explicit decisions intact.
+                db.execute("""UPDATE triage_items SET status='dismissed',wake_at=NULL,focus_after=NULL,missed=0,
+                              payload_json=json_remove(payload_json,'$.duty_key') WHERE id=? AND user_id=?""",
+                           (row["id"], user_id))
+            continue
+        retained.add(task["id"])
+        key = _stall_key(task)
+        payload = json.loads(row["payload_json"])
+        title = (row["title_zh"], row["title_en"])
+        updated = _stall_title(task, now) if active else title
+        if row["signal"] != key or payload.get("task_id") != task["id"] or updated != title:
+            db.execute("""UPDATE triage_items SET title_zh=?,title_en=?,
+                          payload_json=json_set(payload_json,'$.duty_key',?,'$.task_id',?) WHERE id=? AND user_id=?""",
+                       (*updated, key, task["id"], row["id"], user_id))
+    return db.total_changes - before
+
+
+def _stalled_work_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
+    uid, now = user["id"], int(local_now.timestamp())
+    # A handled oldest task must not starve the next independent task.
+    known = {row[0] for row in db.execute(
+        "SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.duty_key') END AS signal "
+        "FROM triage_items WHERE user_id=? AND kind='duty_reminder' AND signal GLOB 'stalled_task:*'", (uid,),
+    )}
+    for stalled in _stalled_tasks(db, uid, now):
+        if _stall_key(stalled) in known:
+            continue
         return DutySignal(
-            f"stalled_task:{stalled['id']}:{local_now.date().isoformat()}",
-            (f"「{stalled['title_zh']}」已停滞 {days_idle} 天", f"“{stalled['title_en']}” stalled for {days_idle}d"),
+            _stall_key(stalled), _stall_title(stalled, now),
             ("该进行中任务连续多日无更新，建议拆分子任务或调整排期。",
              "This in-progress task has had no update for days. Consider breaking it down or re-scoping."),
             stalled,
@@ -247,7 +315,7 @@ def retire_stale_snoozes(db, user_id: int) -> int:
 
 def wake_due_items(db, user_id: int, focus_end: int | None = None) -> int:
     # Do not wake an old or withdrawn request. Keep its triggering instant for overdue receipts.
-    retired = retire_stale_snoozes(db, user_id)
+    retired = reconcile_stalled(db, user_id) + retire_stale_snoozes(db, user_id)
     return retired + db.execute(
         "UPDATE triage_items SET status='pending',missed=coalesce(wake_at<unixepoch()-60,0),focus_after=NULL "
         "WHERE user_id=? AND status='snoozed' AND (wake_at<=unixepoch() OR focus_after<=?)",
@@ -345,6 +413,8 @@ def _run_agent(db, user: Row, agent: Row, day: str, local_now: datetime, signal:
         if _has_current_proposal(db, user, local_now, signal):
             return None
         payload = {"duty_key": signal.key}
+        if signal.key.startswith("stalled_task:"):
+            payload["task_id"] = signal.task["id"]
         if signal.slot is not None:
             task, slot = signal.task, signal.slot
             payload.update(date=day, start=slot["start"], end=slot["end"], block_kind="focus", task_id=task["id"],
@@ -536,6 +606,13 @@ def reverse_run_action(db, user_id: int, payload: dict) -> None:
     elif kind == "restore_trip_item":
         item_id = payload.get("item_id")
         prev = payload.get("prev") or {}
+        if transit_version := payload.get("applied_transit_version"):
+            prior_leg = db.execute(f"SELECT * FROM trip_items WHERE id=? AND {_MEMBER_SCOPE}", (item_id, user_id)).fetchone()
+            if not prior_leg:
+                raise ValueError("trip item is no longer available to undo")
+            prior_trip = db.execute("SELECT * FROM projects WHERE id=?", (prior_leg["project_id"],)).fetchone()
+            if trip_changes.transit_version(prior_leg, prior_trip) != transit_version:
+                raise ValueError("itinerary changed; compare before undoing")
         if "applied_address" in payload and not _restore_trip_address(db, user_id, payload):
             raise ValueError("address or trip access changed; refresh before undoing")
         old_day = prev["day_index"]
@@ -559,6 +636,8 @@ def reverse_run_action(db, user_id: int, payload: dict) -> None:
                        (old_day + prev["end_day"] - prev["day_index"], item_id))
         if "travelers_json" in prev:
             db.execute("UPDATE trip_items SET travelers_json=? WHERE id=?", (prev["travelers_json"] or "[]", item_id))
+        if transit_version:
+            trip_changes.after_edit(db, prior_leg, prior_trip)
     elif kind == "restore_deleted_trip_item":
         from . import trash
 

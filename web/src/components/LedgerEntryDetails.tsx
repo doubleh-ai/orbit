@@ -5,6 +5,7 @@ import { useApp } from "../ctx";
 import { CATEGORIES, CURRENCIES, SPLIT_MODES, computeCross } from "../ledgerFields";
 import type { LedgerBook, LedgerEntryDetailsItem, LedgerSplitMode } from "../types";
 import { DatePill, Modal, Select } from "../ui";
+import { DeferShares, ExpenseNote, ExpenseStatus, ItemEditor, StageChoice } from "./ExpenseWorkflow";
 import "../styles/ledger-details.css";
 
 export function EntryLink({ title, onOpen }: { title: string; onOpen: () => void }) {
@@ -20,7 +21,7 @@ const entryPath = (ledger: number, entry: number) => "/api/ledgers/" + ledger + 
 export function LedgerEntryDetails({ book, entryId, onClose }: { book: LedgerBook; entryId: number; onClose: () => void }) {
   const { locale, t, reload, toast } = useApp();
   const [entry, setEntry] = useState<Entry>();
-  const [editing, setEditing] = useState(false);
+  const [mode, setMode] = useState<"view" | "edit" | "confirm" | "items" | "discard">("view");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -33,7 +34,7 @@ export function LedgerEntryDetails({ book, entryId, onClose }: { book: LedgerBoo
   }, [path, attempt]);
 
   function refresh() {
-    setEditing(false);
+    setMode("view");
     setFailure("");
     setEntry(undefined);
     setAttempt(n => n + 1);
@@ -47,8 +48,8 @@ export function LedgerEntryDetails({ book, entryId, onClose }: { book: LedgerBoo
     try {
       const updated = await api<Entry>(path, "PATCH", { ...patch, base_version: entry.version });
       setEntry(updated);
-      setEditing(false);
-      toast(t("entrySaved"));
+      setMode("view");
+      toast(t(updated.stage === "estimate" ? "expenseEstimateSaved" : estimate ? "ledgerSavedToast" : "entrySaved"), { dismissOnAction: true });
       await reload().catch(() => toast(t("entryReloadFailed")));
     } catch (err) {
       setFailure(err instanceof ApiError && err.status === 409 ? "entryConflict"
@@ -60,24 +61,44 @@ export function LedgerEntryDetails({ book, entryId, onClose }: { book: LedgerBoo
   }
 
   const payment = entry?.entry_type === "settlement";
+  const estimate = entry?.stage === "estimate";
   const refund = !!entry?.refund_of;
   const original = entry?.currency !== book.base_currency;
   const blocked = ["entryConflict", "entryUnavailable", "ledgerEntryUnconfirmed"].includes(failure);
-  return <Modal title={t(editing ? "ledgerEditExpense" : "entryDetails")} closeLabel={t("close")} onClose={() => { if (!busy) onClose(); }}>
+  const cancel = () => { setMode("view"); if (!blocked) setFailure(""); };
+  async function discard() {
+    if (busy || !entry || !estimate || blocked) return;
+    setBusy(true);
+    try {
+      await api(path + "?version=" + encodeURIComponent(entry.version), "DELETE");
+      toast(t("expenseDiscardDone"), { dismissOnAction: true });
+      onClose();
+      await reload().catch(() => toast(t("entryReloadFailed")));
+    } catch (error) {
+      setFailure(error instanceof ApiError && error.status === 409 ? "entryConflict" : "entryUnavailable");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const titles = { view: "entryDetails", edit: "ledgerEditExpense", confirm: "expenseConfirm", items: "expenseItemize", discard: "expenseDiscard" };
+  return <Modal title={t(titles[mode])} closeLabel={t("close")} onClose={() => { if (!busy) onClose(); }}>
     <div className="stack ledger-detail">
       {!entry && !failure && <p role="status">{t("loading")}</p>}
-      {entry && !editing && <>
+      {entry && (mode === "view" || mode === "discard") && <>
         <div className="entry-summary">
           <small>{entry.spent_date} · {t(payment ? "ledgerSettlementTag" : refund ? "entryRefund" : `ledgerCat_${entry.category}`)}</small>
           <strong>{entry.title[locale]}</strong>
-          <b className="tnum">{entry.currency} {entry.amount.toFixed(2)}</b>
+          <b className="tnum">{estimate && t("expenseApprox")}{entry.currency} {entry.amount.toFixed(2)}</b>
+          <ExpenseStatus entry={entry} />
+          {entry.estimated_amount != null && <small>{t("expenseRecordedEstimate")} · {entry.estimated_currency ?? entry.currency} {entry.estimated_amount.toFixed(2)}</small>}
           {original && <small className="tnum">{book.base_currency} {entry.amount_base.toFixed(2)} · {t("ledgerFxRate")} {entry.fx_rate_to_base}</small>}
           {!!entry.refunded && <small>{t("ledgerRefunded")} {entry.currency} {entry.refunded.toFixed(2)}</small>}
         </div>
         <div className="entry-line"><span>{t(refund ? "entryRefundTo" : "ledgerPayer")}</span><strong>{entry.payer_name}</strong></div>
-        <div className="entry-line"><strong>{t(payment ? "entryRecipient" : refund ? "entryRefundSplit" : "tripExpenseOwed")}</strong>
+        {estimate || entry.allocation_pending ? <small className="muted">{t(estimate ? "expenseEstimateHint" : "expenseDeferredHint")}</small>
+        : <div className="entry-line"><strong>{t(payment ? "entryRecipient" : refund ? "entryRefundSplit" : "tripExpenseOwed")}</strong>
           {!payment && <span className="muted small">{t(`ledgerSplit_${entry.split_mode}`)}</span>}
-        </div>
+        </div>}
         {Object.entries(entry.owed).map(([key, amount]) =>
           <div key={key} className="entry-line">
             <span>{book.participants.find(person => person.member_key === key)?.display_name ?? key}</span>
@@ -85,13 +106,35 @@ export function LedgerEntryDetails({ book, entryId, onClose }: { book: LedgerBoo
               {original && <small>{book.base_currency} {entry.owed_base[key].toFixed(2)}</small>}
             </span>
           </div>)}
-        {entry.note && <p className="small">{entry.note}</p>}
-        {entry.can_edit ? <button type="button" className="btn primary" disabled={busy} onClick={() => setEditing(true)}>
-          <Pencil size={15} /> {t("ledgerEditExpense")}
-        </button> : <p className="muted small">{t(refund || entry.refunded || payment ? "entryLocked" : "entryReadOnly")}</p>}
+        {!!entry.items?.length && <div className="entry-parts">
+          <strong className="small">{t("expenseItemCount", { n: entry.items.length })}</strong>
+          {entry.items.map((item, i) => <div key={i} className="entry-line">
+            <span>{item.title}<small>{t(`ledgerCat_${item.category}`)}</small></span>
+            <strong className="tnum">{entry.currency} {item.amount.toFixed(2)}</strong>
+          </div>)}
+        </div>}
+        {entry.note && <p className="small entry-note-text"><strong>{t("entryNote")}</strong>　{entry.note}</p>}
+        {mode === "discard" ? <>
+          <p>{t("expenseDiscardAsk")}</p>
+          <div className="row-gap end">
+            <button className="btn" type="button" onClick={cancel} disabled={busy}>{t("cancel")}</button>
+            <button className="btn trip-danger entry-discard-confirm" type="button" onClick={() => void discard()} disabled={busy || blocked}>{t("expenseDiscard")}</button>
+          </div>
+        </> : entry.can_edit ? <div className="entry-actions">
+          {estimate ? <button type="button" className="btn primary entry-confirm" disabled={busy || blocked}
+            onClick={() => setMode("confirm")}>{t("expenseConfirm")}</button>
+          : <button type="button" className={"btn entry-itemize" + (entry.stage === "itemizing" ? " primary" : "")}
+            disabled={busy || blocked} onClick={() => setMode("items")}>{t(entry.items?.length ? "expenseEditItems" : "expenseItemize")}</button>}
+          <button type="button" className={"btn" + (estimate || entry.stage === "itemizing" ? "" : " primary")} disabled={busy || blocked} onClick={() => setMode("edit")}>
+            <Pencil size={15} /> {t("ledgerEditExpense")}
+          </button>
+          {estimate && entry.can_delete && <button type="button" className="btn ghost entry-discard" disabled={busy || blocked}
+            onClick={() => setMode("discard")}>{t("expenseDiscard")}</button>}
+        </div> : <p className="muted small">{t(refund || entry.refunded || payment ? "entryLocked" : "entryReadOnly")}</p>}
       </>}
-      {entry && editing && <EntryEditor book={book} entry={entry} busy={busy} blocked={blocked} save={save}
-        cancel={() => { setEditing(false); if (!blocked) setFailure(""); }} />}
+      {entry && mode === "items" && <ItemEditor entry={entry} save={save} busy={busy} blocked={blocked} cancel={cancel} />}
+      {entry && (mode === "edit" || mode === "confirm") && <EntryEditor book={book} entry={entry} busy={busy}
+        blocked={blocked} save={save} cancel={cancel} confirming={mode === "confirm"} />}
       {failure && <div className="notice warn" role="alert">{t(failure)}
         {blocked && <button type="button" className="btn sm" onClick={refresh}>{t("entryRefresh")}</button>}
       </div>}
@@ -103,11 +146,13 @@ const positive = (text: string, decimals: number) => /^(?:\d+\.?\d*|\.\d+)$/.tes
   && (text.split(".")[1]?.length ?? 0) <= decimals && +text > 0 && +text <= 100_000_000;
 const decimal = (value: string) => value.trim().replace(",", ".");
 
-function EntryEditor({ book, entry, save, cancel, busy, blocked }: {
+function EntryEditor({ book, entry, save, cancel, busy, blocked, confirming }: {
+  confirming: boolean;
   book: LedgerBook; entry: Entry; save: (patch: Record<string, unknown>) => Promise<void>;
   cancel: () => void; busy: boolean; blocked: boolean;
 }) {
   const { t, locale, state } = useApp();
+  const members = book.participants.filter(p => !p.historical);
   const [initialTitle] = useState(entry.title[locale]);
   const [title, setTitle] = useState(initialTitle);
   const [date, setDate] = useState(entry.spent_date);
@@ -117,8 +162,12 @@ function EntryEditor({ book, entry, save, cancel, busy, blocked }: {
   const [rate, setRate] = useState(String(entry.fx_rate_to_base));
   const [category, setCategory] = useState(entry.category);
   const [payer, setPayer] = useState(entry.payer_key);
+  const [stage, setStage] = useState(confirming ? "posted" as const : entry.stage ?? "posted");
+  const [pending, setPending] = useState(confirming ? members.length > 1 : !!entry.allocation_pending);
+  const unallocated = pending || stage === "estimate";
+  const belowItems = (entry.items ?? []).reduce((sum, i) => sum + Math.round(i.amount * 100), 0) > Math.round(+amount * 100);
   const [mode, setMode] = useState(entry.split_mode);
-  const [selected, setSelected] = useState(entry.beneficiaries);
+  const [selected, setSelected] = useState(entry.beneficiaries.length ? entry.beneficiaries : members.map(p => p.member_key));
   const [exact, setExact] = useState<Record<string, string>>(() =>
     Object.fromEntries(Object.entries(entry.owed).map(([key, value]) => [key, String(value)])));
   const [shares, setShares] = useState<Record<string, string>>(() =>
@@ -128,8 +177,8 @@ function EntryEditor({ book, entry, save, cancel, busy, blocked }: {
   const splits = weighted ? Object.fromEntries(selected.map(key => [key, Number(values[key])])) : {};
   const left = Math.round(+amount * 100) - selected.reduce((sum, key) => sum + Math.round(Number(exact[key] || 0) * 100), 0);
   const valid = title.trim() && date && payer && positive(amount, 2) && positive(rate, 12) && +rate <= 1_000_000
-    && selected.length && (!weighted || selected.every(key => positive(values[key] ?? "", mode === "exact" ? 2 : 4)))
-    && (mode !== "exact" || left === 0);
+    && !belowItems && (unallocated || (selected.length && (!weighted || selected.every(key => positive(values[key] ?? "", mode === "exact" ? 2 : 4)))
+    && (mode !== "exact" || left === 0)));
 
   function changeCurrency(next: string) {
     setCurrency(next);
@@ -141,6 +190,9 @@ function EntryEditor({ book, entry, save, cancel, busy, blocked }: {
 
   // Preserve both translations and legacy split rules when only unrelated fields changed.
   const patch: Record<string, unknown> = {};
+  if (confirming) Object.assign(patch, { stage, amount: +amount });
+  else if (stage !== entry.stage && entry.stage) patch.stage = stage;
+  if (confirming || pending !== !!entry.allocation_pending) patch.allocation_pending = pending;
   if (title.trim() !== initialTitle.trim()) patch.title = title.trim();
   if (note !== entry.note) patch.note = note;
   if (date !== entry.spent_date) patch.spent_date = date;
@@ -149,15 +201,20 @@ function EntryEditor({ book, entry, save, cancel, busy, blocked }: {
   if (+amount !== entry.amount) patch.amount = +amount;
   if (currency !== entry.currency) patch.currency = currency;
   if (currency !== entry.currency || +rate !== entry.fx_rate_to_base) patch.fx_rate_to_base = +rate;
-  if (mode !== entry.split_mode || selected.length !== entry.beneficiaries.length ||
+  if (!unallocated && (confirming || entry.allocation_pending || mode !== entry.split_mode || selected.length !== entry.beneficiaries.length ||
       selected.some(key => !entry.beneficiaries.includes(key) ||
         (weighted && splits[key] !== (mode === "exact" ? entry.owed[key] : entry.splits[key]))) ||
-      (mode === "exact" && +amount !== entry.amount)) {
+      (mode === "exact" && +amount !== entry.amount))) {
     Object.assign(patch, { split_mode: mode, beneficiaries: selected, splits });
   }
   const canSave = !!valid && !busy && !blocked && Object.keys(patch).length > 0;
   return <form className="stack" onSubmit={e => { e.preventDefault(); if (canSave) void save(patch); }}>
     <fieldset className="entry-editor" disabled={busy}>
+      {(confirming || (entry.stage === "itemizing" && !entry.items?.length)) &&
+        <StageChoice value={stage} onChange={setStage} actualOnly />}
+      {confirming && <>
+        <small className="muted">{t("expenseRecordedEstimate")} · {entry.currency} {entry.amount.toFixed(2)}</small>
+      </>}
       <label className="field">{t("ledgerItemTitle")}
         <input required maxLength={100} value={title} onChange={e => setTitle(e.target.value)} />
       </label>
@@ -169,6 +226,7 @@ function EntryEditor({ book, entry, save, cancel, busy, blocked }: {
           <Select ariaLabel={t("ledgerCurrency")} value={currency} onChange={changeCurrency} options={CURRENCIES.map(cur => ({ value: cur, label: cur }))} />
         </div>
       </div>
+      {belowItems && <small role="alert">{t("expenseBelowItems")}</small>}
       {currency !== book.base_currency && <label className="field">{t("ledgerFxRate")} · 1 {currency} → {book.base_currency}
         <input required inputMode="decimal" value={rate} onChange={e => setRate(decimal(e.target.value))} />
       </label>}
@@ -181,19 +239,22 @@ function EntryEditor({ book, entry, save, cancel, busy, blocked }: {
         </div>
         <div className="field">{t("ledgerPayer")}
           <Select ariaLabel={t("ledgerPayer")} value={payer} onChange={setPayer}
-            options={book.participants.map(p => ({ value: p.member_key, label: p.display_name }))} />
+            options={book.participants.filter(p => !p.historical || p.member_key === payer)
+              .map(p => ({ value: p.member_key, label: p.display_name }))} />
         </div>
-        <div className="field">{t("ledgerSplitMode")}
+        {!unallocated && <div className="field">{t("ledgerSplitMode")}
           <Select ariaLabel={t("ledgerSplitMode")} value={mode} options={SPLIT_MODES.map(value => ({ value, label: t(`ledgerSplit_${value}`) }))}
             onChange={value => {
               setMode(value as LedgerSplitMode);
               if (value === "reimburse") setSelected(keys => keys.filter(k => k !== payer));
             }} />
-        </div>
+        </div>}
       </div>
-      <div>
+      {stage !== "estimate" && (members.length > 1 || pending) && <DeferShares checked={pending} change={setPending} />}
+      {!unallocated && <div>
         <strong className="small">{t("ledgerParticipants")}</strong>
-        {book.participants.map(({ member_key: key, display_name: name }) => <div className="entry-line" key={key}>
+        {book.participants.filter(p => !p.historical || selected.includes(p.member_key))
+          .map(({ member_key: key, display_name: name }) => <div className="entry-line" key={key}>
           <label><input type="checkbox" checked={selected.includes(key)} onChange={e =>
             setSelected(e.target.checked ? [...selected, key] : selected.filter(k => k !== key))} /> {name}</label>
           {weighted && selected.includes(key) && <input aria-label={name + " · " + (mode === "shares" ? t("ledgerSplit_shares") : currency)}
@@ -203,12 +264,12 @@ function EntryEditor({ book, entry, save, cancel, busy, blocked }: {
         {!selected.length && <p className="small" role="status">{t("entrySelectMember")}</p>}
         {mode === "exact" && Number.isFinite(left) && <p className="small tnum" role="status">
           {t(left < 0 ? "entryOver" : "entryRemaining")} {currency} {(Math.abs(left) / 100).toFixed(2)}</p>}
-      </div>
-      <label className="field">{t("entryNote")}<textarea rows={2} maxLength={300} value={note} onChange={e => setNote(e.target.value)} /></label>
+      </div>}
+      <ExpenseNote value={note} onChange={setNote} showLabel />
     </fieldset>
     <div className="row-gap end">
       <button type="button" className="btn" onClick={cancel} disabled={busy}>{t("cancel")}</button>
-      <button type="submit" className="btn primary" disabled={!canSave}>{t("save")}</button>
+      <button type="submit" className="btn primary" disabled={!canSave}>{t(confirming ? stage === "itemizing" ? "expenseSaveTotal" : "expenseConfirm" : "save")}</button>
     </div>
   </form>;
 }

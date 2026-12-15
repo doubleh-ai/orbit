@@ -68,6 +68,33 @@ def project_ids(state):
     return {p["slug"]: p["id"] for p in state["projects"]}
 
 
+def test_transit_keeps_ticket_clocks_separate_from_calendar_geometry(owner):
+    from server import db, schedule, seed
+
+    uid = owner.get("/api/state").json()["user"]["id"]
+    day = "2031-01-12"
+    with db.get_db() as conn:
+        pid = seed.add_project(conn, uid, "ticket-clocks", "跨时区", "Ticket", "", "", "",
+                               domain="trip", tz="Asia/Tokyo", start=day, end="2031-01-13")
+        for badge, start, end, offset in (
+            ("test1", "20:10", "23:20", 0),
+            ("test2", "23:00", "02:00", 1),
+            ("test3", "11:15", "", 0),
+            ("test4", "10:20", "09:30", 0),
+        ):
+            seed.add_trip_item(conn, pid, "transit", "东京 → 杭州", "Tokyo → Hangzhou",
+                               start=start, end=end, badge=badge, origin_tz="Asia/Tokyo",
+                               dest_tz="Asia/Shanghai", offset=offset)
+        blocks = {b["badge"]: b for b in schedule.trip_schedule_blocks(conn, uid, day, day, "Asia/Shanghai")}
+    assert (blocks["test1"]["start"], blocks["test1"]["end"]) == ("19:10", "23:20")
+    assert blocks["test1"]["transit"] == {
+        "departure": day + "T20:10+09:00", "arrival": day + "T23:20+08:00",
+    }
+    assert blocks["test2"]["transit"]["arrival"] == "2031-01-13T02:00+08:00"
+    assert blocks["test3"]["transit"]["arrival"] is None
+    assert blocks["test4"]["transit"]["arrival"] == day + "T09:30+08:00"
+
+
 def test_only_versioned_public_bundles_are_immutable():
     import asyncio
     from fastapi import Request, Response

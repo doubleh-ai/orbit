@@ -10,6 +10,7 @@ from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import expense_split
 from .db import get_db
 from .debt import cents
 from .security import new_token, token_hash
@@ -21,6 +22,10 @@ class PreviewRequest(BaseModel):
     public_names: dict[Annotated[str, Field(max_length=128)], Annotated[str, Field(max_length=32)]] = Field(
         default_factory=dict, max_length=100,
     )
+
+
+class OwnerPreviewRequest(PreviewRequest):
+    include_purchase_context: bool = False
 
 
 class ShareRequest(PreviewRequest):
@@ -56,15 +61,27 @@ def _public_labels(participants, public_names):
         names[person["member_key"]] = label
         used.add(label.casefold())
 
-    # Some settlement titles are generated from the accounts' default labels.
-    aliases = {k.casefold(): v for k, v in names.items() if k and k.casefold() != v.casefold()}
-    handles = re.compile(r"(?<![a-z0-9_.-])@?(" + "|".join(map(re.escape, aliases)) + r")(?![a-z0-9_.-])",
-                         re.IGNORECASE | re.ASCII) if aliases else None
+    aliases = defaultdict(set)
+    for person in participants:
+        key = person["member_key"]
+        for alias in (key, person["display_name"], names[key]):
+            if alias.strip().lstrip("@"):
+                aliases[alias.strip().lstrip("@").casefold()].add(key)
+
+    ascii_word = re.compile(r"[a-z0-9_]")
+    patterns = []
+    for alias in sorted(aliases, key=len, reverse=True):
+        left = r"(?<![a-zA-Z0-9_])" if ascii_word.fullmatch(alias[0]) else ""
+        right = r"(?![a-zA-Z0-9_])" if ascii_word.fullmatch(alias[-1]) else ""
+        patterns.append(left + "@?" + re.escape(alias) + right)
+    handles = re.compile("|".join(patterns), re.IGNORECASE) if patterns else None
 
     def title(text, visible=None):
         def replace(match):
-            label = aliases[match[1].casefold()]
-            return label if visible is None or label in visible else "…"
+            keys = aliases.get(match[0].lstrip("@").casefold(), set())
+            if len(keys) != 1 or (visible is not None and keys - visible):
+                return "…"
+            return names[next(iter(keys))]
 
         return {lang: handles.sub(replace, text[lang]) if handles else text[lang] for lang in ("zh", "en")}
 
@@ -72,15 +89,16 @@ def _public_labels(participants, public_names):
 
 
 def _columns():
-    return dict.fromkeys(("paid", "owed", "refunded", "refund_share", "settled_out", "settled_in"), 0)
+    return dict.fromkeys(("paid", "owed", "refunded", "refund_share", "settled_out", "settled_in", "pending"), 0)
 
 
 def _amounts(row):
-    net = row["paid"] - row["refunded"] - row["owed"] + row["refund_share"] + row["settled_out"] - row["settled_in"]
-    return {**{k: v / 100 for k, v in row.items()}, "net": net / 100}
+    net = (row["paid"] - row["pending"] - row["refunded"] - row["owed"]
+           + row["refund_share"] + row["settled_out"] - row["settled_in"])
+    return {**{k: v / 100 for k, v in row.items() if k != "pending" or v}, "net": net / 100}
 
 
-def _statement(book, member_key, public_names):
+def _statement(book, member_key, public_names, purchase_context=None):
     """Use the ledger's locked allocations and suggestions, never today's FX or a second split."""
     names, title = _public_labels(book["participants"], public_names)
     if member_key and member_key not in names:
@@ -90,12 +108,21 @@ def _statement(book, member_key, public_names):
     currencies = defaultdict(_columns)
     categories = defaultdict(int)
     rows = []
+    related = {member_key}
+    member_categories = expense_split.category_amounts(book["entries"], member_key) if member_key else None
     for entry in book["entries"]:
+        if entry["stage"] == "estimate":
+            continue
+        pending = entry["allocation_pending"]
         payer = entry["payer_key"]
         own_payment = payer in people
         owed, owed_base = entry["owed"], entry["owed_base"]
         if not own_payment and not (owed.get(member_key) or owed_base.get(member_key)):
             continue
+        if member_key:
+            related.add(payer)
+            if own_payment:
+                related.update(key for key, value in owed_base.items() if value)
         transfer = entry["entry_type"] == "settlement"
         refund = bool(entry["refund_of"]) or entry["amount"] < 0
         category = entry["category"]
@@ -105,37 +132,54 @@ def _statement(book, member_key, public_names):
             field = "settled_out" if transfer else "refunded" if refund else "paid"
             currency[field] += cents(amount)
             people[payer][field] += cents(base)
+            if pending:
+                currency["pending"] += cents(amount)
+                people[payer]["pending"] += cents(base)
         else:
             # A beneficiary sees their own charges, never the group's purchase price.
             amount, base = abs(owed[member_key]), abs(owed_base[member_key])
+            if purchase_context is not None and not transfer and not refund and book["kind"] != "debt":
+                purchase_context.append({"index": len(rows), "amount": abs(entry["amount"]), "count": len(owed)})
 
+        if not transfer:
+            totals_by_category = member_categories[entry["id"]] if member_key else entry["category_base"]
+            for label, subtotal in totals_by_category.items():
+                categories[label] += cents(subtotal)
         shares = []
         for key, value in owed.items():
             if key in people:
                 field = "settled_in" if transfer else "refund_share" if refund else "owed"
                 currency[field] += abs(cents(value))
                 people[key][field] += abs(cents(owed_base[key]))
-                if not transfer:
-                    categories[category] += cents(owed_base[key])
             elif not transfer and book["kind"] != "debt":
                 continue
             # A direct repayment/advance needs the other party, even in a personal statement.
-            shares.append({"name": names[key], "amount": abs(value), "amount_base": abs(owed_base[key])})
+            share = {"name": names[key], "amount": abs(value), "amount_base": abs(owed_base[key])}
+            if not member_key and not refund and not transfer and entry["split_mode"] == "shares" and key in entry["splits"]:
+                share["weight"] = entry["splits"][key]
+            shares.append(share)
 
-        visible = {names[payer], *(s["name"] for s in shares)} if member_key else None
+        visible = ({payer, member_key, *(owed if transfer or book["kind"] == "debt" else ())}
+                   if member_key else None)
         rows.append({
             "spent_date": entry["spent_date"], "title": title(entry["title"], visible),
             "entry_type": "refund" if refund else entry["entry_type"], "category": category,
             "currency": entry["currency"], "fx_rate_to_base": entry["fx_rate_to_base"],
             "amount": amount, "amount_base": base, "payer_name": names[payer], "shares": shares,
+            "split_method": (entry["split_mode"] if entry["splits"] or entry["split_mode"] == "reimburse" else "equal")
+            if not transfer and not pending else None,
+            **({"allocation_pending": True} if pending else {}),
         })
 
     for person in people.values():
         for field, value in person.items():
             totals[field] += value
     days = [row["spent_date"] for row in rows if row["spent_date"]]
+    settlements = [s for s in book["settlements"] if s["from_key"] in people or s["to_key"] in people]
+    projected_settlements = [s for s in settlements
+                             if not member_key or {s["from_key"], s["to_key"]} <= related]
     return {
-        "name": title(book["name"], {names[member_key]} if member_key else None),
+        "name": title(book["name"], {member_key} if member_key else None),
         "kind": book["kind"], "base_currency": book["base_currency"],
         "scope": "member" if member_key else "summary", "member_name": names.get(member_key),
         "start_date": min(days, default=""), "end_date": max(days, default=""), "entry_count": len(rows),
@@ -143,16 +187,17 @@ def _statement(book, member_key, public_names):
         "people": [{"name": names[key], **_amounts(person)} for key, person in people.items()],
         "by_category": {cat: n / 100 for cat, n in categories.items()},
         "by_currency": {cur: _amounts(values) for cur, values in currencies.items()},
+        "settlements_partial": len(projected_settlements) < len(settlements),
         "settlements": [
             {"from_name": names[s["from_key"]], "to_name": names[s["to_key"]], "amount_base": s["amount_base"]}
-            for s in book["settlements"] if s["from_key"] in people or s["to_key"] in people
+            for s in projected_settlements
         ],
         "entries": rows,
     }
 
 
-def _preview(db, book, member_key, public_names):
-    report = _statement(book, member_key, public_names)
+def _preview(db, book, member_key, public_names, purchase_context=None):
+    report = _statement(book, member_key, public_names, purchase_context)
     # Bind the reviewed output to this exact ledger and scope. The creation time
     # is assigned by the server, independently of the time spent reviewing.
     roster = [(p["member_key"], p["id"], p["user_id"]) for p in book["participants"]]
@@ -175,22 +220,28 @@ def install(app, auth, need_ledger, ledger_summary, headers):
         return preview(ledger_id, ctx, member_key, {})
 
     @app.post("/api/ledgers/{ledger_id}/report/preview")
-    def preview_named_report(ledger_id: int, body: PreviewRequest, ctx: Context):
-        return preview(ledger_id, ctx, body.member_key, body.public_names)
+    def preview_named_report(ledger_id: int, body: OwnerPreviewRequest, ctx: Context):
+        return preview(ledger_id, ctx, body.member_key, body.public_names, body.include_purchase_context)
 
-    def preview(ledger_id, ctx, member_key, public_names):
+    def preview(ledger_id, ctx, member_key, public_names, include_purchase_context=False):
         uid = ctx["user"]["id"]
         with get_db() as db:
             db.execute("BEGIN")
             row = need_ledger(db, ledger_id, uid)
-            report, digest = _preview(db, ledger_summary(db, row, uid), member_key, public_names)
             owner = row["owner_id"] == uid and row["access_role"] == "owner"
+            if include_purchase_context and not owner:
+                raise HTTPException(403, "ledger owner required")
+            context = [] if member_key and include_purchase_context else None
+            report, digest = _preview(db, ledger_summary(db, row, uid), member_key, public_names, context)
             share = db.execute(
                 "SELECT shared_at FROM ledger_report_shares WHERE ledger_id=? AND member_key=? AND owner_id=?",
                 (ledger_id, member_key, uid),
             ).fetchone() if owner else None
-        return JSONResponse({"report": report, "can_share": owner, "preview_token": digest if owner else "",
-                             "shared_at": share["shared_at"] if share else None}, headers=headers)
+        payload = {"report": report, "can_share": owner, "preview_token": digest if owner else "",
+                   "shared_at": share["shared_at"] if share else None}
+        if context is not None:
+            payload["purchase_context"] = context
+        return JSONResponse(payload, headers=headers)
 
     @app.post("/api/ledgers/{ledger_id}/report/share", status_code=201)
     def share_ledger_report(ledger_id: int, body: ShareRequest, ctx: Context):
