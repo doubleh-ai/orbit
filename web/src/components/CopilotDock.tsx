@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, ArrowUpRight, Camera, Check, ChevronLeft, Download, FileText, FolderArchive, Globe, Paperclip, ChevronDown, Play, Square, TriangleAlert } from "lucide-react";
+import { ArrowUp, ArrowUpRight, BookOpen, Camera, Check, ChevronLeft, Download, FileText, FolderArchive, Globe, Paperclip, ChevronDown, Play, Square, TriangleAlert } from "lucide-react";
 import { ApiError, api, apiStream, uploadFile, newUploadId, hasPendingUpload, sha256 } from "../api";
 import { uploadFailureReason, uploadStatusLabel, type UploadStatus } from "../uploadUi";
 import { useApp, useChatSelection } from "../ctx";
@@ -15,6 +15,7 @@ import { MascotAvatar } from "./MascotAvatar";
 import { useActionBus } from "./OrbitActionBus";
 import { VoiceMicButton } from "./VoiceMicButton";
 import { OrbitCall } from "./OrbitCall";
+import { offersReusableSkill, SharedSkills } from "./SharedSkills";
 import { AgentsIcon, ArrowRightIcon, CloseIcon, ConnectionsIcon, LedgerIcon, LifeIcon, ScheduleIcon, TripIcon, UndoIcon, WorkIcon } from "./Icons";
 
 type CancelStatus = "cancelled" | "committed" | "unknown";
@@ -479,6 +480,9 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
   const { agentPage, state, t, b, locale, cabin, go, run, reload, toast, offline, openQuickImport } = useApp();
   const actionBus = useActionBus();
   const [temporary, setTemporary] = useState(false);
+  const [skills, setSkills] = useState<{ uid: number; source?: { id: number; text: string } } | null>(null);
+  const [declinedSkill, setDeclinedSkill] = useState("");
+  useEffect(() => { if (!open || temporary) setSkills(null); }, [open, temporary]);
   const [archived, setArchived] = useState<{message:Message; scope:string}>();
   const [sessionMessages, setSessionMessages] = useState<Message[]>([]);
   const selection = useChatSelection();
@@ -487,7 +491,14 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
   const destination = temporary ? ".temporary" : selection.ledger_id ? ".ledger." + selection.ledger_id
     : selection.project_id ? ".project." + selection.project_id : cabin === "triage" ? "" : "." + cabin;
   const key = chatDraftKey(state.user.id, mode, target, destination, temporary);
-  const draft = useInputDraft(key);
+  const expenses = (state.followups ?? []).filter(item => {
+    const scope = item.expense_scope;
+    return item.kind === "expense" && item.status === "waiting" && scope?.mode === mode &&
+      scope.target === (mode === "direct" ? target : "") && scope.cabin === cabin &&
+      scope.project_id === (selection.project_id ?? null) && scope.ledger_id === (selection.ledger_id ?? null);
+  });
+  const expense = !temporary && expenses.length === 1 ? expenses[0] : undefined;
+  const draft = useInputDraft(key, expense && { id: expense.id, version: expense.version });
   const { text, setText, snapshot: draftSnapshot, clearSent: clearSentDraft } = draft;
   const capture = useInputDraft(chatDraftKey(state.user.id));
   const captureWaiting = capture.key !== key && (capture.text.trim() || capture.info.files.length || capture.info.shares?.length);
@@ -575,6 +586,18 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
     messages.unshift(archived.message);
   }
   const latestId = messages[messages.length - 1]?.id;
+  const turns = chatTurns(messages);
+  const latestTurn = turns[turns.length - 1];
+  const skillMessage = latestTurn?.replies.length ? latestTurn.user : undefined;
+  const skillText = skillMessage?.content[locale] || "";
+  const skillDecision = readUiCache(state.user.id, "sharedSkills.lastDecision", 0);
+  const offerSkill = !temporary && !offline && !busy && skillMessage && skillMessage.id > skillDecision
+    && declinedSkill !== `${state.user.id}:${skillMessage.id}` && offersReusableSkill(skillText);
+
+  function dismissSkill(id: number) {
+    setDeclinedSkill(`${state.user.id}:${id}`);
+    writeUiCache(state.user.id, "sharedSkills.lastDecision", Math.max(id, skillDecision));
+  }
   const engine = lastEngine ?? state.llm_gateway;
   const engineDetail = engine.reason ? t(`chatReason_${engine.reason}`) : b(engine.label);
   const recipient = temporary ? t("chatEphemeral") : mode === "roundtable" ? t("modeRound") : lead?.name;
@@ -688,7 +711,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
   // the button away before iOS WebKit dispatches click/submit).
   useEffect(() => {
     const el = dockRef.current;
-    if (!open || !el || window.innerWidth > 1080) {
+    if (!open || !el) {
       setKbdOpen(false);
       if (el) {
         el.style.removeProperty("--vv-height");
@@ -696,37 +719,76 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
       }
       return;
     }
-    let baseVvHeight = Math.max(Math.round(window.visualViewport?.height ?? 0), window.innerHeight);
+    const vv = window.visualViewport;
+    let baseVvHeight = window.innerHeight;
+    let baseWidth = window.innerWidth;
+    let blurTimer = 0, resumeTimer = 0;
+    const clearKeyboard = () => {
+      el.style.removeProperty("--vv-height");
+      el.style.removeProperty("--vv-top");
+      setKbdOpen(false);
+    };
     const syncViewport = () => {
-      const vv = window.visualViewport;
+      if (document.hidden || window.innerWidth > 1080 || (vv && Math.abs(vv.scale - 1) > 0.02)) {
+        clearKeyboard();
+        return;
+      }
+      const active = document.activeElement;
+      const editing = active instanceof HTMLElement && el.contains(active) &&
+        (active.matches("textarea, input:not([type=file])") || active.isContentEditable);
       const vh = Math.round(vv ? vv.height : window.innerHeight);
       const vt = Math.round(vv ? vv.offsetTop : 0);
-      if (vh > baseVvHeight) baseVvHeight = vh;
-      const nextKbd = baseVvHeight - vh > 100;
-      if (nextKbd) {
-        el.style.setProperty("--vv-height", `${vh}px`);
-        el.style.setProperty("--vv-top", `${vt}px`);
-      } else {
-        el.style.removeProperty("--vv-height");
-        el.style.removeProperty("--vv-top");
+      if (!editing && blurTimer) return;
+      if (!editing || baseWidth !== window.innerWidth) {
+        baseVvHeight = window.innerHeight;
+        baseWidth = window.innerWidth;
       }
+      baseVvHeight = Math.max(baseVvHeight, vh);
+      if (!editing || vh <= 0 || baseVvHeight - vh <= 100) return clearKeyboard();
+      el.style.setProperty("--vv-height", `${vh}px`);
+      el.style.setProperty("--vv-top", `${Math.max(0, vt)}px`);
       setKbdOpen((prev) => {
-        if (nextKbd && !prev) window.requestAnimationFrame(() => scrollToEnd(true));
-        return nextKbd;
+        if (!prev) window.requestAnimationFrame(() => scrollToEnd(true));
+        return true;
       });
     };
+    const onBlur = () => {
+      window.clearTimeout(blurTimer);
+      blurTimer = window.setTimeout(() => { blurTimer = 0; syncViewport(); }, 320);
+    };
+    // Safari can restore a stale keyboard rectangle from its page cache without
+    // firing resize. Discard that rectangle before the first foreground paint.
+    const onResume = (event: Event) => {
+      window.clearTimeout(blurTimer);
+      window.clearTimeout(resumeTimer);
+      blurTimer = 0;
+      baseVvHeight = window.innerHeight;
+      clearKeyboard();
+      if (!document.hidden && event.type !== "pagehide") {
+        resumeTimer = window.setTimeout(syncViewport, 320);
+      }
+    };
     syncViewport();
-    const vv = window.visualViewport;
+    el.addEventListener("focusin", syncViewport);
+    el.addEventListener("focusout", onBlur);
+    document.addEventListener("visibilitychange", onResume);
+    window.addEventListener("pagehide", onResume);
+    window.addEventListener("pageshow", onResume);
     vv?.addEventListener("resize", syncViewport);
     vv?.addEventListener("scroll", syncViewport);
     window.addEventListener("resize", syncViewport);
     return () => {
+      window.clearTimeout(blurTimer);
+      window.clearTimeout(resumeTimer);
+      el.removeEventListener("focusin", syncViewport);
+      el.removeEventListener("focusout", onBlur);
+      document.removeEventListener("visibilitychange", onResume);
+      window.removeEventListener("pagehide", onResume);
+      window.removeEventListener("pageshow", onResume);
       vv?.removeEventListener("resize", syncViewport);
       vv?.removeEventListener("scroll", syncViewport);
       window.removeEventListener("resize", syncViewport);
-      el.style.removeProperty("--vv-height");
-      el.style.removeProperty("--vv-top");
-      setKbdOpen(false);
+      clearKeyboard();
     };
   }, [open]);
 
@@ -831,7 +893,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
   }
 
   async function pickChatFiles(files: File[]) {
-    if (temporary || !draft.restored || sending.current || uploadActive.current.has(key) || !files.length) return;
+    if (temporary || isTemporaryDevice() || !draft.restored || sending.current || uploadActive.current.has(key) || !files.length) return;
     const epoch = currentOfflineEpoch();
     const before = draft.snapshot().details;
     const entries = [...before.files];
@@ -874,7 +936,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
     if (!reviewRequired && !offline) void addImages(jobs);
   }
   async function addImages(jobs: Array<Pick<ChatUploadJob, "file" | "id" | "epoch">>) {
-    if (offline || reviewRequired || sending.current || uploadActive.current.has(key) || !jobs.length) return;
+    if (temporary || isTemporaryDevice() || offline || reviewRequired || sending.current || uploadActive.current.has(key) || !jobs.length) return;
     uploadActive.current.add(key); setUploading(true);
     setUploadJobs((current) => [...current.filter((entry) => !jobs.some((job) => job.id === entry.id)),
       ...jobs.map((job) => ({ ...job, progress: 0, status: "queued" as const }))]);
@@ -895,6 +957,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
           if (file.size > (pdf ? PDF_LIMIT : IMAGE_LIMIT) || !file.size) throw new Error(pdf ? "chatPdfSize" : "chatImageSize");
           if (count >= MAX_IMAGES) throw new Error("chatImageCount");
           if (total + file.size > TOTAL_ATTACHMENT_LIMIT) throw new Error("chatFileTotal");
+          if (isTemporaryDevice() || job.epoch !== currentOfflineEpoch()) break;
           const image = await uploadFile<ChatAttachment>("/api/chat/attachments", file, { filename: file.name, mime_type: mime, visibility: "private" }, job.id,
             (progress: number) => update({ progress, status: progress >= 100 ? "processing" : "uploading" }), attachmentScope, job.epoch);
           if (job.epoch !== currentOfflineEpoch()) break;
@@ -1001,6 +1064,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
     }
     const payload = temporary ? {message:body, temporary:true, web_search:false} : {
       message: body, mode, cabin, target,
+      expense_ref: sentDraft.text === message ? sentDraft.expenseRef : undefined,
       project_id: selection.project_id,
       page_context: selection,
       attachment_ids: draftAttachments.map((image) => image.id),
@@ -1262,6 +1326,13 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
             <span>{engine.mode === "gateway_error" ? t("chatDegraded") : b(engine.label)}</span>
           </span>
         )}
+        {!temporary && <button type="button" className="icon-btn shared-skill-entry" aria-label={t("sharedSkillLibrary")} aria-haspopup="dialog"
+          title={t("sharedSkillLibrary")} disabled={offline} onClick={() => {
+            setPickerOpen(false);
+            setSkills({ uid: state.user.id });
+          }}>
+          <BookOpen size={17} strokeWidth={1.65} aria-hidden="true" />
+        </button>}
         <button ref={closeRef} type="button" className="icon-btn dock-close-btn" onClick={onClose} aria-label={t("close")}><CloseIcon size={18} /></button>
       </header>
       <div className="dock-stream-bar" data-active={busy} aria-hidden="true" />
@@ -1306,7 +1377,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
             ))}
           </div>
         )}
-        {chatTurns(messages).map(({ user, replies }) => {
+        {turns.map(({ user, replies }) => {
           const answer = leadReply(replies);
           const specialists = replies.filter((reply) => reply !== answer);
           function renderMessage(m: Message): ReactNode {
@@ -1513,6 +1584,13 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
           return <Fragment key={user?.id ?? answer?.id}>
             {user && renderMessage(user)}
             {answer && renderMessage(answer)}
+            {offerSkill && user?.id === skillMessage.id && <section className="shared-skill-offer" aria-label={t("sharedSkillOffer")}>
+              <p>{t("sharedSkillOffer")}</p>
+              <div className="shared-skill-actions">
+                <button type="button" className="btn sm" onClick={() => setSkills({ uid: state.user.id, source: { id: user.id, text: skillText } })}>{t("sharedSkillPrepare")}</button>
+                <button type="button" className="btn sm" onClick={() => dismissSkill(user.id)}>{t("sharedSkillDecline")}</button>
+              </div>
+            </section>}
           </Fragment>;
         })}
         {optimisticUser && (
@@ -1570,12 +1648,15 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
         <div className="dock-composer-box">
           {receipt && <button type="button" className="today-text-link" disabled={checking || offline} onClick={() => void checkDelivery()}>{t("chatRetryCheck")}</button>}
           {temporary && <button type="button" className="today-text-link" disabled={busy} onClick={endTemporary}>{t("chatEphemeralExit")}</button>}
+          {temporary && !!text.trim() && <span className="muted small" role="status">{t(draft.saveLabel)}</span>}
           {!temporary && (ledger || selectedProject || offline || text.trim() || files.length || captureWaiting) && <div className="chat-destination">
             <div><span>{ledger ? b(ledger.name) : selectedProject ? b(selectedProject.name) : recipient}</span>
               {text.trim() || files.length
                 ? <span role="status" title={draft.saveLabel === "inputAutosaved" ? t("chatPrivateHint") : undefined}>{t(draft.saveLabel)}</span>
                 : null}
               {offline && draft.saveLabel === "inputAutosaved" && <small role="status">{t("chatPrivateOnly")}</small>}
+              {draft.saveLabel === "inputSaveFailed" && <button type="button" className="today-text-link" disabled={disabled}
+                onClick={() => void draft.retrySave()}>{t("inputRetrySave")}</button>}
             </div>
             {captureWaiting ? <button type="button" className="today-text-link" disabled={disabled} onClick={() => reviewInput(true)}>{t("inputOpenCapture")}</button> : null}
             {(text.trim() || files.length) && <button type="button" className="today-text-link" disabled={disabled || !draft.restored || !!receipt}
@@ -1631,7 +1712,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
           />
           {error && <p className="chat-error" role="alert">{t(error)}</p>}
           <div className="dock-composer-actions">
-            {!temporary && <><label
+            {!temporary && !isTemporaryDevice() && <><label
               className="icon-btn dock-attach-btn"
               data-disabled={(disabled || !draft.restored || attachments.length >= MAX_IMAGES) || undefined}
               aria-label={t("chatAddFiles")}
@@ -1671,8 +1752,8 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
                   pickChatFiles(files);
                 }}
               />
-            </label>
-            <button
+            </label></>}
+            {!temporary && <button
               type="button"
               className="dock-web-btn"
               data-on={webSearch}
@@ -1689,8 +1770,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
             >
               <Globe size={13} strokeWidth={1.8} aria-hidden="true" />
               <span>{t("chatWebSearch")}</span>
-            </button>
-            </>}
+            </button>}
             {uploading && <span className="muted small" role="status">{t("chatUploading")}</span>}
             {dragging && <span className="muted small">{t("chatDropFiles")}</span>}
             <div className="dock-composer-right">
@@ -1737,6 +1817,9 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
           </div>
         </div>
       </form>
+      {open && !temporary && skills?.uid === state.user.id && <SharedSkills key={skills.uid}
+        sourceText={skills.source?.text} onClose={() => setSkills(null)}
+        onPublished={() => { if (skills.source) dismissSkill(skills.source.id); }} />}
       <dialog ref={previewRef} className="chat-preview" aria-label={t("chatImagePreview")} onClose={() => setPreview(null)}
         onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
         {preview && (() => {

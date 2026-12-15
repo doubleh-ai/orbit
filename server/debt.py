@@ -75,6 +75,8 @@ def conversion(db, book, choices):
         raise DebtError("Review all current entries before converting the ledger.")
     changes = []
     for r in rows:
+        if r["stage"] != "posted" or r["allocation_pending"] or r["items_json"] != "[]" or r["refund_of"]:
+            raise DebtError("Resolve unfinished or itemized purchases and refunds before converting this ledger.")
         choice = by_id[r["id"]]
         if r["payer_key"] not in members or choice.counterparty_key not in members or choice.counterparty_key == r["payer_key"]:
             raise DebtError("Choose a different member as the counterparty for every entry.")

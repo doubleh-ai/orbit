@@ -2,6 +2,7 @@ import { createContext, useContext, useLayoutEffect, useSyncExternalStore, type 
 import type { AppState, Bi, Cabin, Locale, MinimalTone, Skin } from "./types";
 
 export interface ToastOpts {
+  dismissOnAction?: boolean;
   undoTrashId?: number;
 }
 

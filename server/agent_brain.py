@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from . import config, ledger as ledger_mod, timezones, travel
+from . import config, ledger as ledger_mod, timezones, travel, trip_changes
 
 AGENT_ALIASES = {
     "orbit": "navi", "atlas": "tempo", "forge": "forge",
@@ -554,12 +554,133 @@ def build_user_context(db, user_id: int, lang: str, seat: str = "", prompt: str 
     return context
 
 
-def resolve_chat_routing(text: str, mode: str, target: str, cabin: str, lead_map: dict) -> str:
+def resolve_chat_routing(text: str, mode: str, target: str, cabin: str, lead_map: dict, *, flight_status=False) -> str:
     if mode == "direct":
         return AGENT_ALIASES.get(target, target)
     if mode == "router" and (mention := _MENTION.search(text)):
         return _SEAT_MENTIONS[mention[0][1:].casefold()]
+    if mode == "router" and flight_status:
+        return "roam"
     return lead_map.get(cabin, "navi")
+
+
+_FLIGHT_NUMBER = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z][A-Z0-9]|[0-9][A-Z])\s*\d{2,4}(?![A-Za-z0-9])", re.I)
+_FLIGHT_SUBJECT = re.compile(r"航班|航段|飞机|\b(?:flights?|plane)\b", re.I)
+_FLIGHT_STATUS = re.compile(
+    r"动态|状态|晚点|延误|延后|延迟|准点|正点|改时|落地|降落|着陆|起飞|取消|备降|(?:航班|航段).{0,8}时间|"
+    r"\b(?:status|delay(?:ed)?|late|on[- ]time|land(?:ed|ing)?|depart(?:ed|ure)?|arriv(?:ed|al)|cancel(?:led|ed)?)\b", re.I,
+)
+_FLIGHT_ASK = re.compile(r"[?？]|查|核实|确认|刷新|更新|最新|实时|吗|没|几点|多久|什么时候|到底|"
+                         r"\b(?:check|look up|verify|refresh|update|current|live|when|whether|status)\b", re.I)
+_FLIGHT_NAMED_STATUS = re.compile(r"航班动态|航班状态|是否延误|\bflight status\b", re.I)
+_FLIGHT_FOLLOWUP = re.compile(r"^(?:(?:那|好[，, ]*)?(?:请|麻烦)?(?:你)?(?:帮我|自己|再|继续|去|重新)*)"
+                              r"(?:查(?:询|一?下)?|核实(?:一下)?|刷新(?:一下)?|确认一下)(?:吧|呢|一下)?[。！!?？. ]*$|"
+                              r"^(?:(?:please|can you) )?(?:check|verify|look it up)(?: again| yourself| please)?[.!? ]*$", re.I)
+_WEB_OPT_OUT = re.compile(r"(?:不|不要|不用|无需|别|禁止|不许|关闭|不开启|不允许|不可以|不需要)\s*(?:再)?(?:联网|上网|搜网页|搜索网络|外发)|离线|"
+                          r"\b(?:offline|no web search|(?:do not|don't) (?:browse|go online|search online|search the web))\b", re.I)
+_FLIGHT_WEB_OPT_IN = re.compile(
+    r"(?:(?:现在)?(?:可以|允许|开启|打开|重新开启|恢复)(?:你)?(?:联网|上网)了?|(?:联网|上网)(?=再?查|核实|刷新|搜索))|"
+    r"\b(?:search online|search the web|go online|enable web search)\b", re.I,
+)
+_FLIGHT_DATE_REPLY = re.compile(
+    r"(?:那就?|换成|改成|换到|改到|(?:what|how) about )?\s*"
+    r"(?:\d{4}-\d\d-\d\d|\d{1,2}月\d{1,2}[日号]|昨天|今天|明天|大?后天|yesterday|today|(?:day after )?tomorrow)"
+    r"(?:的?呢|那班呢)?", re.I,
+)
+_PRIVATE_FLIGHT_TOKEN = re.compile(
+    r"(?:订座(?:编号)?|预订(?:人|号|编号)?|票号|订单(?:号|编号)?|验证码|确认号|护照(?:号)?|证件(?:号)?|"
+    r"身份证(?:号)?|出生日期|生日|工号|会员号|手机号|密码|\b(?:pnr|booking(?: reference| ref| code)?|"
+    r"confirmation (?:code|number)|reference number|record locator|passport|ticket (?:no\.?|number)|"
+    r"date of birth|dob|password|secret|token)\b)\s*[:：=#]?\s*[A-Za-z0-9-]+", re.I,
+)
+
+
+def flight_public_text(text: str) -> str:
+    return _PRIVATE_FLIGHT_TOKEN.sub(" ", text)
+
+
+def flight_numbers(text: str) -> set[str]:
+    return {re.sub(r"\s+", "", match[0]).upper() for match in _FLIGHT_NUMBER.finditer(flight_public_text(text))}
+
+
+def chat_web_disabled(text: str) -> bool:
+    return bool(_WEB_OPT_OUT.search(text))
+
+
+def flight_weather_lookup(text: str) -> bool:
+    return bool(re.search(r"(?:天气|预报).{0,12}(?:和|以及|与|、).{0,24}(?:航班动态|航班状态)|"
+                          r"\b(?:weather|forecast).{0,24}\band\b.{0,24}\bflight status\b", text, re.I))
+
+
+def flight_status_requested(text: str, *, has_context=False) -> bool:
+    subject = bool(_FLIGHT_SUBJECT.search(text) or flight_numbers(text))
+    status = bool(_FLIGHT_STATUS.search(text))
+    ask = bool(_FLIGHT_ASK.search(text) or _FLIGHT_NAMED_STATUS.search(text))
+    if subject and status and ask:
+        return not flight_weather_lookup(text)
+    followup = _FLIGHT_WEB_OPT_IN.sub("", _WEB_OPT_OUT.sub("", text)).strip(" ，,；;。.!！?？")
+    return has_context and bool(_FLIGHT_FOLLOWUP.fullmatch(followup) or status and ask and not subject
+                                or _FLIGHT_DATE_REPLY.fullmatch(followup) or _FLIGHT_NUMBER.fullmatch(followup)
+                                or not followup and _FLIGHT_WEB_OPT_IN.search(text))
+
+
+def flight_chat_context(db, uid: int, mode: str, lead: str, text: str, project_id: int | None) -> dict | None:
+    """Carry the most recent user-side flight reference within the current chat and scope."""
+    from . import followups
+
+    if not flight_status_requested(text, has_context=True):
+        return None
+    recent = db.execute(
+        "SELECT m.content_zh, m.project_id, m.meta_json FROM agent_messages m "
+        "WHERE m.user_id=? AND m.mode=? AND m.sender_kind='user' AND (m.mode!='direct' OR m.speaker_slug=?) "
+        "AND m.created_at>=? ORDER BY m.id DESC LIMIT 5",
+        (uid, mode, lead, int(time.time()) - 12 * 3600),
+    )
+    prior = {}
+    unresolved = {}
+    offline = False
+    for row in recent:
+        if project_id is not None and row["project_id"] not in (project_id, None):
+            break
+        meta = json.loads(row["meta_json"])
+        if (meta.get("flight_lookup") or {}).get("unavailable") or not followups.readable_chat(db, uid, row):
+            # Don't fall through to an older flight or the generic online planner.
+            if meta.get("flight_lookup") and not flight_status_requested(text):
+                return {"unavailable": True, "project_id": None}
+            break
+        previous = chat_instruction(row["content_zh"])
+        prior = meta.get("flight_lookup") or {}
+        if prior:
+            prior.update(project_id=row["project_id"])
+            offline = offline or prior.get("offline_requested", prior.get("offline")) or chat_web_disabled(previous)
+            break
+        if meta.get("private_query") or meta.get("ledger_id"):
+            break
+        numbers = flight_numbers(previous)
+        if len(numbers) == 1 and (_FLIGHT_SUBJECT.search(previous) or flight_status_requested(previous)
+                                  or _FLIGHT_NUMBER.fullmatch(previous)):
+            offline = offline or chat_web_disabled(previous)
+            prior = {"number": next(iter(numbers)), "text": previous, "project_id": row["project_id"],
+                     "offline": offline}
+            break
+        if not numbers and _FLIGHT_SUBJECT.search(previous) and _FLIGHT_ASK.search(previous):
+            offline = offline or chat_web_disabled(previous)
+            unresolved = unresolved or {"text": previous, "project_id": row["project_id"], "offline": offline}
+            continue
+        if not flight_status_requested(previous, has_context=True):
+            break
+        offline = offline or chat_web_disabled(previous)
+    prior = prior or unresolved
+    if not flight_status_requested(text, has_context=bool(prior)):
+        return None
+    numbers = flight_numbers(text)
+    number = next(iter(numbers)) if len(numbers) == 1 else "" if numbers else prior.get("number", "")
+    same_leg = not numbers or (len(numbers) == 1 and number == prior.get("number"))
+    # The browser sends web_search=True by default; only explicit wording lifts a textual opt-out.
+    reopen = bool(_FLIGHT_WEB_OPT_IN.search(text))
+    return {"number": number, "ambiguous": len(numbers) > 1, "prior": prior if same_leg else {},
+            "offline": chat_web_disabled(text) or bool(offline and not reopen), "reopen": reopen,
+            "project_id": prior.get("project_id") if same_leg else None}
 
 
 def chat_instruction(text: str) -> str:
@@ -966,6 +1087,22 @@ def _briefing_scope(text: str, cabin: str, lead_slug: str) -> str:
     return {"tempo": "schedule", "forge": "work", "roam": "trips", "iggy": "life"}.get(lead_slug, cabin)
 
 
+_BRIEFING_ROLES = (
+    ("navi", "triage", r"待确认|待办优先级|待审批|\b(?:approvals?|triage|priorities)\b"),
+    ("tempo", "schedule", r"日程|空档|时区|会议|\b(?:calendar|schedule|slots?|meetings?|availability)\b"),
+    ("forge", "work", r"项目|任务|研发|发布|看板|\b(?:projects?|tasks?|launch|release|board)\b"),
+    ("roam", "trips", r"出行|差旅|行程|航班|\b(?:trips?|travel|itinerary|flights?)\b"),
+    ("iggy", "life", r"习惯|打卡|证照|\b(?:habits?|streaks?|vault)\b"),
+    ("scout", "external", r"查证|核实|调研|查官网|最新|天气|新闻|\b(?:verify|research|weather|news|latest)\b"),
+)
+
+
+def briefing_roles(text: str) -> tuple[tuple[str, str], ...]:
+    if re.search(r"六席|六位伙伴|\b(?:all six|six companions)\b", text, re.I):
+        return tuple((seat, scope) for seat, scope, _ in _BRIEFING_ROLES)
+    return tuple((seat, scope) for seat, scope, pattern in _BRIEFING_ROLES if re.search(pattern, text, re.I))
+
+
 def _briefing_work(db, uid: int, day: str) -> tuple[str, str, list[str], list[str]]:
     scope = (
         "FROM tasks t LEFT JOIN project_members m ON m.project_id=t.project_id AND m.user_id=? "
@@ -1291,7 +1428,8 @@ def explicit_trip_address(db, uid, trip_id, text, page, lang):
     return answer("已找到对应行程，地址变更将在下方列出。", "I found the item. Its address change is listed below.", action)
 
 
-def guard_action(db, user_id: int, action, project_id: int | None, *, pending_trip: bool = False) -> dict | None:
+def guard_action(db, user_id: int, action, project_id: int | None, *, pending_trip: bool = False,
+                 approving: bool = False) -> dict | None:
     """Validate type, values and writable ownership, then rebuild from allowed fields."""
     if not isinstance(action, dict) or (kind := _text(action, "type")) not in _ACTION_TYPES:
         return None
@@ -1439,6 +1577,17 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
             return None
         updates = {}
         is_review = "_expected_address" in action
+        if item["kind"] == "transit":
+            if "trip_id" in action and _ref(action, "trip_id") != item["project_id"]:
+                return None
+            project = db.execute("SELECT start_date,timezone FROM projects WHERE id=?", (item["project_id"],)).fetchone()
+            item_fields = dict(item)
+            del item_fields["local_date"]
+            revision = trip_changes.transit_version(item_fields, project)
+            if approving and action.get("_expected_transit_version") != revision:
+                return None
+            clean["_expected_transit_version"] = revision
+            is_review = approving
         if "address" in action:
             value = action["address"]
             if (not isinstance(value, str) or len(value.strip()) > 400 or item["kind"] not in {"activity", "stay"}
@@ -1479,7 +1628,13 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
             updates["meta"] = action["meta"].strip()
         if isinstance(action.get("travelers"), list):
             roster = trip_roster_keys(db, int(item["project_id"]))
-            picked = [u for u in travel.normalize_travelers_list(action["travelers"]) if u in roster]
+            requested = travel.normalize_travelers_list(action["travelers"])
+            if item["kind"] == "transit" and any(
+                not isinstance(value, str) or travel.normalize_traveler_id(value) not in roster
+                for value in action["travelers"]
+            ):
+                return None
+            picked = [u for u in requested if u in roster]
             updates["travelers"] = [] if len(picked) >= len(roster) else picked
         if "address" in updates:
             if updates["address"] == item["address"] and not (set(updates) & {"new_title", "day_index", "date", "start_time", "end_time", "meta", "travelers"}):
@@ -1831,10 +1986,12 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
                 return ref, {"kind": "restore_trip_address", "item_id": ref, "project_id": action["trip_id"],
                              "address": action["_expected_address"], "applied_address": action["address"]}
         prev = dict(db.execute(
-            "SELECT t.project_id,t.kind,t.day_index,t.end_day,t.day_offset,t.start_time,t.end_time,t.title_zh,t.title_en,"
+            "SELECT t.project_id,t.kind,t.day_index,t.end_day,t.day_offset,t.start_time,t.end_time,t.origin_tz,t.dest_tz,t.title_zh,t.title_en,"
             "t.meta_zh,t.meta_en,t.code_badge,t.travelers_json,date(p.start_date,'+'||(t.day_index-1)||' days') AS date "
             "FROM trip_items t JOIN projects p ON p.id=t.project_id WHERE t.id=?", (ref,),
         ).fetchone())
+        if prev["kind"] == "transit":
+            prior_trip = db.execute("SELECT * FROM projects WHERE id=?", (prev["project_id"],)).fetchone()
         stay_nights = max(0, prev["end_day"] - prev["day_index"]) if prev["kind"] == "stay" else 0
         day_idx = action.get("day_index", prev["day_index"])
         if action.get("date"):
@@ -1856,6 +2013,11 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             db.execute("UPDATE trip_items SET travelers_json=? WHERE id=?",
                        (json.dumps(action["travelers"] or [], ensure_ascii=False), ref))
         reversal = {"kind": "restore_trip_item", "item_id": ref, "prev": prev}
+        if prev["kind"] == "transit":
+            current = db.execute("SELECT * FROM trip_items WHERE id=?", (ref,)).fetchone()
+            project = db.execute("SELECT start_date,timezone FROM projects WHERE id=?", (prev["project_id"],)).fetchone()
+            reversal["applied_transit_version"] = trip_changes.transit_version(current, project)
+            trip_changes.after_edit(db, {**prev, "id": ref}, prior_trip)
         if "address" in action:
             reversal.update(address=action["_expected_address"], applied_address=action["address"], project_id=action["trip_id"])
         return ref, reversal

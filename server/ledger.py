@@ -13,6 +13,9 @@ from decimal import Decimal
 
 from . import debt, expense_split, seed, travel
 
+# Read offline by deployment preflight. Older readers count estimates as posted expenses.
+LEDGER_DB_FORMAT = 1
+
 SUPPORTED_CURRENCIES: tuple[str, ...] = (
     "CNY", "JPY", "USD", "EUR", "GBP", "HKD", "SGD",
     "TWD", "KRW", "THB", "AUD", "CAD", "CHF", "MYR", "NZD",
@@ -283,12 +286,68 @@ def trip_expense_rows(db, project_id):
     """Use the same locked conversion, split and refund rounding as the linked book."""
     return [dict(row) for row in db.execute(
         """SELECT t.*, CASE WHEN b.base_currency='CNY' THEN e.amount_base END AS locked_cny,
-           b.id AS ledger_id, e.id AS entry_id, e.refund_of, e.split_mode, e.splits_json, e.spent_date,
+           b.id AS ledger_id, e.id AS entry_id, e.refund_of, e.split_mode, e.splits_json, e.spent_date, e.allocation_pending,
            (e.refund_of IS NOT NULL OR EXISTS (SELECT 1 FROM ledger_entries r WHERE r.refund_of=e.id)) AS linked_refund
            FROM trip_expenses t LEFT JOIN ledgers b ON b.project_id=t.project_id
            LEFT JOIN ledger_entries e ON e.ledger_id=b.id AND e.source_trip_expense_id=t.id
            WHERE t.project_id=? ORDER BY t.id DESC""",(project_id,),
     )]
+
+
+def trip_settlement_rows(db, project_id):
+    """Read transfers stored only in the linked ledger for trip balance calculations."""
+    return [dict(row) for row in db.execute(
+        """SELECT e.payer_key AS payer, e.amount, e.currency, e.entry_type, e.beneficiaries_json,
+                  CASE WHEN b.base_currency='CNY' THEN e.amount_base END AS locked_cny
+           FROM ledger_entries e JOIN ledgers b ON b.id=e.ledger_id
+           WHERE b.project_id=? AND e.entry_type='settlement' ORDER BY e.id""", (project_id,),
+    )]
+
+
+def merge_trip_expenses(db, source_pid, target_pid, uid):
+    """Move both sides together under the trip merge lock. Never rebuild a payment from its lossy mirror."""
+    source = ensure_trip_ledger(db, source_pid, uid)
+    entries = [dict(r) for r in db.execute("SELECT * FROM ledger_entries WHERE ledger_id=?", (source,))]
+    if not entries:
+        return
+    target = ensure_trip_ledger(db, target_pid, uid)
+    if member_book(db, source, uid)["base_currency"] != member_book(db, target, uid)["base_currency"]:
+        raise ValueError("Trip ledgers must use the same base currency to preserve exchange rates.")
+    if any(e["stage"] != "posted" or e["allocation_pending"] or e["items_json"] != "[]"
+           or e["note"] or e["estimated_amount"] is not None for e in entries):
+        new_readers = db.execute(
+            "SELECT user_id FROM project_members WHERE project_id=? EXCEPT "
+            "SELECT user_id FROM project_members WHERE project_id=?", (target_pid, source_pid),
+        ).fetchone()
+        if new_readers:
+            raise ValueError("This merge would expose expense notes, items or estimates to new trip members. "
+                             "Review the source ledger before merging.")
+    if db.execute(
+        "SELECT 1 FROM ledger_entries s JOIN ledger_entries t "
+        "ON t.created_by_user_id=s.created_by_user_id AND t.request_id=s.request_id "
+        "WHERE s.ledger_id=? AND t.ledger_id=? LIMIT 1", (source, target),
+    ).fetchone():
+        raise ValueError("A payment request already exists in both trips. Review duplicate entries before merging.")
+
+    def identities(lid):
+        return {r["member_key"]: (r["user_id"], r["is_virtual"]) for r in db.execute(
+            "SELECT * FROM ledger_participants WHERE ledger_id=? ORDER BY id", (lid,),
+        )}
+
+    before, after = identities(source), identities(target)
+    for entry in entries:
+        payer = entry["payer_key"]
+        people, weights = expense_split.participants(entry, before, payer)
+        if any(key not in after or after[key] != before.get(key) for key in [payer, *people]):
+            raise ValueError("Add the original payers and beneficiaries to the destination trip before merging.")
+        # Freeze legacy implicit splits so unrelated travelers cannot inherit a share.
+        if people and not weights and expense_split.participants(entry, after, payer)[0] != people:
+            group = json.dumps(people, ensure_ascii=False)
+            db.execute("UPDATE ledger_entries SET beneficiaries_json=? WHERE id=?", (group, entry["id"]))
+            db.execute("UPDATE trip_expenses SET beneficiaries_json=? WHERE id=? AND project_id=?",
+                       (group, entry["source_trip_expense_id"], source_pid))
+    db.execute("UPDATE ledger_entries SET ledger_id=?,edit_revision=edit_revision+1 WHERE ledger_id=?", (target, source))
+    db.execute("UPDATE trip_expenses SET project_id=? WHERE project_id=?", (target_pid, source_pid))
 
 
 def sync_trip_expense_to_ledger(db, project_id: int, expense_id: int, fallback_uid: int) -> None:
@@ -301,7 +360,7 @@ def delete_trip_expense_from_ledger(db, expense_id: int) -> None:
 
 def sync_ledger_entry_to_trip_expense(db, ledger_row, entry_row, uid: int | None) -> None:
     """Mirror a new expense or update its original trip row without changing its identity."""
-    if not ledger_row["project_id"] or entry_row["entry_type"] != "expense":
+    if not ledger_row["project_id"] or entry_row["entry_type"] != "expense" or entry_row["stage"] == "estimate":
         return
     cat = entry_row["category"]
     if cat not in ("dining", "transit", "stay", "tickets", "shopping", "other"):
@@ -352,6 +411,37 @@ def checked_split(mode, amount, valid, beneficiaries, splits):
     return selected
 
 
+def purchase_stage(stage, amount, items, pending, *, was_itemized=False):
+    """Items partition a single payment in its original currency. They are never ledger rows."""
+    if (items or pending or stage != "posted") and amount != round(amount, 2):
+        raise ValueError("Use up to two decimal places for the expense.")
+    if stage == "estimate" and (items or pending):
+        raise ValueError("Confirm the actual expense before recording items or pending shares.")
+    if items or was_itemized:
+        if any(i["amount"] != round(i["amount"], 2) for i in items):
+            raise ValueError("Use up to two decimals per item.")
+        remaining = debt.cents(amount) - sum(debt.cents(i["amount"]) for i in items)
+        if remaining < 0:
+            raise ValueError(f"Items exceed the expense by {-remaining / 100:.2f}.")
+        stage = "itemizing" if remaining else "posted"
+    return stage, json.dumps(items, ensure_ascii=False)
+
+
+def _item_totals(entry, amount, base, items):
+    """Allocate the locked converted amount once, including any unitemized remainder."""
+    if not items:
+        return {entry["category"]: base}, amount if entry.get("stage") == "itemizing" else 0
+    by_category = {}
+    for item in items:
+        key = item["category"]
+        by_category[key] = by_category.get(key, 0) + debt.cents(item["amount"])
+    remainder = debt.cents(amount) - sum(by_category.values())
+    if remainder:
+        key = entry["category"]
+        by_category[key] = by_category.get(key, 0) + remainder
+    return expense_split.allocate(base, by_category, by_category), remainder / 100
+
+
 def edit_expense(db, book, row, changes):
     """Apply validated changes to an authorized, version-checked row inside its write transaction."""
     if "spent_date" in changes:
@@ -386,9 +476,24 @@ def edit_expense(db, book, row, changes):
             raise ValueError("Use rate 1 for the book currency.")
         base_amount = converted_amount(amount, rate)
 
+    stage = changes.get("stage", row["stage"])
+    if stage == "estimate" and row["stage"] != "estimate":
+        raise ValueError("A confirmed expense cannot become an estimate.")
+    converting = row["stage"] == "estimate" and stage != "estimate"
+    if converting and payer not in valid:
+        raise ValueError("Choose a current payer before confirming an estimate.")
+    estimated = row["amount"] if converting else row["estimated_amount"]
+    estimated_currency = row["currency"] if converting else row["estimated_currency"]
+    pending = changes.get("allocation_pending", bool(row["allocation_pending"]))
+    old_items = json.loads(row["items_json"])
+    stage, items_json = purchase_stage(stage, amount, changes.get("items", old_items), pending,
+                                       was_itemized=bool(old_items))
     mode = changes.get("split_mode", row["split_mode"])
     bens_json, splits_json = row["beneficiaries_json"], row["splits_json"]
-    if {"beneficiaries", "splits", "split_mode"} & changes.keys() or (mode == "exact" and amount != row["amount"]):
+    if stage == "estimate" or pending:
+        mode, bens_json, splits_json = "equal", "[]", "{}"
+    elif ({"beneficiaries", "splits", "split_mode"} & changes.keys()
+          or (mode == "exact" and amount != row["amount"]) or row["allocation_pending"] or converting):
         old_bens, old_splits = expense_split.participants(row, valid, payer)
         if mode in ("exact", "shares"):
             splits = changes.get("splits", old_splits if mode == row["split_mode"] else {})
@@ -409,11 +514,12 @@ def edit_expense(db, book, row, changes):
     db.execute(
         "UPDATE ledger_entries SET title_zh=?,title_en=?,note=?,spent_date=?,payer_key=?,category=?,"
         "amount=?,currency=?,fx_rate_to_base=?,amount_base=?,split_mode=?,beneficiaries_json=?,splits_json=?,"
+        "stage=?,allocation_pending=?,items_json=?,estimated_amount=?,estimated_currency=?,"
         "edit_revision=edit_revision+1 WHERE ledger_id=? AND id=?",
         (changes.get("title", row["title_zh"]), changes.get("title", row["title_en"]),
          changes.get("note", row["note"]), changes.get("spent_date", row["spent_date"]), payer,
          changes.get("category", row["category"]), amount, currency, rate, base_amount, mode, bens_json, splits_json,
-         book["id"], row["id"]),
+         stage, int(pending), items_json, estimated, estimated_currency, book["id"], row["id"]),
     )
     db.execute("UPDATE ledgers SET updated_at=unixepoch() WHERE id=?", (book["id"],))
 
@@ -421,6 +527,21 @@ def edit_expense(db, book, row, changes):
 def delete_ledger_entry_from_trip_expense(db, entry_row) -> None:
     if entry_row["source_trip_expense_id"]:
         db.execute("DELETE FROM trip_expenses WHERE id=?", (entry_row["source_trip_expense_id"],))
+
+
+def freeze_implicit_shares(db, ledger_id):
+    """Resolve legacy 'everyone' against the roster before a participant leaves."""
+    people = [r[0] for r in db.execute(
+        "SELECT member_key FROM ledger_participants WHERE ledger_id=? ORDER BY id", (ledger_id,)
+    )]
+    rows = db.execute(
+        "SELECT id,payer_key,entry_type,split_mode,splits_json,beneficiaries_json FROM ledger_entries "
+        "WHERE ledger_id=? AND stage!='estimate' AND allocation_pending=0 "
+        "AND beneficiaries_json IN ('[]','')", (ledger_id,)
+    ).fetchall()
+    for row in rows:
+        names, _ = expense_split.participants(dict(row), people, row["payer_key"], keep_recorded=True)
+        db.execute("UPDATE ledger_entries SET beneficiaries_json=? WHERE id=?", (json.dumps(names), row["id"]))
 
 
 def summarize_ledger(
@@ -448,22 +569,25 @@ def summarize_ledger(
             "net_base": 0.0,
         }
 
-    # Ensure any payer referenced in entries exists in p_map
-    for e in entries:
-        pk = e["payer_key"]
+    # Preserve historical shares without granting membership or allowing
+    # former participants into any new implicit split.
+    current_keys = list(p_map)
+
+    def include_history(pk):
         if pk and pk not in p_map:
             p_map[pk] = {
                 "id": 0,
                 "member_key": pk,
                 "display_name": pk,
-                "role": "editor",
+                "role": "viewer",
+                "historical": True,
                 "is_virtual": True,
                 "user_id": None,
                 "paid_base": 0.0,
                 "owed_base": 0.0,
                 "net_base": 0.0,
             }
-    if not p_map:
+    if not p_map and not entries:
         p_map["me"] = {
             "id": 0, "member_key": "me", "display_name": "Me", "role": "owner",
             "is_virtual": False, "user_id": viewer_uid,
@@ -474,6 +598,8 @@ def summarize_ledger(
     writable = viewer_uid is not None and "access_role" in ledger_row.keys() and can_write(ledger_row)
 
     total_base = 0.0
+    estimated_cents = 0
+    pending_cents = dict.fromkeys(p_map, 0)
     month_total_base = 0.0
     by_currency: dict[str, float] = {}
     by_category: dict[str, float] = {}
@@ -486,6 +612,11 @@ def summarize_ledger(
 
     for raw_entry in entries:
         e = dict(raw_entry)
+        stage = e.get("stage", "posted")
+        estimate = stage == "estimate"
+        pending = bool(e.get("allocation_pending"))
+        if estimate and viewer_uid is None:
+            continue
         amt = float(e["amount"] or 0.0)
         cur = str(e["currency"] or base_currency).upper()
         rate = float(e["fx_rate_to_base"] or 1.0)
@@ -493,15 +624,25 @@ def summarize_ledger(
         etype = e["entry_type"] or "expense"
         split_mode = e["split_mode"] or "equal"
         payer = e["payer_key"]
-        bens, splits = expense_split.participants(e, p_map, payer)
-        p_map[payer]["paid_base"] = round(p_map[payer]["paid_base"] + amt_base, 2)
-        if etype != "settlement":
+        bens, splits = expense_split.participants(e, current_keys, payer, keep_recorded=True)
+        if not estimate:
+            for key in (payer, *bens):
+                if key not in p_map:
+                    include_history(key)
+                    pending_cents[key] = 0
+        items = json.loads(e.get("items_json") or "[]")
+        category_base, remaining = _item_totals(e, amt, amt_base, items)
+        if estimate:
+            estimated_cents += debt.cents(amt_base)
+        else:
+            p_map[payer]["paid_base"] = round(p_map[payer]["paid_base"] + amt_base, 2)
+            if pending:
+                pending_cents[payer] += debt.cents(amt_base)
+        if not estimate and etype != "settlement":
             total_base += amt_base
             if (e["spent_date"] or "").startswith(month_prefix):
                 month_total_base += amt_base
             by_currency[cur] = round(by_currency.get(cur, 0.0) + amt, 2)
-            cat = e["category"] or "other"
-            by_category[cat] = round(by_category.get(cat, 0.0) + amt_base, 2)
 
         can_delete = writable and viewer_uid in (ledger_row["owner_id"], e["created_by_user_id"])
 
@@ -510,7 +651,7 @@ def summarize_ledger(
             "ledger_id": e["ledger_id"],
             "entry_type": etype,
             "payer_key": payer,
-            "payer_name": p_map[payer]["display_name"],
+            "payer_name": p_map[payer]["display_name"] if payer in p_map else payer,
             "amount": amt,
             "currency": cur,
             "fx_rate_to_base": rate,
@@ -520,38 +661,53 @@ def summarize_ledger(
             "splits": splits,
             "beneficiaries": bens,
             "title": {"zh": e["title_zh"], "en": e["title_en"]},
-            "note": e["note"] or "",
             "spent_date": e["spent_date"] or "",
-            "created_by_label": e["created_by_label"] or p_map[payer]["display_name"],
+            "created_by_label": e["created_by_label"] or p_map.get(payer, {}).get("display_name", payer),
             "created_at": e["created_at"],
             "refund_of": e.get("refund_of"),
             "refunded": refunds.get(e["id"], 0.0),
-            "can_refund": can_delete and etype == "expense" and amt > refunds.get(e["id"], 0.0)
+            "can_refund": can_delete and stage == "posted" and not pending
+                          and etype == "expense" and amt > refunds.get(e["id"], 0.0)
                           and not debt.is_debt(ledger_row),
             "can_delete": can_delete and e["id"] not in refunds,
             "owed_base": expense_split.allocate(amt_base, bens, splits),
+            "category_base": category_base,
+            "allocation_pending": pending,
         })
         if viewer_uid is not None:
             digest = version_context.copy()
             digest.update(json.dumps([e, refunds.get(e["id"])], sort_keys=True).encode())
             enriched_entries[-1].update({
                 "version": digest.hexdigest(),
+                "note": e["note"] or "",
+                "stage": stage,
+                "items": items,
+                "remaining": remaining,
+                "estimated_amount": e.get("estimated_amount"),
+                "estimated_currency": e.get("estimated_currency"),
                 "owed": expense_split.allocate(amt, bens, splits),
                 "can_edit": (can_delete and etype == "expense" and amt > 0 and not debt.is_debt(ledger_row)
                              and e["id"] not in refunds and not e.get("refund_of")),
             })
 
     fields = ("owed_base", "owed") if viewer_uid is not None else ("owed_base",)
-    expense_split.reconcile_refunds(enriched_entries, *fields)
+    expense_split.reconcile_refunds(enriched_entries, "category_base", *fields)
+    categories = expense_split.category_amounts(enriched_entries)
     for entry in enriched_entries:
+        entry["category_base"] = categories.get(entry["id"], {})
+        if entry.get("stage") != "estimate" and entry["entry_type"] != "settlement":
+            for category, value in entry["category_base"].items():
+                by_category[category] = round(by_category.get(category, 0.0) + value, 2)
         for key, value in entry["owed_base"].items():
             p_map[key]["owed_base"] = round(p_map[key]["owed_base"] + value, 2)
         if viewer_uid is None:
             entry.pop("owed_base")
+            entry.pop("category_base")
 
     for p in p_map.values():
         p["owed_base"] = round(p["owed_base"], 2)
-        p["net_base"] = round(p["paid_base"] - p["owed_base"], 2)
+        p["pending_base"] = pending_cents[p["member_key"]] / 100
+        p["net_base"] = round(p["paid_base"] - p["pending_base"] - p["owed_base"], 2)
 
     debt_summary = debt.summary(entries) if debt.is_debt(ledger_row) else None
     if debt_summary is not None:
@@ -601,6 +757,8 @@ def summarize_ledger(
         "month_total_base": round(month_total_base, 2),
         "budget_pct": budget_pct,
         "total_base": round(total_base, 2),
+        "pending_base": sum(pending_cents.values()) / 100,
+        **({"estimated_base": estimated_cents / 100} if viewer_uid is not None else {}),
         "by_currency": by_currency,
         "by_category": by_category,
         "participants": list(p_map.values()),

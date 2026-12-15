@@ -244,6 +244,7 @@ export interface Block {
   id: number; date?: string; start: string; end: string; task_id?: number | null; title: Bi; track: "human" | "agent";
   kind: "focus" | "meeting" | "external_cal" | "agent_duty" | "trip"; source: string; agent: string; conflict: boolean;
   trip_id?: number; trip_item_id?: number; badge?: string; local_hint?: string;
+  transit?: { departure: string; arrival: string | null };
 }
 export interface WeekTripBanner {
   trip_id: number; title: Bi; destination: Bi; day_index: number; total_days: number; timezone: string; city: string;
@@ -265,9 +266,11 @@ export interface FocusSession {
 export interface FocusSummary { today_focus_min: number; week_focus_min: number; recent_sessions: FocusSession[] }
 export interface Followup {
   id: number; title: Bi; detail: Bi; agent: string; kind: string;
+  expense_scope?: { mode: Message["mode"]; target: string; cabin: Cabin; project_id: number | null; ledger_id: number | null };
   status: "waiting" | "done" | "cancelled" | "failed"; check_at: number | null; version: number;
   choices: { value: string; label: Bi }[];
   message_id?: number;
+  updated_at?: number;
   cabin?: Cabin;
   mode?: Message["mode"];
   target?: string;
@@ -323,10 +326,11 @@ export interface JournalEntry {
   title: string; body: string; source: "manual" | "shutdown"; created_at: string; updated_at: string;
 }
 export interface TripExpenseItem { ledger_id: number | null; entry_id: number | null; owed_cny: Record<string, number>; id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi; can_delete: boolean; beneficiaries?: string[] }
-export interface ExpenseSummary { total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; owed_cny: Record<string, number>; balance_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
+export interface ExpenseSummary { pending_cny?: number; total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; owed_cny: Record<string, number>; balance_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
 export type LedgerKind = "personal" | "shared" | "trip" | "household" | "work" | "debt";
 export type LedgerSplitMode = "equal" | "shares" | "exact" | "reimburse";
 export interface LedgerParticipant {
+  historical?: boolean;
   id: number;
   member_key: string;
   display_name: string;
@@ -334,6 +338,7 @@ export interface LedgerParticipant {
   is_virtual: boolean;
   user_id: number | null;
   paid_base: number;
+  pending_base?: number;
   owed_base: number;
   net_base: number;
 }
@@ -343,7 +348,17 @@ export interface LedgerEntryDetailsItem extends LedgerEntryItem {
   owed: Record<string, number>;
   owed_base: Record<string, number>;
 }
+export type ExpenseStage = "posted" | "itemizing" | "estimate";
+export interface ExpenseLine { title: string; category: string; amount: number }
 export interface LedgerEntryItem {
+  stage?: ExpenseStage;
+  version?: string;
+  items?: ExpenseLine[];
+  allocation_pending?: boolean;
+  remaining?: number;
+  estimated_amount?: number | null;
+  estimated_currency?: string | null;
+  category_base?: Record<string, number>;
   can_refund?: boolean;
   refunded?: number;
   refund_of?: number | null;
@@ -391,6 +406,8 @@ export interface LedgerBook {
   base_currency: string;
   monthly_budget: number;
   month_total_base: number;
+  estimated_base?: number;
+  pending_base?: number;
   budget_pct: number;
   total_base: number;
   by_currency: Record<string, number>;

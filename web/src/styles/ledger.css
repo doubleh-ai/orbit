@@ -86,6 +86,11 @@
   gap: 6px;
 }
 
+@media (max-width: 520px) {
+  .ledger-fx-refresh span { display: none; }
+  .ledger-kpi-label .ledger-fx-refresh { padding-inline: 6px; min-width: 32px; }
+}
+
 .ledger-kpi-value {
   font-size: 21px;
   font-weight: 700;

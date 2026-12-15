@@ -69,6 +69,29 @@ def verify(context, origin, mobile):
     page.reload()
     page.locator(".perch-stage").first.click()
     expect(editor).to_have_value("")
+    if mobile:
+        dock = page.locator(".copilot-shell")
+        editor.fill("返回后保留")
+        page.evaluate("""() => {
+          Object.defineProperty(visualViewport, 'height', {configurable:true, value:457});
+          visualViewport.dispatchEvent(new Event('resize'));
+        }""")
+        expect(dock).to_have_attribute("data-kbd", "true")
+        page.evaluate("""() => {
+          window.dispatchEvent(new Event('pagehide'));
+          document.activeElement.blur();
+          window.dispatchEvent(new Event('pageshow'));
+          visualViewport.dispatchEvent(new Event('scroll'));
+        }""")
+        page.wait_for_timeout(420)
+        assert dock.bounding_box()["height"] >= 840
+        assert dock.evaluate("el => !el.style.getPropertyValue('--vv-height')")
+        expect(editor).to_have_value("返回后保留")
+        editor.focus()
+        expect(dock).to_have_attribute("data-kbd", "true")
+        editor.blur()
+        expect(dock).not_to_have_attribute("data-kbd", "true")
+        assert dock.bounding_box()["height"] >= 840
     print(page.viewport_size, "pending, cancelled, rejected, identical next draft, success and reload OK", flush=True)
 
 

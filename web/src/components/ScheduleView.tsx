@@ -3,8 +3,8 @@ import { CabinSectionNav } from "./CabinSectionNav";
 import { useEffect, useMemo, useState } from "react";
 import { ArrowUpRight, CalendarSync, Play, ShieldCheck, SlidersHorizontal, Timer, Trash2, Users } from "lucide-react";
 import { api } from "../api";
-import { useAgentPage, useApp } from "../ctx";
-import { convert, localizeTzHint, toMinutes, tzCity } from "../time";
+import { useAgentPage, useApp, type Ctx } from "../ctx";
+import { clockIn, convert, dateIn, localizeTzHint, toMinutes, tzCity } from "../time";
 import type { Bi, Block, Overlap, ScheduleMonth, ScheduleWeek } from "../types";
 import { Empty, Modal, Seg, Select, TzDot } from "../ui";
 import { fmtTaskEstimate, useUiState } from "../uiCache";
@@ -20,6 +20,80 @@ const FIRST = 7;
 const LAST = 23;
 const HOUR_PX = 52;
 const MIN_BLOCK_PX = 24;
+
+type Translate = Ctx["t"];
+
+function dayShift(delta: number, t: Translate): string {
+  if (!delta) return "";
+  if (Math.abs(delta) === 1) return t(delta > 0 ? "scheduleTomorrow" : "scheduleYesterday");
+  return t("scheduleDayShift", { n: delta > 0 ? "+" + delta : delta });
+}
+
+function duration(minutes: number, t: Translate) {
+  const h = Math.floor(minutes / 60), m = minutes % 60;
+  return [h && t("scheduleHours", { n: h }), m && t("scheduleMinutes", { n: m })].filter(Boolean).join(" ");
+}
+
+// Preserve the city/airport names in Chinese. If space is limited in English,
+// use the airport pair only when the booking itself supplies both codes.
+function compactRoute(title: string) {
+  const pair = title.match(/^([^→]+?)\s+([A-Z]{3})\s*→\s*([^→]+?)\s+([A-Z]{3})$/u);
+  if (!pair) return title;
+  const [, origin, from, destination, to] = pair;
+  if (/[\u3400-\u9fff]/u.test(origin + destination)) return origin + " → " + destination;
+  const prefix = origin.includes(" · ") ? origin.slice(0, origin.indexOf(" · ") + 3) : "";
+  return prefix + from + " → " + to;
+}
+
+// A transit uses the two local clocks from the booking. The grid uses the calendar owner's zone.
+function routeTimes(block: Block, t: Translate) {
+  if (!block.transit) return null;
+  const { departure, arrival } = block.transit;
+  const day = block.date || departure.slice(0, 10);
+  const clock = (iso: string) => {
+    const date = iso.slice(0, 10);
+    return (date === day ? "" : date.slice(5) + " ") + iso.slice(11, 16);
+  };
+  const from = clock(departure);
+  const to = arrival ? clock(arrival) : t("schedulePending");
+  const range = from + " → " + to;
+  const notes = [];
+  if (arrival) {
+    const elapsed = (Date.parse(arrival) - Date.parse(departure)) / 60000;
+    const wall = (iso: string) => Date.parse(iso.slice(0, 16) + "Z");
+    const delta = (wall(arrival) - wall(departure)) / 60000 - elapsed;
+    notes.push(duration(elapsed, t));
+    if (delta) notes.push(t(delta > 0 ? "scheduleAhead" : "scheduleBehind", { delta: duration(Math.abs(delta), t) }));
+  }
+  return { from, to, range, note: notes.join(" · "), label: range + " · " + t("localTimes") };
+}
+
+function RouteClock({ times }: { times: NonNullable<ReturnType<typeof routeTimes>> }) {
+  const { t } = useApp();
+  return <span className="route-clock tnum">
+    <span><b>{times.from}</b><span>{t("scheduleDepart")}</span></span>
+    <span aria-hidden="true">→</span>
+    <span><b>{times.to}</b><span>{t("scheduleArrive")}</span></span>
+  </span>;
+}
+
+function RouteDetails({ block }: { block: Block }) {
+  const { t, locale, state } = useApp();
+  const times = routeTimes(block, t);
+  const home = state.timezones.home;
+  if (!times || !block.transit) return null;
+  const { departure, arrival } = block.transit;
+  const inCalendar = (iso: string) => {
+    const ms = Date.parse(iso);
+    return dateIn(ms, home.tz) + " " + clockIn(ms, home.tz);
+  };
+  return <div className="route-details">
+    <RouteClock times={times} />
+    {times.note && <strong>{times.note}</strong>}
+    <div className="small muted tnum">{t("scheduleClock", { city: tzCity(home, locale) })}<br />
+      {inCalendar(departure)}{arrival && " → " + inCalendar(arrival)}</div>
+  </div>;
+}
 
 // Adjacent events can reuse a lane. All overlapping events in a group share its widest lane count.
 function dayLanes(blocks: Block[]) {
@@ -184,10 +258,10 @@ function MonthMatrix({ month, pickedDate, setPickedDate, showDuty, onDay, onBloc
                           type="button"
                           className="month-pill"
                           data-kind={blk.kind}
-                          title={`${blk.start}–${blk.end} ${b(blk.title)}`}
+                          title={`${routeTimes(blk, t)?.label ?? blk.start + "–" + blk.end} ${b(blk.title)}`}
                           onClick={(e) => { e.stopPropagation(); (isTrip ? onTrip(blk.trip_id) : onBlock(blk)); }}
                         >
-                          <span className="tnum">{blk.start}</span>
+                          <span className="tnum">{blk.transit ? routeTimes(blk, t)?.from : blk.start}</span>
                           <strong>{b(blk.title)}</strong>
                         </button>
                       </li>
@@ -236,7 +310,7 @@ function MonthMatrix({ month, pickedDate, setPickedDate, showDuty, onDay, onBloc
                       data-kind={blk.kind}
                       onClick={() => (isTrip ? onTrip(blk.trip_id) : onBlock(blk))}
                     >
-                      <span className="week-block-time tnum">{blk.start}–{blk.end}</span>
+                      <span className="week-block-time tnum">{routeTimes(blk, t)?.label ?? blk.start + "–" + blk.end}</span>
                       <strong>{b(blk.title)}</strong>
                     </button>
                   </li>
@@ -333,10 +407,10 @@ function WeekMatrix({ start, showDuty, onDay, onBlock, onTrip }: {
                       >
                         <span className="week-block-time tnum">
                           {isTrip && <TripIcon size={10} />}
-                          {block.start}–{block.end}
+                          {routeTimes(block, t)?.label ?? block.start + "–" + block.end}
                         </span>
                         <strong>{b(block.title)}</strong>
-                        {block.local_hint && <small className="week-block-tz tnum">{localizeTzHint(block.local_hint, locale)}</small>}
+                        {!block.transit && block.local_hint && <small className="week-block-tz tnum">{localizeTzHint(block.local_hint, locale)}</small>}
                       </button>
                     </li>
                   );
@@ -428,6 +502,9 @@ export function ScheduleView({ tool, onToolOpened }: { tool: CalendarTool | null
   const pxAt = (minutes: number) => ((minutes - firstHour * 60) / 60) * HOUR_PX;
   const hours = useMemo(() => Array.from({ length: lastHour - firstHour + 1 }, (_, i) => firstHour + i), [firstHour, lastHour]);
   const nowMin = toMinutes(tz.home.local_time);
+  const showNow = viewDate === state.today && nowMin >= firstHour * 60 && nowMin <= lastHour * 60;
+  const besideNow = (h: number) => showNow && Math.abs(pxAt(h * 60) - pxAt(nowMin)) < 17;
+  const homeCity = tzCity(tz.home, locale);
   const conflicts = state.schedule.filter((s) => s.conflict).length;
   const agentBy = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
   const scheduledTaskIds = new Set(state.schedule.map((s) => s.task_id).filter(Boolean));
@@ -590,6 +667,11 @@ export function ScheduleView({ tool, onToolOpened }: { tool: CalendarTool | null
     const position = lanes > 1 ? { left: `calc(${100 * lane / lanes}% + 3px)`, right: `calc(${100 * (lanes - lane - 1) / lanes}% + 3px)` } : {};
     const compact = height < 38;
     const isTrip = s.kind === "trip";
+    const times = routeTimes(s, t);
+    const ticket = times && height >= 84;
+    const title = b(s.title);
+    const shortTitle = times && compactRoute(title);
+    const label = times?.label ?? dispStart + "–" + dispEnd;
     const canDrag = s.track === "human" && (s.kind === "focus" || s.kind === "meeting") && s.id > 0;
     const agent = isTrip ? undefined : agentBy[s.agent];
     return (
@@ -601,7 +683,8 @@ export function ScheduleView({ tool, onToolOpened }: { tool: CalendarTool | null
         data-conflict={s.conflict}
         data-compact={compact}
         data-dragging={Boolean(dragging) || undefined}
-        title={`${b(s.title)} (${dispStart}–${dispEnd})`}
+        title={`${b(s.title)} (${label})`}
+        data-route={times ? (ticket ? "full" : "short") : undefined}
         style={{ top, height, ...position }}
         onPointerDown={(e) => {
           if (!canDrag || (e.target as HTMLElement).closest("button,.blk-resize")) return;
@@ -613,12 +696,20 @@ export function ScheduleView({ tool, onToolOpened }: { tool: CalendarTool | null
         {isTrip && !compact && <span className="blk-trip-ic" aria-hidden="true"><TripIcon size={14} /></span>}
         {agent && !compact && <MascotAvatar url={agent.avatar_url} name={agent.name} size={18} ring={false} />}
         <div className="blk-t">
-          <button type="button" className="blk-title-button" aria-label={`${t("scheduleBlockDetails")} · ${b(s.title)}`}
-            onPointerDown={(event) => event.stopPropagation()} onClick={() => setBlockInfo(s)}><strong>{b(s.title)}</strong></button>
-          {!compact && (
+          <button type="button" className="blk-title-button" aria-label={`${t("scheduleBlockDetails")} · ${b(s.title)} · ${label}`}
+            onPointerDown={(event) => event.stopPropagation()} onClick={() => setBlockInfo(s)}>
+            <strong>{shortTitle && shortTitle !== title ? <>
+              <span className="route-long-title">{title}</span><span className="route-brief-title">{shortTitle}</span>
+            </> : title}</strong>
+            {times && !compact && <>
+              {ticket && <RouteClock times={times} />}
+              <small className="route-short tnum">{times.label}</small>
+              {ticket && times.note && <small className="route-note">{times.note}</small>}
+            </>}
+          </button>
+          {!compact && !times && (
             <small className="tnum">
-              {dispStart}–{dispEnd}
-              {isTrip && s.local_hint && ` · ${localizeTzHint(s.local_hint, locale)}`}
+              {isTrip && s.local_hint ? localizeTzHint(s.local_hint, locale) : dispStart + "–" + dispEnd}
               {isTrip && !s.local_hint && ` · ${t("tripBlockTag")}`}
               {s.kind === "external_cal" && ` · ${t("external")}`}
               {s.kind === "meeting" && ` · ${t("meeting")}`}
@@ -827,16 +918,6 @@ export function ScheduleView({ tool, onToolOpened }: { tool: CalendarTool | null
       {drawer === "access" && <DelegationAccessDrawer />}
       {drawer === "peers" && <PeerSchedulesDrawer />}
 
-      {view === "day" && state.tz_jump && (
-        <div className="notice">
-          <TripIcon size={15} /> {t("tzJumpBanner", {
-            badge: state.tz_jump.badge || "FLIGHT",
-            orig: state.tz_jump.origin_city, oo: state.tz_jump.origin_offset,
-            dest: state.tz_jump.dest_city, do: state.tz_jump.dest_offset,
-          })}
-        </div>
-      )}
-
       {view === "day" && conflicts > 0 && (
         <div className="notice warn calendar-conflict">
           <span>{t("scheduleConflicts", { n: conflicts })}</span>
@@ -986,8 +1067,8 @@ export function ScheduleView({ tool, onToolOpened }: { tool: CalendarTool | null
           {tz.overlap_team.length > 0 && <span><i data-kind="team" />{t("goldenWindow")}</span>}
         </div>}
         <div className="tl-head">
-          <span>{tzCity(tz.home, locale)}</span>{showZones && <span>{tzCity(tz.secondary, locale)}</span>}
-          <strong>{t("humanTrack")}</strong>{showDuty && <strong>{t("agentTrack")}</strong>}
+          <span>{homeCity}</span>{showZones && <span>{tzCity(tz.secondary, locale)}</span>}
+          <strong>{showDuty ? t("humanTrack") : t("scheduleAxis", { city: homeCity })}</strong>{showDuty && <strong>{t("agentTrack")}</strong>}
         </div>
         <div className="tl" style={{ height: (lastHour - firstHour) * HOUR_PX }}>
           <div className="tl-gutter">
@@ -998,6 +1079,8 @@ export function ScheduleView({ tool, onToolOpened }: { tool: CalendarTool | null
                 className="tnum tl-hour-btn"
                 style={{ top: (h - firstHour) * HOUR_PX }}
                 title={t("scheduleNew")}
+                data-near-now={besideNow(h)}
+                aria-label={`${t("scheduleNew")} · ${homeCity} ${h}:00`}
                 onClick={() => newEvent(h)}
               >
                 {String(h).padStart(2, "0")}:00
@@ -1007,7 +1090,7 @@ export function ScheduleView({ tool, onToolOpened }: { tool: CalendarTool | null
           {showZones && <div className="tl-gutter sec">
             {hours.slice(0, -1).map((h) => {
               const c = convert(viewDate, `${String(h).padStart(2, "0")}:00`, tz.home.tz, tz.secondary.tz);
-              return <span key={h} className="tnum" style={{ top: (h - firstHour) * HOUR_PX }}>{c.time}{c.delta !== 0 && <sup>{c.delta > 0 ? "+" : ""}{c.delta}d</sup>}</span>;
+              return <span key={h} className="tnum" data-near-now={besideNow(h)} style={{ top: (h - firstHour) * HOUR_PX }}>{c.time}{c.delta !== 0 && <sup>{dayShift(c.delta, t)}</sup>}</span>;
             })}
           </div>}
           <div
@@ -1025,12 +1108,12 @@ export function ScheduleView({ tool, onToolOpened }: { tool: CalendarTool | null
           >
             {showZones && tz.overlap_secondary.map((w) => <Band key={`s${w.start}`} w={w} kind="second" label={t("overlapWith", { city: tzCity(tz.secondary, locale) })} firstHour={firstHour} lastHour={lastHour} />)}
             {showZones && tz.overlap_team.map((w) => <Band key={`t${w.start}`} w={w} kind="team" label={t("goldenWindow")} firstHour={firstHour} lastHour={lastHour} />)}
-            {state.tz_jump && (
-              <div className="tz-jump-line" style={{ top: Math.max(0, pxAt(toMinutes(state.tz_jump.start))) }}>
-                <span>{state.tz_jump.badge} · {state.tz_jump.origin_city} → {state.tz_jump.dest_city}</span>
-              </div>
-            )}
-            {viewDate === state.today && nowMin >= firstHour * 60 && nowMin <= lastHour * 60 && <div className="now" style={{ top: pxAt(nowMin) }}><span className="tnum">{tz.home.local_time}</span></div>}
+            {showNow && <div className="now" style={{ top: pxAt(nowMin) }}>
+              <span className="tnum">{tz.home.local_time}</span>
+              {showZones && <span className="tnum">{tz.secondary.local_time}
+                {tz.secondary.date !== tz.home.date && <sup>{dayShift((Date.parse(tz.secondary.date) - Date.parse(tz.home.date)) / 86400000, t)}</sup>}
+              </span>}
+            </div>}
             <div className="track">{humanLanes.map(renderBlock)}</div>
             {showDuty && <div className="track">{dutyLanes.map(renderBlock)}</div>}
           </div>
@@ -1064,8 +1147,10 @@ export function ScheduleView({ tool, onToolOpened }: { tool: CalendarTool | null
       )}
       {blockInfo && <Modal title={t("scheduleBlockDetails")} closeLabel={t("close")} onClose={() => setBlockInfo(null)}>
         <div className="stack"><strong>{b(blockInfo.title)}</strong>
-          <p className="tnum">{blockInfo.start}–{blockInfo.end}</p>
-          {blockInfo.local_hint && <p className="muted small">{localizeTzHint(blockInfo.local_hint, locale)}</p>}
+          {blockInfo.transit ? <RouteDetails block={blockInfo} /> : <>
+            <p className="tnum">{t("scheduleClock", { city: homeCity })} · {blockInfo.start}–{blockInfo.end}</p>
+            {blockInfo.local_hint && <p className="muted small">{localizeTzHint(blockInfo.local_hint, locale)}</p>}
+          </>}
           <div><button type="button" className="btn" onClick={() => { const selected = blockInfo; setBlockInfo(null); selected.kind === "trip" ? openTrip(selected.trip_id) : focusBlock(selected); }}>
             {t(blockInfo.kind === "trip" ? "openInTrips" : "startFocus")}</button></div>
         </div>

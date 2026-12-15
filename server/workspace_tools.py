@@ -74,9 +74,9 @@ SEARCHES = {
         ("账本记录", "Ledger entries"),
         """SELECT e.id, e.ledger_id, e.title_{lang} AS title, l.name_{lang} AS ledger,
                   e.spent_date, e.entry_type, e.amount, e.currency, e.category, e.payer_key,
-                  e.beneficiaries_json AS beneficiaries, e.amount_base, l.base_currency, l.purpose
+                  e.beneficiaries_json AS beneficiaries, e.allocation_pending, e.amount_base, l.base_currency, l.purpose
            FROM ledger_entries e JOIN ledgers l ON l.id=e.ledger_id
-           WHERE """ + ledger.MEMBER_ROLE_SQL + " IS NOT NULL",
+           WHERE e.stage!='estimate' AND """ + ledger.MEMBER_ROLE_SQL + " IS NOT NULL",
         "e.title_zh || ' ' || e.title_en || ' ' || l.name_zh || ' ' || l.name_en", "e.spent_date DESC, e.id DESC",
         "e.id", day="e.spent_date",
     ),

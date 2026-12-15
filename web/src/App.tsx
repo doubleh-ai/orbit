@@ -127,7 +127,7 @@ function OrbitApp() {
       return raw !== null ? Number(raw) || 0 : -1;
     } catch { return -1; }
   });
-  const [toastState, setToastState] = useState<{ msg: string; undoTrashId?: number } | null>(null);
+  const [toastState, setToastState] = useState<({ msg: string } & ToastOpts) | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const [desktop, setDesktop] = useState(() => window.matchMedia(SPLIT_DOCK_MQ).matches);
   const [compactPerch, setCompactPerch] = useState(() => window.matchMedia("(max-width: 767px)").matches);
@@ -204,12 +204,23 @@ function OrbitApp() {
 
   const toast = useCallback((m: string, opts?: ToastOpts) => {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    setToastState({ msg: m, undoTrashId: opts?.undoTrashId });
+    setToastState({ msg: m, ...opts });
     toastTimerRef.current = window.setTimeout(() => {
       setToastState(null);
       toastTimerRef.current = null;
     }, opts?.undoTrashId ? 5000 : 2400);
   }, []);
+
+  useEffect(() => {
+    if (!toastState?.dismissOnAction || toastState.undoTrashId) return;
+    const dismiss = () => setToastState(current => current === toastState ? null : current);
+    window.addEventListener("pointerdown", dismiss, true);
+    window.addEventListener("keydown", dismiss, true);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss, true);
+      window.removeEventListener("keydown", dismiss, true);
+    };
+  }, [toastState]);
 
   const hasUnreadRelease = seenRelease !== CURRENT_VERSION;
   const markReleaseSeen = useCallback(() => {

@@ -6,7 +6,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from server import agent_brain, assistant_queries, db, followups, seed
-from test_assistant_journeys import send, state
+from test_assistant_journeys import expense_ref, send, state
 from test_orbit_api import app, owner  # noqa: F401,F811
 
 
@@ -180,7 +180,7 @@ def test_named_split_explicitly_confirms_participant_and_handles_paid_refund(own
     assert len(item['choices']) == 2
     assert '600.00' in str(item['choices']) and '小王' not in str(item['choices'])
     assert all(any('@' + key in c['label']['zh'] for c in item['choices']) for key in (a, b))
-    send(owner, '改成 1300 日元', **context)
+    send(owner, '改成 1300 日元', expense_ref=expense_ref(item), **context)
     (updated,) = state(owner)['followups']
     decide(owner, item, item['choices'][0]['value'], 409)
     selection = next(c['value'] for c in updated['choices'] if '@' + a in c['label']['zh'])
@@ -262,9 +262,9 @@ def test_fare_without_payer_keeps_private_draft_until_explicit_confirmation(owne
     draft, = state(owner)['followups']
     assert '1200' in draft['title']['zh']
     assert any(r['title']['zh'] == '联系 Lin' for r in state(owner)['snoozed'])
-    send(owner, '记到个人账本', cabin='trips')
+    send(owner, '记到个人账本', cabin='trips', expense_ref=expense_ref(draft))
     assert state(owner)['ledgers'] == before
-    send(owner, '记到个人账本，我付', cabin='trips')
+    send(owner, '记到个人账本，我付', cabin='trips', expense_ref=expense_ref(draft))
     saved, = state(owner)['followups']
     assert saved['id'] == draft['id'] and saved['status'] == 'done'
 
@@ -282,8 +282,12 @@ def test_voice_handoff_request_and_confirmation_recovery(owner):
     assert "1300" in pending["title"]["zh"]
     assert before["ledgers"] == state(owner)["ledgers"]
     confirm_id = uuid4().hex
-    confirmed = send(owner, "记到个人账本", request_id=confirm_id)
-    assert send(owner, "记到个人账本", request_id=confirm_id)["id"] == confirmed["id"]
+    ref = expense_ref(pending)
+    confirmed = send(owner, "记到个人账本", request_id=confirm_id, expense_ref=ref)
+    assert send(owner, "记到个人账本", request_id=confirm_id, expense_ref=ref)["id"] == confirmed["id"]
+    changed = owner.post("/api/chat/send", {"message": "记到个人账本", "request_id": confirm_id,
+                                            "expense_ref": {**ref, "version": ref["version"] + 1}})
+    assert changed.status_code == 409
     ledger = next(b for b in state(owner)["ledgers"] if b["kind"]=="personal")
     assert len([e for e in ledger["entries"] if e["currency"]=="JPY" and e["amount"]==1300])==1
     with db.get_db() as conn:

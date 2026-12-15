@@ -391,6 +391,8 @@ def send_web_push(db, sub_row: dict, payload_dict: dict) -> tuple[bool, int, str
     raw = json.dumps(payload_dict, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     body = encrypt_webpush(raw, sub_row["p256dh"], sub_row["auth"])
     headers = build_vapid_headers(sub_row["endpoint"], priv_b64, pub_b64)
+    if "notification_ttl" in sub_row:
+        headers["TTL"] = str(sub_row["notification_ttl"])
     headers["Content-Length"] = str(len(body))
     req = urllib.request.Request(sub_row["endpoint"], data=body, headers=headers, method="POST")
     try:
@@ -410,7 +412,7 @@ def send_web_push(db, sub_row: dict, payload_dict: dict) -> tuple[bool, int, str
 DIRECT_ENDPOINT_PREFIX = "orbit-direct://"
 
 
-def enqueue_direct_push(db, uid: int, client_id: str, payload_dict: dict) -> None:
+def enqueue_direct_push(db, uid: int, client_id: str, payload_dict: dict, *, ttl: int | None = None) -> None:
     now_ts = int(time.time())
     db.execute("DELETE FROM direct_notification_queue WHERE created_at < ?", (now_ts - 172800,))
     db.execute(
@@ -424,7 +426,9 @@ def enqueue_direct_push(db, uid: int, client_id: str, payload_dict: dict) -> Non
             str(payload_dict.get("url") or "/#triage")[:120],
             int(payload_dict.get("badge") or 0),
             str(payload_dict.get("tag") or "orbit-push")[:80],
-            now_ts,
+            # The pull endpoint uses an inclusive 24-hour age filter. Offset the
+            # queue timestamp so a time-sensitive item stops matching at its deadline.
+            now_ts if ttl is None else now_ts + min(86400, ttl) - 86400 - 1,
         ),
     )
 
@@ -436,7 +440,7 @@ def deliver_subscription_push(db, uid: int, sub_row: dict, payload_dict: dict) -
         client_id = endpoint[len(DIRECT_ENDPOINT_PREFIX):].strip()
         if not client_id:
             return False, 0, "missing direct client_id"
-        enqueue_direct_push(db, uid, client_id, payload_dict)
+        enqueue_direct_push(db, uid, client_id, payload_dict, ttl=sub_row.get("notification_ttl"))
         db.execute("UPDATE push_subscriptions SET last_used_at=? WHERE id=?", (now_ts, sub_row["id"]))
         return True, 202, "queued (direct)"
     ok, code, info = send_web_push(db, sub_row, payload_dict)

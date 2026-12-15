@@ -133,9 +133,15 @@ function TodayPage() {
       </button>}
     </div>
     {!!actions.length && <section className="today-section"><div className="today-section-heading"><h3>{t("todayDecisions")}</h3></div>
-      <div className="today-decisions">{(all ? actions : actions.slice(0,2)).map((i) => { const agent = agents[i.agent]; return <article key={i.id} id={"today-item-" + i.id} tabIndex={-1} className="today-decision card" data-leaving={leaving[i.id] || undefined}>
+      <div className="today-decisions">{(all ? actions : actions.slice(0,2)).map((i) => {
+        const agent = agents[i.agent];
+        const project = i.project_id && state.projects.find(p => p.id === i.project_id);
+        return <article key={i.id} id={"today-item-" + i.id} tabIndex={-1} className="today-decision card" data-leaving={leaving[i.id] || undefined}>
       <div className="today-decision-head">{agent ? <MascotAvatar url={agent.avatar_url} name={agent.name} size={30} ring={false} /> : <Monogram name={i.agent} size={30} />}<span>{agent?.name ?? i.agent}</span><span className="badge">{t(`kind_${i.kind}`)}</span></div>
         <h4>{b(i.title)}</h4>
+        {i.kind === "duty_reminder" && !!i.task_id && <a className="today-task-source" href={`?task=${i.task_id}#work`}>
+          {project && <span>{b(project.name)} · </span>}{t("stepKindTask")} #{i.task_id}
+        </a>}
         {i.stale && <p className="today-missed">{t("todayStale")}</p>}
         {i.missed && <p className="today-missed">{t("todayMissed")} · {state.user.home_timezone}</p>}<ul>{i.bullets[locale].map((line) => <li key={line}>{line}</li>)}</ul>
         <div className="today-decision-actions">

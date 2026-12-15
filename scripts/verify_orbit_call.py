@@ -304,6 +304,26 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
 
+    # One final transcript can contain the original amount, correction and
+    # cancellation. A second price on the original must require manual review.
+    for extra in ("", "Taxi 700 JPY. " if locale == "en" else "另有出租车700日元，"):
+        launch.click()
+        browser_start.click()
+        button("Mute", "静音").wait_for()
+        page.evaluate("callMocks.recognizer.speech()")
+        transcript = extra + sample + " " + change
+        page.evaluate("(input) => callMocks.recognizer.text(input, true)", transcript)
+        button("End call", "结束通话").click()
+        if extra:
+            expect(field).to_have_value(transcript)
+            expect(handoff).to_be_disabled()
+        else:
+            expect(field).to_have_value(re.compile("1300"))
+            assert not re.search(r"companion|tell|1,?500|同行|一千五百", field.input_value(), re.I)
+            expect(handoff).to_be_enabled()
+        page.keyboard.press("Escape")
+        expect(panel).to_be_hidden()
+
     launch.click()
     page.evaluate("callMocks.quiet = true")
     browser_start.click()

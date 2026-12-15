@@ -229,9 +229,11 @@ def run_suite() -> dict:
                     chk = page.locator(".modal input[type='checkbox']").first
                     if not chk.is_checked():
                         chk.check(force=True)
-                    page.get_by_role("button", name="保存").click()
-                    page.wait_for_timeout(220)
-                    share_url = page.locator(".modal input[readonly]").input_value()
+                    with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/share")) as shared:
+                        page.get_by_role("button", name="保存").click()
+                    assert shared.value.ok
+                    old_token = shared.value.json()["token"]
+                    assert ctx.request.get(f"{base_url}/api/public/project/{old_token}").ok
                     close_any_modal(page, findings, "work_share")
 
                     # Delete Project -> Undo Toast
@@ -251,6 +253,17 @@ def run_suite() -> dict:
                         page.wait_for_timeout(260)
                         if proj_name and proj_name not in (page.locator(".work-projects .entity-switcher-items").text_content() or ""):
                             findings.append("[desktop:work] Undo did not restore deleted project")
+
+                    # Undo recovers the project but must not reactivate its public URL.
+                    retired = f"{base_url}/api/public/project/{old_token}"
+                    assert ctx.request.get(retired).status == 404
+                    csrf = ctx.request.get(f"{base_url}/api/me").json()["csrf"]
+                    fresh = ctx.request.put(shared.value.url, headers={"X-Orbit-CSRF": csrf}, data={"enabled": True})
+                    assert fresh.ok
+                    new_token = fresh.json()["token"]
+                    assert new_token and new_token != old_token and ctx.request.get(retired).status == 404
+                    assert ctx.request.get(f"{base_url}/api/public/project/{new_token}").ok
+                    share_url = f"{base_url}/?project={new_token}"
 
                     # Open TrashModal -> verify retention menu, styled .trash-item, Restore, AND Escape key close!
                     page.locator(".rail-utility-trash").click()
@@ -339,12 +352,13 @@ def run_suite() -> dict:
                         const lg = st.ledgers[0];
                         const tRes = await (await fetch(`/api/trips/${tp.id}/share`, { method: 'POST', headers: hdr })).json();
                         await fetch(`/api/ledgers/${lg.id}`, { method: 'PATCH', headers: hdr, body: JSON.stringify({ share_enabled: true }) });
+                        await fetch('/api/delegation/settings', { method: 'PATCH', headers: hdr, body: JSON.stringify({ link_enabled: true }) });
                         const st2 = await (await fetch('/api/state')).json();
                         const mRes = await (await fetch('/api/schedule/booking-links', { method: 'POST', headers: hdr, body: JSON.stringify({ peer_tz: 'Asia/Tokyo', target_date: st.today, duration_min: 45 }) })).json();
                         return {
                             tripPath: tRes.path || tRes.share_path || (tRes.token ? `/?trip=${tRes.token}` : ''),
                             ledger: st2.ledgers[0].share_token,
-                            portal: st2.delegation.settings.token,
+                            portal: st2.delegation.settings.link_token,
                             meetPath: mRes.path || (mRes.token ? `/?meet=${mRes.token}` : ''),
                         };
                     }""")
@@ -355,10 +369,11 @@ def run_suite() -> dict:
                         ("guest_portal", f"{base_url}/?portal={links['portal']}" if links.get("portal") else ""),
                         ("guest_meet", f"{base_url}{links['meetPath']}" if links.get("meetPath") else ""),
                     ]:
-                        if url:
-                            page.goto(url, wait_until="networkidle")
-                            page.wait_for_timeout(180)
-                            audit(page, f"portal:{pk}", expect_version=False)
+                        assert url, f"{pk} did not create a share link"
+                        page.goto(url, wait_until="domcontentloaded")
+                        page.locator("#root").get_by_role("heading").first.wait_for(state="visible", timeout=5000)
+                        page.wait_for_timeout(180)
+                        audit(page, f"portal:{pk}", expect_version=False)
 
                 ctx.close()
             browser.close()

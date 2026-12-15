@@ -21,11 +21,12 @@ import json
 import sys
 from pathlib import Path
 
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 from ui_viewport_gate import _start_ephemeral_orbit, _stop_ephemeral_orbit  # noqa: E402
+from verify_work_actions import select_project  # noqa: E402
 
 
 def set_safe_area(page: Page, top: int = 0, right: int = 0, bottom: int = 0, left: int = 0) -> None:
@@ -454,17 +455,20 @@ def run_suite() -> dict:
             check_no_overflow(page, "Minimal desktop 1280x800", errors)
 
             # Verify Work filter persistence ("所有项目" tab -> "all" survives #work -> #schedule -> #work) & "预估" wording
-            # (v0.11.0+: project scope lives in the unified project tab strip; "重置筛选" only clears priority/search/milestone)
+            # A single project with no unassigned work intentionally has no aggregate scope.
+            csrf = ctx.request.get(f"{base_url}/api/me").json()["csrf"]
+            added = ctx.request.post(f"{base_url}/api/projects", headers={"X-Orbit-CSRF": csrf},
+                                     data={"name": "Scope persistence fixture", "domain": "work"})
+            assert added.ok, added.status
             page.goto(f"{base_url}/#work", wait_until="networkidle")
-            page.wait_for_timeout(160)
-            all_tab = page.get_by_role("tab", name="所有项目")
-            if all_tab.count() > 0:
-                all_tab.first.click()
-                page.wait_for_timeout(140)
+            page.reload(wait_until="networkidle")
+            # At this width the switcher may use its compact dialog instead of inline pills.
+            select_project(page, "所有项目", aggregate=True)
             page.goto(f"{base_url}/#schedule", wait_until="networkidle")
             page.wait_for_timeout(120)
             page.goto(f"{base_url}/#work", wait_until="networkidle")
-            page.wait_for_timeout(160)
+            expect(page.locator(".work-context-left h2")).to_have_text("所有项目")
+            expect(page.locator(".work-projects .work-all-projects")).to_have_attribute("aria-pressed", "true")
             work_check = page.evaluate("""() => {
                 const bodyText = document.querySelector('.work-view')?.textContent || '';
                 const keys = Object.keys(localStorage).filter(k => k.endsWith('.work.projectFilter'));
@@ -559,7 +563,8 @@ def run_suite() -> dict:
                 wk_top = wpage.evaluate("""() => {
                     const tb = document.querySelector('.topbar');
                     const tbR = tb?.getBoundingClientRect();
-                    const h1R = document.querySelector('.topbar .page-title h1')?.getBoundingClientRect();
+                    const h1 = document.querySelector('.topbar .page-title h1');
+                    const h1R = h1?.getBoundingClientRect();
                     const moreR = document.querySelector('.topbar .topbar-more-btn')?.getBoundingClientRect();
                     const cap = document.querySelector('.ios-status-cap');
                     const capR = cap?.getBoundingClientRect();
@@ -570,6 +575,8 @@ def run_suite() -> dict:
                         tbH: tbR ? Math.round(tbR.height) : 0,
                         tbTop: tbR ? Math.round(tbR.top) : -1,
                         h1W: h1R ? Math.round(h1R.width) : 0,
+                        title: h1?.textContent,
+                        clipped: !h1 || h1.scrollWidth > h1.clientWidth + 1 || h1.scrollHeight > h1.clientHeight + 1,
                         moreW: moreR ? Math.round(moreR.width) : 0,
                         moreRight: moreR ? Math.round(moreR.right) : 9999,
                         capDisplay: capCs?.display || '',
@@ -584,7 +591,8 @@ def run_suite() -> dict:
                 }""")
                 if wk_top["tbW"] != 393 or wk_top["tbH"] != 113 or wk_top["tbTop"] != 0:
                     errors.append(f"[WebKit topbar] unexpected geometry (expected 393x113 @ top 0): {wk_top}")
-                if wk_top["h1W"] <= 35 or wk_top["moreW"] < 28 or wk_top["moreRight"] > 393:
+                if (wk_top["title"] != "今天" or wk_top["clipped"] or wk_top["h1W"] <= 0
+                        or wk_top["moreW"] < 28 or wk_top["moreRight"] > 393):
                     errors.append(f"[WebKit topbar] title/more-btn clipped or collapsed: {wk_top}")
                 if wk_top["tbBorderRest"] not in ("rgba(0, 0, 0, 0)", "transparent"):
                     errors.append(f"[WebKit topbar] expected transparent scrollEdge border at rest, got: {wk_top['tbBorderRest']}")

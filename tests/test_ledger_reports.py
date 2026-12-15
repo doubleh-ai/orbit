@@ -38,6 +38,20 @@ def read(actor, token):
     return response
 
 
+def test_two_devices_cannot_settle_the_same_suggested_balance_twice(actors):
+    maya, jo, _ = actors
+    lid = create(maya, "shared")
+    expense = {"request_id": "expense-retry-test"}
+    assert ok(entry(maya, lid, 73, **expense)) == ok(entry(maya, lid, 73, **expense))
+    assert entry(maya, lid, 74, **expense).status_code == 409
+    action = {"repay": True, "settle_suggestion": True, "fx_rate_to_base": 1}
+    receipt = {**action, "request_id": "suggestion-device-1"}
+    assert ok(entry(maya, lid, 73, **receipt)) == ok(entry(maya, lid, 73, **receipt))
+    assert entry(jo, lid, 73, **action, request_id="suggestion-device-2").status_code == 409
+    assert not book(jo, lid)["settlements"]
+    assert len(book(maya, lid)["entries"]) == 2
+
+
 def test_multi_currency_partial_refund_settlement_and_personal_scope(actors):
     maya, jo, _ = actors
     lid = create(maya, "shared")
@@ -81,7 +95,7 @@ def test_multi_currency_partial_refund_settlement_and_personal_scope(actors):
     expense = next(row for row in guest["entries"] if row["title"]["zh"] == "Dinner")
     assert expense == {
         "spent_date": "2020-01-01", "title": {"zh": "Dinner", "en": "Dinner"}, "entry_type": "expense",
-        "category": "dining", "currency": "USD", "fx_rate_to_base": 7.2, "payer_name": "maya",
+        "category": "dining", "currency": "USD", "fx_rate_to_base": 7.2, "payer_name": "maya", "split_method": "exact",
         "amount": 33.45, "amount_base": 240.84, "shares": [{"name": "J", "amount": 33.45, "amount_base": 240.84}],
     }
     refund = next(row for row in guest["entries"] if row["entry_type"] == "refund")
@@ -307,3 +321,60 @@ def test_optional_nicknames_only_change_the_reviewed_projection(actors):
     assert public["member_name"] == "Joey" and public["settlements"][0]["to_name"] == "Papa"
     assert "public_names" not in public and preview(maya, lid, B)["report"]["member_name"] == "J"
     assert maya.post(f"{path}/preview", {"public_names": {A: B}}).status_code == 422
+
+
+def test_owner_purchase_context_is_separate_and_personal_titles_redact_other_members(actors):
+    maya, jo, _ = actors
+    lid = create(maya, "shared")
+    ledger_url = f"/api/ledgers/{lid}"
+    path = f"{ledger_url}/report"
+    third = ok(maya.post(f"{ledger_url}/participants", {"display_name": "陈小海"}))["member_key"]
+    ok(entry(maya, lid, 175, beneficiaries=[A, B, third], split_mode="shares", splits={A: 2, B: 1, third: 4},
+             title="与陈小海吃饭"))
+    ok(entry(maya, lid, 29, beneficiaries=[A], title="Unrelated outing"))
+    default = preview(maya, lid, B)
+    assert "purchase_context" not in default
+    assert default["report"]["entries"][0]["title"] == {"zh": "与…吃饭", "en": "与…吃饭"}
+    assert default["report"]["entries"][0]["split_method"] == "shares"
+    assert default["report"]["entries"][0]["shares"] == [{"name": "J", "amount": 25, "amount_base": 25}]
+    assert default["report"]["entry_count"] == 1
+
+    body = {"member_key": B, "include_purchase_context": True}
+    assert jo.post(f"{path}/preview", body).status_code == 403
+    detailed = ok(maya.post(f"{path}/preview", body))
+    assert detailed["purchase_context"] == [{"index": 0, "amount": 175, "count": 3}]
+    assert detailed["preview_token"] == default["preview_token"]
+    assert detailed["report"]["entries"] == default["report"]["entries"]
+
+    assert maya.post(f"{path}/share", {**body, "preview_token": detailed["preview_token"]}).status_code == 422
+    token = share(maya, lid, B)
+    public = ok(read(maya, token))["report"]
+    for hidden in ("purchase_context", "陈小海", third, "175", "Unrelated outing", "weight"):
+        assert hidden not in json.dumps(public, ensure_ascii=False)
+    full = preview(maya, lid)["report"]
+    assert {row["name"]: row["weight"] for row in full["entries"][1]["shares"]} == {"maya": 2, "J": 1, "陈小海": 4}
+
+    # The original snapshot shape stays valid and immutable after the live book changes.
+    public.pop("settlements_partial")
+    for row in public["entries"]:
+        row.pop("split_method")
+    with db.get_db() as conn:
+        conn.execute("UPDATE ledger_report_shares SET report_json=? WHERE token_hash=?",
+                     (json.dumps(public), security.token_hash(token)))
+    ok(entry(maya, lid, 10, title="New entry after snapshot"))
+    assert ok(read(maya, token)) == {"report": public}
+
+
+def test_personal_suggestions_do_not_disclose_indirect_settlement_parties(actors):
+    maya, _, _ = actors
+    lid = create(maya, "shared")
+    third = ok(maya.post(f"/api/ledgers/{lid}/participants", {"display_name": "Hidden Creditor"}))["member_key"]
+    ok(entry(maya, lid, 40))
+    ok(entry(maya, lid, 100, payer_key=third, beneficiaries=[A], title="Unrelated advance"))
+
+    full = preview(maya, lid)["report"]
+    assert {s["to_name"] for s in full["settlements"]} == {"Hidden Creditor"}
+    public = ok(read(maya, share(maya, lid, B)))["report"]
+    assert public["totals"]["net"] == -40
+    assert public["settlements"] == [] and public["settlements_partial"] is True
+    assert "Hidden Creditor" not in json.dumps(public)

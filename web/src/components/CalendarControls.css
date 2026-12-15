@@ -57,6 +57,7 @@
 
 /* Header and timeline always share the same gutters, even with just one track. */
 .personal-calendar .tl-wrap {
+  overflow: clip;
   --home-width: 55px;
   --second-width: 65px;
   --clock-columns: var(--home-width);
@@ -64,8 +65,30 @@
 }
 .personal-calendar .tl-wrap[data-compare="true"] { --clock-columns: var(--home-width) var(--second-width); }
 .personal-calendar .tl-wrap[data-duty="true"] { --tracks: 2; }
-.personal-calendar .tl-head { grid-template-columns: var(--clock-columns) repeat(var(--tracks), minmax(0, 1fr)); align-items: center; }
-.personal-calendar .tl-head > span { min-width: 0; overflow-wrap: anywhere; line-height: 1.2; }
+.personal-calendar .tl-head {
+  grid-template-columns: var(--clock-columns) repeat(var(--tracks), minmax(0, 1fr));
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--bg2);
+}
+.personal-calendar .tl-head > span { min-width: 0; overflow-wrap: anywhere; line-height: 1.2; text-align: center; color: var(--text); }
+.personal-calendar .tl-head > span + span { color: var(--amber); }
+.personal-calendar .tl-gutter :is(.tl-hour-btn, span) {
+  left: 0;
+  right: 0;
+  padding: 0;
+  height: 20px;
+  transform: translateY(-50%);
+  font: 11px/20px var(--mono);
+  text-align: center;
+}
+.personal-calendar .tl-gutter .tl-hour-btn { color: var(--text2); }
+.personal-calendar .tl-gutter [data-near-now="true"]:not(:focus-visible) { color: transparent; }
+.personal-calendar .tl-gutter [data-near-now="true"] sup { visibility: hidden; }
+.personal-calendar .tl-gutter .tl-hour-btn:focus-visible { z-index: 6; background: var(--surface); }
+.personal-calendar :is(.tl-gutter, .now) sup { position: absolute; inset: 16px 0 auto; font: 10px/14px var(--font); text-align: center; color: var(--amber); }
 .personal-calendar .tl { grid-template-columns: var(--clock-columns) minmax(0, 1fr); }
 .personal-calendar .tl-tracks { grid-template-columns: repeat(var(--tracks), minmax(0, 1fr)); }
 @container main-area (max-width: 760px) {
@@ -84,8 +107,58 @@
   .calendar-actions > .btn svg { display: none; }
   .calendar-context { gap: 0 8px; font-size: 11px; }
 }
-.personal-calendar .now span { left: calc(-1 * var(--home-width)); }
-.personal-calendar .tl-wrap[data-compare="true"] .now span { left: calc(-1 * (var(--home-width) + var(--second-width))); }
+.personal-calendar .now { z-index: 2; }
+.personal-calendar .now span {
+  left: calc(-1 * var(--home-width));
+  width: calc(var(--home-width) - 2px);
+  top: -10px;
+  text-align: center;
+  padding: 0;
+  font-size: 11px;
+}
+.personal-calendar .tl-wrap[data-compare="true"] .now span:first-child { left: calc(-1 * (var(--home-width) + var(--second-width))); }
+.personal-calendar .now span + span { left: calc(-1 * var(--second-width)); width: calc(var(--second-width) - 6px); color: var(--danger); background: var(--surface); }
+.personal-calendar .now span sup { color: var(--danger); }
+.personal-calendar .week-block-time { white-space: normal; flex-wrap: wrap; overflow-wrap: anywhere; }
+.personal-calendar .tl .blk[data-route] .blk-t { align-self: flex-start; }
+.personal-calendar .tl .blk[data-route][data-compact="true"] .blk-t { align-self: center; }
+.personal-calendar .tl .blk[data-route] .blk-title-button :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.personal-calendar .tl .blk[data-route] .blk-title-button small { color: var(--text2); }
+.personal-calendar .tl .blk[data-route="full"] .blk-title-button .route-short { display: none; }
+.route-brief-title { display: none; }
+@container interval (max-width: 420px) {
+  .route-long-title { display: none; }
+  .route-brief-title { display: inline; }
+  .personal-calendar .tl .blk[data-route] .blk-title-button strong { font-size: 12px; }
+  .personal-calendar .tl .blk[data-route] .blk-trip-ic { display: none; }
+}
+.route-clock {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  max-width: 280px;
+  gap: 4px;
+  margin-block: 3px;
+  color: var(--text2);
+  font-size: 11px;
+  line-height: 1.25;
+}
+.route-clock > span:last-child { text-align: right; }
+.route-clock > span[aria-hidden] { font-size: 16px; }
+.route-clock b { display: block; color: var(--text); font-size: 16px; font-weight: 640; }
+.route-details { display: grid; gap: 12px; }
+.route-details .route-clock { margin: 0; max-width: 100%; font-size: 13px; }
+.route-details .route-clock b { font-size: 20px; }
+.route-details strong { font-size: 14px; }
+@container interval (max-width: 184px) {
+  .personal-calendar .tl .blk[data-route="full"] .blk-title-button .route-short { display: block; white-space: normal; }
+  .personal-calendar .tl .blk[data-route="full"] .blk-title-button :is(.route-clock, .route-note) { display: none; }
+}
 .personal-calendar .blk { container: interval / inline-size; }
 @container interval (max-width: 138px) {
   .personal-calendar .blk > .mascot-host,

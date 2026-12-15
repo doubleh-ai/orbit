@@ -1,0 +1,76 @@
+.shared-skill-entry.icon-btn {
+  color: var(--accent);
+}
+
+.shared-skill-offer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-inner);
+  background: var(--accent-bg);
+}
+
+.shared-skill-dialog {
+  inset: 0;
+  margin: auto;
+  width: min(540px, calc(100% - 28px));
+  max-height: calc(100dvh - max(28px, calc(var(--safe-top-ui) + var(--safe-bottom) + 18px)));
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+.shared-skill-dialog[open] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.shared-skill-dialog::backdrop { background: rgb(16 20 17 / 52%); }
+.shared-skill-dialog p, .shared-skill-offer p { margin: 0; }
+
+.shared-skill-header,
+.shared-skill-actions,
+.shared-skill-search {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 8px;
+}
+
+.shared-skill-header { justify-content: space-between; }
+.shared-skill-header h2 { min-width: 0; flex: 1 1 140px; overflow-wrap: anywhere; }
+.shared-skill-search input { min-width: 0; flex: 1 1 160px; width: auto; }
+.shared-skill-actions [aria-pressed="true"] { color: var(--accent); background: var(--accent-bg); }
+
+.shared-skill-editor, .shared-skill-editor label, .shared-skill-list, .shared-skill-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.shared-skill-editor { gap: 12px; }
+.shared-skill-editor textarea { width: 100%; min-width: 0; resize: vertical; }
+.shared-skill-list { margin: 0; padding: 0; list-style: none; }
+
+.shared-skill-result, .shared-skill-content {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-inner);
+  background: var(--surface);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.shared-skill-content { user-select: text; }
+.shared-skill-content p { white-space: pre-wrap; }
+.shared-skill-result:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }

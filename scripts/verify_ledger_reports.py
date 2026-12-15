@@ -128,6 +128,13 @@ def verify(browser, origin, width, height, mobile):
     assert set(requests) == {origin + "/api/public/ledger-report"}
     assert tab.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     capture(tab, "person" + str(width))
+    with tab.expect_download(timeout=10000) as download:
+        tab.get_by_role("button", name="保存高清长图").click()
+    with download.value.path().open("rb") as png:
+        header = png.read(24)
+        assert header.startswith(b"\x89PNG") and int.from_bytes(header[16:20], "big") > 600
+    if os.getenv("ORBIT_ACCEPTANCE_DIR"):
+        download.value.save_as(Path(os.environ["ORBIT_ACCEPTANCE_DIR"]) / f"shared-{width}.png")
     public.locator("footer").scroll_into_view_if_needed()
     expect(public.locator("footer")).to_be_in_viewport()
     dialog.get_by_role("button", name="撤销链接").click()
@@ -135,6 +142,24 @@ def verify(browser, origin, width, height, mobile):
     tab.reload()
     expect(tab.get_by_role("alert")).to_contain_text("已失效")
     expect(public).to_have_count(0)
+    dialog.locator(".modal-hd button").click()
+    page.get_by_role("button", name="我的报表", exact=True).click()
+    expect(statement.locator("h2")).to_contain_text("个人报表")
+    expect(statement).to_contain_text(saved)
+    dialog.locator(".modal-hd button").click()
+    # Two taps on the same proposal in a single event loop must only post once.
+    entries = f"{origin}/api/ledgers/{book['id']}/entries"
+    sent = []
+    page.on("request", lambda req: sent.append(req.post_data_json) if req.url == entries and req.method == "POST" else None)
+    settle = page.locator(".ledger-settle-card button").first
+    with page.expect_response(lambda r: r.url == entries and r.request.method == "POST") as payment:
+        settle.evaluate("button => { button.click(); button.click(); }")
+    assert payment.value.status == 201, payment.value.status
+    page.wait_for_timeout(200)
+    assert len(sent) == 1 and sent[0]["settle_suggestion"] and sent[0]["request_id"]
+    assert ctx.request.post(entries, headers=headers, data=sent[0]).json()["id"] == payment.value.json()["id"]
+    stale = {**sent[0], "request_id": "different-device-different-id"}
+    assert ctx.request.post(entries, headers=headers, data=stale).status == 409
     assert not errors, errors
     guest.close()
     ctx.close()

@@ -75,6 +75,8 @@ class Scope:
         with get_db() as db:
             self.validate(db)
         data = link.request(method, url, headers={"Authorization": "Bearer " + self.token}, **kw)
+        with get_db() as db:
+            self.validate(db)
         return data if raw else decoded(data)
 
     def read(self, key):
@@ -350,7 +352,7 @@ def install(app, auth):
 
     @app.get(PREFIX + "/picker", include_in_schema=False)
     def google_picker(ctx=Depends(auth)):
-        if not link.ready() or not link.env("PICKER_KEY") or not link.env("APP_ID") or link.config.demo_enabled():
+        if not link.ready() or link.picker_issues() or link.config.demo_enabled():
             raise HTTPException(503, "google_unconfigured")
         with get_db() as db:
             checked(db, ctx, "files")

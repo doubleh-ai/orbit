@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import { Camera, ClipboardPaste, FileText, ImagePlus, Sparkles, X } from "lucide-react";
 import { isTemporaryDevice } from "../devicePrivacy";
-import { localDrafts, removeLocalDraft, type LocalDraft } from "../privateInbox";
+import { downloadDraftBackup, localDrafts, readDraftBackup, removeLocalDraft, type LocalDraft } from "../privateInbox";
 import { api, newUploadId } from "../api";
 import { bookingFile, prepareBookingReview } from "../bookingImport";
-import { chatDraftKey, clearDraftReview, discardInputDraft, requestedDraftReview, stageSharedInput, useInboxDrafts, useInputDraft, type DraftRoute, type IngestTarget } from "../chatDraft";
+import { chatDraftKey, clearDraftReview, discardInputDraft, requestedDraftReview, restoreInputBackup, stageSharedInput, useInboxDrafts, useInputDraft, type DraftRoute, type IngestTarget } from "../chatDraft";
 import { currentOfflineEpoch } from "../offlineVault";
 import { isTripPdf, TRIP_FILE_ACCEPT, tripVaultFileFailure } from "../tripVaultUpload";
 import { useApp } from "../ctx";
@@ -73,11 +73,13 @@ function QuickIngestForm({ initial, onClose }: Props) {
   const [importingShare, setImportingShare] = useState(!!initial);
   const [inbox, setInbox] = useState<LocalDraft[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [handlingBackup, setHandlingBackup] = useState(false);
   const [reviewing, setReviewing] = useState(!!source);
   const handledShare = useRef<QuickIngestInitial>();
   const active = useInputDraft(selected ?? source ?? base.key);
   const drafts = useInboxDrafts(uid, !source).filter((entry) => entry.key !== active.key);
   const { text, setText } = active;
+  const temporaryDevice = isTemporaryDevice();
   const trips = state.projects.filter((p) => p.domain === "trip" && p.role !== "viewer");
   const originalTrip = active.key.match(/\.project\.(\d+)$/)?.[1];
   const route = active.info.route ?? (originalTrip && trips.some((trip) => String(trip.id) === originalTrip)
@@ -94,7 +96,7 @@ function QuickIngestForm({ initial, onClose }: Props) {
   const choiceRequired = acceptsTrip && trips.length > 0 && !destination;
   const invalid = file && tripVaultFileFailure(file);
   const blocked = locked || offline || choiceRequired || !!invalid || (!!file && !canChooseSharing) || !hasInput
-    || files.length > 1 || text.length > 6000 || (target === "expense" && !trips.length);
+    || (temporaryDevice && !!file) || files.length > 1 || text.length > 6000 || (target === "expense" && !trips.length);
   const shareKeys = base.info.shares ?? [];
   const baseOccupied = !!base.text.trim() || !!base.info.files.length || !!base.info.route || base.busy;
   const fromShare = shareKeys.includes(active.key);
@@ -110,7 +112,7 @@ function QuickIngestForm({ initial, onClose }: Props) {
     const epoch = currentOfflineEpoch();
     const current = () => live && epoch === currentOfflineEpoch();
     setImportingShare(true);
-    const original = sharedFile(initial);
+    const original = temporaryDevice ? null : sharedFile(initial);
     const id = newUploadId();
     void stageSharedInput(base.key, id, initial.text ?? "", original ? [{ id, file: original }] : [], current)
       .then((key) => {
@@ -118,10 +120,10 @@ function QuickIngestForm({ initial, onClose }: Props) {
         if (key) { setSelected(key); setReviewing(false); }
         handledShare.current = initial;
         setImportingShare(false);
-        if (initial.imageDataUrl && !original) toast(t("inputShareUnreadable"));
+        if (initial.imageDataUrl && !original) toast(t(temporaryDevice ? "inputTemporaryNoUpload" : "inputShareUnreadable"));
       });
     return () => { live = false; };
-  }, [base.key, initial, t, toast]);
+  }, [base.key, initial, t, toast, temporaryDevice]);
   useEffect(() => {
     let live = true;
     void localDrafts(uid).then((rows) => { if (live) setInbox(rows); }).catch(() => undefined);
@@ -155,7 +157,7 @@ function QuickIngestForm({ initial, onClose }: Props) {
   }
 
   function onPickFile(picked: File | undefined) {
-    if (!picked || locked) return;
+    if (!picked || locked || isTemporaryDevice()) return;
     const id = newUploadId();
     active.update((current) => {
       if (current.files.length) return current;
@@ -179,6 +181,7 @@ function QuickIngestForm({ initial, onClose }: Props) {
         for (const item of items) {
           const imgType = item.types.find((type) => TRIP_FILE_ACCEPT.split(",").includes(type));
           if (imgType) {
+            if (isTemporaryDevice()) { toast(t("inputTemporaryNoUpload")); return; }
             const blob = await item.getType(imgType);
             if (epoch !== currentOfflineEpoch()) return;
             if (active.snapshot().details.files.length) { toast(t("inputOneFile")); return; }
@@ -208,6 +211,34 @@ function QuickIngestForm({ initial, onClose }: Props) {
     onPickFile(picked);
   }
 
+  async function downloadBackup() {
+    if (locked || handlingBackup || isTemporaryDevice()) return;
+    const sent = active.snapshot();
+    const epoch = currentOfflineEpoch();
+    setHandlingBackup(true);
+    try {
+      if (await downloadDraftBackup(sent.text, sent.details.files.map((entry) => entry.file),
+        () => epoch === currentOfflineEpoch())) toast(t("inputBackupDownloadStarted"));
+    } catch { toast(t("inputBackupFailed")); }
+    finally { setHandlingBackup(false); }
+  }
+
+  async function importBackup(file: File) {
+    if (locked || handlingBackup || isTemporaryDevice()) return;
+    const epoch = currentOfflineEpoch();
+    const current = () => epoch === currentOfflineEpoch();
+    const key = base.key + ".capture." + newUploadId();
+    setHandlingBackup(true);
+    try {
+      const draft = await readDraftBackup(file);
+      if (await restoreInputBackup(key, draft.text, draft.files.map((file) => ({ file, id: newUploadId() })), current)) {
+        selectDraft(key);
+        toast(t("inputBackupImported"));
+      }
+    } catch { toast(t("inputBackupInvalid")); }
+    finally { setHandlingBackup(false); }
+  }
+
   function continueInChat() {
     if (locked || linkedChat || !hasInput || text.length > 2000 || (moveToToday && (baseOccupied || !base.restored))) return;
     const sent = active.snapshot();
@@ -224,7 +255,7 @@ function QuickIngestForm({ initial, onClose }: Props) {
   }
 
   async function submit() {
-    if (blocked) return;
+    if (blocked || (file && isTemporaryDevice())) return;
     const release = active.reserve();
     if (!release) return;
     const sent = active.snapshot();
@@ -324,7 +355,7 @@ function QuickIngestForm({ initial, onClose }: Props) {
       <div className="row-gap wrap">
         {fromShare && !hasInput && <button type="button" className="btn sm" disabled={locked}
           onClick={() => { finish(active.snapshot()); setSelected(base.key); }}>{t("privateInboxRemove")}</button>}
-        <label className="btn sm upload-btn">
+        {!temporaryDevice && <><label className="btn sm upload-btn">
           <Camera size={14} strokeWidth={1.65} /> {t("cameraCapture")}
           <input type="file" accept="image/*" capture="environment" disabled={locked || !!files.length}
             onChange={(event) => { onPickFile(event.target.files?.[0]); event.target.value = ""; }} />
@@ -333,7 +364,7 @@ function QuickIngestForm({ initial, onClose }: Props) {
           <ImagePlus size={14} strokeWidth={1.65} /> {t("importPdfOrImage")}
           <input type="file" accept={TRIP_FILE_ACCEPT} disabled={locked || !!files.length}
             onChange={(event) => { onPickFile(event.target.files?.[0]); event.target.value = ""; }} />
-        </label>
+        </label></>}
         <VoiceMicButton key={active.key} locale={locale} contextHint="ingest" label={t("voiceStart")} t={t} disabled={locked}
           onTranscript={(transcript) => setText((current) => current ? current + "\n" + transcript : transcript)}
           onError={(message) => toast(message)} />
@@ -368,9 +399,27 @@ function QuickIngestForm({ initial, onClose }: Props) {
       {text.length > 2000 && <p className="muted small">{t("inputChatLength")}</p>}
       {hasInput && <div className="row-gap wrap">
         <span className="muted small" role="status">{t(active.saveLabel)}</span>
+        {active.saveLabel === "inputSaveFailed" && <button type="button" className="btn sm ghost" disabled={locked}
+          onClick={() => void active.retrySave()}>{t("inputRetrySave")}</button>}
+        {!temporaryDevice && <button type="button" className="btn sm ghost" disabled={locked || handlingBackup}
+          onClick={() => void downloadBackup()}>{t("inputBackupDownload")}</button>}
         {!source && !reviewing && !isTemporaryDevice() && <button type="button" className="today-text-link" disabled={locked}
           onClick={() => selectDraft(base.key + ".capture." + newUploadId())}>{t("inputNewDraft")}</button>}
       </div>}
+      {temporaryDevice ? <p className="muted small">{t("inputTemporaryNoUpload")}</p> : (
+        <div className="row-gap wrap">
+          <p className="muted small">{t("inputLocalRisk")}</p>
+          {!source && <label className="btn sm ghost upload-btn">
+            {t("inputBackupImport")}
+            <input type="file" accept=".json,application/json" disabled={locked || handlingBackup}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void importBackup(file);
+              }} />
+          </label>}
+        </div>
+      )}
       <div className="row-gap wrap">
         {!linkedChat && <button type="button" className="btn sm" disabled={locked || !hasInput || text.length > 2000 || (moveToToday && (baseOccupied || !base.restored))}
           onClick={continueInChat}>{t(source ? "inputReturnChat" : "inputTodayChat")}</button>}

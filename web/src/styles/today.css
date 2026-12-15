@@ -20,6 +20,8 @@
 .today-decision-head { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600; }
 .today-decision-head .badge { margin-left:auto; }
 .today-decision h4 { margin:10px 0 4px; font-size:15px; }
+.today-task-source { align-self:flex-start; max-width:100%; overflow-wrap:anywhere; color:var(--accent); font-size:12.5px; line-height:1.8; text-decoration:none; }
+.today-task-source:hover, .today-task-source:focus-visible { text-decoration:underline; }
 .today-decision ul { margin:4px 0 14px; padding-left:17px; color:var(--text2); font-size:13px; line-height:1.6; }
 .today-decision ul:empty { padding:0; margin:6px 0; }
 .today-decision-actions { display:flex; gap:6px; align-items:center; margin-top:auto; flex-wrap:wrap; }

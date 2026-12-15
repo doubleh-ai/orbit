@@ -40,14 +40,19 @@ def call_api(tmp_path, monkeypatch):
     attempts, scheduled = [], []
     entered, respond = Event(), Event()
     respond.set()
-    result = {"status": 201, "location": "/v1/realtime/calls/rtc_offline", "sdp": OFFER}
+    result = {"status": 201, "location": "/v1/realtime/calls/rtc_offline", "sdp": OFFER, "hangups": []}
 
     def provider(url, **options):
         attempts.append((url, options))
         if url.endswith("/hangup"):
-            return httpx.Response(200)
+            outcome = result["hangups"].pop(0) if result["hangups"] else 200
+            if isinstance(outcome, Exception):
+                raise outcome
+            return httpx.Response(outcome)
         entered.set()
         assert respond.wait(5), "test did not release signaling"
+        if "start_error" in result:
+            raise result["start_error"]
         return httpx.Response(result["status"], headers={"Location": result["location"]}, text=result["sdp"])
 
     monkeypatch.setattr(orbit_call.httpx, "post", provider)
@@ -152,5 +157,96 @@ def test_upstream_failures_are_sanitized_and_new_offers_are_limited(call_api):
     result.update(status=429, location="", sdp="provider private response")
     for _ in range(6):
         assert client.post(ENDPOINT, json=offer(str(uuid4())), headers=CSRF).json() == {"status": "failed"}
+    assert client.post(ENDPOINT, json=offer(str(uuid4())), headers=CSRF).json() == {"status": "limited"}
+    assert len(attempts) == 6
+
+
+def test_deadline_retries_a_hangup_that_failed_while_offline(call_api):
+    client, attempts, scheduled, _, _, result = call_api
+    result["hangups"] = [httpx.ReadTimeout("offline"), httpx.ReadTimeout("offline"), 404]
+    operation = str(uuid4())
+    path = f"{ENDPOINT}/{operation}"
+    assert client.post(ENDPOINT, json=offer(operation), headers=CSRF).json()["status"] == "active"
+    _, deadline, *deadline_args = scheduled.pop(0)
+    assert client.post(path + "/end", headers=CSRF).json() == {"status": "closing"}
+    _, retry, *retry_args = scheduled.pop(0)
+    retry(*retry_args)
+    assert client.get(path, headers=CSRF).json()["status"] == "closing"
+    deadline(*deadline_args)
+    assert client.get(path, headers=CSRF).json()["status"] == "ended"
+    assert len(attempts) == 4
+
+
+def test_reconnect_recovers_expired_call_before_new_paid_offer(call_api):
+    client, attempts, scheduled, _, _, result = call_api
+    operation, next_id = str(uuid4()), str(uuid4())
+    path = f"{ENDPOINT}/{operation}"
+    assert client.post(ENDPOINT, json=offer(operation), headers=CSRF).json()["status"] == "active"
+    scheduled.clear()  # Simulate a worker restart that lost its in-process timer.
+    with get_db() as db:
+        db.execute("UPDATE orbit_voice_calls SET expires_at=0 WHERE operation_id=?", (operation,))
+    assert client.get(path, headers=CSRF).json() == {"status": "closing", "remaining_seconds": 0}
+    assert len(attempts) == 1
+    result["hangups"] = [httpx.ReadTimeout("offline"), 410]
+    assert client.post(ENDPOINT, json=offer(next_id), headers=CSRF).json() == {"status": "busy"}
+    _, stale_retry, *retry_args = scheduled.pop(0)
+    assert client.post(ENDPOINT, json=offer(next_id), headers=CSRF).json()["status"] == "active"
+    stale_retry(*retry_args)
+    assert client.get(path, headers=CSRF).json()["status"] == "ended"
+    assert [url.rsplit("/", 1)[1] for url, _ in attempts] == ["calls", "hangup", "hangup", "calls"]
+
+
+def test_restart_recovers_without_redial_and_skips_live_calls(call_api, monkeypatch):
+    client, attempts, scheduled, _, _, result = call_api
+    expired, live = str(uuid4()), str(uuid4())
+    other = {**CSRF, "X-Fixture-User": "2"}
+    assert client.post(ENDPOINT, json=offer(expired), headers=CSRF).json()["status"] == "active"
+    result["location"] = "/realtime/calls/rtc_other"
+    assert client.post(ENDPOINT, json=offer(live), headers=other).json()["status"] == "active"
+    scheduled.clear()
+    with get_db() as db:
+        db.execute("UPDATE orbit_voice_calls SET expires_at=0 WHERE operation_id=?", (expired,))
+    monkeypatch.setenv("ORBIT_CALL_ENABLED", "0")
+    with monkeypatch.context() as absent:
+        absent.delenv("ORBIT_CALL_OPENAI_API_KEY")
+        orbit_call.recover_expired_calls()
+    assert len(attempts) == 2
+    result["hangups"] = [httpx.ReadTimeout("offline"), 410]
+    orbit_call.recover_expired_calls()
+    scheduled.clear()
+    orbit_call.recover_expired_calls()
+    orbit_call.recover_expired_calls()
+    assert len(attempts) == 4
+    assert all(url.endswith("/hangup") and "rtc_other" not in url for url, _ in attempts[2:])
+    assert client.get(f"{ENDPOINT}/{expired}", headers=CSRF).json()["status"] == "ended"
+    assert client.get(f"{ENDPOINT}/{live}", headers=other).json()["status"] == "active"
+
+
+def test_disabling_new_calls_still_allows_existing_hangup(call_api, monkeypatch):
+    client, attempts, *_ = call_api
+    operation = str(uuid4())
+    assert client.post(ENDPOINT, json=offer(operation), headers=CSRF).json()["status"] == "active"
+    monkeypatch.setenv("ORBIT_CALL_ENABLED", "0")
+    assert client.post(ENDPOINT, json=offer(str(uuid4())), headers=CSRF).json() == {"status": "unavailable"}
+    assert client.post(f"{ENDPOINT}/{operation}/end", headers=CSRF).json() == {"status": "ended"}
+    assert len(attempts) == 2 and attempts[-1][0].endswith("/hangup")
+
+
+def test_cancelled_offer_with_unknown_provider_outcome_still_counts_toward_budget(call_api):
+    client, attempts, _, entered, respond, result = call_api
+    result["start_error"] = httpx.ReadTimeout("offline")
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        for _ in range(6):
+            entered.clear()
+            respond.clear()
+            operation = str(uuid4())
+            pending = executor.submit(client.post, ENDPOINT, json=offer(operation), headers=CSRF)
+            try:
+                assert entered.wait(5)
+                assert client.post(f"{ENDPOINT}/{operation}/end", headers=CSRF).json() == {"status": "closing"}
+            finally:
+                respond.set()
+            assert pending.result(timeout=5).json() == {"status": "failed"}
+            assert client.get(f"{ENDPOINT}/{operation}", headers=CSRF).json()["status"] == "cancelled"
     assert client.post(ENDPOINT, json=offer(str(uuid4())), headers=CSRF).json() == {"status": "limited"}
     assert len(attempts) == 6

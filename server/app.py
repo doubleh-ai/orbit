@@ -40,7 +40,7 @@ from .db import get_db, init_db
 from . import resumable_upload
 from . import personal_requests, trip_progress, assistant_queries, followups
 from . import upload_trace, trip_changes
-from . import google_link, ledger_reports, orbit_call, trip_watch
+from . import google_link, ledger_reports, orbit_call, shared_skills, trip_watch
 from .security import hash_password, new_token, throttled, token_hash, verify_password
 
 ROLES_WRITE = ("owner", "editor")
@@ -685,6 +685,7 @@ class VaultParseReq(Body):
 class WeeklyReportReq(Body):
     days: int = Field(default=7, ge=1, le=30)
     project_id: int | None = None
+    unassigned_only: bool = False
 
 
 class KickoffReq(Body):
@@ -802,9 +803,15 @@ class ChatPageContext(Body):
     document_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
+class ChatExpenseRef(Body):
+    id: int = Field(gt=0, strict=True)
+    version: int = Field(gt=0, strict=True)
+
+
 class ChatSend(Body):
     temporary: bool = False
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    expense_ref: ChatExpenseRef | None = None
     page_context: ChatPageContext | None = None
     message: str = Field(default="", max_length=2000)
     mode: str = Field(default="router", pattern="^(router|direct|roundtable)$")
@@ -829,7 +836,13 @@ class AttachmentUpload(AttachmentMetadata):
     data_base64: str
 
 
+def _deny_temporary_upload(request: Request):
+    if request.headers.get("X-Orbit-Temporary") == "1":
+        raise HTTPException(403, "File upload is disabled in temporary mode.")
+
+
 def _file_upload_metadata(request, metadata_model):
+    _deny_temporary_upload(request)
     try:
         request_id = UUID(request.headers.get("X-Orbit-Upload-Id", "")).hex
         metadata = metadata_model.model_validate_json(
@@ -1063,25 +1076,11 @@ def _heartbeat_pass() -> bool:
                     logger.debug("Skipped background ICS refresh for sub %s", sub["id"])
         except Exception:
             logger.exception("Could not check ICS subscriptions in heartbeat")
-        # Once-per-day auto morning briefing (08:00-10:30 local, enabled webhook)
+        # Claim the local day durably before contacting a provider.
         try:
             local_now = datetime.now(ZoneInfo(user["home_timezone"]))
-            today_str = local_now.date().isoformat()
-            mins = local_now.hour * 60 + local_now.minute
-            if 8 * 60 <= mins <= 10 * 60 + 30 and (user["last_briefing_date"] or "") != today_str:
-                with get_db() as db:
-                    has_wh = db.execute(
-                        "SELECT 1 FROM notification_channels WHERE user_id=? AND enabled=1 AND webhook_url!='' LIMIT 1",
-                        (uid,),
-                    ).fetchone()
-                    has_push = db.execute(
-                        "SELECT 1 FROM push_subscriptions WHERE user_id=? LIMIT 1",
-                        (uid,),
-                    ).fetchone()
-                    if has_wh or has_push:
-                        notify.build_morning_briefing(db, dict(user), force=False)
-                        db.execute("UPDATE users SET last_briefing_date=? WHERE id=?", (today_str, uid))
-                        changed = True
+            if notify.scheduled_briefing(user, local_now):
+                changed = True
         except Exception:
             logger.exception("Could not send scheduled morning briefing")
     try:
@@ -1106,14 +1105,14 @@ async def _heartbeat_loop(interval: int, stopped: asyncio.Event, run_pass=_heart
             logger.exception("Could not start the scheduled duty check")
 
 
-async def _expire_uploads_loop(stopped: asyncio.Event) -> None:
+async def _maintenance_loop(stopped: asyncio.Event, run_pass, interval: int) -> None:
     while not stopped.is_set():
         try:
-            await asyncio.to_thread(resumable_upload.expire_staging)
+            await asyncio.to_thread(run_pass)
         except Exception:
-            logger.exception("Could not expire upload staging")
+            logger.exception("Maintenance pass failed: %s", run_pass.__name__)
         try:
-            await asyncio.wait_for(stopped.wait(), timeout=600)
+            await asyncio.wait_for(stopped.wait(), timeout=interval)
         except TimeoutError:
             pass
 
@@ -1126,6 +1125,7 @@ async def lifespan(_app):
         if config.demo_enabled():
             seed.seed_demo(db)
         for user in db.execute("SELECT id, home_timezone FROM users WHERE is_active=1"):
+            heartbeat.reconcile_stalled(db, user["id"])
             heartbeat.expire_pending_duties(db, user["id"], _today(user))
     configured_interval = os.getenv("ORBIT_HEARTBEAT_SEC")
     try:
@@ -1137,12 +1137,13 @@ async def lifespan(_app):
     # Keep time-sensitive reminders on a short cadence without changing the other duties' schedule.
     trip_task = (asyncio.create_task(_heartbeat_loop(60, stopped, _trip_notification_pass))
                  if configured_interval is None or interval > 60 else None)
-    upload_cleanup = asyncio.create_task(_expire_uploads_loop(stopped))
+    upload_cleanup = asyncio.create_task(_maintenance_loop(stopped, resumable_upload.expire_staging, 600))
+    call_cleanup = asyncio.create_task(_maintenance_loop(stopped, orbit_call.recover_expired_calls, 30))
     try:
         yield
     finally:
         stopped.set()
-        await upload_cleanup
+        await asyncio.gather(upload_cleanup, call_cleanup)
         if trip_task:
             await trip_task
         if task:
@@ -1150,6 +1151,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="doubleh Orbit", lifespan=lifespan, docs_url=None, redoc_url=None)
+app.include_router(shared_skills.router(auth))
 
 
 @app.exception_handler(ledger.debt.DebtError)
@@ -1167,9 +1169,12 @@ async def trip_calendar_error(_request, exc):
 async def security_headers(request: Request, call_next):
     trace = request.headers.get("x-orbit-upload-trace", "")
     token = upload_trace.request_id.set(trace) if trace and upload_trace.valid_id(trace) else None
+    raw = request.cookies.get(config.SESSION_COOKIE)
+    session_token = google_link.request_session.set(token_hash(raw) if raw else "")
     try:
         response = await call_next(request)
     finally:
+        google_link.request_session.reset(session_token)
         if token is not None:
             upload_trace.request_id.reset(token)
     response.headers.setdefault(
@@ -1519,9 +1524,10 @@ def state(project_id: int | None = None, schedule_date: str | None = None, ctx=D
                     trip_items.append(row_dict)
                 for tid in trip_ids:
                     exps = ledger.trip_expense_rows(db, tid)
+                    payments = ledger.trip_settlement_rows(db, tid)
                     roster = proj_by_id[tid].get("travelers") or proj_by_id[tid]["members"]
-                    mnames = ledger.trip_expense_members(db, tid, roster) if exps else [tv["username"] for tv in roster]
-                    expense_summaries[tid] = travel.summarize_expenses(exps, mnames)
+                    mnames = ledger.trip_expense_members(db, tid, roster) if exps or payments else [tv["username"] for tv in roster]
+                    expense_summaries[tid] = travel.summarize_expenses(exps, mnames, payments=payments)
                     for item, expense in zip(expense_summaries[tid]["items"], exps):
                         item["can_delete"] = (by_id[tid]["role"] in ROLES_WRITE and expense["user_id"] == uid
                                               and not expense["linked_refund"])
@@ -1725,30 +1731,37 @@ def delete_project(project_id: int, ctx=Depends(auth)):
         if _need_role(db, project_id, uid, write=True) != "owner":
             raise HTTPException(403, "only the owner can delete the project")
         proj = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
-        members = [dict(r) for r in db.execute("SELECT * FROM project_members WHERE project_id=?", (project_id,)).fetchall()]
+        detached = []
         if proj["domain"] == "trip":
             trip_items = [dict(r) for r in db.execute("SELECT * FROM trip_items WHERE project_id=?", (project_id,)).fetchall()]
             trip_expenses = [dict(r) for r in db.execute("SELECT * FROM trip_expenses WHERE project_id=?", (project_id,)).fetchall()]
+            trip_todos = [dict(r) for r in db.execute("SELECT * FROM trip_todos WHERE project_id=?", (project_id,))]
+            book = db.execute("SELECT * FROM ledgers WHERE project_id=?", (project_id,)).fetchone()
             trash_id = trash.archive_item(
                 db, user_id=uid, cabin="trips", entity_kind="trip", original_id=project_id,
                 title_zh=proj["name_zh"], title_en=proj["name_en"],
                 subtitle_zh=f"{proj['destination_zh']} · {proj['start_date']}–{proj['end_date']}".strip(" ·–"),
                 subtitle_en=f"{proj['destination_en']} · {proj['start_date']}–{proj['end_date']}".strip(" ·–"),
-                payload={"project": dict(proj), "members": members, "trip_items": trip_items, "trip_expenses": trip_expenses,
+                payload={"project": dict(proj), "trip_items": trip_items, "trip_expenses": trip_expenses,
+                         "trip_todos": trip_todos, "trip_ledger": trash.snapshot_ledger(db, book) if book else None,
                          **trash.snapshot_trip_documents(db, project_id)},
             )
         else:
             milestones = [dict(r) for r in db.execute("SELECT * FROM project_milestones WHERE project_id=?", (project_id,)).fetchall()]
             updates = [dict(r) for r in db.execute("SELECT * FROM project_updates WHERE project_id=?", (project_id,)).fetchall()]
-            detached = [dict(r) for r in db.execute("SELECT id, milestone_id FROM tasks WHERE project_id=?", (project_id,)).fetchall()]
+            detached = [dict(r) for r in db.execute("SELECT id, milestone_id FROM tasks WHERE project_id=?", (project_id,))]
+        db.execute("UPDATE tasks SET owner_id=?, project_id=NULL, milestone_id=NULL, updated_at=? WHERE project_id=?",
+                   (uid, int(time.time()), project_id))
+        if proj["domain"] != "trip":
+            for task in detached:
+                current = db.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone()
+                task["detached_version"] = trip_changes.version(dict(current))
             trash_id = trash.archive_item(
                 db, user_id=uid, cabin="work", entity_kind="project", original_id=project_id,
                 title_zh=proj["name_zh"], title_en=proj["name_en"],
                 subtitle_zh=proj["description_zh"][:120], subtitle_en=proj["description_en"][:120],
-                payload={"project": dict(proj), "members": members, "milestones": milestones, "updates": updates, "detached_tasks": detached},
+                payload={"project": dict(proj), "milestones": milestones, "updates": updates, "detached_tasks": detached},
             )
-        db.execute("UPDATE tasks SET owner_id=?, project_id=NULL, milestone_id=NULL, updated_at=? WHERE project_id=?",
-                   (uid, int(time.time()), project_id))
         db.execute("DELETE FROM projects WHERE id=?", (project_id,))
     bump()
     return {"ok": True, "trash_id": trash_id}
@@ -2183,13 +2196,36 @@ def _trip_traveler_roster(db, project_id: int, project_row) -> list[dict]:
     return travel.merge_trip_travelers(members, comp_raw)
 
 
+def _public_expense_data(db, project):
+    """Share the original expense split only. Private transfers belong to reviewed ledger reports."""
+    roster = _trip_traveler_roster(db, project["id"], project)
+    rows = ledger.trip_expense_rows(db, project["id"])
+    members = ledger.trip_expense_members(db, project["id"], roster) if rows else [m["username"] for m in roster]
+    summary = travel.summarize_expenses(rows, members)
+    names = {member["username"]: member["display_name"] for member in roster}
+    # A shared trip summary must not reveal private book keys or former members' usernames.
+    for index, key in enumerate((k for k in summary["paid_cny"] if k not in names), 1):
+        names[key] = f"Guest {index}"
+    return {"title": {"zh": project["name_zh"], "en": project["name_en"]},
+               "total_cny": summary["total_cny"],
+               **({"pending_cny": summary["pending_cny"]} if summary.get("pending_cny") else {}),
+               "people": [{"name": names.get(key, key), "paid_cny": value,
+                           "owed_cny": summary["owed_cny"][key], "balance_cny": summary["balance_cny"][key]}
+                          for key, value in summary["paid_cny"].items()],
+               "settlements": [{"from_user": names.get(item["from_user"], item["from_user"]),
+                                "to_user": names.get(item["to_user"], item["to_user"]),
+                                "amount_cny": item["amount_cny"]} for item in summary["settlements"]]}
+
+
 @app.get("/api/trips/{project_id}/expense-summary-share")
 def get_expense_summary_share(project_id: int, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     with get_db() as db:
-        _need_trip(db, project_id, uid, owner=True)
+        db.execute("BEGIN")
+        project = _need_trip(db, project_id, uid, owner=True)
+        preview = _public_expense_data(db, project)
         row = db.execute("SELECT token FROM trip_expense_shares WHERE trip_id=? AND owner_id=?", (project_id, uid)).fetchone()
-    return JSONResponse({"share_path": f"/?trip_expenses={row['token']}" if row else ""}, headers=PUBLIC_LINK_HEADERS)
+    return JSONResponse({"preview": preview, "share_path": f"/?trip_expenses={row['token']}" if row else ""}, headers=PUBLIC_LINK_HEADERS)
 
 
 @app.post("/api/trips/{project_id}/expense-summary-share")
@@ -2224,22 +2260,7 @@ def public_expense_summary(token: str):
         ).fetchone()
         if not project:
             raise HTTPException(404, "shared summary not found", headers=PUBLIC_LINK_HEADERS)
-        roster = _trip_traveler_roster(db, project["id"], project)
-        rows = ledger.trip_expense_rows(db, project["id"])
-        members = ledger.trip_expense_members(db, project["id"], roster) if rows else [m["username"] for m in roster]
-        summary = travel.summarize_expenses(rows, members)
-        names = {member["username"]: member["display_name"] for member in roster}
-        # A shared trip summary must not reveal private book keys or former members' usernames.
-        for index, key in enumerate((k for k in summary["paid_cny"] if k not in names), 1):
-            names[key] = f"Guest {index}"
-        payload = {"title": {"zh": project["name_zh"], "en": project["name_en"]},
-                   "total_cny": summary["total_cny"],
-                   "people": [{"name": names.get(key, key), "paid_cny": value,
-                               "owed_cny": summary["owed_cny"][key], "balance_cny": summary["balance_cny"][key]}
-                              for key, value in summary["paid_cny"].items()],
-                   "settlements": [{"from_user": names.get(item["from_user"], item["from_user"]),
-                                    "to_user": names.get(item["to_user"], item["to_user"]),
-                                    "amount_cny": item["amount_cny"]} for item in summary["settlements"]]}
+        payload = _public_expense_data(db, project)
     return JSONResponse(payload, headers=PUBLIC_LINK_HEADERS)
 
 
@@ -2414,12 +2435,10 @@ def merge_trip_into(project_id: int, body: TripMergeReq, ctx=Depends(auth)):
                    "JOIN trip_documents d ON d.id=ar.document_id AND d.project_id=? WHERE ar.project_id=?",
                    (project_id, project_id, source["id"]))
         moved_todos = db.execute("UPDATE trip_todos SET project_id=? WHERE project_id=?", (project_id, source["id"])).rowcount
-        exp_ids = [r["id"] for r in db.execute("SELECT id FROM trip_expenses WHERE project_id=?", (source["id"],))]
-        if exp_ids:
-            marks = ",".join("?" * len(exp_ids))
-            db.execute(f"DELETE FROM ledger_entries WHERE source_trip_expense_id IN ({marks})", tuple(exp_ids))
-            db.execute(f"UPDATE trip_expenses SET project_id=? WHERE id IN ({marks})", (project_id, *exp_ids))
-            ledger.ensure_trip_ledger(db, project_id, uid)
+        try:
+            ledger.merge_trip_expenses(db, source["id"], project_id, uid)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
         src_memo = (source["trip_memo_md"] or "").strip() if "trip_memo_md" in source.keys() else ""
         if src_memo:
             tgt_memo = (target["trip_memo_md"] or "").strip()
@@ -2567,6 +2586,11 @@ def patch_trip_item(item_id: int, body: TripItemPatch, ctx=Depends(auth)):
         for key, value in changes.items():
             if key in _TRIP_ITEM_PATCH_COLS:
                 db.execute(f"UPDATE trip_items SET {key}=? WHERE id=?", (value, item_id))
+        if item["kind"] != "checklist":
+            current = db.execute("SELECT * FROM trip_items WHERE id=?", (item_id,)).fetchone()
+            current_project = db.execute("SELECT * FROM projects WHERE id=?", (item["project_id"],)).fetchone()
+            if trip_changes.item_version(item, project) != trip_changes.item_version(current, current_project):
+                trash.archive_trip_version(db, uid, item, project)
         trip_changes.after_edit(db, item, project)
     bump()
     return {"ok": True}
@@ -2667,8 +2691,10 @@ def _parse_trip_file_or_text(
 
 
 @app.post("/api/trips/{project_id}/ingest/parse")
-def parse_trip_booking(project_id: int, body: BookingParseReq, ctx=Depends(auth)):
+def parse_trip_booking(project_id: int, body: BookingParseReq, request: Request, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
+    if body.image_data_url:
+        _deny_temporary_upload(request)
     if body.vault_doc_id and body.image_data_url:
         raise HTTPException(422, "supply a saved document or a new file, not both")
     if not body.text and not body.image_data_url and not body.vault_doc_id:
@@ -2871,7 +2897,8 @@ def get_trip_hub(project_id: int, ctx=Depends(auth)):
 
 
 @app.post("/api/trips/{project_id}/documents", status_code=201)
-def upload_trip_document(project_id: int, body: TripVaultUploadReq, ctx=Depends(auth)):
+def upload_trip_document(project_id: int, body: TripVaultUploadReq, request: Request, ctx=Depends(auth)):
+    _deny_temporary_upload(request)
     try:
         declared_mime, raw_bytes = trip_hub.parse_data_url(body.data_url, body.mime_type)
     except ValueError as exc:
@@ -3142,7 +3169,8 @@ def delete_trip_document(project_id: int, doc_id: str, ctx=Depends(auth)):
             title_en=row["title"],
             subtitle_zh=f"{row['original_name']} · {max(1, row['byte_size'] // 1024)} KB",
             subtitle_en=f"{row['original_name']} · {max(1, row['byte_size'] // 1024)} KB",
-            payload={"trip_document": dict(row), "trip_item_ids": voucher_links.item_ids(db, project_id, doc_id)},
+            payload={"trip_document": dict(row), "trip_item_ids": voucher_links.item_ids(db, project_id, doc_id),
+                     "chat_trip_archives": trash.snapshot_document_archives(db, project_id, doc_id)},
         )
         db.execute("DELETE FROM trip_documents WHERE id=? AND project_id=?", (doc_id, project_id))
     bump()
@@ -3550,16 +3578,29 @@ def work_weekly_report(body: WeeklyReportReq, ctx=Depends(auth)):
     today = _today(user)
     with get_db() as db:
         db.execute("BEGIN")
+        if body.project_id is not None:
+            if body.unassigned_only:
+                raise HTTPException(422, "conflicting work scopes")
+            if not db.execute("SELECT 1 FROM projects p JOIN project_members m ON m.project_id=p.id "
+                              "WHERE p.id=? AND p.domain='work' AND m.user_id=?", (body.project_id, uid)).fetchone():
+                raise HTTPException(404, "project not found")
+        params = {"user_id": uid, "project_id": body.project_id, "unassigned": body.unassigned_only,
+                  "since": since_iso}
+        # Keep the chart, Forge input and focus totals inside the selected board.
+        scope = """((t.project_id IS NULL AND t.owner_id=:user_id AND :project_id IS NULL)
+                 OR (:unassigned=0 AND t.project_id IN (
+                     SELECT p.id FROM projects p JOIN project_members m ON m.project_id=p.id
+                     WHERE m.user_id=:user_id AND p.domain='work'
+                       AND (:project_id IS NULL OR p.id=:project_id))))"""
         tasks = [_task_row(r) for r in db.execute(
-            _TASK_WITH_COUNTS + "WHERE ((t.project_id IS NULL AND t.owner_id=:user_id AND :project_id IS NULL) "
-            "OR t.project_id IN (SELECT project_id FROM project_members WHERE user_id=:user_id "
-            "AND (:project_id IS NULL OR project_id=:project_id))) ORDER BY t.updated_at DESC, t.id",
-            {"user_id": uid, "project_id": body.project_id},
+            _TASK_WITH_COUNTS + "WHERE " + scope + " ORDER BY t.updated_at DESC, t.id", params,
         )]
         focus_total = int(db.execute(
-            "SELECT COALESCE(SUM(actual_min),0) FROM focus_sessions WHERE user_id=? AND status='completed' AND started_at>=?",
-            (str(uid), since_iso),
-        ).fetchone()[0] or 0)
+            "SELECT COALESCE(SUM(f.actual_min),0) FROM focus_sessions f "
+            "LEFT JOIN tasks t ON t.id=f.task_id "
+            "WHERE f.user_id=CAST(:user_id AS TEXT) AND f.status='completed' AND f.started_at>=:since "
+            "AND ((f.task_id IS NULL AND :unassigned=0 AND :project_id IS NULL) OR " + scope + ")", params,
+        ).fetchone()[0])
         forge = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='forge'", (uid,)).fetchone()
     done_tasks = [t for t in tasks if t["status"] == "done"]
     active_tasks = [t for t in tasks if t["status"] in ("in_progress", "review")]
@@ -3825,6 +3866,7 @@ def wake_triage(item_id: int, ctx=Depends(auth)):
                              (item_id, ctx["user"]["id"])).fetchone()
         if not current:
             raise HTTPException(404, "item not found")
+        heartbeat.reconcile_stalled(db, ctx["user"]["id"])
         heartbeat.retire_stale_snoozes(db, ctx["user"]["id"])
         db.execute(
             "UPDATE triage_items SET status='pending',wake_at=NULL,focus_after=NULL,missed=0 "
@@ -3843,6 +3885,7 @@ def decide(item_id: int, body: TriageDecision, ctx=Depends(auth)):
     today = _today(ctx["user"])
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
+        heartbeat.reconcile_stalled(db, uid)
         item = db.execute("SELECT * FROM triage_items WHERE id=? AND user_id=?", (item_id, uid)).fetchone()
         if not item or (item["status"] != "pending" and not (
             item["status"] == "snoozed" and body.action == "dismiss"
@@ -5517,9 +5560,10 @@ def pwa_push_pull(client_id: str, ctx=Depends(auth)):
     cid = "".join(ch for ch in (client_id or "").strip() if ch.isalnum() or ch in ("_", "-"))[:80]
     if len(cid) < 8:
         raise HTTPException(400, "invalid client_id")
-    now_ts = int(time.time())
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
+        now_ts = int(time.time())
+        trip_notifications.prune_direct_queue(db, uid, cid, now_ts)
         rows = db.execute(
             "SELECT id, title, body, url, badge, tag, created_at FROM direct_notification_queue "
             "WHERE user_id=? AND client_id=? AND delivered_at IS NULL AND created_at>=? "
@@ -5605,6 +5649,8 @@ def pwa_rotate_ingest_token(ctx=Depends(auth)):
 
 @app.post("/api/pwa/quick-ingest", status_code=201)
 def pwa_quick_ingest(body: QuickIngestReq, request: Request):
+    if body.image_data_url:
+        _deny_temporary_upload(request)
     if not body.text.strip() and not body.image_data_url.strip():
         raise HTTPException(422, "text or image_data_url is required")
 
@@ -5804,8 +5850,9 @@ def _attachment_mime(body):
 
 
 @app.post("/api/chat/attachments", status_code=201)
-def upload_chat_attachment(body: AttachmentUpload, ctx: Annotated[dict, Depends(auth)]):
+def upload_chat_attachment(body: AttachmentUpload, request: Request, ctx: Annotated[dict, Depends(auth)]):
     uid = ctx["user"]["id"]
+    _deny_temporary_upload(request)
     _check_chat_upload_rate(uid)
     mime = _attachment_mime(body)
     max_bytes = (
@@ -6136,6 +6183,7 @@ class _ChatTurn:
     history: dict
     attachments: list[dict]
     page: dict
+    flight: dict | None = None
 
 
 @dataclass
@@ -6227,6 +6275,18 @@ def _prepare_chat(body: ChatSend, user: dict) -> _ChatTurn:
             raise HTTPException(422, "visibility choices must refer to attachments in this message")
         attachments = _chat_attachments(db, uid, body.attachment_ids)
         pid = body.project_id or (body.page_context.project_id if body.page_context else None)
+        flight = None if attachments else agent_brain.flight_chat_context(db, uid, body.mode, lead, text, pid)
+        if flight:
+            if body.mode == "router":
+                lead = agent_brain.resolve_chat_routing(body.message, body.mode, body.target, body.cabin, LEAD, flight_status=True)
+                seats = (lead,)
+            elif body.mode == "roundtable":
+                seats = ("navi", "tempo", "roam")
+                lead = "roam"
+            if pid is None and flight["project_id"] is not None:
+                prior_trip = db.execute("SELECT domain FROM projects WHERE id=?", (flight["project_id"],)).fetchone()
+                if prior_trip and prior_trip["domain"] == "trip":
+                    pid = flight["project_id"]
         if pid is None:
             pid = _pick_project(db, uid, {"trips": "trip", "life": "life"}.get(body.cabin, "work"))
         domain = "work"
@@ -6238,7 +6298,7 @@ def _prepare_chat(body: ChatSend, user: dict) -> _ChatTurn:
             domain = project["domain"]
         history = agent_brain.build_chat_history_window(db, uid, body.mode, lead, user["locale"])
         page = _chat_page(db, uid, body, pid, domain)
-    return _ChatTurn(pid, domain, lead, text, seats, history, attachments, page)
+    return _ChatTurn(pid, domain, lead, text, seats, history, attachments, page, flight)
 
 
 def _local_chat_tool(db, user: dict, turn: _ChatTurn) -> _ChatReply | None:
@@ -6323,6 +6383,161 @@ def _grounded_reply(db, user, body, turn, seat, *, scope="") -> _ChatReply:
     return _ChatReply(seat, brief["zh"], brief["en"], brief["reply_kind"], citations=brief["citations"][user["locale"]])
 
 
+def _compound_chat_reply(db, user, body, turn, *, speaker=None, skip_trips=False):
+    roles = agent_brain.briefing_roles(turn.text)
+    if len(roles) < 2 or (agent_brain.has_write_verb(turn.text) and not personal_requests.read_only(turn.text)):
+        return None
+    tz = user["home_timezone"]
+    checked = timezones.datetime.now(ZoneInfo(tz)).strftime("%Y-%m-%d %H:%M")
+    zh, en = [f"工作区快照 {checked}（{tz}）。"], [f"Workspace snapshot at {checked} ({tz})."]
+    citations = []
+    for seat, scope in roles:
+        if scope == "trips" and skip_trips:
+            continue
+        name = AGENT_NAMES[seat]
+        if scope == "external":
+            zh.append(f"{name} · 本轮没有可引用的公开查证结果。")
+            en.append(f"{name} · No citable public findings this turn.")
+            continue
+        brief = _grounded_reply(db, user, body, turn, seat, scope=scope)
+        zh.append(f"{name} · {brief.zh}")
+        en.append(f"{name} · {brief.en}")
+        citations.extend(brief.citations or [])
+    return _ChatReply(speaker or turn.lead, "\n".join(zh), "\n".join(en), "grounded_qa",
+                      citations=list(dict.fromkeys(citations)))
+
+
+def _flight_day(text, today, anchor=None):
+    text = agent_brain.flight_public_text(text)
+    if match := re.search(r"(?<!\d)\d{4}-\d\d-\d\d(?!\d)", text):
+        try:
+            return date.fromisoformat(match[0])
+        except ValueError:
+            return None
+    if match := re.search(r"(?<!\d)(\d{1,2})月(\d{1,2})[日号]", text):
+        candidates = []
+        anchor = anchor or today
+        for year in (anchor.year - 1, anchor.year, anchor.year + 1):
+            try:
+                candidates.append(date(year, int(match[1]), int(match[2])))
+            except ValueError:
+                continue
+        return min(candidates, key=lambda value: abs(value - anchor), default=None)
+    if re.search(r"昨天|\byesterday\b", text, re.I):
+        return today - timedelta(days=1)
+    if re.search(r"今天|明天|后天|\b(?:today|tomorrow)\b", text, re.I):
+        return agent_brain.requested_day(text, today)
+    return None
+
+
+def _flight_itinerary(db, user, trip_id, number, day, today):
+    """Select the requester's own or shared leg without guessing between service dates."""
+    day = day.isoformat() if day is not None else None
+    today = today.isoformat()
+    rows = db.execute(
+        "SELECT ti.*, p.start_date, p.timezone, date(p.start_date,printf('%+d days',ti.day_index-1)) AS service_day "
+        "FROM trip_items ti JOIN projects p ON p.id=ti.project_id "
+        "JOIN project_members m ON m.project_id=p.id AND m.user_id=? WHERE p.domain='trip' AND ti.kind='transit' "
+        "AND (? IS NULL OR p.id=?) AND (?='' OR upper(replace(ti.code_badge,' ',''))=?) "
+        "AND (? IS NULL OR date(p.start_date,printf('%+d days',ti.day_index-1))=?) "
+        "AND (? IS NOT NULL OR ?!='' OR ? IS NOT NULL OR "
+        "date(p.start_date,printf('%+d days',ti.day_index-1)) BETWEEN date(?,'-1 day') AND date(?,'+1 day'))",
+        (user["id"], trip_id, trip_id, number, number, day, day, trip_id, number, day, today, today),
+    )
+    match = None
+    for row in rows:
+        numbers = agent_brain.flight_numbers(row["code_badge"])
+        if len(numbers) != 1 or not row["service_day"] or not travel.item_applies_to_traveler(dict(row), user["username"]):
+            continue
+        if match is not None:
+            return None
+        match = row
+    return match
+
+
+def _chat_flight_status(db, user, body, turn, agent, on_stage):
+    context = turn.flight
+    if context.get("unavailable"):
+        reply = _ChatReply(turn.lead, "无法沿用上一班次，请重新提供航班号和出发地当地日期。",
+                           "Please provide the flight number and local departure date again.", "grounded_qa")
+        return reply, None, {"unavailable": True}
+    prior = context["prior"]
+    if not followups.readable_flight(db, user["id"], prior):
+        raise HTTPException(403, "This conversation is no longer available.")
+    today = date.fromisoformat(_today(user))
+    last_day = date.fromisoformat(prior["date"]) if prior.get("date") else _flight_day(prior.get("text", ""), today)
+    day = _flight_day(turn.text, today, last_day)
+    invalid_day = day is None and (prior.get("invalid_day") or re.search(
+        r"\d{4}-\d\d-\d\d|\d{1,2}月\d{1,2}[日号]", agent_brain.flight_public_text(turn.text)
+    ))
+    if not invalid_day and day is None:
+        day = last_day
+    number = context["number"]
+    trip_id = turn.project_id if turn.domain == "trip" else prior.get("trip_id")
+    leg = None if context["ambiguous"] or invalid_day else _flight_itinerary(db, user, trip_id, number, day, today)
+    if leg is not None:
+        number = next(iter(agent_brain.flight_numbers(leg["code_badge"])))
+        day = date.fromisoformat(leg["service_day"])
+    disabled = context["offline"] or body.web_search is False or (
+        prior.get("offline") and body.web_search is not True and not context["reopen"]
+    )
+    reference = {"number": number, "date": day.isoformat() if day else None, "offline": bool(disabled),
+                 "offline_requested": context["offline"]}
+    if invalid_day:
+        reference["invalid_day"] = True
+    if leg is not None:
+        reference.update(trip_id=leg["project_id"], item_id=leg["id"])
+    elif prior.get("trip_id"):
+        reference.update(trip_id=prior["trip_id"], item_id=prior["item_id"])
+    live = llm.try_live_flight_status(db, user["id"], agent, number, day, on_stage=on_stage) if number and day and not disabled else None
+    citations = list(live["flight_citations"]) if live else []
+    label = " ".join(filter(None, (number, reference["date"])))
+    if result := (live or {}).get("flight_status"):
+        statuses = {
+            "landed": ("已落地", "landed"), "departed": ("已起飞", "departed"),
+            "delayed": ("延误", "delayed"), "cancelled": ("取消", "cancelled"), "diverted": ("备降", "diverted"),
+            "estimated_arrival": ("预计抵达", "estimated arrival"), "scheduled": ("仅有公开计划时刻", "published schedule only"),
+        }
+        zh_status, en_status = statuses[result["status"]]
+        stamp = result["event_time"] if result["status"] in ("landed", "departed", "estimated_arrival") else None
+        when = f" {stamp.isoformat(timespec='minutes').replace('T', ' ')}" if stamp else ""
+        zh, en = f"{label} · {zh_status}{when}。", f"{label} · {en_status}{when}."
+        if updated := result["source_updated_at"]:
+            source_time = updated.isoformat(timespec="minutes").replace("T", " ")
+            zh += f" 来源更新时间 {source_time}。"
+            en += f" Source updated at {source_time}."
+        checked = live["checked_at"].isoformat(timespec="minutes").replace("T", " ")
+        zh += f" 查询于 {checked}。公开状态可能滞后；预计时间仍可能变化。"
+        en += f" Checked at {checked}. Public reports may lag, and estimated times can change."
+        citations = [result["citation"], *(entry for entry in citations if entry != result["citation"])][:6]
+    else:
+        zh, en = (f"{label} 的实际状态尚未核实。", f"Actual status for {label} is unverified.") if label else ("航班实际状态尚未核实。", "Actual flight status is unverified.")
+        if disabled:
+            zh += " 本轮按你的设置离线处理。"
+            en += " This turn was handled offline as requested."
+        elif not (number and day):
+            zh += " 请提供这一个航班的航班号和出发地当地日期。"
+            en += " Provide the flight number and local departure date for the specific flight."
+        elif live and live["web_searched"]:
+            checked = live["checked_at"].isoformat(timespec="minutes").replace("T", " ")
+            zh += f" {checked} 查询了公开来源，未取得该班次有日期的可靠动态。"
+            en += f" Public sources were searched at {checked}, with no reliable dated status for this flight."
+        else:
+            zh += " 本轮未能完成公开检索。"
+            en += " A public search could not be completed this turn."
+    if leg is not None:
+        depart, arrive = trip_status.scheduled_transit(leg, leg)
+        planned = " → ".join(stamp.isoformat(timespec="minutes").replace("T", " ") for stamp in (depart, arrive) if stamp)
+        if planned:
+            zh += f" Orbit 行程计划 {planned}。"
+            en += f" Orbit itinerary plan {planned}."
+        citations.append(f"{'行程' if user['locale'] == 'zh' else 'Trip'} #{leg['project_id']}")
+    if re.search(r"听说|报备|已经确认|我(?:刚|已).{0,5}(?:落地|抵达)|\b(?:heard|I (?:just|already) landed)\b", turn.text, re.I):
+        zh += " 聊天中提到的情况属于用户提供的信息。"
+        en += " The status mentioned in chat is a user report."
+    return _ChatReply(turn.lead, zh, en, "grounded_qa", citations=citations), live, reference
+
+
 def _capability_reply(lead: str, engine: llm.EngineMeta) -> _ChatReply:
     if engine["mode"] == "live_gateway":
         model = engine["model"] or engine["provider"]
@@ -6353,6 +6568,13 @@ def _capability_reply(lead: str, engine: llm.EngineMeta) -> _ChatReply:
 
 
 def _local_chat_replies(db, user, body, turn, intent, engine) -> list[_ChatReply]:
+    if (body.mode != "roundtable" and not turn.attachments and intent not in {"tool", "navigate", "explicit"}
+            and shared_skills.describes_method(turn.text)):
+        return [_ChatReply(
+            turn.lead,
+            "收到，这个方法可以整理成一份步骤清单。还没有发布到共享技能库。",
+            "This method could become a step-by-step checklist. Nothing has been published to Shared skills.",
+        )]
     tool_reply = _local_chat_tool(db, user, turn) if intent == "tool" else None
     if tool_reply and body.mode != "roundtable":
         return [tool_reply]
@@ -6379,6 +6601,9 @@ def _local_chat_replies(db, user, body, turn, intent, engine) -> list[_ChatReply
                            f"Hi, I’m {name}. {persona['en']} {pulse.en.split('. ', 1)[0].rstrip('.')}.")]
     if intent == "capability":
         return [_capability_reply(turn.lead, engine)]
+    compound = _compound_chat_reply(db, user, body, turn, speaker=turn.seats[-1] if body.mode == "roundtable" else None)
+    if compound and body.mode != "roundtable":
+        return [compound]
     if intent == "clarify" and body.mode != "roundtable":
         return [_ChatReply(turn.lead, "我在。你想了解工作区的情况，还是有具体事项需要我起草？",
                            "I’m here. Would you like an update on your workspace, or is there something specific to draft?")]
@@ -6394,6 +6619,9 @@ def _local_chat_replies(db, user, body, turn, intent, engine) -> list[_ChatReply
         scopes = (navi_scope, "schedule", {"forge": "work", "roam": "trips", "iggy": "life"}[turn.seats[-1]])
         replies = [_grounded_reply(db, user, body, turn, seat, scope=scope)
                    for seat, scope in zip(turn.seats, scopes, strict=True)]
+        if compound:
+            replies[-1] = compound
+            return replies
         final = replies[-1]
         if tool_reply:
             final.zh += " " + tool_reply.zh
@@ -6625,7 +6853,10 @@ def _trip_archive_candidates(db, pid, blobs, item_ids, *, total_attachments, rec
 
 def _chat_digest(body: ChatSend) -> str:
     # Store only a digest, never a second copy of the prompt or attachment names.
-    encoded = json.dumps(body.model_dump(mode="json", exclude={"request_id", "temporary"}), sort_keys=True)
+    fields = body.model_dump(mode="json", exclude={"request_id", "temporary"})
+    if body.expense_ref is None:  # Keep receipts created by earlier clients replayable.
+        fields.pop("expense_ref", None)
+    encoded = json.dumps(fields, sort_keys=True)
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
@@ -6863,15 +7094,19 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
         history_trip = pid if turn.domain == "trip" and (body.project_id or turn.page.get("project_id")) == pid else None
         address_turn = None
         document_turn = None
+        flight_reply = flight_ref = None
+        flight_lookup = turn.flight is not None and plain and not mixed_arrival and not reminder
         local_plan = (followups.chat_context(db,user,body,turn,read_only,reported,expense_request,reminder)
-                      if plain and body.mode!="roundtable" else None)
-        reference_flights = plain and not body.web_search and agent_brain.chat_tool(text)=="flights"
-        if not (local_plan or reference_flights or history_mode or archive_requested or progress_requested or turn.attachments or read_only or reminder) and turn.domain == "trip" and pid is not None:
+                      if plain and not flight_lookup and body.mode!="roundtable" else None)
+        reference_flights = plain and not flight_lookup and not body.web_search and agent_brain.chat_tool(text)=="flights"
+        if not (flight_lookup or local_plan or reference_flights or history_mode or archive_requested or progress_requested or turn.attachments or read_only or reminder) and turn.domain == "trip" and pid is not None:
             address_text = agent_brain.address_followup(db, uid, pid, body.mode, text)
             address_turn = agent_brain.explicit_trip_address(db, uid, pid, address_text, turn.page, lang)
             if address_turn is None:
                 document_turn = agent_documents.prepare_document_turn(db, user, pid, turn.page, text, lang, on_stage=on_stage)
-        if local_plan or reference_flights or history_mode or archive_requested or progress_requested or read_only or reminder or address_turn is not None or document_turn is not None:
+        if flight_lookup:
+            flight_reply, live, flight_ref = _chat_flight_status(db, user, body, turn, agent, on_stage)
+        elif local_plan or reference_flights or history_mode or archive_requested or progress_requested or read_only or reminder or address_turn is not None or document_turn is not None:
             live = None
         elif body.mode == "roundtable":
             rt_kwargs: dict = {"page_context": turn.page} if turn.page else {}
@@ -6896,9 +7131,19 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
                 **plan_kwargs,
             )
         engine = llm.last_call_diagnostic()
-        replies, candidates = _gateway_replies(live, body, turn, intent)
+        replies, candidates = _gateway_replies(live, body, turn, intent) if not flight_reply else ([], [])
         evidence = live.get("evidence", []) if live else []
-        if local_plan:
+        if flight_reply:
+            explicit, candidates = None, []
+            if compound := _compound_chat_reply(db, user, body, turn, skip_trips=True):
+                flight_reply.zh += "\n" + compound.zh
+                flight_reply.en += "\n" + compound.en
+                flight_reply.citations = list(dict.fromkeys((flight_reply.citations or []) + (compound.citations or [])))
+            replies = [flight_reply]
+            if body.mode == "roundtable":
+                replies[:0] = [_grounded_reply(db, user, body, turn, "navi", scope="triage"),
+                               _grounded_reply(db, user, body, turn, "tempo", scope="schedule")]
+        elif local_plan:
             specialist,answer,sources=local_plan["reply"]
             explicit,candidates=None,[]
             replies=[_ChatReply(lead if body.mode=="direct" else specialist,answer["zh"],answer["en"],"grounded_qa",citations=sources)]
@@ -6919,7 +7164,7 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             replies = [_ChatReply(lead, zh, en, "grounded_qa")]
         elif read_only:
             explicit, candidates = None, []
-            replies = [_grounded_reply(db, user, body, turn, lead)]
+            replies = [_compound_chat_reply(db, user, body, turn) or _grounded_reply(db, user, body, turn, lead)]
             replies[-1].zh += " 未执行任何更改。"
             replies[-1].en += " No changes made."
         elif plain and not live and personal_requests.unsupported_change(text):
@@ -7023,6 +7268,9 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
         for project_id in projects - {None}:
             writes = bool(candidates or explicit or any(reply.action for reply in replies))
             _need_role(db, project_id, uid, write=writes)
+        if flight_ref and (not followups.readable_flight(db, uid, flight_ref)
+                           or not followups.readable_flight(db, uid, turn.flight.get("prior"))):
+            raise HTTPException(403, "This conversation is no longer available.")
         if document_turn is not None:
             for entry in evidence:
                 if not entry.get("document_id"):
@@ -7059,7 +7307,9 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
                 if timezones.valid_tz(zone) and str(reminder.when.tzinfo) == user["home_timezone"]:
                     reminder = personal_requests.Reminder(reminder.title, reminder.when.astimezone(ZoneInfo(zone)))
         thread_meta = {"cabin": body.cabin, "scope_project": pid}
-        if local_plan or reminder or reported is not None:
+        if flight_ref:
+            thread_meta["flight_lookup"] = flight_ref
+        if local_plan or reminder or reported is not None or flight_ref:
             thread_meta["private_query"] = True
         if body.mode == "direct":
             thread_meta["direct_target"] = lead
@@ -7158,7 +7408,7 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
                 observe_as=lead if gear == "shadow" and (reply.action or {}).get("kind") != "structured_plan" else None,
                 meta=meta,
             )
-        meter_seat = turn.seats[0] if body.mode == "roundtable" else final.speaker
+        meter_seat = turn.seats[0] if body.mode == "roundtable" and not flight_reply else final.speaker
         if live:
             llm.record_chat_usage(db, uid, meter_seat, body.mode, live, "Chat · " + body.mode)
         else:
@@ -7204,6 +7454,7 @@ def chat_stream(body: ChatSend, ctx: Annotated[dict, Depends(auth)]):
                 return StreamingResponse(iter([_chat_event("done", **previous[0])]), media_type="text/event-stream",
                                          headers={"Cache-Control": "no-store"})
     turn = _prepare_chat(body, user)
+    request_session = google_link.request_session.get()
 
     def stream():
         yield _chat_event("routed", seat=turn.lead, seats=turn.seats)
@@ -7222,6 +7473,8 @@ def chat_stream(body: ChatSend, ctx: Annotated[dict, Depends(auth)]):
                 events_q.put(("stage", stage_name))
 
         def worker() -> None:
+            # A new thread does not inherit the request context.
+            google_link.request_session.set(request_session)
             try:
                 cb = None if body.mode == "roundtable" else push_delta
                 res = _finish_chat(body, user, turn, on_delta=cb, on_stage=push_stage)
@@ -7320,6 +7573,7 @@ def _decide_structured_plan(db, uid: int, message, plan: dict, decision: str) ->
     if decision == "approve":
         if message["action_state"] == "applied":
             raise HTTPException(409, "already applied")
+        followups.retire_plan_replays(db, uid, message, plan)
         reversals = []
         created_trip_id: int | None = None
         created_items = []
@@ -7362,7 +7616,7 @@ def _decide_structured_plan(db, uid: int, message, plan: dict, decision: str) ->
                     reversals.append({"index": index, "undo": {"kind": "unlink_trip_voucher", "trip_id": trip_id,
                                                                "document_id": doc_id, "item_id": existing_id}})
                     continue
-            action = agent_brain.guard_action(db, uid, candidate, message["project_id"])
+            action = agent_brain.guard_action(db, uid, candidate, message["project_id"], approving=True)
             if not action:
                 results[index]["status"] = "skipped"
                 continue
@@ -7551,14 +7805,28 @@ class LedgerParticipantCreate(Body):
     role: Literal["editor", "viewer"] = "editor"
 
 
+LedgerCategory = Literal["dining", "transit", "stay", "tickets", "shopping", "groceries", "utilities", "other"]
+LedgerStage = Literal["posted", "itemizing", "estimate"]
+
+
+class ExpenseItem(Body):
+    title: str = Field(min_length=1, max_length=100)
+    category: LedgerCategory
+    amount: float = Field(strict=True, gt=0, le=100_000_000)
+
+
 class LedgerEntryCreate(Body):
+    stage: LedgerStage = "posted"
+    allocation_pending: bool = Field(default=False, strict=True)
+    items: list[ExpenseItem] = Field(default_factory=list, max_length=100)
     request_id: str | None = Field(None, min_length=16, max_length=64, pattern=r"^[a-zA-Z0-9-]+$")
+    settle_suggestion: bool = False
     entry_type: Literal["expense", "settlement"] = "expense"
     payer_key: str = Field(default="", max_length=48)
     amount: float = Field(gt=0, le=100_000_000)
     currency: str = Field(default="CNY", min_length=3, max_length=4)
     fx_rate_to_base: float | None = Field(default=None, gt=0, le=1_000_000)
-    category: Literal["dining", "transit", "stay", "tickets", "shopping", "groceries", "utilities", "other"] = "other"
+    category: LedgerCategory = "other"
     split_mode: Literal["equal", "shares", "exact", "reimburse"] = "equal"
     splits: dict[str, float] = Field(default_factory=dict)
     beneficiaries: list[str] = Field(default_factory=list, max_length=30)
@@ -7569,6 +7837,9 @@ class LedgerEntryCreate(Body):
 
 
 class LedgerEntryPatch(Body):
+    stage: LedgerStage | None = None
+    allocation_pending: bool | None = Field(default=None, strict=True)
+    items: list[ExpenseItem] | None = Field(default=None, max_length=100)
     base_version: str = Field(pattern=r"^[a-f0-9]{64}$")
     title: str | None = Field(None, min_length=1, max_length=100)
     note: str | None = Field(None, max_length=300)
@@ -7577,7 +7848,7 @@ class LedgerEntryPatch(Body):
     currency: str | None = Field(None, min_length=3, max_length=4)
     amount: float | None = Field(None, strict=True, gt=0, le=100_000_000)
     fx_rate_to_base: float | None = Field(None, strict=True, gt=0, le=1_000_000)
-    category: Literal["dining", "transit", "stay", "tickets", "shopping", "groceries", "utilities", "other"] | None = None
+    category: LedgerCategory | None = None
     split_mode: Literal["equal", "shares", "exact", "reimburse"] | None = None
     beneficiaries: list[str] | None = Field(None, max_length=30)
     splits: dict[str, Annotated[float, Field(strict=True, gt=0, le=100_000_000)]] | None = Field(None, max_length=30)
@@ -7629,7 +7900,8 @@ def _user_ledgers_state(db, uid: int, today_str: str) -> list[dict]:
     out: list[dict] = []
     for r in rows:
         book = _ledger_summary(db, r, uid, today_str)
-        book["entries"] = book["entries"][:200]
+        book["entries"] = [entry for idx, entry in enumerate(book["entries"])
+                           if idx < 200 or entry["stage"] != "posted" or entry["allocation_pending"]]
         out.append(book)
     return out
 
@@ -7642,9 +7914,18 @@ def _insert_ledger_entry(db, lrow, body: LedgerEntryCreate, *, creator_uid: int 
     valid_keys = {p["member_key"] for p in parts}
     payer_key = body.payer_key.strip() or default_payer_key
     debt_book = ledger.debt.is_debt(lrow)
+    trip_book = lrow["project_id"] is not None
     digest = None
-    if debt_book and body.request_id and creator_uid is not None:
-        digest = hashlib.sha256(json.dumps(body.model_dump(exclude={"request_id"}), sort_keys=True).encode()).hexdigest()
+    if body.request_id and creator_uid is not None:
+        # Keep the digest of requests from earlier clients stable.
+        exclude = {"request_id"} if body.settle_suggestion else {"request_id", "settle_suggestion"}
+        if body.stage == "posted":
+            exclude.add("stage")
+        if not body.allocation_pending:
+            exclude.add("allocation_pending")
+        if not body.items:
+            exclude.add("items")
+        digest = hashlib.sha256(json.dumps(body.model_dump(exclude=exclude), sort_keys=True).encode()).hexdigest()
         previous = db.execute("SELECT id,amount_base,fx_rate_to_base,request_digest FROM ledger_entries "
                               "WHERE ledger_id=? AND created_by_user_id=? AND request_id=?",
                               (lrow["id"], creator_uid, body.request_id)).fetchone()
@@ -7652,6 +7933,45 @@ def _insert_ledger_entry(db, lrow, body: LedgerEntryCreate, *, creator_uid: int 
             if previous["request_digest"] != digest:
                 raise HTTPException(409, "this submission identifier belongs to another entry")
             return {k: previous[k] for k in ("id", "amount_base", "fx_rate_to_base")}
+    if body.stage != "posted" or body.allocation_pending or body.items:
+        if creator_uid is None or debt_book or body.entry_type != "expense" or body.guest_name:
+            raise HTTPException(422, "Only members can record unfinished purchases in an expense ledger.")
+        if (payer_key not in valid_keys or set(body.beneficiaries) - valid_keys
+                or len(body.beneficiaries) != len(set(body.beneficiaries))):
+            raise HTTPException(422, "Choose ledger participants for this expense.")
+        if cur_code == lrow["base_currency"] and body.fx_rate_to_base not in (None, 1):
+            raise HTTPException(422, "Use rate 1 for the book currency.")
+        if body.spent_date:
+            try:
+                if date.fromisoformat(body.spent_date).isoformat() != body.spent_date:
+                    raise ValueError
+            except ValueError:
+                raise HTTPException(422, "Invalid expense date.") from None
+    try:
+        stage, items_json = ledger.purchase_stage(body.stage, body.amount, [item.model_dump() for item in body.items],
+                                                  body.allocation_pending)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    unassigned = stage == "estimate" or body.allocation_pending
+    if body.settle_suggestion:
+        # A second device may submit another request id for an already cleared
+        # balance. Recompute inside the write transaction, after receipt lookup.
+        if (creator_uid is None or debt_book or body.entry_type != "settlement"
+                or body.split_mode != "reimburse" or body.splits or body.guest_name
+                or cur_code != lrow["base_currency"] or body.fx_rate_to_base != 1):
+            raise HTTPException(422, "invalid settlement suggestion")
+        current = _ledger_summary(db, lrow, creator_uid, today_str)["settlements"]
+        if not any(s["from_key"] == payer_key and [s["to_key"]] == body.beneficiaries
+                   and s["amount_base"] == body.amount for s in current):
+            raise HTTPException(409, "settlement changed, check the latest balances")
+        # Never substitute a current payer for a former member on this exact,
+        # server-verified transfer. No membership or other access is restored.
+        valid_keys.update([payer_key, *body.beneficiaries])
+    if creator_uid is not None and body.entry_type == "expense" and (
+        (body.payer_key and payer_key not in valid_keys and not body.guest_name)
+        or set(body.beneficiaries) - valid_keys
+    ):
+        raise HTTPException(422, "Choose current ledger participants.")
     if debt_book:
         if payer_key not in valid_keys or len(body.beneficiaries) != 1 or body.beneficiaries[0] not in valid_keys or body.beneficiaries[0] == payer_key:
             raise HTTPException(422, "choose two different ledger participants")
@@ -7675,10 +7995,15 @@ def _insert_ledger_entry(db, lrow, body: LedgerEntryCreate, *, creator_uid: int 
             )
             payer_key = new_key
             valid_keys.add(new_key)
-        elif valid_keys:
+        elif valid_keys and not (trip_book and body.payer_key.strip()):
             payer_key = next(iter(valid_keys))
         else:
             raise HTTPException(422, "payer must be a ledger participant")
+    if trip_book:
+        if set(body.beneficiaries) - valid_keys:
+            raise HTTPException(422, "beneficiaries must be ledger participants")
+        if body.entry_type == "settlement" and (len(body.beneficiaries) != 1 or payer_key in body.beneficiaries):
+            raise HTTPException(422, "choose two different ledger participants")
     if debt_book:
         rate = 1.0
     else:
@@ -7686,7 +8011,10 @@ def _insert_ledger_entry(db, lrow, body: LedgerEntryCreate, *, creator_uid: int 
         rate = float(body.fx_rate_to_base) if body.fx_rate_to_base else ledger.compute_cross_rate(cur_code, lrow["base_currency"], fx)
     amt_base = ledger.converted_amount(body.amount, rate)
     bens = [b for b in dict.fromkeys(body.beneficiaries) if b in valid_keys]
-    if body.entry_type == "expense" and body.split_mode in ("exact", "shares"):
+    if (not unassigned and not debt_book and body.entry_type == "expense"
+            and not body.beneficiaries and body.split_mode in ("equal", "reimburse")):
+        bens = sorted(valid_keys - {payer_key} if body.split_mode == "reimburse" else valid_keys)
+    if not unassigned and body.entry_type == "expense" and body.split_mode in ("exact", "shares"):
         try:
             bens = ledger.checked_split(body.split_mode, body.amount, valid_keys, body.beneficiaries, body.splits)
         except ValueError as exc:
@@ -7700,14 +8028,16 @@ def _insert_ledger_entry(db, lrow, body: LedgerEntryCreate, *, creator_uid: int 
     cur = db.execute(
         "INSERT INTO ledger_entries(ledger_id,entry_type,payer_key,amount,currency,fx_rate_to_base,amount_base,"
         "category,split_mode,splits_json,beneficiaries_json,title_zh,title_en,note,spent_date,"
-        "created_by_user_id,created_by_label,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "created_by_user_id,created_by_label,created_at,stage,allocation_pending,items_json) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             lrow["id"], body.entry_type, payer_key, float(body.amount), cur_code, rate, amt_base,
-            "other" if debt_book and body.entry_type == "settlement" else body.category, body.split_mode,
-            json.dumps(splits, ensure_ascii=False),
-            json.dumps(bens, ensure_ascii=False),
+            "other" if debt_book and body.entry_type == "settlement" else body.category,
+            "equal" if unassigned else body.split_mode,
+            json.dumps({} if unassigned else splits, ensure_ascii=False),
+            json.dumps([] if unassigned else bens, ensure_ascii=False),
             body.title, body.title, body.note, spent_date,
-            creator_uid, creator_label, now_ts,
+            creator_uid, creator_label, now_ts, stage, int(body.allocation_pending), items_json,
         ),
     )
     entry_id = int(cur.lastrowid)
@@ -7851,14 +8181,14 @@ def delete_ledger_api(ledger_id: int, ctx=Depends(auth)):
         row = _need_ledger(db, ledger_id, uid, owner_only=True)
         if row["project_id"] is not None:
             raise HTTPException(409, "trip-linked ledger cannot be deleted directly")
-        parts = [dict(r) for r in db.execute("SELECT * FROM ledger_participants WHERE ledger_id=?", (ledger_id,)).fetchall()]
-        entries = [dict(r) for r in db.execute("SELECT * FROM ledger_entries WHERE ledger_id=?", (ledger_id,)).fetchall()]
+        snapshot = trash.snapshot_ledger(db, row)
+        count = len(snapshot["entries"])
         trash_id = trash.archive_item(
             db, user_id=uid, cabin="ledger", entity_kind="ledger", original_id=ledger_id,
             title_zh=row["name_zh"], title_en=row["name_en"],
-            subtitle_zh=f"{row['base_currency']} · {len(entries)} 笔流水",
-            subtitle_en=f"{row['base_currency']} · {len(entries)} entries",
-            payload={"ledger": dict(row), "participants": parts, "entries": entries},
+            subtitle_zh=f"{row['base_currency']} · {count} 笔流水",
+            subtitle_en=f"{row['base_currency']} · {count} entries",
+            payload=snapshot,
         )
         db.execute("DELETE FROM ledgers WHERE id=?", (ledger_id,))
     bump()
@@ -7885,13 +8215,23 @@ def add_ledger_participant_api(ledger_id: int, body: LedgerParticipantCreate, ct
                 member_role = _role(db, book["project_id"], u["id"])
                 if not member_role:
                     raise HTTPException(409, "invite this member to the trip first")
-            if u["username"] in existing:
-                return {"member_key": u["username"], "display_name": u["display_name"] or u["username"], "is_virtual": False}
-            db.execute(
-                "INSERT INTO ledger_participants(ledger_id,user_id,member_key,display_name,role,is_virtual,created_at) "
-                "VALUES(?,?,?,?,?,0,?)",
-                (ledger_id, u["id"], u["username"], u["display_name"] or u["username"], member_role, now_ts),
-            )
+            existing_part = db.execute(
+                "SELECT user_id,is_virtual FROM ledger_participants WHERE ledger_id=? AND member_key=?",
+                (ledger_id, u["username"]),
+            ).fetchone()
+            name = u["display_name"] or u["username"]
+            if not existing_part:
+                db.execute(
+                    "INSERT INTO ledger_participants(ledger_id,user_id,member_key,display_name,role,is_virtual,created_at) "
+                    "VALUES(?,?,?,?,?,0,?)", (ledger_id, u["id"], u["username"], name, member_role, now_ts),
+                )
+            elif existing_part["user_id"] != u["id"]:
+                if existing_part["user_id"] is not None or existing_part["is_virtual"] or book["owner_id"] != uid:
+                    raise HTTPException(409, "This participant key is already in use.")
+                db.execute(
+                    "UPDATE ledger_participants SET user_id=?,display_name=?,role=? WHERE ledger_id=? AND member_key=?",
+                    (u["id"], name, member_role, ledger_id, u["username"]),
+                )
             res = {"member_key": u["username"], "display_name": u["display_name"] or u["username"], "is_virtual": False}
         else:
             dn = body.display_name.strip()
@@ -7928,6 +8268,7 @@ def remove_ledger_participant_api(ledger_id: int, member_key: str, ctx=Depends(a
             "SELECT 1 FROM json_each(e.beneficiaries_json) WHERE value=?)) LIMIT 1", (ledger_id, member_key, member_key)
         ).fetchone():
             raise HTTPException(409, "this participant is referenced by debt records")
+        ledger.freeze_implicit_shares(db, ledger_id)
         db.execute("DELETE FROM ledger_participants WHERE ledger_id=? AND member_key=?", (ledger_id, member_key))
     bump()
     return {"ok": True}
@@ -8020,6 +8361,8 @@ def record_refund(ledger_id: int, entry_id: int, body: LedgerRefund, ctx=Depends
             raise HTTPException(404, "Expense not found")
         if uid not in (book["owner_id"], original["created_by_user_id"]):
             raise HTTPException(403, "Only the creator or book owner may record a refund.")
+        if original["stage"] != "posted" or original["allocation_pending"]:
+            raise HTTPException(409, "Confirm the expense, items and member shares before recording refunds.")
         if ledger.debt.is_debt(book) or original["entry_type"] != "expense" or original["amount"] <= 0 or original["refund_of"]:
             raise HTTPException(422, "Choose an original expense.")
         returned, returned_base = db.execute(
@@ -8050,7 +8393,8 @@ def record_refund(ledger_id: int, entry_id: int, body: LedgerRefund, ctx=Depends
 
 
 @app.delete("/api/ledgers/{ledger_id}/entries/{entry_id}")
-def delete_ledger_entry_api(ledger_id: int, entry_id: int, ctx=Depends(auth)):
+def delete_ledger_entry_api(ledger_id: int, entry_id: int, ctx: Annotated[dict, Depends(auth)],
+                            version: str | None = None):
     uid = ctx["user"]["id"]
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -8060,6 +8404,9 @@ def delete_ledger_entry_api(ledger_id: int, entry_id: int, ctx=Depends(auth)):
             raise HTTPException(404, "entry not found")
         if int(lrow["owner_id"]) != int(uid) and entry["created_by_user_id"] != uid:
             raise HTTPException(403, "cannot delete another member's entry")
+        if version is not None or entry["stage"] == "estimate" or entry["estimated_amount"] is not None:
+            if not version or version != _ledger_entry_detail(db, lrow, entry_id, uid)["version"]:
+                raise HTTPException(409, "Expense changed. Refresh before deleting.")
         if ledger.debt.is_debt(lrow):
             ledger.debt.check_change(db, ledger_id, excluding=entry_id)
         if db.execute("SELECT 1 FROM ledger_entries WHERE refund_of=?", (entry_id,)).fetchone():
@@ -8117,7 +8464,7 @@ def export_ledger_csv_api(ledger_id: int, ctx=Depends(auth)):
     with get_db() as db:
         db.execute("BEGIN")
         lrow = _need_ledger(db, ledger_id, user["id"])
-        rows = db.execute("SELECT * FROM ledger_entries WHERE ledger_id=? ORDER BY spent_date, id", (ledger_id,)).fetchall()
+        rows = db.execute("SELECT * FROM ledger_entries WHERE ledger_id=? AND stage!='estimate' ORDER BY spent_date, id", (ledger_id,)).fetchall()
     stream = io.StringIO(newline="")
     writer = csv.writer(stream)
     debt_book = ledger.debt.is_debt(lrow)
@@ -8130,7 +8477,8 @@ def export_ledger_csv_api(ledger_id: int, ctx=Depends(auth)):
         writer.writerow((
             row["spent_date"], ({"expense": "advance", "settlement": "repayment"}[row["entry_type"]] if debt_book else row["entry_type"]),
             row["category"], title, row["payer_key"],
-            row["amount"], row["currency"], row["fx_rate_to_base"], row["amount_base"], row["split_mode"],
+            row["amount"], row["currency"], row["fx_rate_to_base"], row["amount_base"],
+            "pending" if row["allocation_pending"] else row["split_mode"],
             *((json.loads(row["beneficiaries_json"])[0],) if debt_book else ()),
         ))
     return Response(stream.getvalue(), media_type="text/csv", headers={
@@ -8405,13 +8753,30 @@ def list_trash_api(cabin: str | None = None, ctx=Depends(auth)):
         return trash.list_trash(db, uid, cabin=cabin)
 
 
+class TrashRestoreRequest(Body):
+    base_version: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
+    allow_partial: bool = Field(default=False, strict=True)
+
+
+@app.get("/api/trash/{trash_id}/preview")
+def preview_trash_api(trash_id: int, ctx=Depends(auth)):
+    with get_db() as db:
+        db.execute("BEGIN")
+        try:
+            preview = trash.preview_trash_item(db, ctx["user"]["id"], trash_id)
+        except KeyError as exc:
+            raise HTTPException(404, "trash item not found") from exc
+    return JSONResponse(preview, headers={"Cache-Control": "private, no-store"})
+
+
 @app.post("/api/trash/{trash_id}/restore")
-def restore_trash_api(trash_id: int, ctx=Depends(auth)):
+def restore_trash_api(trash_id: int, body: TrashRestoreRequest | None = None, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         try:
-            res = trash.restore_trash_item(db, uid, trash_id)
+            res = trash.restore_trash_item(db, uid, trash_id, body.base_version if body else None,
+                                           allow_partial=body.allow_partial if body else False)
         except KeyError as exc:
             raise HTTPException(404, "trash item not found") from exc
         except ValueError as exc:

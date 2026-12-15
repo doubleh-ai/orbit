@@ -92,6 +92,11 @@ function FollowRow({ row }: { row: Followup }) {
   return <article className="today-follow card">
     <div className="today-decision-head"><span>{agent?.name ?? row.agent}</span><span className="badge">{t(`follow_${row.status}`)}</span></div>
     <strong>{b(row.title)}</strong>
+    {row.kind === "plan" && !!row.updated_at && <small className="muted">
+      {new Date(row.updated_at * 1000).toLocaleString(locale === "zh" ? "zh-CN" : "en-US", {
+        timeZone: tz, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+      })} · {tz}
+    </small>}
     <p>{b(row.detail)}</p>
     {row.stale && <p className="today-missed">{t("todayStale")}</p>}
     {!!check && active && <small>{t("todayCheckAt")} · {check} · {tz}</small>}
