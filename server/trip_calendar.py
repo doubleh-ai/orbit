@@ -58,10 +58,8 @@ def set_trip_window(db, project, start_date, end_date):
                (start_date, end_date, int(time.time()), project["id"]))
 
 
-def ensure_trip_date(db, project_id, iso_day, *, duration_days=0):
-    """In the caller's transaction, include the item and checkout/arrival in the group window."""
-    project = db.execute("SELECT id,start_date,end_date FROM projects WHERE id=? AND domain='trip'",
-                         (project_id,)).fetchone()
+def booking_window(db, project, iso_day, *, duration_days=0):
+    """Check a proposed date range without mutating the trip during a preview."""
     departure = _day(iso_day)
     if not project or not departure:
         raise TripCalendarError("A dated booking needs a trip and a valid departure date.")
@@ -73,13 +71,22 @@ def ensure_trip_date(db, project_id, iso_day, *, duration_days=0):
         raise TripCalendarError("Dated bookings must fit within a 60-day trip window.")
     if (project["start_date"], project["end_date"]) != (start.isoformat(), end.isoformat()):
         # Historical relative-day rows can extend beyond the old end date or belong to an undated trip.
-        _, last = _extent(db, project_id)
+        _, last = _extent(db, project["id"])
         if last:
             end = max(end, _add_days(old_start or start, last - 1))
         if (end - start).days >= 60:
             raise TripCalendarError("Dated bookings must fit within a 60-day trip window.")
-        set_trip_window(db, project, start.isoformat(), end.isoformat())
-    return (departure - start).days + 1
+    return start.isoformat(), end.isoformat(), (departure - start).days + 1
+
+
+def ensure_trip_date(db, project_id, iso_day, *, duration_days=0):
+    """In the caller's transaction, include the item and checkout/arrival in the group window."""
+    project = db.execute("SELECT id,start_date,end_date FROM projects WHERE id=? AND domain='trip'",
+                         (project_id,)).fetchone()
+    start, end, day_index = booking_window(db, project, iso_day, duration_days=duration_days)
+    if (project["start_date"], project["end_date"]) != (start, end):
+        set_trip_window(db, project, start, end)
+    return day_index
 
 
 def align_for_merge(db, target, source):

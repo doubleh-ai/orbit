@@ -7,6 +7,7 @@ import { useSwipeDismiss } from "./swipeBack";
 export interface SelectOption {
   value: string;
   label: string;
+  selectedLabel?: string;
 }
 
 export function Select({
@@ -18,6 +19,7 @@ export function Select({
   ariaLabel,
   disabled = false,
   variant = "default",
+  wrapLabels = false,
 }: {
   value?: string;
   defaultValue?: string;
@@ -27,6 +29,7 @@ export function Select({
   ariaLabel?: string;
   disabled?: boolean;
   variant?: "default" | "inline";
+  wrapLabels?: boolean;
 }) {
   const [inner, setInner] = useState(defaultValue ?? options[0]?.value ?? "");
   const [open, setOpen] = useState(false);
@@ -34,6 +37,7 @@ export function Select({
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRect = useRef<DOMRect>();
 
   const cur = value !== undefined ? value : inner;
   const currentIdx = Math.max(0, options.findIndex((o) => o.value === cur));
@@ -43,9 +47,10 @@ export function Select({
     const el = btnRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
+    triggerRect.current = rect;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const minW = variant === "inline" ? 210 : rect.width;
+    const minW = wrapLabels ? 272 : variant === "inline" ? 210 : rect.width;
     const width = Math.min(Math.max(rect.width, minW), vw - 24);
     const left = Math.min(Math.max(12, rect.left), vw - width - 12);
     const spaceBelow = vh - rect.bottom - 18;
@@ -82,7 +87,7 @@ export function Select({
       setOpen(false);
     };
     const onKey = (ev: globalThis.KeyboardEvent) => {
-      if (ev.key === "Escape") {
+      if (ev.key === "Escape" && !ev.isComposing && ev.keyCode !== 229) {
         ev.preventDefault();
         setOpen(false);
         btnRef.current?.focus();
@@ -91,6 +96,13 @@ export function Select({
     const onResize = () => setOpen(false);
     const onScroll = (ev: Event) => {
       if (menuRef.current?.contains(ev.target as Node)) return;
+      // A list shrinking can queue a scroll event before the menu opens.
+      // Dismiss only if the trigger actually moved relative to the menu.
+      const anchor = triggerRect.current;
+      const rect = btnRef.current?.getBoundingClientRect();
+      // Scroll anchoring can round the restored position by a fraction of a CSS pixel.
+      if (anchor && rect && Math.abs(anchor.top - rect.top) < 1 &&
+          Math.abs(anchor.left - rect.left) < 1 && Math.abs(anchor.bottom - rect.bottom) < 1) return;
       setOpen(false);
     };
     window.addEventListener("pointerdown", onPointer, true);
@@ -141,6 +153,7 @@ export function Select({
         ref={btnRef}
         type="button"
         className={variant === "inline" ? "select-btn inline" : "select-btn"}
+        data-wrap-labels={wrapLabels || undefined}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={ariaLabel}
@@ -148,7 +161,7 @@ export function Select({
         onClick={() => (open ? setOpen(false) : openMenu())}
         onKeyDown={onBtnKeyDown}
       >
-        <span className="select-label">{current?.label ?? ""}</span>
+        <span className="select-label">{current?.selectedLabel ?? current?.label ?? ""}</span>
         <span className="select-chev"><ChevronDownIcon size={14} /></span>
       </button>
       {open && createPortal(
@@ -156,6 +169,7 @@ export function Select({
           ref={menuRef}
           role="listbox"
           className="select-menu"
+          data-wrap-labels={wrapLabels || undefined}
           style={menuStyle}
           aria-label={ariaLabel}
           onMouseDown={(e) => e.stopPropagation()}
@@ -234,6 +248,30 @@ export function Seg<T extends string>({ value, options, onChange, label }: {
   );
 }
 
+function focusableElements(container: HTMLElement) {
+  return Array.from(container.querySelectorAll<HTMLElement>(
+    'button, input:not([type="hidden"]), textarea, select, summary, a[href], [tabindex]',
+  )).filter(element => element.tabIndex >= 0 && !element.matches(":disabled") &&
+    !element.closest("[inert]") && element.getClientRects().length);
+}
+
+/** Keep tab navigation inside the visible layer, including a full-screen phone drawer. */
+export function cycleModalTab(container: HTMLElement, event: globalThis.KeyboardEvent) {
+  if (event.key !== "Tab" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  const active = document.activeElement;
+  if (!container.contains(active)) return;
+  const elements = focusableElements(container);
+  const first = elements[0];
+  const last = elements[elements.length - 1];
+  if (event.shiftKey && (active === first || active === container)) {
+    event.preventDefault();
+    last?.focus();
+  } else if (!event.shiftKey && active === last) {
+    event.preventDefault();
+    first?.focus();
+  }
+}
+
 export function useModalFocus(onClose: () => void) {
   const modalRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -245,42 +283,33 @@ export function useModalFocus(onClose: () => void) {
     const previous = previousFocus.current;
     if (!modal) return;
 
-    const focusable = () => Array.from(modal.querySelectorAll<HTMLElement>(
-      'button, input:not([type="hidden"]), textarea, a[href], [tabindex]',
-    )).filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length);
     if (!modal.contains(document.activeElement)) {
       // Dialogs that opt in with tabIndex={-1} take focus themselves (keyboard shortcuts work, no stray focus ring).
       if (modal.getAttribute("tabindex") === "-1") modal.focus({ preventScroll: true });
-      else focusable()[0]?.focus({ preventScroll: true });
+      else focusableElements(modal)[0]?.focus({ preventScroll: true });
     }
 
     function handleKey(event: globalThis.KeyboardEvent) {
-      if (event.defaultPrevented || !modal) return;
+      if (event.defaultPrevented || !modal || event.isComposing || event.keyCode === 229) return;
       const active = document.activeElement;
       const inside = modal.contains(active);
-      const modals = document.querySelectorAll(".modal");
+      const modals = document.querySelectorAll('[aria-modal="true"]');
       const isTopModal = modals[modals.length - 1] === modal;
       const bodyFallback = isTopModal && (!active || active === document.body || active === document.documentElement);
       if (event.key === "Escape" && (inside || bodyFallback) && !modal.querySelector('.select-btn[aria-expanded="true"]')) {
         event.preventDefault();
         closeRef.current();
       }
-      if (event.key !== "Tab" || !inside) return;
-      const elements = focusable();
-      const first = elements[0];
-      const last = elements[elements.length - 1];
-      if (event.shiftKey && (active === first || active === modal)) {
-        event.preventDefault();
-        last?.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first?.focus();
-      }
+      cycleModalTab(modal, event);
     }
     window.addEventListener("keydown", handleKey);
     return () => {
       window.removeEventListener("keydown", handleKey);
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+      // A search result may already have moved focus to its destination.
+      if (previous instanceof HTMLElement && previous.isConnected &&
+          (document.activeElement === document.body || modal.contains(document.activeElement))) {
+        previous.focus({ preventScroll: true });
+      }
     };
   }, []);
 
@@ -342,6 +371,7 @@ export function DatePill({
   placeholder,
   locale,
   readOnly = false,
+  compact = false,
   name,
   className,
 }: {
@@ -351,6 +381,7 @@ export function DatePill({
   placeholder: string;
   locale: "zh" | "en";
   readOnly?: boolean;
+  compact?: boolean;
   name?: string;
   className?: string;
 }) {
@@ -363,7 +394,7 @@ export function DatePill({
         timeZone: "UTC",
         month: "short",
         day: "numeric",
-        weekday: "short",
+        weekday: compact && !sameYear ? undefined : "short",
         ...(sameYear ? {} : { year: "numeric" }),
       }).format(d);
     } catch {

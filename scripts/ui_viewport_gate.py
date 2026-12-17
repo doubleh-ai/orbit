@@ -184,20 +184,51 @@ GEOMETRIC_AUDIT_JS = r"""() => {
     }
   }
 
+  // A fully visible row can still lose its trailing action to a floating
+  // companion. Check the actual hit target, including child amounts and icons.
+  const floating = document.querySelector('.companion-perch[data-hidden="false"]');
+  if (vw >= 640 && floating && isVisible(floating)) {
+    const corner = floating.getBoundingClientRect();
+    const actions = document.querySelectorAll('.main :is(button, a, input, summary, [role="button"])');
+    for (const action of actions) {
+      const box = action.getBoundingClientRect();
+      if (box.right < corner.left || box.top > corner.bottom || box.bottom < corner.top || !isVisible(action)) continue;
+      const points = [[box.right - Math.min(14, box.width / 2), box.top + box.height / 2]];
+      for (const part of [action, ...action.querySelectorAll('svg, small, .tnum')]) {
+        const rect = part.getBoundingClientRect();
+        points.push([rect.left + rect.width / 2, rect.top + rect.height / 2]);
+      }
+      for (const [x,y] of points) {
+        if (x < corner.left || x > corner.right || y < corner.top || y > corner.bottom) continue;
+        const hits = document.elementsFromPoint(x, y);
+        if (floating.contains(hits[0]) && action.contains(hits.find(hit => !floating.contains(hit)))) {
+          dockOverlap.push({ el: describe(action), x: Math.round(x), y: Math.round(y) });
+          break;
+        }
+      }
+      if (dockOverlap.length >= 6) break;
+    }
+  }
+
   const stayActionLayout = [];
   for (const card of document.querySelectorAll('article.stay')) {
     const removeButton = card.querySelector('button.trip-del-btn');
     if (!removeButton || !isVisible(card)) continue;
-    const edit = removeButton.previousElementSibling?.getBoundingClientRect();
+    const editButton = removeButton.previousElementSibling;
+    const edit = editButton?.getBoundingClientRect();
     const remove = removeButton.getBoundingClientRect();
     const box = card.getBoundingClientRect();
     const style = getComputedStyle(card);
     const right = box.right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth);
     const bottom = box.bottom - parseFloat(style.paddingBottom) - parseFloat(style.borderBottomWidth);
-    if (!edit || [edit, remove].some((b) => b.width < 44 || b.height < 44)
+    // A translateY during cabinEnter can shift a DOMRect by ~0.00012px.
+    // Check layout size too, and keep catching visually scaled-down targets.
+    const undersized = (button, rect) => button.offsetWidth < 44 || button.offsetHeight < 44
+      || rect.width < 43.999 || rect.height < 43.999;
+    if (!edit || undersized(editButton, edit) || undersized(removeButton, remove)
         || Math.abs(remove.right - right) > 2 || Math.abs(remove.bottom - bottom) > 2
         || Math.abs(edit.bottom - remove.bottom) > 2 || remove.left - edit.right < 7) {
-      stayActionLayout.push({ item: describe(card) });
+      stayActionLayout.push({ item: describe(card), edit: [edit?.width, edit?.height], remove: [remove.width, remove.height] });
     }
   }
 

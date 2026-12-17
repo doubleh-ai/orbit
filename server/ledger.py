@@ -9,7 +9,7 @@ import secrets
 import time
 import urllib.request
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from . import debt, expense_split, seed, travel
 
@@ -119,6 +119,52 @@ def make_member_key(name: str, existing_keys: set[str]) -> str:
     return candidate
 
 
+def recorded_keys(db, lid):
+    """Historical keys are still in use, including entries pending undo."""
+    return {r[0] for r in db.execute("""
+        WITH recorded(payer, people, weights) AS (
+            SELECT payer_key, beneficiaries_json, splits_json FROM ledger_entries WHERE ledger_id=:lid
+            UNION ALL
+            SELECT json_extract(payload_json, '$.entry.payer_key'),
+                   json_extract(payload_json, '$.entry.beneficiaries_json'),
+                   json_extract(payload_json, '$.entry.splits_json')
+            FROM trash_items WHERE entity_kind='ledger_entry'
+            AND json_extract(payload_json, '$.entry.ledger_id')=:lid
+        )
+        SELECT payer FROM recorded
+        UNION SELECT value FROM recorded, json_each(CASE WHEN json_valid(people) THEN people END)
+        UNION SELECT key FROM recorded, json_each(CASE WHEN json_valid(weights) THEN weights END)
+    """, {"lid": lid})}
+
+
+def reserved_keys(db, lid):
+    taken = {r[0] for r in db.execute(
+        "SELECT member_key FROM ledger_participants WHERE ledger_id=? "
+        "UNION SELECT member_key FROM ledger_retired_keys WHERE ledger_id=?", (lid, lid))}
+    return taken | recorded_keys(db, lid)
+
+
+def remember_identities(db, lid, accounts):
+    """Keep only account bindings with records. Never restore permissions."""
+    used = recorded_keys(db, lid)
+    db.executemany(
+        "INSERT OR IGNORE INTO ledger_retired_keys(ledger_id,member_key,user_id) "
+        "SELECT ?,?,id FROM users WHERE id=?",
+        [(lid, key, uid) for key, uid in accounts.items() if uid is not None and key in used],
+    )
+
+
+def can_reclaim_key(db, lid, key, uid):
+    # A deleted virtual guest (or an unverified legacy key) is never an account.
+    current = db.execute("SELECT user_id,is_virtual FROM ledger_participants WHERE ledger_id=? AND member_key=?",
+                         (lid, key)).fetchone()
+    if current and (current["user_id"] is not None or current["is_virtual"]):
+        return current["user_id"] == uid
+    former = db.execute("SELECT user_id FROM ledger_retired_keys WHERE ledger_id=? AND member_key=?",
+                        (lid, key)).fetchone()
+    return former["user_id"] == uid if former else key not in recorded_keys(db, lid)
+
+
 def _ensure_participant(
     db,
     ledger_id: int,
@@ -157,6 +203,16 @@ def can_write(book):
     return book is not None and book["access_role"] in ("owner", "editor")
 
 
+def active_participants(db, ledger_id):
+    """A trip can retain a payer row after access has been withdrawn."""
+    return [dict(row) for row in db.execute(
+        "SELECT p.* FROM ledger_participants p JOIN ledgers b ON b.id=p.ledger_id WHERE p.ledger_id=? "
+        "AND (b.project_id IS NULL OR p.user_id IS NULL OR EXISTS (SELECT 1 FROM project_members m "
+        "WHERE m.project_id=b.project_id AND m.user_id=p.user_id)) ORDER BY (p.role='owner') DESC, p.id",
+        (ledger_id,),
+    )]
+
+
 def ensure_trip_ledger(db, project_id: int, fallback_uid: int) -> int | None:
     proj = db.execute("SELECT * FROM projects WHERE id=? AND domain='trip'", (project_id,)).fetchone()
     if not proj:
@@ -176,6 +232,12 @@ def ensure_trip_ledger(db, project_id: int, fallback_uid: int) -> int | None:
         )
         lid = int(cur.lastrowid)
         base_cur = "CNY"
+
+    # A first read can create the ledger. Copying the existing trip roster
+    # into an empty book must not invalidate a booking or voucher preview.
+    # Read the revision after the insert, while holding the write lock.
+    if not existing:
+        proj = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
 
     # Sync all project members into ledger_participants
     members = db.execute(
@@ -205,6 +267,9 @@ def ensure_trip_ledger(db, project_id: int, fallback_uid: int) -> int | None:
                 is_virtual=1,
             )
 
+    if not existing:
+        db.execute("UPDATE projects SET members_version=? WHERE id=?", (proj["members_version"], project_id))
+
     # Backfill any trip_expenses not yet mirrored into ledger_entries
     exps = db.execute(
         "SELECT t.* FROM trip_expenses t WHERE t.project_id=? AND NOT EXISTS "
@@ -218,7 +283,7 @@ def ensure_trip_ledger(db, project_id: int, fallback_uid: int) -> int | None:
             cur_code = "CNY"
         rate = compute_cross_rate(cur_code, base_cur, fx)
         amt = float(e["amount"] or 0.0)
-        amt_base = round(amt * rate, 2)
+        amt_base = converted_amount(amt, rate)
         spent_day = datetime.fromtimestamp(int(e["created_at"] or now_ts), tz=timezone.utc).date().isoformat()
         ben_json = e["beneficiaries_json"] if "beneficiaries_json" in e.keys() and e["beneficiaries_json"] else "[]"
         payer_key = e["payer"] or (members[0]["username"] if members else "me")
@@ -272,13 +337,20 @@ def ensure_ledgers_synced(db, user: dict) -> None:
         ensure_trip_ledger(db, int(tr["id"]), uid)
 
 
-def trip_expense_members(db, project_id, travelers):
+def trip_expense_members(db, project_id, travelers, expenses, payments=()):
     """Include book-only guests and historical parties when computing the same split in both views."""
     keys = [p["username"] for p in travelers]
+    if not expenses and not payments:
+        return keys
     keys.extend(p["member_key"] for p in db.execute(
         "SELECT p.member_key FROM ledger_participants p JOIN ledgers l ON l.id=p.ledger_id "
-        "WHERE l.project_id=? ORDER BY p.id", (project_id,),
+        "WHERE l.project_id=? AND p.user_id IS NULL ORDER BY p.id", (project_id,),
     ))
+    # A removed person who never paid anything may only appear on the
+    # beneficiary side. Keep them even after restoring a private trip.
+    for row in (*expenses, *payments):
+        names, _ = expense_split.participants(row, (), row["payer"], keep_recorded=True)
+        keys.extend(names)
     return list(dict.fromkeys(keys))
 
 
@@ -287,6 +359,7 @@ def trip_expense_rows(db, project_id):
     return [dict(row) for row in db.execute(
         """SELECT t.*, CASE WHEN b.base_currency='CNY' THEN e.amount_base END AS locked_cny,
            b.id AS ledger_id, e.id AS entry_id, e.refund_of, e.split_mode, e.splits_json, e.spent_date, e.allocation_pending,
+           e.edit_revision, (e.id IS NULL OR b.owner_id=t.user_id OR e.created_by_user_id IS t.user_id) AS creator_can_delete,
            (e.refund_of IS NOT NULL OR EXISTS (SELECT 1 FROM ledger_entries r WHERE r.refund_of=e.id)) AS linked_refund
            FROM trip_expenses t LEFT JOIN ledgers b ON b.project_id=t.project_id
            LEFT JOIN ledger_entries e ON e.ledger_id=b.id AND e.source_trip_expense_id=t.id
@@ -337,7 +410,7 @@ def merge_trip_expenses(db, source_pid, target_pid, uid):
     before, after = identities(source), identities(target)
     for entry in entries:
         payer = entry["payer_key"]
-        people, weights = expense_split.participants(entry, before, payer)
+        people, weights = expense_split.participants(entry, before, payer, keep_recorded=True)
         if any(key not in after or after[key] != before.get(key) for key in [payer, *people]):
             raise ValueError("Add the original payers and beneficiaries to the destination trip before merging.")
         # Freeze legacy implicit splits so unrelated travelers cannot inherit a share.
@@ -351,7 +424,9 @@ def merge_trip_expenses(db, source_pid, target_pid, uid):
 
 
 def sync_trip_expense_to_ledger(db, project_id: int, expense_id: int, fallback_uid: int) -> None:
-    ensure_trip_ledger(db, project_id, fallback_uid)
+    lid = ensure_trip_ledger(db, project_id, fallback_uid)
+    if lid:
+        freeze_implicit_shares(db, lid)
 
 
 def delete_trip_expense_from_ledger(db, expense_id: int) -> None:
@@ -396,6 +471,18 @@ def converted_amount(amount, rate):
     return debt.cents(Decimal(str(amount)) * Decimal(str(rate))) / 100
 
 
+def cumulative_refund(original, total):
+    """Round the cumulative share of the original locked charge, including half cents."""
+    base = Decimal(str(original["amount_base"]))
+    return debt.cents(base * Decimal(str(total)) / Decimal(str(original["amount"]))) / 100
+
+
+def checked_amount(amount):
+    if amount != round(amount, 2):
+        raise ValueError("Use up to two decimal places for the expense.")
+    return amount
+
+
 def checked_split(mode, amount, valid, beneficiaries, splits):
     """Validate new amounts before allocation. Historical rows remain readable as weights."""
     if not splits or not set(splits) <= valid:
@@ -413,8 +500,8 @@ def checked_split(mode, amount, valid, beneficiaries, splits):
 
 def purchase_stage(stage, amount, items, pending, *, was_itemized=False):
     """Items partition a single payment in its original currency. They are never ledger rows."""
-    if (items or pending or stage != "posted") and amount != round(amount, 2):
-        raise ValueError("Use up to two decimal places for the expense.")
+    if items or pending or stage != "posted":
+        checked_amount(amount)
     if stage == "estimate" and (items or pending):
         raise ValueError("Confirm the actual expense before recording items or pending shares.")
     if items or was_itemized:
@@ -451,19 +538,13 @@ def edit_expense(db, book, row, changes):
         except ValueError:
             raise ValueError("Invalid expense date.") from None
 
-    roster = db.execute(
-        "SELECT p.member_key FROM ledger_participants p LEFT JOIN project_members m "
-        "ON m.project_id=? AND m.user_id=p.user_id WHERE p.ledger_id=? "
-        "AND (? IS NULL OR p.user_id IS NULL OR m.role IS NOT NULL)",
-        (book["project_id"], book["id"], book["project_id"]),
-    )
-    valid = {p["member_key"] for p in roster}
+    valid = {p["member_key"] for p in active_participants(db, book["id"])}
     payer = changes.get("payer_key", row["payer_key"])
     if payer != row["payer_key"] and payer not in valid:
         raise ValueError("Choose a current payer.")
     amount = changes.get("amount", row["amount"])
-    if "amount" in changes and amount != round(amount, 2):
-        raise ValueError("Use up to two decimal places for the expense.")
+    if "amount" in changes:
+        checked_amount(amount)
     currency = changes.get("currency", row["currency"]).upper()
     if currency not in SUPPORTED_CURRENCIES:
         raise ValueError("Unsupported currency.")
@@ -529,19 +610,20 @@ def delete_ledger_entry_from_trip_expense(db, entry_row) -> None:
         db.execute("DELETE FROM trip_expenses WHERE id=?", (entry_row["source_trip_expense_id"],))
 
 
-def freeze_implicit_shares(db, ledger_id):
+def freeze_implicit_shares(db, ledger_id, *, people=None):
     """Resolve legacy 'everyone' against the roster before a participant leaves."""
-    people = [r[0] for r in db.execute(
-        "SELECT member_key FROM ledger_participants WHERE ledger_id=? ORDER BY id", (ledger_id,)
-    )]
     rows = db.execute(
-        "SELECT id,payer_key,entry_type,split_mode,splits_json,beneficiaries_json FROM ledger_entries "
+        "SELECT id,payer_key,entry_type,split_mode,splits_json,beneficiaries_json,source_trip_expense_id FROM ledger_entries "
         "WHERE ledger_id=? AND stage!='estimate' AND allocation_pending=0 "
         "AND beneficiaries_json IN ('[]','')", (ledger_id,)
     ).fetchall()
+    if rows and people is None:
+        people = [p["member_key"] for p in active_participants(db, ledger_id)]
     for row in rows:
         names, _ = expense_split.participants(dict(row), people, row["payer_key"], keep_recorded=True)
         db.execute("UPDATE ledger_entries SET beneficiaries_json=? WHERE id=?", (json.dumps(names), row["id"]))
+        if row["source_trip_expense_id"]:
+            db.execute("UPDATE trip_expenses SET beneficiaries_json=? WHERE id=?", (json.dumps(names), row["source_trip_expense_id"]))
 
 
 def summarize_ledger(
@@ -551,6 +633,8 @@ def summarize_ledger(
     *,
     viewer_uid: int | None = None,
     today_str: str = "",
+    preview_limit: int | None = None,
+    entries_only: bool = False,
 ) -> dict:
     base_currency = str(ledger_row["base_currency"] or "CNY").upper()
     month_prefix = (today_str or datetime.now(timezone.utc).date().isoformat())[:7]
@@ -601,17 +685,25 @@ def summarize_ledger(
     estimated_cents = 0
     pending_cents = dict.fromkeys(p_map, 0)
     month_total_base = 0.0
+    posted_count = 0
     by_currency: dict[str, float] = {}
     by_category: dict[str, float] = {}
     enriched_entries: list[dict] = []
+    visible_entries: list[dict] = []
     refunds: dict[int, float] = {}
     for e in entries:
         original = e["refund_of"] if "refund_of" in e.keys() else None
         if original:
             refunds[original] = round(refunds.get(original, 0.0) - e["amount"], 2)
 
-    for raw_entry in entries:
-        e = dict(raw_entry)
+    def accumulate(categories, owed):
+        for category, value in categories.items():
+            by_category[category] = round(by_category.get(category, 0.0) + value, 2)
+        for key, value in owed.items():
+            p_map[key]["owed_base"] = round(p_map[key]["owed_base"] + value, 2)
+
+    for index, raw_entry in enumerate(entries):
+        e = raw_entry if isinstance(raw_entry, dict) else dict(raw_entry)
         stage = e.get("stage", "posted")
         estimate = stage == "estimate"
         pending = bool(e.get("allocation_pending"))
@@ -626,11 +718,13 @@ def summarize_ledger(
         payer = e["payer_key"]
         bens, splits = expense_split.participants(e, current_keys, payer, keep_recorded=True)
         if not estimate:
+            posted_count += 1
             for key in (payer, *bens):
                 if key not in p_map:
                     include_history(key)
                     pending_cents[key] = 0
-        items = json.loads(e.get("items_json") or "[]")
+        encoded = e.get("items_json")
+        items = json.loads(encoded) if encoded and encoded != "[]" else []
         category_base, remaining = _item_totals(e, amt, amt_base, items)
         if estimate:
             estimated_cents += debt.cents(amt_base)
@@ -644,12 +738,41 @@ def summarize_ledger(
                 month_total_base += amt_base
             by_currency[cur] = round(by_currency.get(cur, 0.0) + amt, 2)
 
-        can_delete = writable and viewer_uid in (ledger_row["owner_id"], e["created_by_user_id"])
+        hidden = (viewer_uid is not None and preview_limit is not None and index >= preview_limit
+                  and stage == "posted" and not pending)
+        owed_base = expense_split.allocate(amt_base, bens, splits)
+        # Without refunds each row can be folded in order, even those outside
+        # the visible window. Estimates and settlements have no category spend.
+        if not refunds:
+            if estimate or etype == "settlement":
+                category_base = {}
+            accumulate(category_base, owed_base)
+            if hidden:
+                continue
 
-        enriched_entries.append({
+        # For a refund, the original can fall outside the preview. Reconcile
+        # its exact allocations before summing balances or hiding the details.
+        detail = {
             "id": e["id"],
-            "ledger_id": e["ledger_id"],
             "entry_type": etype,
+            "refund_of": e.get("refund_of"),
+            "refunded": refunds.get(e["id"], 0.0),
+            "owed_base": owed_base,
+            "category_base": category_base,
+            "allocation_pending": pending,
+        }
+        if refunds:
+            enriched_entries.append(detail)
+        if viewer_uid is not None:
+            detail["stage"] = stage
+            detail["owed"] = (owed_base.copy() if amt == amt_base
+                              else expense_split.allocate(amt, bens, splits))
+            if hidden:
+                continue
+
+        can_delete = writable and viewer_uid in (ledger_row["owner_id"], e["created_by_user_id"])
+        detail.update({
+            "ledger_id": e["ledger_id"],
             "payer_key": payer,
             "payer_name": p_map[payer]["display_name"] if payer in p_map else payer,
             "amount": amt,
@@ -664,45 +787,42 @@ def summarize_ledger(
             "spent_date": e["spent_date"] or "",
             "created_by_label": e["created_by_label"] or p_map.get(payer, {}).get("display_name", payer),
             "created_at": e["created_at"],
-            "refund_of": e.get("refund_of"),
-            "refunded": refunds.get(e["id"], 0.0),
             "can_refund": can_delete and stage == "posted" and not pending
-                          and etype == "expense" and amt > refunds.get(e["id"], 0.0)
+                          and etype == "expense" and amt > detail["refunded"]
                           and not debt.is_debt(ledger_row),
             "can_delete": can_delete and e["id"] not in refunds,
-            "owed_base": expense_split.allocate(amt_base, bens, splits),
-            "category_base": category_base,
-            "allocation_pending": pending,
         })
         if viewer_uid is not None:
             digest = version_context.copy()
             digest.update(json.dumps([e, refunds.get(e["id"])], sort_keys=True).encode())
-            enriched_entries[-1].update({
+            detail.update({
                 "version": digest.hexdigest(),
                 "note": e["note"] or "",
-                "stage": stage,
                 "items": items,
                 "remaining": remaining,
                 "estimated_amount": e.get("estimated_amount"),
                 "estimated_currency": e.get("estimated_currency"),
-                "owed": expense_split.allocate(amt, bens, splits),
                 "can_edit": (can_delete and etype == "expense" and amt > 0 and not debt.is_debt(ledger_row)
                              and e["id"] not in refunds and not e.get("refund_of")),
             })
+        visible_entries.append(detail)
 
-    fields = ("owed_base", "owed") if viewer_uid is not None else ("owed_base",)
-    expense_split.reconcile_refunds(enriched_entries, "category_base", *fields)
-    categories = expense_split.category_amounts(enriched_entries)
-    for entry in enriched_entries:
-        entry["category_base"] = categories.get(entry["id"], {})
-        if entry.get("stage") != "estimate" and entry["entry_type"] != "settlement":
-            for category, value in entry["category_base"].items():
-                by_category[category] = round(by_category.get(category, 0.0) + value, 2)
-        for key, value in entry["owed_base"].items():
-            p_map[key]["owed_base"] = round(p_map[key]["owed_base"] + value, 2)
-        if viewer_uid is None:
+    if refunds:
+        fields = ("owed_base", "owed") if viewer_uid is not None else ("owed_base",)
+        expense_split.reconcile_refunds(enriched_entries, "category_base", *fields)
+        categories = expense_split.category_amounts(enriched_entries)
+        for entry in enriched_entries:
+            entry["category_base"] = categories.get(entry["id"], {})
+            accumulate(entry["category_base"], entry["owed_base"])
+    if viewer_uid is None:
+        for entry in visible_entries:
             entry.pop("owed_base")
             entry.pop("category_base")
+
+    if entries_only:
+        # A page contains whole refund groups but not necessarily both sides
+        # of a debt. Only a complete ledger can validate repayment balances.
+        return {"entries": visible_entries}
 
     for p in p_map.values():
         p["owed_base"] = round(p["owed_base"], 2)
@@ -719,57 +839,142 @@ def summarize_ledger(
                                     "to_key": tk, "to_name": p_map.get(tk, {}).get("display_name", tk),
                                     "amount_base": pair["outstanding_base"]})
     else:
-        debtors = [[k, -p["net_base"]] for k, p in p_map.items() if p["net_base"] <= -0.01]
-        creditors = [[k, p["net_base"]] for k, p in p_map.items() if p["net_base"] >= 0.01]
-        debtors.sort(key=lambda x: -x[1])
-        creditors.sort(key=lambda x: -x[1])
-        settlements: list[dict] = []
-        i = j = 0
-        while i < len(debtors) and j < len(creditors):
-            amt = round(min(debtors[i][1], creditors[j][1]), 2)
-            if amt >= 0.01:
-                fk, tk = debtors[i][0], creditors[j][0]
-                settlements.append({
-                    "from_key": fk,
-                    "from_name": p_map[fk]["display_name"],
-                    "to_key": tk,
-                    "to_name": p_map[tk]["display_name"],
-                    "amount_base": amt,
-                })
-            debtors[i][1] -= amt
-            creditors[j][1] -= amt
-            if debtors[i][1] < 0.005:
-                i += 1
-            if creditors[j][1] < 0.005:
-                j += 1
+        balances = {key: person["net_base"] for key, person in p_map.items()}
+        settlements = [
+            {"from_key": fk, "from_name": p_map[fk]["display_name"],
+             "to_key": tk, "to_name": p_map[tk]["display_name"], "amount_base": amount}
+            for fk, tk, amount in expense_split.settlements(balances)
+        ]
 
-    budget = float(ledger_row["monthly_budget"] or 0.0)
-    budget_pct = round((month_total_base / budget) * 100.0, 1) if budget > 0 else 0.0
+    return {
+        **book_metadata(ledger_row, viewer_uid, round(month_total_base, 2)),
+        **({"debt_summary": debt_summary} if debt_summary is not None else {}),
+        "total_base": round(total_base, 2),
+        "pending_base": sum(pending_cents.values()) / 100,
+        **({"estimated_base": estimated_cents / 100, "posted_count": posted_count} if viewer_uid is not None else {}),
+        "by_currency": by_currency,
+        "by_category": by_category,
+        "participants": list(p_map.values()),
+        "settlements": settlements,
+        "entries": visible_entries,
+    }
+
+
+def book_metadata(ledger_row, viewer_uid, month_total_base):
+    """Read current book settings even when the historical amounts are unchanged."""
+    # Existing books may predate the cent-precision input constraint.
+    budget = debt.cents(ledger_row["monthly_budget"] or 0.0) / 100
+    # The percentage must agree with the displayed monthly amount, including
+    # exact half-tenths such as 2.15 / 20, regardless of the number of rows.
+    pct = Decimal(str(month_total_base)) * 100 / Decimal(str(budget)) if budget > 0 else Decimal(0)
     return {
         "id": ledger_row["id"],
         "owner_id": ledger_row["owner_id"],
         "project_id": ledger_row["project_id"],
         "name": {"zh": ledger_row["name_zh"], "en": ledger_row["name_en"]},
         "kind": "debt" if debt.is_debt(ledger_row) else ledger_row["kind"],
-        **({"debt_summary": debt_summary} if debt_summary is not None else {}),
-        "base_currency": base_currency,
+        "base_currency": str(ledger_row["base_currency"] or "CNY").upper(),
         "monthly_budget": budget,
-        "month_total_base": round(month_total_base, 2),
-        "budget_pct": budget_pct,
-        "total_base": round(total_base, 2),
-        "pending_base": sum(pending_cents.values()) / 100,
-        **({"estimated_base": estimated_cents / 100} if viewer_uid is not None else {}),
-        "by_currency": by_currency,
-        "by_category": by_category,
-        "participants": list(p_map.values()),
-        "settlements": settlements,
-        "entries": enriched_entries,
+        "month_total_base": month_total_base,
+        "budget_pct": float(pct.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)),
         "share_enabled": bool(ledger_row["share_enabled"]),
-        "share_allow_write": debt.guest_can_write(ledger_row),
+        "share_allow_write": bool(ledger_row["share_enabled"]) and debt.guest_can_write(ledger_row),
         "share_has_passcode": bool(ledger_row["share_passcode_hash"]),
         "share_token": ledger_row["share_token"] if (viewer_uid is not None and int(ledger_row["owner_id"]) == int(viewer_uid)) else "",
         "is_owner": viewer_uid is not None and int(ledger_row["owner_id"]) == int(viewer_uid),
     }
+
+
+# The ledger supports more currencies than the itinerary receipt importer.
+_LEDGER_UNITS = {
+    "TWD": ("TWD", "新台币", "台币", "NT$"), "KRW": ("KRW", "韩元", "韩币", "₩"),
+    "THB": ("THB", "泰铢", "฿"), "AUD": ("AUD", "澳元", "澳币", "A$"),
+    "CAD": ("CAD", "加元", "加币", "CA$"), "CHF": ("CHF", "瑞郎", "瑞士法郎"),
+    "MYR": ("MYR", "马币", "林吉特"), "NZD": ("NZD", "纽币", "新西兰元", "NZ$"),
+}
+_EXTRA_MARKERS = "|".join(re.escape(token) for names in _LEDGER_UNITS.values() for token in names)
+_CN_DIGITS = "零一二三四五六七八九"
+_CN_PRICE = re.compile(
+    rf"(?<![\d万亿千百十两{_CN_DIGITS}点])([两{_CN_DIGITS}千百十]{{1,12}})(?:点([{_CN_DIGITS}]{{1,2}}))?"
+    rf"(?=\s*(?:日元|日币|美元|欧元|英镑|新加坡元|新币|港元|港币|人民币|元|块钱?|{_EXTRA_MARKERS}))", re.I,
+)
+
+
+def _spoken_number(match: re.Match) -> str:
+    """Normalize an explicit Chinese monetary quantity, leaving shorthand like 一百二 unresolved."""
+    whole = match[1].replace("两", "二")
+    value = 0
+    digit = last_unit = None
+    for index, ch in enumerate(whole):
+        if ch in _CN_DIGITS:
+            if digit is not None and (digit or ch == "零" or not last_unit):
+                return match[0]
+            digit = _CN_DIGITS.index(ch)
+            continue
+        unit = {"十": 10, "百": 100, "千": 1000}[ch]
+        if not index and unit == 10:
+            digit = 1
+        if not digit or (last_unit and unit >= last_unit):
+            return match[0]
+        value += digit * unit
+        last_unit, digit = unit, None
+    if digit and last_unit in (100, 1000) and whole[-2] != "零":
+        return match[0]
+    decimals = "".join(str(_CN_DIGITS.index(ch)) for ch in match[2] or "")
+    return str(value + (digit or 0)) + ("." + decimals if decimals else "")
+
+
+def expense_clause(text: str) -> str:
+    """Keep unrelated reminder instructions out of shared expense fields."""
+    clauses = re.split(r"(?<=[，。；;!\n])|,(?!\d)", text)
+    result = []
+    for clause in clauses:
+        private = re.search(r"提醒|叫我|记得|(?<![a-z])remind(?:er)?\b", clause, re.I)
+        if private:
+            # Spoken input need not contain punctuation between a price and the next instruction.
+            prefix = clause[:private.start()]
+            if not result and re.search(r"元|币|铢|円|块|\b(?:CNY|USD|THB|JPY)\b", prefix, re.I):
+                result.append(re.split(r"(?:明天|明早|今晚|后天|tomorrow|\d{4}[-/年])", prefix, flags=re.I)[0])
+            break
+        result.append(clause)
+    return "".join(result).strip()
+
+
+def expense_label(text: str) -> str:
+    # Drop contact details before trimming to the visible label length.
+    return re.sub(r"\S+@\S+\.\S+|(?<!\d)\+?\d(?:[ ().-]{0,2}\d){9,18}(?!\d)", "", expense_clause(text)).strip("，,；;。 ")
+
+
+def _ledger_payment(raw: str, base: str) -> tuple[str, dict]:
+    spoken = _CN_PRICE.sub(_spoken_number, raw)
+    parsed = travel.parse_receipt_local(spoken, extra_units=_LEDGER_UNITS)
+    # A short manual title followed by one unlabeled price uses the book currency.
+    # Never salvage the numeric tail of a failed receipt, order ID or time range.
+    simple = re.fullmatch(r"([^\d\n:¥￥$€£₩฿#./+−-]{1,60}?) +([0-9]{1,7}(?:\.[0-9]{1,2})?)", spoken)
+    if (not parsed["amount"] and simple
+            and not re.search(r"订单|编号|单号|流水|尾号|电话|航班|车次|房号|折扣|优惠|退款|退回|作废|预估|小计|未付|"
+                              r"币|元|铢|镑|块|円|(?<![A-Za-z])(?:order|flight|reference|invoice|"
+                              r"phone|refund|discount|void|subtotal|unpaid|estimate|id|no|ref)(?![A-Za-z])", simple[1], re.I)
+            and not re.search(r"(?<![A-Za-z])[A-Z]{3}$", simple[1])):
+        parsed["amount"] = float(simple[2])
+        parsed["currency"] = base
+    # Never stop at the whole part of a fractional spoken price.
+    if re.search(r"(?:元|块钱?)\s*[零一二两三四五六七八九\d]+(?:毛|角|分)", spoken):
+        parsed["amount"] = None
+    return spoken, parsed
+
+
+def split_count_mismatch(text: str, selected: int) -> bool:
+    """A stated headcount is a consistency check, never a choice of participants."""
+    counts = re.findall(r"(?<![\d.])([\d一二两三四五六七八九十]+)\s*个?人\s*(?:平摊|均摊|分摊|分|AA)", text, re.I)
+    for count in counts:
+        if count == "十":
+            count = "10"
+        elif len(count) == 1 and count in _CN_DIGITS + "两":
+            count = str(_CN_DIGITS.index(count.replace("两", "二")))
+        if count != str(selected):
+            return True
+    return False
 
 
 def parse_ledger_text_local(
@@ -777,35 +982,16 @@ def parse_ledger_text_local(
     default_currency: str = "CNY",
     participants: list[dict] | None = None,
     today_str: str = "",
+    *,
+    viewer_id: int | None = None,
 ) -> dict:
     """Deterministic local fallback parser for voice transcripts or receipt text."""
-    raw = (text or "").strip()
+    raw = expense_clause((text or "").strip())
     low = raw.lower()
     cur = default_currency if default_currency in SUPPORTED_CURRENCIES else "CNY"
-    cur_patterns = [
-        (r"jpy|日元|日币|円|yen", "JPY"),
-        (r"usd|美元|美金|\$", "USD"),
-        (r"eur|欧元|€", "EUR"),
-        (r"gbp|英镑|£", "GBP"),
-        (r"hkd|港币|港元", "HKD"),
-        (r"sgd|新币|新加坡元", "SGD"),
-        (r"twd|台币|新台币", "TWD"),
-        (r"krw|韩元|韩币|₩", "KRW"),
-        (r"thb|泰铢|฿", "THB"),
-        (r"aud|澳元|澳币", "AUD"),
-        (r"cad|加元|加币", "CAD"),
-        (r"chf|瑞郎|瑞士法郎", "CHF"),
-        (r"myr|马币|林吉特", "MYR"),
-        (r"nzd|纽币|新西兰元", "NZD"),
-        (r"cny|rmb|人民币|元|块", "CNY"),
-    ]
-    for pat, code in cur_patterns:
-        if re.search(pat, low):
-            cur = code
-            break
-
-    nums = [float(m.replace(",", "")) for m in re.findall(r"(?:¥|￥|\$|€|£|₩|฿)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d{1,2})?)", raw)]
-    amount = max((n for n in nums if 0 < n <= 10_000_000), default=0.0)
+    spoken, receipt = _ledger_payment(raw, cur)
+    amount = receipt["amount"] or 0.0
+    cur = receipt["currency"] or cur
 
     category = "other"
     if re.search(r"拉面|午餐|晚餐|早餐|吃饭|火锅|咖啡|奶茶|烤肉|寿司|餐厅|饭|餐|lunch|dinner|coffee|ramen|cafe|food|dining", low):
@@ -829,18 +1015,29 @@ def parse_ledger_text_local(
     for p in participants or []:
         mk = str(p.get("member_key") or "")
         dn = str(p.get("display_name") or "")
-        if (mk and mk.lower() in low) or (dn and dn.lower() in low):
-            if mk not in matched_bens:
-                matched_bens.append(mk)
+        if mk and mk not in matched_bens and any(
+            name and re.search(rf"(?<![a-z0-9_]){re.escape(name.lower())}(?![a-z0-9_])", low)
+            for name in (mk, dn)
+        ):
+            matched_bens.append(mk)
+    if matched_bens and viewer_id is not None and re.search(r"我(?:与|和|跟)|\bsplit with\b", low):
+        me = next((p["member_key"] for p in participants or [] if p.get("user_id") == viewer_id), None)
+        if me and me not in matched_bens:
+            matched_bens.append(me)
 
+    # Dates, order references and the sharing instruction do not belong in the title.
+    description = re.sub(r"(?:订单号?|单号|流水号|尾号|编号|(?<![a-z])(?:order|ref|invoice)(?![a-z]))"
+                         r"\s*[:：#]?\s*[a-z-]*\d[\da-z-]*", " ", spoken, flags=re.I)
+    description = re.sub(r"\d{4}[-./年]\d{1,2}[-./月]\d{1,2}日?|\d{1,2}:\d\d(?::\d\d)?", " ", description)
+    description = re.sub(r"(?:[一二两三四五六七八九十\d]+\s*个?人|我(?:跟|和|与)[^，,。；\n]{1,50}?)\s*(?:平摊|均摊|分摊|分)", " ", description)
     clean_title = re.sub(
-        r"(?:花了|消费|支付|买了|付了|一共|合计|总计|均摊|aa|平摊|代付|垫付|日元|日币|円|美元|欧元|人民币|元|块|"
-        r"jpy|usd|eur|gbp|hkd|sgd|cny|rmb|¥|￥|\$|€|£|\d[\d,\.]*)",
+        r"(?:花了|消费|支付|买了|付了|实付|一共|合计|总计|均摊|平摊|代付|垫付|日元|日币|円|美元|欧元|人民币|元|块钱?|"
+        rf"{_EXTRA_MARKERS}|(?<![a-z])(?:aa|jpy|usd|eur|gbp|hkd|sgd|cny|rmb)(?![a-z])|¥|￥|\$|€|£|\d[\d,\.]*)",
         " ",
-        raw,
+        expense_label(description),
         flags=re.I,
     )
-    clean_title = re.sub(r"[，。,.！!？?]+", " ", clean_title)
+    clean_title = re.sub(r"[，。,.！!？?：:]+", " ", clean_title)
     clean_title = re.sub(r"\s+", " ", clean_title).strip()[:60]
     if not clean_title:
         clean_title = "语音记账" if re.search(r"[\u4e00-\u9fff]", raw) else "Quick expense"
@@ -850,8 +1047,10 @@ def parse_ledger_text_local(
         "amount": round(amount, 2) if amount > 0 else 0.0,
         "currency": cur,
         "category": category,
-        "spent_date": today_str or datetime.now(timezone.utc).date().isoformat(),
+        "spent_date": receipt["spent_date"] or today_str or datetime.now(timezone.utc).date().isoformat(),
         "split_mode": split_mode,
         "beneficiaries": matched_bens,
+        "review": (split_mode == "reimburse" and not matched_bens)
+                  or split_count_mismatch(raw, len(matched_bens or participants or [])),
         "engine": "orbit-local",
     }

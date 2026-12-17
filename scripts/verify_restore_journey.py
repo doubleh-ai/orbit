@@ -8,6 +8,7 @@ from unittest.mock import patch
 from playwright.sync_api import expect, sync_playwright
 
 from ui_viewport_gate import _launch_browser, _start_ephemeral_orbit, _stop_ephemeral_orbit
+from verify_assistant_tools import choose_files, open_tools
 
 MESSAGE = "京都测试行程\n仅限草稿，不发送"
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -52,12 +53,10 @@ def download(page):
 def export_draft(page):
     box = open_chat(page)
     box.locator("textarea").fill(MESSAGE)
-    box.locator("input[type=file][multiple]").set_input_files(
-        {"name": "demo.png", "mimeType": "image/png", "buffer": base64.b64decode(PNG)}
-    )
-    expect(box.locator(".dock-attachments li")).to_have_count(1)
-    expect(box.get_by_text("已自动暂存到本机", exact=True)).to_be_visible()
-    box.get_by_role("button", name="核对后收录").click()
+    choose_files(page, {"name": "demo.png", "mimeType": "image/png", "buffer": base64.b64decode(PNG)})
+    expect(box.locator(".dock-attachments > li[data-state=done]")).to_have_count(1)
+    expect(box.locator('.chat-destination [role="status"]')).to_have_text("已自动暂存到本机")
+    open_tools(box).get_by_role("button", name="核对后收录").click()
     dialog = page.locator(".input-capture")
     expect(dialog.locator("textarea")).to_have_value(MESSAGE)
     check_layout(dialog)

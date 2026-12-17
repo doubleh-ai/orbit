@@ -78,6 +78,39 @@ def test_default_persists_across_sessions_and_reclassifies_only_the_selected_fil
     assert set(visible(maya, trip)) == {"my-ticket.pdf"}
 
 
+def test_check_current_audience_before_widening_access(travel_pair):
+    maya, jo, trip = travel_pair
+    body = {"filename": "mine.pdf", "mime_type": "application/pdf", "auto_parse": False,
+            "data_url": "data:application/pdf;base64," + pdf("mine"), "visibility": "private"}
+    doc = jo.post(f"/api/trips/{trip}/documents", body).json()["document"]
+    url = f"/api/trips/{trip}/documents/{doc['id']}"
+    version = next(p["members_version"] for p in jo.get("/api/state").json()["projects"] if p["id"] == trip)
+    assert jo.patch(url, {"visibility": "shared", "members_version": "old"}).status_code == 409
+    assert "mine.pdf" not in visible(maya, trip)
+    assert jo.patch(url, {"visibility": "shared", "members_version": version}).status_code == 200
+    assert "mine.pdf" in visible(maya, trip)
+    assert jo.patch(url, {"visibility": "private", "members_version": "old"}).status_code == 200
+    assert "mine.pdf" not in visible(maya, trip)
+
+
+def test_duplicate_original_does_not_create_second_drive_copy(travel_pair, monkeypatch):
+    _, jo, trip = travel_pair
+    sent = []
+
+    def sync(db, owner, row):
+        sent.append(row["id"])
+        db.execute("UPDATE trip_documents SET gdrive_file_id='sent' WHERE id=?", (row["id"],))
+        return trip_hub.serialize_document(db.execute("SELECT * FROM trip_documents WHERE id=?", (row["id"],)).fetchone(), db=db)
+
+    monkeypatch.setattr(trip_hub, "sync_doc_to_gdrive", sync)
+    monkeypatch.setattr(trip_hub, "get_gdrive_config_public", lambda db, owner: {"configured": True, "auto_sync": True})
+    body = {"filename": "shared.pdf", "mime_type": "application/pdf", "auto_parse": False,
+            "data_url": "data:application/pdf;base64," + pdf("shared"), "visibility": "shared"}
+    ids = [jo.post(f"/api/trips/{trip}/documents", body).json()["document"]["id"] for _ in range(2)]
+    assert ids[0] == ids[1]
+    assert sent == [ids[0]]
+
+
 def test_booking_parse_and_bearer_shortcut_honor_default_and_file_override(travel_pair):
     maya, jo, trip = travel_pair
     set_default(jo, "private")
@@ -146,7 +179,10 @@ def test_chat_send_override_does_not_archive_and_unstamped_legacy_is_private(tra
     first = chat_file(jo, "sent-as-private-boarding-pass.pdf", visibility="shared")
     other = chat_file(jo, "legacy.pdf")
     pending = chat_file(jo, "manual-override.pdf", visibility="private")
-    shared = jo.post(f"/api/chat/attachments/{pending['id']}/archive-to-trip", {"project_id": trip, "visibility": "shared"})
+    path = f"/api/chat/attachments/{pending['id']}/archive-to-trip"
+    stale = jo.post(path, {"project_id": trip, "visibility": "shared", "members_version": "old"})
+    assert stale.status_code == 409 and "manual-override.pdf" not in visible(maya, trip)
+    shared = jo.post(path, {"project_id": trip, "visibility": "shared"})
     assert shared.status_code == 201 and shared.json()["document"]["visibility"] == "shared"
     send = jo.post("/api/chat/send", {"message": "请看看凭证", "cabin": "trips", "project_id": trip,
                                        "attachment_ids": [first["id"]], "attachment_visibility": {first["id"]: "private"}})

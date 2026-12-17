@@ -23,10 +23,66 @@ html.dark .companion-perch {
   --perch-card-shadow: 0 14px 34px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
+/* Reserve a stable right edge for the launcher. Scrolling, focus, unread
+   badges and the pat response must not move buttons beneath the pointer.
+   Trips and Schedule already reserve their own navigation areas. */
+@media screen and (min-width: 640px) {
+  #root { --perch-lane: clamp(104px, 8.5vw, 124px); }
+  html[data-skin="minimal"] #root { --perch-lane: 84px; }
+  .app[data-perch-space][data-dock="closed"] .main {
+    width: auto;
+    margin-inline-end: max(var(--perch-lane), calc(50% - 590px));
+  }
+  .app[data-perch-space] ~ .companion-perch {
+    right: 14px;
+    width: var(--perch-lane);
+    flex-direction: column-reverse;
+    align-items: center;
+    gap: 4px;
+  }
+  .app[data-perch-space] ~ .companion-perch:not(.is-minimal) .perch-stage {
+    --perch-figure-size: calc((var(--perch-lane) - 4px) / var(--perch-ratio, 1));
+  }
+  .app[data-perch-space] ~ .companion-perch .perch-card {
+    position: relative; width: 100%; margin: 0; padding: 6px 9px; border-radius: 14px;
+  }
+  .app[data-perch-space] ~ .companion-perch .perch-whisper {
+    text-align: center; overflow-wrap: anywhere; text-wrap: balance;
+  }
+  .app[data-perch-space] ~ .companion-perch :is(.perch-tag,.perch-minimal-lbl) { display: none; }
+  .app[data-perch-space] ~ .companion-perch .perch-badge { position: absolute; top: -7px; right: -5px; }
+  .app[data-perch-space] ~ .companion-perch .perch-minimal-btn { max-width: 100%; min-height: 40px; }
+  .app[data-perch-space] ~ .companion-perch .perch-minimal-agent {
+    color: var(--text); font: inherit; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+}
+@media screen and (min-width: 640px) and (max-width: 767px) {
+  #root { --perch-lane: 66px; }
+  html[data-skin="minimal"] #root { --perch-lane: 48px; }
+  .app[data-perch-space] ~ .companion-perch .perch-card { display: none; }
+}
+
+/* Release hit targets as soon as the dock opens, before the fade finishes. */
+.companion-perch[data-hidden="true"] * { pointer-events: none !important; }
 .companion-perch[data-hidden="true"] {
   opacity: 0;
   visibility: hidden;
   transition: opacity 0.18s ease, transform 0.22s ease, visibility 0s linear 0.2s;
+}
+
+/* Stack the name under the figure when a cabin needs a clear right edge. */
+@media (min-width: 1081px) {
+  #root:has(.trips-stage, .personal-calendar) .companion-perch:not(.is-minimal) {
+    flex-direction: column-reverse; align-items: center; gap: 2px;
+  }
+  #root:has(.trips-stage, .personal-calendar) .perch-card { max-width: 124px; margin: 0; padding: 6px 9px; border-radius: 12px; }
+  #root:has(.trips-stage, .personal-calendar) .perch-tag { display: none; }
+  #root:has(.trips-stage, .personal-calendar) .perch-whisper { overflow-wrap: anywhere; }
+}
+@media (min-width: 640px) and (max-width: 1080px) {
+  #root:has(.trips-stage, .personal-calendar) .perch-card { display: none; }
+  #root:has(.trips-stage, .personal-calendar) .perch-float-dot { display: grid; }
+  #root:has(.trips-stage) .perch-minimal-lbl { display: none; }
 }
 
 .perch-card {

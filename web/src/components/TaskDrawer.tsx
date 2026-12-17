@@ -1,3 +1,4 @@
+import { assistantOf } from "../assistant";
 import {
   CalendarPlus,
   Check,
@@ -23,9 +24,12 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
+import { CreationError } from "../creation";
+import { TimeboxReview } from "./TimeboxReview";
+import { useTimebox } from "../timebox";
 import { useApp } from "../ctx";
 import { useSwipeDismiss } from "../swipeBack";
-import type { Project, Task, TaskComment, TaskDetails, TaskSubtask } from "../types";
+import type { Project, Task, TaskDetails, TaskSubtask } from "../types";
 import { DatePill, Select, useModalFocus } from "../ui";
 import { useUiState } from "../uiCache";
 import { FocusTimerModal } from "./FocusTimerModal";
@@ -123,6 +127,7 @@ export function TaskDrawer({
   task,
   canWrite,
   projects,
+  onAsk,
   onClose,
   siblings = [],
   onNavigate,
@@ -130,11 +135,15 @@ export function TaskDrawer({
   task: Task;
   canWrite: boolean;
   projects: Project[];
+  onAsk: () => void;
   onClose: () => void;
   siblings?: Task[];
   onNavigate?: (id: number) => void;
 }) {
-  const { b, locale, run, reload, state, t, toast } = useApp();
+  const { b, locale, run, state, t, toast, openScheduleDay, canStillEditTask, drafts } = useApp();
+  const timebox = useTimebox(`${task.id}/${state.today}`);
+  const scheduled = task.next_block ?? state.today_schedule?.find(block => block.track === "human" && block.task_id === task.id);
+  const scheduledDate = scheduled?.date || state.today;
   const uid = state.user.id;
   const [viewMode, setViewMode] = useUiState<TaskViewMode>(uid, "work.taskView", "center");
   const [expanded, setExpanded] = useUiState<boolean>(uid, "work.taskExpanded", false);
@@ -145,9 +154,19 @@ export function TaskDrawer({
   const [estimateDraft, setEstimateDraft] = useState<string | null>(null);
   const [notesDraft, setNotesDraft] = useState<string | null>(null);
   const [editingNotes, setEditingNotes] = useState(false);
-  const [subtaskText, setSubtaskText] = useState("");
-  const [commentText, setCommentText] = useState("");
-  const [pending, setPending] = useState<"subtasks" | "forge" | "comments" | "delete" | "timebox" | null>(null);
+  const prior = drafts.taskDetails.get(task.id);
+  const [subtaskText, subtaskInput] = useState(prior?.projectId === task.project_id ? prior.subtask : "");
+  const [commentText, commentInput] = useState(prior?.projectId === task.project_id ? prior.comment : "");
+  function editDetail(field: "subtask" | "comment", text: string, submittedText?: string) {
+    if (!canStillEditTask(task.id, task.project_id)) return;
+    const entry = drafts.taskDetails.get(task.id) ?? { projectId: task.project_id, subtask: "", comment: "" };
+    if (entry.projectId !== task.project_id || (submittedText !== undefined && entry[field] !== submittedText)) return;
+    entry[field] = text;
+    if (entry.comment || entry.subtask) drafts.taskDetails.set(task.id, entry);
+    else drafts.taskDetails.delete(task.id);
+    (field === "subtask" ? subtaskInput : commentInput)(text);
+  }
+  const [pending, setPending] = useState<"subtasks" | "forge" | "comments" | "delete" | null>(null);
   const [saving, setSaving] = useState(0);
   const [savedOnce, setSavedOnce] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -157,7 +176,7 @@ export function TaskDrawer({
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   useSwipeDismiss(drawerRef, { enabled: true, interactive: true, onDismiss: onClose });
-  const path = `/api/tasks/${task.id}`;
+  const path = `/api/tasks/${task.id}` as const;
 
   useEffect(() => {
     let active = true;
@@ -170,7 +189,8 @@ export function TaskDrawer({
   }, [path, retry]);
 
   const current = details?.task ?? task;
-  const editable = canWrite;
+  const assignee = current.assignee_kind === "agent" ? assistantOf(state.agents)?.name ?? current.assignee : current.assignee;
+  const editable = canWrite && current.project_id === task.project_id;
   const currentProject = projects.find((project) => project.id === current.project_id);
   const canMove = editable && (current.project_id == null || currentProject?.role === "owner");
   const projectMilestones = currentProject?.milestones ?? [];
@@ -182,7 +202,29 @@ export function TaskDrawer({
   const total = details?.subtasks.length ?? 0;
   const focusMin = current.actual_focus_min ?? 0;
   const focusTarget = Math.max(1, current.estimate_min || 30);
-  const busy = pending !== null;
+  // A drawer may have been reopened while its original request is still in flight.
+  const [resuming, setResuming] = useState(() => drafts.taskWrites.has(task.id));
+  useEffect(() => {
+    if (!resuming) return;
+    let current = true;
+    const resume = () => {
+      if (!current) return;
+      const entry = drafts.taskDetails.get(task.id);
+      subtaskInput(entry?.subtask || "");
+      commentInput(entry?.comment || "");
+      setRetry(value => value + 1);
+      setResuming(false);
+    };
+    void Promise.resolve(drafts.taskWrites.get(task.id)).then(resume, resume);
+    return () => { current = false; };
+  }, [drafts, task.id, resuming]);
+  const busy = pending !== null || timebox.pending || resuming;
+  const taskScope = { expected_project_id: task.project_id };
+  const subtaskData = { ...taskScope, title: subtaskText.trim() };
+  const commentData = { ...taskScope, body: commentText.trim() };
+  const retrySubtask = !busy && drafts.creations.unresolvedId(`${path}/subtasks`, subtaskData);
+  const retryComment = !busy && drafts.creations.unresolvedId(`${path}/comments`, commentData);
+  const retryBreakdown = !busy && drafts.creations.unresolvedId(`${path}/ai-subtasks`, taskScope);
   const idx = siblings.findIndex((s) => s.id === task.id);
   const prevTask = idx > 0 ? siblings[idx - 1] : undefined;
   const nextTask = idx >= 0 && idx < siblings.length - 1 ? siblings[idx + 1] : undefined;
@@ -195,74 +237,105 @@ export function TaskDrawer({
   }
 
   async function mutate<T>(mode: NonNullable<typeof pending>, request: () => Promise<T>, apply: (result: T) => void) {
-    if (pending) return;
+    if (busy || drafts.taskWrites.has(task.id) || !canStillEditTask(task.id, task.project_id)) return;
     setPending(mode);
-    try {
-      const result = await run(request);
-      if (result !== undefined) apply(result);
-    } finally {
+    const job = run(async () => {
+      try { return await request(); }
+      catch (error) {
+        // The original button becomes the retry action. Keep the draft visible.
+        if (error instanceof CreationError && error.key === "creationUnconfirmed") return;
+        throw error;
+      }
+    }).then(result => {
+      if (result !== undefined && (mode === "delete" || canStillEditTask(task.id, task.project_id))) apply(result);
+    });
+    drafts.taskWrites.set(task.id, job);
+    try { await job; } finally {
+      drafts.taskWrites.delete(task.id);
       setPending(null);
     }
   }
 
-  /** Autosave a property patch immediately (Linear / Jira style, no Save button). */
-  async function patch(changes: Record<string, string | number | null>) {
-    if (!editable || !Object.keys(changes).length) return;
-    const { title: _ignored, ...optimistic } = changes;
-    if (Object.keys(optimistic).length) {
-      updateDetails((value) => ({ ...value, task: { ...value.task, ...optimistic } as Task }));
-    }
-    setSaving((n) => n + 1);
+  // Serialize saves per open task. A rapid edit back to the original value
+  // is a new change when the previous value is still in flight.
+  type Patch = Record<string, string | number | null>;
+  const sending = useRef(new Map<string, Patch>());
+  const queue = useRef(Promise.resolve());
+  function submitted(key: string, fallback: string | number) {
+    return sending.current.get(key)?.[key] ?? fallback;
+  }
+  async function patch(changes: Patch) {
+    if (!editable || !Object.keys(changes).length) return false;
+    for (const key of Object.keys(changes)) sending.current.set(key, changes);
+    setSaving(n => n + 1);
+    const job = queue.current.then(async () => {
+      if (!canStillEditTask(task.id, task.project_id)) return false;
+      const saved = await run(() => api<Task>(path, "PATCH", { ...changes, expected_project_id: task.project_id }));
+      if (!saved) return false;
+      updateDetails(value => ({ ...value, task: saved }));
+      setSavedOnce(true);
+      return Object.keys(changes).every(key => sending.current.get(key) === changes);
+    });
+    queue.current = job.then(() => undefined, () => undefined);
     try {
-      const saved = await run(() => api<Task>(path, "PATCH", changes));
-      if (saved) {
-        updateDetails((value) => ({ ...value, task: saved }));
-        setSavedOnce(true);
-      }
+      return await job;
     } finally {
-      setSaving((n) => n - 1);
+      for (const key of Object.keys(changes)) {
+        if (sending.current.get(key) === changes) sending.current.delete(key);
+      }
+      setSaving(n => n - 1);
     }
   }
 
+  const cancellingTitle = useRef(false);
   function commitTitle() {
-    if (titleDraft === null) return;
+    if (cancellingTitle.current || titleDraft === null) return;
     const value = titleDraft.trim();
-    if (!value || value === b(current.title)) {
+    if (sending.current.get("title")?.title === value) return;
+    if (!value || value === b(current.title) && !sending.current.has("title")) {
       setTitleDraft(null);
       return;
     }
-    void patch({ title: value }).then(() => setTitleDraft(null));
+    void patch({ title: value }).then(saved => {
+      if (saved) setTitleDraft(draft => draft === titleDraft ? null : draft);
+    });
   }
 
   function commitEstimate() {
     if (estimateDraft === null) return;
     const value = Math.round(Number(estimateDraft));
-    if (!Number.isFinite(value) || value < 1 || value > 1440 || value === (current.estimate_min ?? 30)) {
+    if (sending.current.get("estimate_min")?.estimate_min === value) return;
+    if (!Number.isFinite(value) || value < 1 || value > 1440 || (value === (current.estimate_min ?? 30) && !sending.current.has("estimate_min"))) {
       setEstimateDraft(null);
       return;
     }
-    void patch({ estimate_min: value }).then(() => setEstimateDraft(null));
+    void patch({ estimate_min: value }).then(saved => {
+      if (saved) setEstimateDraft(draft => draft === estimateDraft ? null : draft);
+    });
   }
 
   function commitNotes() {
     setEditingNotes(false);
     if (notesDraft === null) return;
-    if (notesDraft === (current.notes_md ?? "")) {
+    if (sending.current.get("notes_md")?.notes_md === notesDraft) return;
+    if (notesDraft === (current.notes_md ?? "") && !sending.current.has("notes_md")) {
       setNotesDraft(null);
       return;
     }
-    void patch({ notes_md: notesDraft }).then(() => setNotesDraft(null));
+    void patch({ notes_md: notesDraft }).then(saved => {
+      if (saved) setNotesDraft(draft => draft === notesDraft ? null : draft);
+    });
   }
 
   // Flush any unsaved inline drafts when the dialog closes or navigates to another task.
   const flushRef = useRef<() => void>(() => undefined);
   flushRef.current = () => {
-    if (!editable) return;
+    if (!editable || !canStillEditTask(task.id, task.project_id)) return;
     const changes: Record<string, string> = {};
-    const tv = titleDraft?.trim();
-    if (tv && tv !== b(current.title)) changes.title = tv;
-    if (notesDraft !== null && notesDraft !== (current.notes_md ?? "")) changes.notes_md = notesDraft;
-    if (Object.keys(changes).length) void api(path, "PATCH", changes).then(() => reload()).catch(() => undefined);
+    const tv = cancellingTitle.current ? undefined : titleDraft?.trim();
+    if (tv && tv !== submitted("title", b(current.title))) changes.title = tv;
+    if (notesDraft !== null && notesDraft !== submitted("notes_md", current.notes_md ?? "")) changes.notes_md = notesDraft;
+    if (Object.keys(changes).length) void patch(changes);
   };
   useEffect(() => () => flushRef.current(), []);
 
@@ -316,24 +389,23 @@ export function TaskDrawer({
   }
 
   function addSubtask() {
-    const value = subtaskText.trim();
-    if (!value) return;
-    void mutate("subtasks", () => api<TaskSubtask>(`${path}/subtasks`, "POST", { title: value }), (added) => {
-      updateDetails((previous) => ({ ...previous, subtasks: [...previous.subtasks, added] }));
-      setSubtaskText("");
+    if (!subtaskData.title) return;
+    void mutate("subtasks", () => drafts.creations.submit(`${path}/subtasks`, subtaskData), (added) => {
+      updateDetails((previous) => ({ ...previous, subtasks: [...previous.subtasks.filter(item => item.id !== added.id), added] }));
+      editDetail("subtask", "", subtaskText);
     });
   }
 
   function addComment() {
-    const body = commentText.trim();
-    if (!body) return;
-    void mutate("comments", () => api<TaskComment>(`${path}/comments`, "POST", { body }), (added) => {
-      updateDetails((previous) => ({ ...previous, comments: [...previous.comments, added] }));
-      setCommentText("");
+    if (!commentData.body) return;
+    void mutate("comments", () => drafts.creations.submit(`${path}/comments`, commentData), (added) => {
+      updateDetails((previous) => ({ ...previous, comments: [...previous.comments.filter(item => item.id !== added.id), added] }));
+      editDetail("comment", "", commentText);
     });
   }
 
-  const saveStatus = saving > 0 ? t("workSaving") : savedOnce ? t("workTaskAutoSaved") : t("workTaskAutoSaveHint");
+  const dirty = titleDraft !== null || notesDraft !== null || estimateDraft !== null;
+  const saveStatus = saving > 0 ? t("workSaving") : dirty ? t("workTaskUnsaved") : savedOnce ? t("workTaskAutoSaved") : t("workTaskAutoSaveHint");
 
   return createPortal(
     <div className="scrim work-task-scrim" data-view={viewMode} onMouseDown={onClose}>
@@ -493,13 +565,20 @@ export function TaskDrawer({
                 onChange={(event) => setTitleDraft(event.target.value.replace(/\n/g, " "))}
                 onBlur={commitTitle}
                 onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                    event.stopPropagation();
+                    return;
+                  }
                   if (event.key === "Enter") {
                     event.preventDefault();
                     event.currentTarget.blur();
                   } else if (event.key === "Escape") {
                     event.preventDefault();
+                    event.stopPropagation();
+                    cancellingTitle.current = true;
                     setTitleDraft(null);
                     event.currentTarget.blur();
+                    cancellingTitle.current = false;
                   }
                 }}
               />
@@ -560,13 +639,13 @@ export function TaskDrawer({
                     className="btn ghost sm td-forge"
                     disabled={busy}
                     onClick={() => {
-                      void mutate("forge", () => api<{ subtasks: TaskSubtask[]; source: "live" | "local" }>(`${path}/ai-subtasks`, "POST"), (result) => updateDetails((value) => ({
-                        ...value, subtasks: [...value.subtasks, ...result.subtasks],
+                      void mutate("forge", () => drafts.creations.submit(`${path}/ai-subtasks`, taskScope), (result) => updateDetails((value) => ({
+                        ...value, subtasks: [...value.subtasks, ...result.subtasks.filter(row => !value.subtasks.some(item => item.id === row.id))],
                       })));
                     }}
                   >
                     {pending === "forge" ? <LoaderCircle className="work-spin" size={14} strokeWidth={1.7} /> : <Sparkles size={14} strokeWidth={1.7} />}
-                    {t(pending === "forge" ? "workForgeWorking" : "workForge")}
+                    {t(pending === "forge" ? "workForgeWorking" : retryBreakdown ? "retryTaskSave" : "workForge")}
                   </button>
                 )}
               </div>
@@ -615,11 +694,11 @@ export function TaskDrawer({
                         aria-label={t("workAddSubtask")}
                         placeholder={t("workAddSubtask")}
                         value={subtaskText}
-                        onChange={(event) => setSubtaskText(event.target.value)}
+                        onChange={(event) => editDetail("subtask", event.target.value)}
                         maxLength={120}
                         disabled={busy}
                       />
-                      {subtaskText.trim() && <button className="btn sm">{t("add")}</button>}
+                      {subtaskData.title && <button className="btn sm" disabled={busy}>{t(retrySubtask ? "retryTaskSave" : "add")}</button>}
                     </form>
                   )}
                 </>
@@ -668,7 +747,7 @@ export function TaskDrawer({
                     aria-label={t("workCommentInput")}
                     placeholder={t("workCommentInput")}
                     value={commentText}
-                    onChange={(event) => setCommentText(event.target.value)}
+                    onChange={(event) => editDetail("comment", event.target.value)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
                         event.preventDefault();
@@ -680,8 +759,9 @@ export function TaskDrawer({
                     disabled={busy}
                   />
                   <div className="td-composer-ft">
-                    <span className="td-hint">{t("workTaskSendHint")}</span>
-                    <button className="btn primary sm" disabled={busy || !commentText.trim()}>{t("workPostComment")}</button>
+                    {retryComment ? <span className="td-hint" role="status">{t("taskSaveUncertain")}</span>
+                      : <span className="td-hint td-shortcut">{t("workTaskSendHint")}</span>}
+                    <button className="btn primary sm" disabled={busy || !commentData.body}>{t(retryComment ? "retryTaskSave" : "workPostComment")}</button>
                   </div>
                 </form>
               )}
@@ -803,15 +883,26 @@ export function TaskDrawer({
                 <span style={{ width: `${Math.min(100, (focusMin / focusTarget) * 100)}%` }} />
               </div>
               <div className="td-focus-acts">
-                <button type="button" className="btn sm" disabled={busy} onClick={() => {
-                  void mutate("timebox", () => api("/api/schedule/timebox", "POST", { task_id: current.id, date: state.today, start: "", end: "" }), () => toast(t("slottedOk")));
+                {scheduled ? <button type="button" className="btn sm td-scheduled" onClick={() => {
+                  onClose();
+                  openScheduleDay(scheduledDate, scheduled.id);
                 }}>
+                  <CalendarPlus size={14} strokeWidth={1.7} aria-hidden="true" />
+                  <span>{t("todaySlotCheck")} · {scheduledDate !== state.today && <>{scheduledDate} </>}<span className="tnum">{scheduled.start}–{scheduled.end}</span></span>
+                </button> : current.status !== "done" && !timebox.review && <button type="button" className="btn sm td-timebox"
+                  disabled={busy || saving > 0 || timebox.disabled} onClick={async () => {
+                    if (await timebox.place(current.id, state.today)) setRetry((value) => value + 1);
+                  }}>
                   <CalendarPlus size={14} strokeWidth={1.7} aria-hidden="true" /> {t("workTimeboxToday")}
-                </button>
+                </button>}
                 <button type="button" className="btn primary sm" disabled={busy} onClick={() => setFocusOpen(true)}>
-                  <Play size={14} strokeWidth={1.7} aria-hidden="true" /> {t("startFocus")}
+                  <Play size={14} strokeWidth={1.7} aria-hidden="true" /> {t(state.focus_timer?.active ? "focusTimer" : "startFocus")}
                 </button>
               </div>
+              {!scheduled && <TimeboxReview box={timebox} day={state.today} disabled={busy || saving > 0} onPlaced={() => setRetry(value => value + 1)} />}
+              <button type="button" className="btn sm" disabled={busy} onClick={onAsk}>
+                <Sparkles size={14} strokeWidth={1.7} aria-hidden="true" /> {t("workAskPartner")}
+              </button>
             </div>
 
             <div className="td-meta-card">
@@ -819,8 +910,8 @@ export function TaskDrawer({
               <div className="td-meta-row">
                 <span>{t("taskMetaAssignee")}</span>
                 <strong className="td-meta-who">
-                  <span className="td-avatar sm" aria-hidden="true">{(current.assignee || "?").slice(0, 1).toUpperCase()}</span>
-                  {current.assignee || "—"}
+                  <span className="td-avatar sm" aria-hidden="true">{(assignee || "?").slice(0, 1).toUpperCase()}</span>
+                  {assignee || "—"}
                 </strong>
               </div>
               <div className="td-meta-row">

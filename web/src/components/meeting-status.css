@@ -1,0 +1,62 @@
+.meeting-times { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-block: 5px 12px; overflow-wrap: anywhere; }
+.meeting-times > div { display: grid; gap: 3px; min-width: 0; }
+.meeting-times small, .meeting-note { color: var(--text2); font-size: 12px; }
+.meeting-times strong { font-size: 15px; }
+.meeting-note { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.meeting-status {
+  display: flex;
+  gap: 5px 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--text2);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.meeting-status > [role="status"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-end: auto;
+}
+.meeting-status[data-status="accepted"] > [role="status"] { color: var(--accent); font-weight: 600; }
+.meeting-status [role="alert"] { width: 100%; color: var(--danger); }
+.meeting-status .btn.sm { white-space: normal; height: auto; min-height: 36px; max-width: 100%; }
+.sent-meetings { font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+.sent-meetings > strong, .sent-meetings summary, .meeting-entry > small { color: var(--text2); font-size: 12px; }
+.sent-meetings summary { cursor: pointer; padding: 8px 0; }
+.meeting-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.meeting-status[data-status="reschedule"] > [role="status"] { color: var(--accent); }
+.meeting-alternatives {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.meeting-alternatives > label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+}
+.meeting-alternatives input { min-width: 0; max-width: 100%; }
+.meeting-alternatives .meeting-choices button {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  min-height: 44px;
+}
+.meeting-alternatives .meeting-choices button > span + span { border-color: var(--border); }
+.meeting-alternatives small { color: var(--text2); font-size: 12px; font-weight: 400; }
+.meeting-alternatives .meeting-submit button:first-child { margin-inline-start: 0; }
+@media (pointer: coarse) {
+  .meeting-status .btn.sm, .meeting-alternatives input[type="date"] { min-height: 44px; }
+}

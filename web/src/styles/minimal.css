@@ -1,0 +1,153 @@
+/* Minimal uses the user's graphite or stone palette throughout the workspace.
+   Keep the brand mark intact and reserve solid ink for the primary action. */
+html[data-skin="minimal"] .app {
+  --quiet-edge: var(--border);
+  --active-surface: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  --text3: color-mix(in srgb, var(--text2) 87%, var(--surface));
+}
+@media (min-width: 1081px) {
+  html[data-skin="minimal"] .app[data-dock="split"] {
+    --dock-w: clamp(352px, 30vw, 432px);
+  }
+}
+html[data-skin="minimal"] .app :is(.rail-ind,.rail-btn) { border-radius: 9px; }
+html[data-skin="minimal"] .app .seg { border-radius: 10px; }
+html[data-skin="minimal"] .app .seg :is(button,.seg-ind) { border-radius: 8px; }
+html[data-skin="minimal"] .app .rail-btn[aria-current="page"] { color: var(--accent); }
+html[data-skin="minimal"] .today-mobile-menu-grid button[aria-current="page"] { color: var(--accent); background: var(--accent-bg); }
+html[data-skin="minimal"] .bottom-dock button::before { border-radius: 10px; }
+html[data-skin="minimal"] .companion-perch.is-minimal .perch-minimal-btn {
+  border-radius: 12px; box-shadow: var(--elev-2);
+}
+@media (max-width: 639px) {
+  html[data-skin="minimal"] .companion-perch.is-minimal .perch-minimal-btn {
+    color: var(--accent); background: var(--accent-bg); box-shadow: none; border: 0;
+  }
+}
+
+/* Today: the lead decision owns its details instead of repeating below. */
+html[data-skin="minimal"] .today-page { gap: 16px; }
+html[data-skin="minimal"] .today-heading { align-items: center; }
+html[data-skin="minimal"] .today-hero {
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--surface));
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+  border-radius: 15px; gap: 14px;
+}
+html[data-skin="minimal"] .today-hero[data-quiet] { border-color: var(--border); background: var(--surface); }
+html[data-skin="minimal"] .today-kicker { gap: 6px 10px; }
+html[data-skin="minimal"] .today-hero time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.today-feature-kind { border-inline-start: 1px solid var(--border2); padding-inline-start: 10px; }
+html[data-skin="minimal"] .today-hero h3 { line-height: 1.45; text-wrap: pretty; }
+html[data-skin="minimal"] .today-hero p { text-wrap: pretty; }
+.today-feature-toggle[aria-expanded="true"] { color: var(--accent); background: var(--accent-bg); }
+.today-feature-details {
+  width: 100%; min-width: 0; container: decision / inline-size;
+  border-top: 1px solid var(--border); padding-top: 9px;
+}
+html[data-skin="minimal"] .today-focus-readout { padding-inline: 0; }
+html[data-skin="minimal"] .today-focus-readout .today-text-link { margin-inline-start: auto; }
+html[data-skin="minimal"] .today-section-heading { justify-content: flex-start; gap: 8px; }
+html[data-skin="minimal"] .today-section-heading > .today-text-link { margin-inline-start: auto; }
+html[data-skin="minimal"] .today-count {
+  color: var(--text2); background: var(--bg3); min-width: 21px; height: 21px;
+}
+html[data-skin="minimal"] .today-decision.card { border-radius: 14px; box-shadow: none; }
+html[data-skin="minimal"] .today-decision-head { font-size: 12px; gap: 6px; }
+html[data-skin="minimal"] .today-decision-head .badge {
+  font-weight: 500; font-size: 12px; padding: 0; border: 0; background: none; color: var(--text2);
+}
+html[data-skin="minimal"] .today-decision h4 { margin-block: 8px 2px; font-size: 16px; line-height: 1.5; }
+html[data-skin="minimal"] :is(.today-decision,.today-feature-details) ul {
+  color: var(--text2); margin: 6px 0 14px; padding-inline-start: 18px; font-size: 14px; line-height: 1.65;
+}
+html[data-skin="minimal"] .today-missed { font-weight: 500; margin-block: 4px; }
+.today-old-plan { margin: 1px 0 12px; color: var(--text2); font-size: 13px; }
+.today-old-plan summary { cursor: pointer; padding-block: 5px; width: fit-content; }
+.today-old-plan summary:hover { color: var(--text); }
+html[data-skin="minimal"] .today-decision-actions .btn {
+  min-height: 34px; white-space: normal; height: auto; padding-block: 6px; font-weight: 500;
+}
+html[data-skin="minimal"] .today-decision-actions .btn.ghost { color: var(--text2); }
+@container main-area (max-width: 700px) {
+  html[data-skin="minimal"] .today-hero-actions { width: 100%; }
+  .today-feature-toggle { margin-inline-start: auto; min-width: 36px; }
+}
+@media (pointer: coarse) {
+  html[data-skin="minimal"] .today-page :is(.today-decision-actions .btn,.today-feature-toggle,.today-hero-action,.today-hero-actions .today-text-link) { min-height: 40px; }
+}
+
+/* Use the same neutral reading surface from the empty state to the last reply. */
+html[data-skin="minimal"] .app .copilot-shell[data-state] {
+  background-color: var(--surface);
+  --sky-top: var(--surface);
+  --sky-chip: var(--bg2);
+  --sky-control: var(--surface);
+  --sky-left: color-mix(in srgb,var(--accent) 7%,var(--surface));
+  --sky-right: color-mix(in srgb,var(--accent) 12%,var(--surface));
+  --sky-mid: var(--bg2);
+  --chat-tint: var(--bg2);
+  box-shadow: none;
+}
+html[data-skin="minimal"] .app .copilot-shell[data-state]:not([data-welcome]) .dock-composer {
+  background: var(--surface);
+}
+html[data-skin="minimal"] .app .dock-hd {
+  background: var(--surface); border-bottom-color: var(--chat-hairline);
+}
+@media (min-width: 640px) {
+  html[data-skin="minimal"] .app[data-dock="split"] .dock-hd { min-height: calc(48px + var(--safe-top)); }
+}
+html[data-skin="minimal"] :is(.conversation-choice,.today-decision-head) .mascot-minimal {
+  background: none; border: 0; color: var(--accent); margin-inline: -4px;
+}
+html[data-skin="minimal"] .conversation-choice .mascot-minimal svg { width: 20px; height: 20px; }
+html[data-skin="minimal"] .today-decision-head .mascot-minimal svg { width: 16px; height: 16px; }
+html[data-skin="minimal"] .conversation-choice { gap: 6px; }
+html[data-skin="minimal"] .dock-identity > strong { font-size: 15px; font-weight: 600; }
+html[data-skin="minimal"] .copilot-shell .starters { justify-content: center; gap: 22px; }
+html[data-skin="minimal"] .copilot-shell .chat-welcome { margin: 0; padding: 0; }
+html[data-skin="minimal"] .app .copilot-shell .chat-welcome h2 {
+  margin: 0; font-weight: 520; font-size: 24px;
+}
+html[data-skin="minimal"] .starter-pills { align-items: center; }
+html[data-skin="minimal"] .copilot-shell .starter {
+  border-radius: 14px; font-size: 14px; padding: 9px 14px;
+  background: var(--bg2); border: 1px solid transparent;
+}
+html[data-skin="minimal"] .copilot-shell .starter:hover:not(:disabled) {
+  border-color: var(--border2); background: var(--surface); translate: none;
+}
+html[data-skin="minimal"] .copilot-shell .dock-body { padding-inline: 16px; gap: 18px; }
+html[data-skin="minimal"] .copilot-shell .msg-user-turn { max-width: 90%; }
+html[data-skin="minimal"] .copilot-shell .msg.user {
+  text-wrap: pretty;
+  border-radius: 16px; padding: 9px 14px; font-size: 15px; line-height: 1.55;
+}
+html.dark[data-skin="minimal"] .copilot-shell .msg.user {
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg3));
+}
+html[data-skin="minimal"] .copilot-shell .msg-prose { --rank-gutter: 2.25em; }
+html[data-skin="minimal"] .reply-rank { width: 2.3em; font-size: .75em; margin-top: .18em; }
+html[data-skin="minimal"] .reply-priority > :last-child { font-size: 1em; line-height: 1.625; }
+html[data-skin="minimal"] .msg-prose :is(.msg-code,.msg-code-pill) { font-size: .9em; }
+html[data-skin="minimal"] .msg-prose .msg-time { white-space: nowrap; }
+html[data-skin="minimal"] .copilot-shell .orbit-plan-card {
+  border-radius: 14px; background: var(--surface); box-shadow: none;
+}
+html[data-skin="minimal"] .app .copilot-shell .orbit-plan-card .btn.primary,
+html[data-skin="minimal"] .dock-composer-right > :is(.dock-send-circle,.orbit-call-launch,.dock-stop-btn.btn) {
+  color: var(--cta-ink); background: var(--cta-bg); border-color: var(--cta-bg); box-shadow: none;
+}
+html[data-skin="minimal"] .app .dock-composer-right > .dock-stop-btn.btn { border-radius: 50%; }
+html[data-skin="minimal"] .app .copilot-shell .orbit-plan-card .btn.primary:enabled:hover,
+html[data-skin="minimal"] .dock-composer-right > :is(.dock-send-circle,.orbit-call-launch,.dock-stop-btn.btn):enabled:hover {
+  color: var(--cta-ink); background: var(--cta-hover); border-color: var(--cta-hover);
+}
+html[data-skin="minimal"] .app .copilot-shell .dock-composer-box {
+  background: var(--surface); border: 1px solid var(--border2);
+  border-radius: 21px; box-shadow: var(--elev-1);
+}
+html[data-skin="minimal"] .app .copilot-shell .dock-composer-box:focus-within,
+html[data-skin="minimal"] .app .copilot-shell[data-dragging="true"] .dock-composer-box {
+  border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg);
+}

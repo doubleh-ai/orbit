@@ -1,0 +1,11 @@
+.missing-scope {
+  max-width: 640px;
+  margin: 8vh auto 0;
+  padding: clamp(16px, 3vw, 24px);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.missing-scope h2 { margin: 0; font-size: 18px; }
+.missing-scope p { margin: 6px 0 0; font-size: 14px; }
+.missing-scope .entity-switcher-items { flex-wrap: wrap; }
+.missing-scope :is(.entity-pill, .btn) { min-height: 44px; }

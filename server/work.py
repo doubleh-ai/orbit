@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import secrets
 from datetime import date
 from typing import Any
@@ -83,20 +85,23 @@ def enrich_work_projects(db, projects: list[dict[str, Any]], raw_project_rows: d
     for p in work_projects:
         pid = p["id"]
         raw = raw_project_rows.get(pid)
-        share_tok = (raw["share_token"] if raw else "") or ensure_share_token(db, pid)
         updates = upd_by_proj.get(pid, [])
         p["health"] = (raw["health"] if raw and raw["health"] else "on_track")
         p["milestones"] = ms_by_proj.get(pid, [])
         p["updates"] = updates
         p["latest_update"] = updates[0] if updates else None
-        p["share"] = {
-            "enabled": bool(raw["share_enabled"]) if raw else False,
-            "token": share_tok,
-            "has_passcode": bool(raw["share_passcode_hash"]) if raw else False,
-            "show_backlog": bool(raw["share_show_backlog"]) if raw else False,
-            "show_comments": bool(raw["share_show_comments"]) if raw else False,
-            "show_metrics": bool(raw["share_show_metrics"]) if raw else True,
-        }
+        if p.get("role") == "owner" and raw:
+            p["share"] = share_config(raw)
+
+
+def share_config(row):
+    # Settings may change twice in one second. A passcode replacement must
+    # invalidate old forms even though both show the same "protected" flag.
+    fields = {key: bool(row["share_" + key]) for key in ("enabled", "show_backlog", "show_comments", "show_metrics")}
+    fields.update(token=row["share_token"], has_passcode=bool(row["share_passcode_hash"]))
+    version = hashlib.sha256(json.dumps([row["id"], fields, row["share_passcode_hash"]],
+                                        sort_keys=True).encode()).hexdigest()
+    return {**fields, "version": version}
 
 
 def build_public_project_portal(db, token: str, passcode: str, today_iso: str) -> tuple[int, dict[str, Any]]:
@@ -125,14 +130,17 @@ def build_public_project_portal(db, token: str, passcode: str, today_iso: str) -
     show_metrics = bool(row["share_show_metrics"])
 
     task_rows = db.execute(
-        "SELECT t.*, "
-        "(SELECT COUNT(*) FROM task_subtasks WHERE task_id=CAST(t.id AS TEXT)) AS subtasks_total, "
-        "(SELECT COUNT(*) FROM task_subtasks WHERE task_id=CAST(t.id AS TEXT) AND done=1) AS subtasks_done, "
-        "(SELECT COALESCE(SUM(actual_min),0) FROM focus_sessions WHERE task_id=CAST(t.id AS TEXT) AND status='completed') AS actual_focus_min "
-        "FROM tasks t WHERE t.project_id=? ORDER BY "
+        "SELECT t.id,t.title_zh,t.title_en,t.status,t.priority,t.due_date,t.milestone_id,t.is_milestone,t.estimate_min, "
+        "(SELECT COUNT(*) FROM task_subtasks WHERE task_id=CAST(t.id AS TEXT) AND user_id=:owner) AS subtasks_total, "
+        "(SELECT COUNT(*) FROM task_subtasks WHERE task_id=CAST(t.id AS TEXT) AND user_id=:owner AND done=1) AS subtasks_done, "
+        "CASE WHEN :comments THEN (SELECT COUNT(*) FROM task_comments WHERE task_id=CAST(t.id AS TEXT) "
+        "AND user_id=:owner) END AS comments_count, "
+        "CASE WHEN :metrics THEN (SELECT COALESCE(SUM(actual_min),0) FROM focus_sessions "
+        "WHERE task_id=CAST(t.id AS TEXT) AND user_id=:owner AND status='completed') END AS actual_focus_min "
+        "FROM tasks t WHERE t.project_id=:pid ORDER BY "
         "CASE t.status WHEN 'in_progress' THEN 0 WHEN 'review' THEN 1 WHEN 'done' THEN 2 ELSE 3 END, "
         "CASE t.priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 ELSE 2 END, t.id",
-        (pid,),
+        {"pid": pid, "owner": row["owner_id"], "comments": show_comments, "metrics": show_metrics},
     ).fetchall()
 
     ms_rows = db.execute(
@@ -210,17 +218,9 @@ def build_public_project_portal(db, token: str, passcode: str, today_iso: str) -
             "is_milestone": bool(t["is_milestone"]),
             "subtasks_total": int(t["subtasks_total"] or 0),
             "subtasks_done": int(t["subtasks_done"] or 0),
-            "actual_focus_min": int(t["actual_focus_min"] or 0),
-            "estimate_min": int(t["estimate_min"] or 30),
-            "artifact": {"zh": t["artifact_label_zh"], "en": t["artifact_label_en"]} if t["artifact_label_zh"] else None,
         }
         if show_comments:
-            item["notes_md"] = t["notes_md"] or ""
-            cmts = db.execute(
-                "SELECT author_name, body, created_at FROM task_comments WHERE task_id=? ORDER BY created_at DESC LIMIT 5",
-                (str(t["id"]),),
-            ).fetchall()
-            item["comments"] = [dict(c) for c in cmts]
+            item["comments_count"] = t["comments_count"]
         public_tasks.append(item)
 
     updates = [

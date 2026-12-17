@@ -3,7 +3,7 @@
 import re
 from datetime import date, timedelta
 
-from . import timezones, travel
+from . import timezones, travel, trip_status
 
 _TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 _ROUTE = re.compile(r"\s*(?:→|->|—>)\s*")
@@ -106,7 +106,10 @@ def add_details(payload, rows, roster):
             origin, destination = _travel_endpoints(item["title"])
             if any(origin.values()):
                 item.update(origin=origin, destination=destination)
-            if flight := _public_flight_number(row, item["title"]):
+            if trip_status.is_rail(row):
+                item["transport_mode"] = "rail"
+                # Keep the badge private. Train numbers and order references share one free-form field.
+            elif flight := _public_flight_number(row, item["title"]):
                 item["flight_number"] = flight
 
         requested = travel.parse_travelers_json(row["travelers_json"])

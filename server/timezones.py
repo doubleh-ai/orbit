@@ -76,7 +76,7 @@ def tz_snapshot(tz: str, now: datetime | None = None) -> dict:
     else:
         state = "quiet"
     return {"tz": tz, "city": city_code(tz), "city_name": city_name(tz), "offset": offset_label(tz, now),
-            "local_time": local.strftime("%H:%M"), "date": local.date().isoformat(), "state": state}
+            "local_time": f"{local.hour:02d}:{local.minute:02d}", "date": local.date().isoformat(), "state": state}
 
 
 def today_in(tz: str, now: datetime | None = None) -> str:

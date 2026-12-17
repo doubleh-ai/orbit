@@ -29,6 +29,7 @@ from playwright.sync_api import Page, sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 from ui_viewport_gate import _start_ephemeral_orbit, _stop_ephemeral_orbit  # noqa: E402
+from verify_assistant_tools import close_tools, open_tools  # noqa: E402
 
 IOS26_UA = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) "
@@ -460,13 +461,21 @@ def run_simulator(out_dir: Path | None) -> dict:
 
                 page.locator(".perch-stage").click()
                 page.wait_for_timeout(280)
-                has_composer_controls = page.evaluate("""() => ({
-                    camera: Boolean(document.querySelector('.copilot-shell .dock-camera-btn')),
-                    mic: Boolean(document.querySelector('.copilot-shell .dock-mic-btn')),
-                    sendCircle: Boolean(document.querySelector('.copilot-shell .dock-send-circle')),
-                })""")
+                composer = page.locator(".copilot-shell .dock-composer")
+                has_composer_controls = {
+                    "more": composer.locator(".dock-more-btn").is_visible(),
+                    "mic": composer.locator(".dock-mic-btn").is_visible(),
+                    "call": composer.locator(".orbit-call-launch").is_visible(),
+                    "camera": open_tools(composer).locator(".dock-camera-btn").is_visible(),
+                }
+                close_tools(composer)
+                editor = composer.locator("textarea")
+                editor.fill("Test")
+                has_composer_controls["sendCircle"] = composer.locator(".dock-send-circle").is_visible()
+                editor.fill("")
+                editor.blur()
                 if not all(has_composer_controls.values()):
-                    errors.append(f"[copilot_open_dark] missing v0.9.0 composer controls: {has_composer_controls}")
+                    errors.append(f"[copilot_open_dark] missing composer controls: {has_composer_controls}")
                 record("copilot_open_dark", page, [".copilot-shell .dock-back-btn", ".copilot-shell .dock-identity strong", ".copilot-shell .dock-close-btn"], dark_status=True)
 
                 swipe_trace = page.evaluate("""async () => {

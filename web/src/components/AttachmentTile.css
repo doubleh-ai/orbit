@@ -1,0 +1,131 @@
+.attachment-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 16px 5px 5px;
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  list-style: none;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+}
+.attachment-strip .attachment-tile {
+  position: relative;
+  flex: none;
+  width: 72px;
+  height: 72px;
+  padding: 0;
+  border: none;
+  background: none;
+  --ring-ink: var(--accent);
+}
+.attachment-tile .upload-job-action {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 5px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 18px;
+  background: none;
+  color: var(--text2);
+}
+.attachment-tile .upload-job-action:disabled { opacity: 1; cursor: default; }
+.attachment-tile .upload-job-action img, .attachment-document {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 13px;
+  border: 0;
+  background: var(--bg2);
+  object-fit: cover;
+  outline: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+  outline-offset: -1px;
+}
+.attachment-tile .attachment-document {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 4px;
+  padding: 4px;
+  font-size: 11px;
+}
+.attachment-document > span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.attachment-tile .upload-job-x {
+  position: absolute;
+  top: -16px;
+  right: -16px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: white;
+}
+.upload-job-x::before {
+  content: "";
+  grid-area: 1 / 1;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background: rgb(21 26 26 / .85);
+  box-shadow: 0 0 0 1.5px var(--surface), 0 1px 4px rgb(0 0 0 / .15);
+}
+.upload-job-x > svg { grid-area: 1 / 1; }
+.attachment-tile button:enabled { cursor: pointer; }
+.upload-job-x:enabled:is(:hover, :focus-visible)::before { background: #101114; }
+.attachment-tile .upload-job-x:focus-visible { outline-offset: -9px; }
+.attachment-tile .upload-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: var(--ring-ink);
+  stroke-linecap: round;
+  stroke-width: 2.6px;
+  pointer-events: none;
+}
+.upload-ring-track { opacity: .16; }
+.upload-ring-value {
+  transition: stroke-dasharray .14s linear;
+  filter: drop-shadow(0 0 1.7px color-mix(in srgb, var(--ring-ink) 50%, transparent));
+}
+.upload-ring-light {
+  stroke: color-mix(in srgb, var(--ring-ink) 30%, white);
+  filter: drop-shadow(0 0 2px var(--ring-ink));
+  transition: stroke-dashoffset .14s linear;
+}
+.attachment-tile[data-state="failed"] { --ring-ink: var(--danger); }
+.attachment-tile[data-state="paused"] { --ring-ink: var(--amber); }
+.attachment-tile[data-state="queued"] .upload-ring { stroke-width: 1.6px; stroke: var(--muted); opacity: .52; }
+.attachment-tile[data-state="queued"] .upload-ring-value { stroke-dasharray: 2 3; filter: none; }
+.attachment-tile[data-state="paused"] .upload-ring-value { stroke-dasharray: 21 4; }
+.attachment-tile[data-state="done"] .upload-ring { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .upload-ring[data-moving] .upload-ring-value { animation: attachment-lap 1.1s linear infinite; }
+  .upload-ring[data-moving] .upload-ring-light { animation: attachment-lap 1.1s -.27s linear infinite; }
+  .attachment-tile[data-state="done"] .upload-ring { animation: attachment-settled .72s ease-out; }
+  .attachment-tile[data-state="failed"] .upload-ring { animation: attachment-alert .55s ease-in-out; }
+}
+@keyframes attachment-lap { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -100; } }
+@keyframes attachment-settled { 0%, 23% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes attachment-alert { 50% { opacity: .5; } }
+@media (prefers-reduced-motion: reduce) {
+  .upload-ring path { transition: none; }
+  .upload-ring[data-moving] .upload-ring-value { stroke-dasharray: 8 2; }
+  .upload-ring[data-moving] .upload-ring-light { display: none; }
+}
+@media (forced-colors: active) {
+  .upload-job-x::before { border: 1px solid ButtonText; }
+  .attachment-tile .upload-ring { stroke: Highlight; }
+  .attachment-tile[data-state="failed"] .upload-ring { stroke: CanvasText; stroke-width: 4px; }
+}

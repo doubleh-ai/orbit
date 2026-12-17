@@ -1,5 +1,7 @@
 """End-to-end tests for dual-track schedule sharing and confirmed task/event delegation."""
 
+from contextlib import contextmanager
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -18,9 +20,8 @@ def app(tmp_path, monkeypatch):
 
 
 class Session:
-    def __init__(self, app):
-        self.c = TestClient(app, base_url="http://localhost")
-        self.c.__enter__()
+    def __init__(self, client):
+        self.c = client
         self.csrf = ""
 
     def start(self, response):
@@ -47,14 +48,93 @@ class Session:
         return self.c.delete(url, headers=self.h())
 
 
-def _demo_session(app) -> Session:
-    s = Session(app)
-    s.start(s.c.post("/api/auth/demo"))
-    return s
+@contextmanager
+def session(app):
+    # Each client starts the app scheduler. Stop it before the next test
+    # changes ORBIT_DATA_DIR and installs a different clock.
+    with TestClient(app, base_url="http://localhost") as client:
+        yield Session(client)
 
 
-def test_public_portal_disabled_passcode_and_token_rotation(app):
-    host = _demo_session(app)
+@pytest.fixture
+def host(app):
+    with session(app) as s:
+        s.start(s.c.post("/api/auth/demo"))
+        yield s
+
+
+@pytest.fixture
+def peer(app):
+    with session(app) as s:
+        yield s
+
+
+@pytest.fixture
+def calendar_pair(app):
+    with session(app) as host, session(app) as peer:
+        for client, username in ((host, "calendar_host"), (peer, "calendar_peer")):
+            client.start(client.c.post("/api/auth/register", json={
+                "username": username, "display_name": username, "password": "orbit-calendar-test",
+                "timezone": "Asia/Shanghai",
+            }))
+        perms = {"allow_view_schedule": True, "allow_propose": True, "schedule_detail_tier": "free_busy",
+                 "include_trips": True}
+        settings = host.patch("/api/delegation/settings", json={**perms, "link_enabled": True}).json()
+        assert host.put("/api/delegation/grants/calendar_peer", json=perms).is_success
+        yield host, peer, f"/api/public/portal/{settings['link_token']}"
+
+
+def test_calendar_reopening_does_not_reactivate_old_read_or_propose_links(app, calendar_pair):
+    host, _, old = calendar_pair
+    guest = TestClient(app)
+    assert guest.get(old).is_success
+    settings = "/api/delegation/settings"
+    assert host.patch(settings, {"link_enabled": False}).is_success
+    assert guest.get(old).status_code == 404
+    fresh = host.patch(settings, {"link_enabled": True}).json()["link_token"]
+    assert guest.get(old).status_code == 404
+    proposal = {"kind": "task", "title": "Review", "proposer_name": "Visitor"}
+    assert guest.post(old + "/propose", json=proposal).status_code == 404
+    assert guest.get(f"/api/public/portal/{fresh}").is_success
+    assert guest.post(f"/api/public/portal/{fresh}/propose", json=proposal).status_code == 201
+
+
+def test_free_busy_never_substitutes_a_private_trip_title_for_a_missing_destination(app, calendar_pair):
+    host, peer, url = calendar_pair
+    name = "Private appointment"
+    pid = host.post("/api/projects", {"domain": "trip", "name": name, "timezone": "Asia/Tokyo",
+                                     "start_date": "2042-04-10", "end_date": "2042-04-13"}).json()["id"]
+    for response in (TestClient(app).get(url), peer.get("/api/delegation/peers/calendar_host/schedule")):
+        trip = next(t for t in response.json()["trips"] if t["id"] == pid)
+        assert name not in response.text and trip["destination"]["zh"] and trip["destination"]["en"]
+    host.patch("/api/delegation/settings", {"schedule_detail_tier": "full"})
+    assert name in TestClient(app).get(url).text
+
+
+def test_shared_calendar_slots_and_proposals_preserve_local_date_and_duration(app, calendar_pair):
+    host, peer, url = calendar_pair
+    guest = TestClient(app)
+    peer_url = "/api/delegation/peers/calendar_host/propose"
+    body = {"kind": "schedule", "title": "Review", "proposer_name": "Visitor", "date": "2042-01-10",
+            "start": "15:30", "end": "16:30", "proposer_tz": "UTC"}
+    before = host.get("/api/state").json()["triage"]
+    # 23:30 to 00:30 the next day cannot fit a single-day schedule block.
+    for resp in (guest.post(url + "/propose", json=body), peer.post(peer_url, body)):
+        assert resp.status_code == 422 and resp.json()["detail"] == "proposal-time-window"
+    assert host.get("/api/state").json()["triage"] == before
+    data = guest.get(url + "?start_date=2042-01-10&guest_tz=America/Los_Angeles").json()
+    slot = data["days"][0]["free_slots"][0]
+    assert slot["day_delta"] == -1 and slot["viewer_start"] == "17:00"
+    proposal = guest.post(url + "/propose", json={**body, "proposer_tz": data["viewer_tz"], "date": "2042-01-09",
+                                                  "start": slot["viewer_start"], "end": slot["viewer_end"]})
+    receipt = host.post(f"/api/triage/{proposal.json()['triage_id']}/decide", {"action": "approve"}).json()
+    assert (receipt["date"], receipt["start"], receipt["end"]) == ("2042-01-10", "09:00", "10:00")
+    # A different visitor would see the first available slot end at midnight.
+    data = guest.get(url + "?start_date=2042-01-11&guest_tz=America/Sao_Paulo").json()
+    assert all(s["viewer_start"] < s["viewer_end"] for s in data["days"][0]["free_slots"])
+
+
+def test_public_portal_disabled_passcode_and_token_rotation(app, host):
     state = host.get("/api/state").json()
     settings = state["delegation"]["settings"]
     assert settings["link_enabled"] is False
@@ -122,11 +202,10 @@ def test_public_portal_disabled_passcode_and_token_rotation(app):
     assert guest.get(f"/api/public/portal/{new_token}").status_code == 200
 
 
-def test_public_portal_proposals_require_host_confirmation_in_triage(app, monkeypatch):
+def test_public_portal_proposals_require_host_confirmation_in_triage(app, monkeypatch, host):
     from server import schedule
     clock = schedule._local_now
     monkeypatch.setattr(schedule, "_local_now", lambda db, uid: clock(db, uid).replace(hour=8, minute=0))
-    host = _demo_session(app)
     state = host.get("/api/state").json()
     today = state["today"]
     token = state["delegation"]["settings"]["link_token"]
@@ -188,8 +267,7 @@ def test_public_portal_proposals_require_host_confirmation_in_triage(app, monkey
     assert blocked.status_code == 403
 
 
-def test_peer_member_grants_and_dismissed_proposal(app):
-    host = _demo_session(app)
+def test_peer_member_grants_and_dismissed_proposal(host, peer):
     state = host.get("/api/state").json()
     # Demo workspace seeds Alex -> host grant so shared_with_me is populated out of the box
     assert any(p["username"] == "alex" for p in state["delegation"]["shared_with_me"])
@@ -203,7 +281,6 @@ def test_peer_member_grants_and_dismissed_proposal(app):
     from server import seed
     with get_db() as db:
         seed.new_user(db, "peer_chen", "Chen", "StrongPass123!", locale="zh", home_tz="Asia/Shanghai")
-    peer = Session(app)
     peer.start(peer.c.post("/api/auth/login", json={"username": "peer_chen", "password": "StrongPass123!"}))
 
     # Without grant -> 403 on both schedule view and propose
@@ -218,6 +295,15 @@ def test_peer_member_grants_and_dismissed_proposal(app):
         "allow_propose": True,
     })
     assert g.status_code == 200
+
+    # The link from an assistant suggestion must still refer to the
+    # same grant. A stale link must not disclose any current blocks.
+    shared = peer.get("/api/state").json()["delegation"]["shared_with_me"]
+    version = next(item["version"] for item in shared if item["username"] == "avery")
+    endpoint = "/api/delegation/peers/avery/schedule"
+    assert peer.get(endpoint, params={"grant_version": version}).status_code == 200
+    changed = peer.get(endpoint, params={"grant_version": "a" * 64})
+    assert changed.status_code == 409 and "牙医预约" not in changed.text
 
     # Peer can now see full schedule (without trips since include_trips=False) and propose a task
     ps = peer.get("/api/delegation/peers/avery/schedule")

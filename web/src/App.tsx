@@ -1,50 +1,69 @@
-import { GuestTripExpenseSummary } from "./components/TripExpenseSummary";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { Briefcase, ChevronLeft, Globe, MoreHorizontal, NotebookText, Sparkles, Trash2 } from "lucide-react";
-import { api, ApiError, setCsrf } from "./api";
+import { api, ApiError, SESSION_INVALIDATED, setCsrf } from "./api";
+import { ActiveFocus, mergeClock } from "./components/FocusTimerModal";
+import { canWriteLedger } from "./ledgerFields";
+import { SaveRecovery } from "./components/SaveRecovery";
+import { CreationAttempts, CreationError } from "./creation";
+import { deferredView } from "./deferredView";
+import { ReleaseNotesModal } from "./components/DeferredReleases";
 import { CommandPalette } from "./components/CommandPalette";
 import { CompanionPerch } from "./components/CompanionPerch";
-import { ConnectionsView } from "./components/ConnectionsView";
-import { CopilotDock, LEAD } from "./components/CopilotDock";
+import { useChatJobs } from "./components/ChatJobs";
+import { CopilotDock } from "./components/DeferredDock";
+import { ASSISTANT_SLUG, assistantOf } from "./assistant";
 import { DailyRitualModal } from "./components/DailyRitualModal";
-import { GuestFriendView } from "./components/GuestFriendView";
-import { GuestLedgerReport } from "./components/LedgerReport";
-import { GuestLedgerView } from "./components/GuestLedgerView";
-import { GuestMeetView } from "./components/GuestMeetView";
-import { GuestPortalView } from "./components/GuestPortalView";
-import { GuestProjectView } from "./components/GuestProjectView";
-import { GuestTripCoopView } from "./components/GuestTripCoopView";
-import { GuestTripView } from "./components/GuestTripView";
 import { ConnectionsIcon, LedgerIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SettingsIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
-import { LedgerView } from "./components/LedgerView";
-import { LifeView } from "./components/LifeView";
 import { LoginView } from "./components/LoginView";
 import { Monogram } from "./components/MascotAvatar";
 import { OrbitActionBusProvider, OrbitFollowBar, useActionBus } from "./components/OrbitActionBus";
-import { registerPwaInstallListener } from "./components/PwaCenterCard";
-import { computeFormFactor, detectDeviceProfile, pullDirectNotifications } from "./directPush";
+import { type FlightNotice, computeFormFactor, detectDeviceProfile, forgetPushDevice, pushLogoutHeaders, recheckNotices, setPushOwner } from "./directPush";
+import { watchWorkspace } from "./workspaceSync";
 import { QuickIngestModal, type QuickIngestInitial } from "./components/QuickIngestModal";
-import { ReleaseNotesModal } from "./components/ReleaseNotesModal";
-import { ScheduleView, type CalendarTool } from "./components/ScheduleView";
-import { TrashModal } from "./components/TrashModal";
+import { cancelDictation } from "./components/VoiceMicButton";
+import type { CalendarTool } from "./components/ScheduleView";
+import { TrashModal, restoreErrorKey } from "./components/TrashModal";
 import { TriageView } from "./components/TriageView";
-import { TripsView } from "./components/TripsView";
-import { WorkView } from "./components/WorkView";
-import { AgentsView } from "./components/AgentsView";
-import { AppContext, type ActiveAgentPage, type Ctx, type ToastOpts } from "./ctx";
+import { AppContext, useApp, type ActiveAgentPage, type Ctx, type PendingRecord, type RecordTarget, type WorkspaceDrafts, type ToastOpts } from "./ctx";
 import { makeT } from "./i18n/dictionary";
-import { clearEphemeralDrafts } from "./chatDraft";
-import { clearPrivateInbox } from "./privateInbox";
-import { isTemporaryDevice, syncDevicePrivacy } from "./devicePrivacy";
-import { clearAllOfflineCaches, saveApiJsonSnapshot } from "./offlineVault";
-import { CURRENT_VERSION, SEEN_RELEASE_KEY } from "./releases";
+import { forgetDraftMemory } from "./chatDraft";
+import { PreferenceSync } from "./preferenceSync";
+import { clearPrivateInbox, hasPrivateDrafts } from "./privateInbox";
+import { hasLedgerTab } from "./ledgerTab";
+import { clearLedgerTabs, isTemporaryDevice, subscribeDevicePrivacy, syncDevicePrivacy } from "./devicePrivacy";
+import { ACCOUNT_EPOCH, clearAllOfflineCaches, currentOfflineEpoch, offlineSchedule, saveApiJsonSnapshot, workspaceSnapshotTime } from "./offlineVault";
+import { CURRENT_VERSION, SEEN_RELEASE_KEY } from "./releaseVersion";
 import { applySkinDom, getDeviceSkinPin, syncThemeChrome, useDeviceSkinPin, useMinimalTone, useSkin, writeDeviceSkinPin } from "./skin";
 import { isInsideHorizontalScroller } from "./swipeBack";
 import { liveTravelShield, dateIn, liveTzSnap, tzCity, useNowTick } from "./time";
-import type { AppState, Bi, BookingDraft, Cabin, Locale, MinimalTone, Skin, Theme, UserInfo } from "./types";
-import { Modal } from "./ui";
+import type { AppState, Bi, Cabin, Locale, MinimalTone, Skin, Theme, UserInfo } from "./types";
+import { prepareBookingReview } from "./bookingImport";
 import { clearPrivateUi, useUiState } from "./uiCache";
+import { Modal } from "./ui";
 import "./styles/today.css";
+import "./styles/session.css";
+
+const ConnectionsView = deferredView(() => import("./components/ConnectionsView").then(m => m.ConnectionsView));
+const GuestFriendView = deferredView(() => import("./components/GuestFriendView").then(m => m.GuestFriendView));
+const GuestLedgerReport = deferredView(() => import("./components/LedgerReport").then(m => m.GuestLedgerReport));
+const GuestLedgerView = deferredView(() => import("./components/GuestLedgerView").then(m => m.GuestLedgerView));
+const GuestMeetView = deferredView(() => import("./components/GuestMeetView").then(m => m.GuestMeetView));
+const GuestPortalView = deferredView(() => import("./components/GuestPortalView").then(m => m.GuestPortalView));
+const GuestProjectView = deferredView(() => import("./components/GuestProjectView").then(m => m.GuestProjectView));
+const GuestTripCoopView = deferredView(() => import("./components/GuestTripCoopView").then(m => m.GuestTripCoopView));
+const GuestTripView = deferredView(() => import("./components/GuestTripView").then(m => m.GuestTripView));
+const GuestTripExpenseSummary = deferredView(() => import("./components/TripExpenseSummary").then(m => m.GuestTripExpenseSummary));
+const LedgerView = deferredView(() => import("./components/LedgerView").then(m => m.LedgerView));
+const LifeView = deferredView(() => import("./components/LifeView").then(m => m.LifeView));
+const ScheduleView = deferredView(() => import("./components/ScheduleView").then(m => m.ScheduleView));
+const TripsView = deferredView(() => import("./components/TripsView").then(m => m.TripsView));
+const WorkView = deferredView(() => import("./components/WorkView").then(m => m.WorkView));
+const AgentsView = deferredView(() => import("./components/AgentsView").then(m => m.AgentsView));
+
+const CABINS = { schedule: ScheduleView, work: WorkView, trips: TripsView, ledger: LedgerView, life: LifeView, connections: ConnectionsView, agents: AgentsView };
+function warmCabin(cabin: Cabin) {
+  if (cabin !== "triage") CABINS[cabin].preload();
+}
 
 const NAV: { id: Cabin; icon: (p: { size?: number }) => JSX.Element; key: string; group: "global" | "areas" | "crew" }[] = [
   { id: "triage", icon: TriageIcon, key: "navTriage", group: "global" },
@@ -57,11 +76,58 @@ const NAV: { id: Cabin; icon: (p: { size?: number }) => JSX.Element; key: string
   { id: "agents", icon: SettingsIcon, key: "navAgents", group: "crew" },
 ];
 const isCabin = (v: string): v is Cabin => NAV.some((n) => n.id === v);
+const flightHash = /^#trips\?notice=(wp\.[\w-]{32}|dp\.[1-9]\d{0,17})$/;
 const readCabin = (): Cabin => {
+  if (flightHash.test(window.location.hash)) return "trips";
   const h = window.location.hash.replace("#", "");
+  if (h.startsWith("agents?google=")) return "agents";
   return isCabin(h) ? h : "triage";
 };
 const SPLIT_DOCK_MQ = "(min-width: 700px)";
+const DEFAULT_MOBILE_NAV: Cabin[] = ["triage", "schedule", "work", "trips"];
+
+// Closing the menu unmounts its draft. Only Done persists a navigation choice.
+function MobileNavMenu({ selected, onSave, onClose }: {
+  selected: Cabin[];
+  onSave: (next: Cabin[]) => void;
+  onClose: () => void;
+}) {
+  const { t, cabin, go } = useApp();
+  const [draft, setDraft] = useState<Cabin[] | null>(null);
+  const full = draft?.length === DEFAULT_MOBILE_NAV.length;
+  const toggle = (id: Cabin) => {
+    if (!draft) {
+      onClose();
+      go(id);
+    } else if (draft.includes(id)) {
+      setDraft(draft.filter((item) => item !== id));
+    } else if (!full) {
+      setDraft([...draft, id]);
+    }
+  };
+  return (
+    <div id="mobile-nav-menu" className="today-mobile-menu" role="dialog" aria-label={t("todayMore")} tabIndex={-1}>
+      <div className="today-mobile-menu-head">
+        <strong>{t(draft ? "todayCustomizeHint" : "todayMore")}</strong>
+        <button type="button" className="btn sm" disabled={!!draft && !full}
+          onClick={() => {
+            if (!draft) setDraft(selected);
+            else if (full) { onSave(draft); setDraft(null); }
+          }}>
+          {t(draft ? "todayDone" : "todayCustomize")}
+        </button>
+      </div>
+      <div className="today-mobile-menu-grid">
+        {NAV.filter((n) => draft || !selected.includes(n.id)).map((n) => (
+          <button key={n.id} type="button" aria-current={!draft && cabin === n.id ? "page" : undefined}
+            aria-pressed={draft?.includes(n.id)} disabled={full && !draft?.includes(n.id)} onClick={() => toggle(n.id)}>
+            <n.icon size={18} /><span>{t(n.key)}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 // A report link must never boot the account, its offline state, or its live stream.
 const reportToken = () => new URLSearchParams(window.location.hash.slice(1)).get("ledger_report");
@@ -77,6 +143,7 @@ export default function App() {
 }
 
 function OrbitApp() {
+  const temporaryDevice = useSyncExternalStore(subscribeDevicePrivacy, isTemporaryDevice);
   const query = useMemo(() => new URLSearchParams(window.location.search), []);
   const meetToken = query.get("meet");
   const tripToken = query.get("trip");
@@ -88,9 +155,63 @@ function OrbitApp() {
   const [friendToken, setFriendToken] = useState<string | null>(() => query.get("friend"));
   const friendBindToken = query.get("bind") || "";
   const friendInviteCode = query.get("invite") || "";
-  const [boot, setBoot] = useState<"loading" | "login" | "ready">("loading");
+  const [boot, setBoot] = useState<"loading" | "login" | "ready" | "unavailable" | "changed">("loading");
+  const [signOutStep, setSignOutStep] = useState<"drafts" | "failed" | "busy" | null>(null);
+  const signOutPending = useRef(false);
+  const sessionEpoch = useRef(currentOfflineEpoch());
   const [state, setState] = useState<AppState | null>(null);
   const agentPage = useRef<ActiveAgentPage | null>(null);
+  const committedState = useRef<AppState | null>(null);
+  useLayoutEffect(() => {
+    committedState.current = state;
+    return () => { committedState.current = null; };
+  }, [state]);
+  const drafts = useMemo<WorkspaceDrafts>(() => ({
+    peerProposals: new Map(),
+    ledger: new Map(), debt: new Map(), trip: new Map(), itinerary: new Map(), task: new Map(), taskDetails: new Map(), taskWrites: new Map(), creations: new CreationAttempts(state?.user.id),
+  }), [state?.user.id]);
+  useLayoutEffect(() => {
+    if (!state) return;
+    // Discard revoked scopes even if their form is not mounted.
+    for (const [name, slot] of drafts.peerProposals) {
+      const grant = state.delegation?.shared_with_me.find(p => p.username === name);
+      if (!grant?.allow_propose || !grant.version || grant.version !== slot.version ||
+          grant.timezone.tz !== slot.hostZone || state.timezones.home.tz !== slot.viewerZone) {
+        drafts.peerProposals.delete(name);
+      }
+    }
+    const editable = new Set(state.ledgers?.filter(b => b.kind !== "debt" && canWriteLedger(b, state)).map(b => b.id));
+    clearLedgerTabs(isTemporaryDevice() ? undefined : editable);
+    for (const [id, slot] of drafts.ledger) {
+      if (editable.has(id)) continue;
+      drafts.ledger.delete(id);
+      const scan = slot.value.recognition;
+      if (scan?.state === "reading") scan.controller.abort();
+    }
+    for (const id of drafts.debt.keys()) {
+      const book = state.ledgers?.find(b => b.id === id && b.kind === "debt");
+      if (!book?.is_owner && !book?.participants.some(p => p.user_id === state.user.id && p.role === "editor")) drafts.debt.delete(id);
+    }
+    for (const id of drafts.trip.keys()) {
+      if (!state.projects.some(p => p.id === id && p.role !== "viewer")) drafts.trip.delete(id);
+    }
+    for (const [key, entry] of drafts.itinerary) {
+      if (!state.projects.some(p => p.id === entry.tripId && p.domain === "trip" && p.role !== "viewer")) {
+        drafts.itinerary.delete(key);
+      }
+    }
+    for (const [id, entry] of drafts.taskDetails) {
+      if (!state.tasks.some(task => task.id === id && task.project_id === entry.projectId) ||
+          (entry.projectId !== null && !state.projects.some(p => p.id === entry.projectId && p.role !== "viewer"))) {
+        drafts.taskDetails.delete(id);
+      }
+    }
+    for (const [key, entry] of drafts.task) {
+      const project = state.projects.find(p => p.id === entry.projectId);
+      if (!project || project.role === "viewer" ||
+          (entry.milestoneId != null && !project.milestones?.some(m => m.id === entry.milestoneId))) drafts.task.delete(key);
+    }
+  }, [drafts, state]);
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
   const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("orbit.theme") as Theme) || "light");
   const skin = useSkin();
@@ -99,34 +220,52 @@ function OrbitApp() {
   const [cabin, setCabin] = useState<Cabin>(readCabin);
   const [scheduleDate, setScheduleDateState] = useState<string>("");
   const [calendarTool, setCalendarTool] = useState<CalendarTool | null>(null);
+  const [pendingRecord, setPendingRecord] = useState<PendingRecord>();
+  const [flightClick, setFlightClick] = useState<{ notice: string; refreshed?: boolean } | undefined>(() => {
+    const notice = flightHash.exec(window.location.hash)?.[1];
+    return notice ? { notice } : undefined;
+  });
+  useLayoutEffect(() => {
+    if (flightHash.test(window.location.hash)) window.history.replaceState(null, "", "#trips");
+  }, []);
+  const consumeRecord = useCallback((target: PendingRecord) => {
+    setPendingRecord(current => current === target ? undefined : current);
+  }, []);
+  useEffect(() => {
+    if (pendingRecord && pendingRecord.cabin !== cabin) consumeRecord(pendingRecord);
+    if (cabin !== "schedule") setCalendarTool(null);
+  }, [cabin, pendingRecord, consumeRecord]);
   const [focusMessage, setFocusMessage] = useState<number>();
   const [hideSamples, setHideSamples] = useUiState(state?.user.id, "today.hideSamples", false);
   const [dockOpen, setDockOpen] = useState(false);
-  const [dockMode, setDockMode] = useUiState<"router" | "direct" | "roundtable">(state?.user.id, "dock.mode", "router");
-  const [dockTarget, setDockTarget] = useUiState<string>(state?.user.id, "dock.target", "scout");
+  const [dockReady, setDockReady] = useState(false);
+  const closeDock = useCallback(() => setDockOpen(false), []);
+  const [dockMode, setDockMode] = useState<"router" | "direct" | "roundtable">("router");
+  const [dockTarget, setDockTarget] = useState<string>(ASSISTANT_SLUG);
   const [ritual, setRitual] = useState<"kickoff" | "shutdown" | null>(null);
   const [quickImportOpen, setQuickImportOpen] = useState(false);
   const [quickImportInit, setQuickImportInit] = useState<QuickIngestInitial | null>(null);
-  const [pasteDraft, setPasteDraft] = useState<{ tripId: number; draft: BookingDraft } | null>(null);
+  // On desktop the dock remains mounted behind Quick Import. Invalidate
+  // any old take before the overlay can edit or submit that same draft.
+  useLayoutEffect(() => {
+    if (quickImportOpen) cancelDictation();
+  }, [quickImportOpen, quickImportInit]);
   const [syncedAt,setSyncedAt] = useState(0);
+  const [updateReady, setUpdateReady] = useState(false);
   const [offline, setOffline] = useState<boolean>(() => typeof navigator !== "undefined" && navigator.onLine === false);
   const [palette, setPalette] = useState(false);
-  const [mobileNav, setMobileNav] = useUiState<Cabin[]>(state?.user.id, "mobile.nav", ["triage", "schedule", "work", "trips"]);
-  const [mobileMore, setMobileMore] = useState(false);
-  const [navEditing, setNavEditing] = useState(false);
-  const [navDraft, setNavDraft] = useState<Cabin[]>([]);
+  const [mobileNav, setMobileNav] = useUiState<Cabin[]>(state?.user.id, "mobile.nav", DEFAULT_MOBILE_NAV);
+  const [phoneMenu, setPhoneMenu] = useState<"top" | "bottom" | null>(null);
+  const topMenuOpen = phoneMenu === "top";
+  const mobileMore = phoneMenu === "bottom";
+  const bottomBarsRef = useRef<HTMLDivElement>(null);
   const [trashOpen, setTrashOpen] = useState(false);
   const [trashCabin, setTrashCabin] = useState<Cabin | "all">("all");
   const [releasesOpen, setReleasesOpen] = useState(false);
   const [seenRelease, setSeenRelease] = useState<string>(() => {
     try { return localStorage.getItem(SEEN_RELEASE_KEY) || ""; } catch { return ""; }
   });
-  const [seenMsgId, setSeenMsgId] = useState<number>(() => {
-    try {
-      const raw = localStorage.getItem("orbit.seen_msg_id");
-      return raw !== null ? Number(raw) || 0 : -1;
-    } catch { return -1; }
-  });
+  const [seenMsgId, setSeenMsgId] = useState(-1);
   const [toastState, setToastState] = useState<({ msg: string } & ToastOpts) | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const [desktop, setDesktop] = useState(() => window.matchMedia(SPLIT_DOCK_MQ).matches);
@@ -139,10 +278,17 @@ function OrbitApp() {
   }, []);
   const suspended = useRef(false);
   const rev = useRef(-1);
+  const workspace = useRef<ReturnType<typeof watchWorkspace>>();
   const userId = useRef<number | null>(null);
   const stateRequest = useRef(0);
-  const prefMutationSeq = useRef(0);
-  const pendingSkinRef = useRef<Skin | null>(null);
+  const preferences = useRef<PreferenceSync>();
+  const prefRevision = useRef(0);
+  const syncAppearance = useCallback((user: UserInfo) => {
+    setLocale(user.locale);
+    setTheme(user.theme);
+    const pinned = getDeviceSkinPin();
+    applySkinDom(pinned ?? user.skin ?? "companion", user.theme, pinned ? undefined : user.minimal_tone);
+  }, []);
   const schedDateRef = useRef("");
   const cabinHistoryRef = useRef<Cabin[]>([]);
   const endedTripRef = useRef<string>("");
@@ -150,7 +296,6 @@ function OrbitApp() {
   const midnightReloadRef = useRef<string>("");
   const [edgeDragPx, setEdgeDragPx] = useState(0);
   const [mainScrolled, setMainScrolled] = useState(false);
-  const [topMenuOpen, setTopMenuOpen] = useState(false);
   const topMenuRef = useRef<HTMLDivElement>(null);
   const nowMs = useNowTick();
 
@@ -159,39 +304,49 @@ function OrbitApp() {
 
   useEffect(() => {
     document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
-    localStorage.setItem("orbit.locale", locale);
+    try { localStorage.setItem("orbit.locale", locale); } catch { /* session only */ }
   }, [locale]);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     document.documentElement.dataset.skin = skin;
     document.documentElement.dataset.minimalTone = minimalTone;
     document.documentElement.style.backgroundColor = "";
-    localStorage.setItem("orbit.theme", theme);
+    try { localStorage.setItem("orbit.theme", theme); } catch { /* session only */ }
     syncThemeChrome(theme, skin, minimalTone);
   }, [theme, skin, minimalTone]);
   useEffect(() => {
-    setTopMenuOpen(false);
+    setPhoneMenu(null);
     setMainScrolled(false);
   }, [cabin]);
   useEffect(() => {
-    if (!topMenuOpen) return;
+    if (!phoneMenu) return;
+    const container = phoneMenu === "top" ? topMenuRef.current : bottomBarsRef.current;
+    const mobile = window.matchMedia("(max-width: 639px)");
+    const close = () => setPhoneMenu(null);
     const onDown = (e: PointerEvent) => {
-      if (!topMenuRef.current?.contains(e.target as Node)) setTopMenuOpen(false);
+      if (!container?.contains(e.target as Node)) close();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setTopMenuOpen(false);
+      if (e.key !== "Escape") return;
+      close();
+      container?.querySelector<HTMLButtonElement>(phoneMenu === "top" ? ".topbar-more-btn" : ".bottom-dock button[aria-expanded]")?.focus();
     };
+    if (phoneMenu === "bottom") container?.querySelector<HTMLElement>("#mobile-nav-menu")?.focus({ preventScroll: true });
+    mobile.addEventListener("change", close);
     document.addEventListener("pointerdown", onDown);
     document.addEventListener("keydown", onKey);
     return () => {
+      mobile.removeEventListener("change", close);
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [topMenuOpen]);
+  }, [phoneMenu]);
   useEffect(() => {
-    registerPwaInstallListener();
     void syncDevicePrivacy();
-    localStorage.removeItem("orbit.offline_snapshot");
+    try {
+      localStorage.removeItem("orbit.offline_snapshot");
+      localStorage.removeItem("orbit.seen_msg_id");
+    } catch { /* device storage unavailable */ }
     const prof = detectDeviceProfile();
     document.documentElement.dataset.platform = prof.platform;
     const syncForm = () => {
@@ -222,6 +377,36 @@ function OrbitApp() {
     };
   }, [toastState]);
 
+  // A growing draft and the on-screen keyboard both move the top of the
+  // composer. Keep the toast clear of the send modes and stop button.
+  const toastRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const notice = toastRef.current;
+    if (!toastState || !notice || desktop || !dockOpen || quickImportOpen) return;
+    const composer = document.querySelector('.copilot-shell[data-state="open"] .dock-composer');
+    if (!composer) return;
+    const vv = window.visualViewport;
+    const place = () => {
+      const top = composer.getBoundingClientRect().top - notice.offsetHeight - 10;
+      notice.style.top = Math.max((vv?.offsetTop || 0) + 4, top) + "px";
+      notice.style.bottom = "auto";
+    };
+    place();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    observer?.observe(composer);
+    observer?.observe(notice);
+    vv?.addEventListener("resize", place);
+    vv?.addEventListener("scroll", place);
+    return () => {
+      observer?.disconnect();
+      vv?.removeEventListener("resize", place);
+      vv?.removeEventListener("scroll", place);
+      notice.style.removeProperty("top");
+      notice.style.removeProperty("bottom");
+    };
+  }, [toastState, desktop, dockOpen, quickImportOpen]);
+
+  // Keep changes discoverable without interrupting a deep link.
   const hasUnreadRelease = seenRelease !== CURRENT_VERSION;
   const markReleaseSeen = useCallback(() => {
     setSeenRelease(CURRENT_VERSION);
@@ -229,19 +414,10 @@ function OrbitApp() {
   }, []);
   const openReleases = useCallback(() => {
     setReleasesOpen(true);
-    markReleaseSeen();
-  }, [markReleaseSeen]);
+  }, []);
   const closeReleases = useCallback(() => {
     setReleasesOpen(false);
-    markReleaseSeen();
-  }, [markReleaseSeen]);
-
-  useEffect(() => {
-    if (boot !== "ready" || !state) return;
-    if (seenRelease !== CURRENT_VERSION && !navigator.webdriver) {
-      setReleasesOpen(true);
-    }
-  }, [boot, state, seenRelease]);
+  }, []);
 
   // Sync home-screen PWA icon badge count (iOS 16.4+, Android, Desktop)
   useEffect(() => { if (!dockOpen) setFocusMessage(undefined); }, [dockOpen]);
@@ -253,7 +429,9 @@ function OrbitApp() {
       clearAppBadge?: () => Promise<void>;
     };
     try {
-      if (pendingCount > 0 && typeof nav.setAppBadge === "function") {
+      if (isTemporaryDevice()) {
+        void nav.clearAppBadge?.().catch(() => undefined);
+      } else if (pendingCount > 0 && typeof nav.setAppBadge === "function") {
         void nav.setAppBadge(pendingCount).catch(() => undefined);
       } else if (pendingCount === 0 && typeof nav.clearAppBadge === "function") {
         void nav.clearAppBadge().catch(() => undefined);
@@ -268,17 +446,33 @@ function OrbitApp() {
     if (boot !== "ready") return;
     const params = new URLSearchParams(window.location.search);
     if (params.get("shared") === "1") {
+      const delivery = params.get("delivery");
+      const error = params.get("share_error");
+      params.delete("share_error");
+      params.delete("delivery");
       params.delete("shared");
       const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
       window.history.replaceState({}, "", nextUrl);
-      fetch("/__orbit_share_inbox__")
+      if (error) {
+        const errors = new Map<string, Parameters<typeof t>[0]>([
+          ["multiple", "shareOneAttachment"], ["temporary", "inputTemporaryNoUpload"], ["format", "chatFileFormat"],
+          ["empty", "tripVaultErrorEmpty"], ["image", "tripVaultErrorImageSize"], ["pdf", "tripVaultErrorPdfSize"],
+        ]);
+        toast(t(errors.get(error) ?? "shareInboxMissing"));
+        return;
+      }
+      const recipient = userId.current;
+      const epoch = currentOfflineEpoch();
+      fetch("/__orbit_share_inbox__?delivery=" + encodeURIComponent(delivery ?? ""), { headers: { "X-Orbit-Share-Owner": String(recipient) } })
         .then((r) => (r.status === 200 ? r.json() : null))
+        .catch(() => null)
         .then((data: { text?: string; filename?: string; image_data_url?: string } | null) => {
-          setQuickImportInit(data ? { text: data.text, filename: data.filename, imageDataUrl: data.image_data_url } : null);
-          setQuickImportOpen(true);
-        })
-        .catch(() => {
-          setQuickImportInit(null);
+          if (userId.current !== recipient || currentOfflineEpoch() !== epoch) return;
+          if (!data) {
+            toast(t("shareInboxMissing"));
+            return;
+          }
+          setQuickImportInit({ text: data.text, filename: data.filename, imageDataUrl: data.image_data_url });
           setQuickImportOpen(true);
         });
     } else if (params.get("quick_import") === "1") {
@@ -289,14 +483,24 @@ function OrbitApp() {
       setQuickImportOpen(true);
     }
 
-  }, [boot]);
+  }, [boot, toast, t]);
 
-  // Keep notification targets even before login; a mounted trip view consumes them once.
+  // A click from a worker must still belong to this tab's authenticated account.
   useEffect(() => {
-    if (!("serviceWorker" in navigator)) return;
-    const onSwMsg = (ev: MessageEvent) => {
-      const data = ev.data as { type?: string; url?: string } | null;
-      if (data?.type !== "ORBIT_NAV" || !data.url) return;
+    const onSwMsg = (event: Event) => {
+      const ev = event as MessageEvent;
+      const data = ev.data as { type?: string; url?: string; owner?: number; notice?: string } | null;
+      if (data?.type !== "ORBIT_NAV" && data?.type !== "ORBIT_NAV_PROBE") return;
+      const ready = boot === "ready" && !!userId.current && !signOutPending.current && !isTemporaryDevice()
+        && sessionEpoch.current === currentOfflineEpoch() && reportToken() === null
+        && !meetToken && !tripToken && !tripExpensesToken && !tripCoopToken && !portalToken
+        && !ledgerToken && !projectToken && !friendToken;
+      if (data.type === "ORBIT_NAV_PROBE") {
+        // Reply only to the probing worker over its one-use private port.
+        ev.ports[0]?.postMessage(ready ? userId.current : null);
+        return;
+      }
+      if (!ready || !data.url || !data.owner || data.owner !== userId.current) return;
       let target: URL;
       try { target = new URL(data.url, window.location.origin); } catch { return; }
       if (target.origin !== window.location.origin) return;
@@ -304,79 +508,189 @@ function OrbitApp() {
       if (!isCabin(cabin)) return;
       const current = new URL(window.location.href);
       const reminder = target.searchParams.get("trip_reminder");
+      current.searchParams.delete("trip_reminder");
       if (cabin === "trips" && reminder !== null) current.searchParams.set("trip_reminder", reminder);
       current.hash = cabin;
       window.history.replaceState(window.history.state, "", `${current.pathname}${current.search}${current.hash}`);
+      setFlightClick(cabin === "trips" && data.notice && flightHash.test("#trips?notice=" + data.notice)
+        ? { notice: data.notice } : undefined);
+      if (!window.matchMedia(SPLIT_DOCK_MQ).matches) setDockOpen(false);
       setCabin(cabin);
       if (cabin === "trips" && reminder !== null) window.dispatchEvent(new Event("orbit:trip-reminder"));
     };
-    navigator.serviceWorker.addEventListener("message", onSwMsg);
-    return () => navigator.serviceWorker.removeEventListener("message", onSwMsg);
-  }, []);
+    navigator.serviceWorker?.addEventListener("message", onSwMsg);
+    window.addEventListener("orbit:direct-click", onSwMsg);
+    return () => {
+      navigator.serviceWorker?.removeEventListener("message", onSwMsg);
+      window.removeEventListener("orbit:direct-click", onSwMsg);
+    };
+  }, [boot, meetToken, tripToken, tripExpensesToken, tripCoopToken, portalToken, ledgerToken, projectToken, friendToken]);
 
-  const clearSession = useCallback(() => {
+  const clearSession = useCallback((next: "login" | "changed" = "login") => {
     try {
       for (let i = sessionStorage.length - 1; i >= 0; i--) {
         const k = sessionStorage.key(i);
-        if (k && (k.startsWith("orbit.trip_pack.") || k.startsWith("orbit.chat.retry."))) sessionStorage.removeItem(k);
+        if (k && /^orbit\.(trip_pack\.|chat\.retry\.|focus_|open_trip_share|trip_coop_code\.)/.test(k)) sessionStorage.removeItem(k);
       }
     } catch { /* ignore */ }
     userId.current = null;
+    setPushOwner(0);
+    preferences.current?.cancel();
+    preferences.current = undefined;
     setSyncedAt(0);
     clearPrivateUi();
-    clearEphemeralDrafts();
+    forgetDraftMemory();
+    setSeenMsgId(-1);
+    setSignOutStep(null);
+    signOutPending.current = false;
+    setDockMode("router");
+    setDockTarget(ASSISTANT_SLUG);
+    setFocusMessage(undefined);
+    agentPage.current = null;
+    void navigator.clearAppBadge?.().catch(() => undefined);
     stateRequest.current++;
     schedDateRef.current = "";
     setCsrf("");
     setScheduleDateState("");
+    setPhoneMenu(null);
+    setPendingRecord(undefined);
+    setCalendarTool(null);
+    setQuickImportInit(null);
+    setQuickImportOpen(false);
+    setTrashOpen(false);
+    setReleasesOpen(false);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = null;
+    setToastState(null);
+    cabinHistoryRef.current = [];
+    endedTripRef.current = "";
+    midnightReloadRef.current = "";
+    suspended.current = false;
     setDockOpen(false);
     setRitual(null);
-    setPasteDraft(null);
     setPalette(false);
     setOffline(false);
+    setFlightClick(undefined);
     setState(null);
-    setBoot("login");
+    setBoot(next);
   }, []);
+
+  // A cookie is shared across tabs. An older page must not mix pre-switch UI
+  // (including an open draft) with the new account's replies or workspace.
+  useEffect(() => {
+    const checkSession = () => {
+      if (sessionEpoch.current === currentOfflineEpoch()) return;
+      sessionEpoch.current = currentOfflineEpoch();
+      let signedIn = false;
+      try { signedIn = !!localStorage.getItem(ACCOUNT_EPOCH)?.startsWith("in."); } catch { /* unavailable */ }
+      clearLedgerTabs();
+      if (userId.current !== null || signedIn) clearSession(signedIn ? "changed" : "login");
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === ACCOUNT_EPOCH || event.key === null) checkSession();
+      if (event.key === "orbit.device.no-cache" && isTemporaryDevice()) clearLedgerTabs();
+    };
+    const invalidated = (event: Event) => {
+      sessionEpoch.current = currentOfflineEpoch();
+      clearSession((event as CustomEvent).detail.expired ? "login" : "changed");
+    };
+    window.addEventListener(SESSION_INVALIDATED, invalidated);
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("pageshow", checkSession);
+    document.addEventListener("visibilitychange", checkSession);
+    return () => {
+      window.removeEventListener(SESSION_INVALIDATED, invalidated);
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("pageshow", checkSession);
+      document.removeEventListener("visibilitychange", checkSession);
+    };
+  }, [clearSession]);
 
   const reload = useCallback(async (overrideDate?: string) => {
     if (userId.current === null) return;
     const request = ++stateRequest.current;
+    const version = prefRevision.current;
     const targetDate = overrideDate !== undefined ? overrideDate : schedDateRef.current;
     const qs = targetDate ? `?schedule_date=${encodeURIComponent(targetDate)}` : "";
     try {
       const next = await api<AppState>(`/api/state${qs}`);
       if (request !== stateRequest.current) return;
       if (next.user.id !== userId.current) {
-        clearSession();
+        void clearAllOfflineCaches(false);
+        clearSession("changed");
         return;
       }
+      // A background read or a late response for a different day cannot
+      // clear the retry state for this one. Only the accepted workspace can.
+      const received = Date.now();
+      const cachedAt = workspaceSnapshotTime(next);
+      if (cachedAt === undefined) recheckNotices();
+      setSyncedAt(cachedAt ?? received);
+      setOffline(cachedAt !== undefined || navigator.onLine === false);
       rev.current = next.revision;
-      lastReloadAtRef.current = Date.now();
-      setState(next);
-      if (next.user.skin && !getDeviceSkinPin() && pendingSkinRef.current === null) {
-        applySkinDom(next.user.skin, next.user.theme, next.user.minimal_tone);
-      } else if (next.user.minimal_tone) {
-        applySkinDom(getDeviceSkinPin() || next.user.skin || skin, next.user.theme, next.user.minimal_tone);
+      lastReloadAtRef.current = received;
+      setState(previous => ({
+        ...next, focus_timer: mergeClock(previous?.user.id === next.user.id ? previous.focus_timer : undefined, next.focus_timer, received),
+      }));
+      setBoot("ready");
+      // An older workspace response can arrive after a settings receipt.
+      if (version === prefRevision.current && preferences.current) {
+        preferences.current.refresh(next.user);
+        syncAppearance(preferences.current.current);
       }
     } catch (e) {
       if (request !== stateRequest.current) return;
       if (e instanceof ApiError && e.status === 401) {
-        void clearAllOfflineCaches();
         clearSession();
       } else {
+        setBoot(status => status === "loading" ? "unavailable" : status);
         setOffline(true);
       }
     }
-  }, [clearSession]);
+  }, [clearSession, syncAppearance]);
+
+  // Resolve again in the receiving tab, including after a cold launch. Only
+  // focus a matching revision, never a rebooked flight with a recycled ID.
+  useEffect(() => {
+    if (!flightClick || boot === "loading") return;
+    if (boot !== "ready" || cabin !== "trips" || !state || isTemporaryDevice()) {
+      setFlightClick(undefined);
+      return;
+    }
+    const owner = state.user.id;
+    let live = true;
+    const current = () => live && owner === userId.current && !signOutPending.current &&
+      sessionEpoch.current === currentOfflineEpoch() && !isTemporaryDevice();
+    const unavailable = () => {
+      if (!current()) return;
+      setFlightClick(undefined);
+      toast(t("flightNoticeUnavailable"));
+    };
+    void api<{ owner: number; flight?: FlightNotice }>("/api/pwa/push/resolve", "GET", undefined,
+      { "X-Orbit-Notice": flightClick.notice }, AbortSignal.timeout?.(12000))
+      .then(async result => {
+        if (!current()) return;
+        const f = result.flight;
+        if (result.owner !== owner || !f || !f.version) return unavailable();
+        if (!state.trip_items.some(it => it.project_id === f.project_id && it.id === f.item_id && it.version === f.version)) {
+          if (flightClick.refreshed) return unavailable();
+          await reload();
+          setFlightClick(previous => previous === flightClick ? { ...previous, refreshed: true } : previous);
+          return;
+        }
+        setFlightClick(undefined);
+        setPendingRecord({ cabin: "trips", id: f.project_id, itemId: f.item_id, flight: f, userId: owner });
+      }).catch(unavailable);
+    return () => { live = false; };
+  }, [flightClick, boot, cabin, state, toast, t, reload]);
 
   const nextTriageWake = (state?.snoozed ?? []).reduce<number | null>((earliest, item) => item.wake_at !== null && (earliest === null || item.wake_at < earliest) ? item.wake_at : earliest, null);
   useEffect(() => {
     if (boot !== "ready" || nextTriageWake === null) return;
-    const refreshIfDue = () => { if (Date.now() >= nextTriageWake * 1000) void reload(); };
-    const timer = window.setTimeout(() => void reload(), Math.max(1000, Math.min(2147483647, nextTriageWake * 1000 - Date.now() + 500)));
-    document.addEventListener("visibilitychange", refreshIfDue);
-    return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", refreshIfDue); };
-  }, [boot, nextTriageWake, reload]);
+    const timer = window.setTimeout(() => void workspace.current?.refresh(),
+      Math.max(1000, Math.min(2147483647, nextTriageWake * 1000 - Date.now() + 500)));
+    return () => window.clearTimeout(timer);
+  }, [boot, nextTriageWake]);
 
   const setScheduleDate = useCallback((d: string) => {
     schedDateRef.current = d;
@@ -385,102 +699,107 @@ function OrbitApp() {
   }, [reload]);
 
   const run = useCallback(async <T,>(task: () => Promise<T>): Promise<T | undefined> => {
+    const epoch = currentOfflineEpoch();
     try {
       const out = await task();
+      if (epoch !== currentOfflineEpoch()) return undefined;
       await reload();
-      return out;
+      return epoch === currentOfflineEpoch() ? out : undefined;
     } catch (e) {
-      toast(e instanceof ApiError && e.status === 403 ? t("readOnly") : t("actionFailed"));
+      if (epoch === currentOfflineEpoch() && userId.current !== null) {
+        if (e instanceof ApiError && e.status === 412 && e.message === "setting changed") {
+          toast(t("settingsConflict"));
+          await reload();
+        } else if (e instanceof ApiError && e.status === 409 && e.message === "project members changed") {
+          toast(t("tripReviewRoster"));
+          await reload();
+        } else if (e instanceof CreationError) toast(t(e.key), { dismissOnAction: true });
+        else toast(t(e instanceof ApiError && e.status === 403 ? "readOnly" : "actionFailed"));
+      }
       return undefined;
     }
   }, [reload, toast, t]);
 
   const enter = useCallback((user: UserInfo, csrf: string) => {
+    setBoot("loading");
     setCsrf(csrf);
+    sessionEpoch.current = currentOfflineEpoch();
     userId.current = user.id;
+    setPushOwner(user.id);
+    try {
+      const seen = isTemporaryDevice() ? null : localStorage.getItem("orbit.seen_msg_id." + user.id);
+      setSeenMsgId(seen === null ? -1 : Number(seen) || 0);
+    } catch { setSeenMsgId(-1); }
     void saveApiJsonSnapshot("/api/me", { user, csrf });
-    setLocale(user.locale);
-    setTheme(user.theme);
-    if (user.skin && !getDeviceSkinPin()) {
-      applySkinDom(user.skin, user.theme, user.minimal_tone);
-    } else if (user.minimal_tone) {
-      applySkinDom(getDeviceSkinPin() || user.skin || skin, user.theme, user.minimal_tone);
-    }
+    preferences.current?.cancel();
+    preferences.current = new PreferenceSync(user);
+    syncAppearance(user);
+    warmCabin(readCabin());
     if (window.location.search.includes("invite=") && !window.location.search.includes("friend=")) {
       const clean = new URL(window.location.href);
       clean.searchParams.delete("invite");
       window.history.replaceState({}, "", `${clean.pathname}${clean.search}${clean.hash}`);
     }
-    void reload().then(() => { if (userId.current === user.id) setBoot("ready"); });
-  }, [reload]);
+    void reload();
+    CopilotDock.preload();
+  }, [reload, syncAppearance]);
 
   useEffect(() => {
     if (!state) return;
     const maxId = state.messages.reduce((mx, m) => (m.id > mx ? m.id : mx), 0);
-    if (seenMsgId < 0 || (dockOpen && maxId > seenMsgId)) {
+    if (seenMsgId < 0 || (dockOpen && dockReady && maxId > seenMsgId)) {
       setSeenMsgId(maxId);
-      try { localStorage.setItem("orbit.seen_msg_id", String(maxId)); } catch { /* ignore */ }
+      try { if (!isTemporaryDevice()) localStorage.setItem("orbit.seen_msg_id." + state.user.id, String(maxId)); } catch { /* ignore */ }
     }
-  }, [state, dockOpen, seenMsgId]);
+  }, [state, dockOpen, dockReady, seenMsgId]);
 
   useEffect(() => {
-    if (tripExpensesToken !== null || tripToken !== null || meetToken || portalToken !== null || ledgerToken !== null || projectToken !== null) return;
+    if (tripExpensesToken !== null || tripCoopToken !== null || tripToken !== null || meetToken || portalToken !== null || ledgerToken !== null || projectToken !== null) return;
+    let live = true;
+    const request = stateRequest.current;
     api<{ user: UserInfo; csrf: string }>("/api/me")
-      .then((me) => enter(me.user, me.csrf))
-      .catch(() => setBoot("login"));
-  }, [enter, meetToken, tripToken, tripExpensesToken, portalToken, ledgerToken, projectToken]);
+      .then(me => {
+        if (live && request === stateRequest.current) enter(me.user, me.csrf);
+      })
+      .catch(error => {
+        if (!live || request !== stateRequest.current) return;
+        setBoot(error instanceof ApiError && error.status === 401 ? "login" : "unavailable");
+      });
+    return () => { live = false; };
+  }, [enter, meetToken, tripToken, tripCoopToken, tripExpensesToken, portalToken, ledgerToken, projectToken]);
 
   useEffect(() => {
     const onOff = () => setOffline(true);
     const onServedOffline = (event: Event) => {
-      const detail = (event as CustomEvent).detail;
-      if (detail?.path?.startsWith("/api/state")) setSyncedAt(detail.at || 0);
-      setOffline(true);
-    };
-    const onConfirmedOnline = (event: Event) => {
-      if ((event as CustomEvent).detail?.path?.startsWith("/api/state")) setSyncedAt(Date.now());
-      if (navigator.onLine !== false) setOffline(false);
-    };
-    const onBackOnline = () => {
-      setOffline(false);
-      if (userId.current !== null) void reload();
+      const path = (event as CustomEvent).detail?.path;
+      if (path?.split("?")[0] !== "/api/state") setOffline(true);
     };
     window.addEventListener("offline", onOff);
-    window.addEventListener("online", onBackOnline);
     window.addEventListener("orbit:offline-served", onServedOffline);
-    window.addEventListener("orbit:online-confirmed", onConfirmedOnline);
     return () => {
       window.removeEventListener("offline", onOff);
-      window.removeEventListener("online", onBackOnline);
       window.removeEventListener("orbit:offline-served", onServedOffline);
-      window.removeEventListener("orbit:online-confirmed", onConfirmedOnline);
     };
-  }, [reload]);
+  }, []);
 
   useEffect(() => {
-    if (boot !== "ready" || offline) return;
-    let seenBundle: number | null = null;
-    const es = new EventSource("/api/events/stream");
-    es.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data) as { revision?: number; bundle?: number };
-        if (typeof msg.bundle === "number" && msg.bundle > 0) {
-          if (seenBundle !== null && msg.bundle !== seenBundle) {
-            window.location.reload();
-            return;
-          }
-          seenBundle = msg.bundle;
-        }
-        if (msg.revision !== undefined && msg.revision !== rev.current) {
-          void reload();
-          void pullDirectNotifications();
-        }
-      } catch {
-        /* ignore malformed frame */
-      }
+    if (boot !== "ready") return;
+    const id = userId.current;
+    const epoch = sessionEpoch.current;
+    const observer = watchWorkspace({
+      current: () => id !== null && userId.current === id && currentOfflineEpoch() === epoch,
+      revision: () => rev.current,
+      lastRead: () => lastReloadAtRef.current,
+      updateReady: () => setUpdateReady(true),
+      reload,
+    });
+    workspace.current = observer;
+    return () => {
+      observer.close();
+      workspace.current = undefined;
     };
-    return () => es.close();
-  }, [boot, reload, offline]);
+  }, [boot, reload]);
+  useEffect(() => { workspace.current?.offline(offline); }, [boot, offline]);
 
   const liveState = useMemo<AppState | null>(() => {
     if (!state) return null;
@@ -511,52 +830,29 @@ function OrbitApp() {
       : state.connections;
     return {
       ...state,
+      ...(offline ? {
+        schedule: offlineSchedule(state.schedule),
+        today_schedule: state.today_schedule && offlineSchedule(state.today_schedule),
+        free_slots: [], free_slots_unchecked: true,
+      } : {}),
       travel_shield: liveTravelShield(state.travel_shield, nowMs),
       timezones: { ...state.timezones, home, secondary, team },
       projects,
       delegation,
       connections,
     };
-  }, [state, nowMs]);
+  }, [state, nowMs, offline]);
 
   useEffect(() => {
-    if (boot !== "ready" || !state) return;
+    if (boot !== "ready" || !state || offline || document.hidden) return;
     const end = state.travel_shield?.ends_at;
-    if (end && nowMs >= Date.parse(end) && endedTripRef.current !== end) {
-      endedTripRef.current = end;
-      void reload();
-      return;
-    }
     const realToday = dateIn(nowMs, state.timezones.home.tz);
-    if (realToday !== state.today && midnightReloadRef.current !== realToday) {
-      midnightReloadRef.current = realToday;
-      void reload();
-    }
-  }, [boot, state, nowMs, reload]);
-
-  useEffect(() => {
-    if (boot !== "ready") return;
-    if (navigator.onLine !== false) void pullDirectNotifications();
-    const timer = window.setInterval(() => {
-      if (navigator.onLine !== false) void pullDirectNotifications();
-    }, 18_000);
-    const onWake = () => {
-      if (navigator.onLine !== false) void pullDirectNotifications();
-      if (document.visibilityState === "hidden" || navigator.onLine === false) return;
-      if (Date.now() - lastReloadAtRef.current > 45_000) void reload();
-    };
-    document.addEventListener("visibilitychange", onWake);
-    window.addEventListener("pageshow", onWake);
-    window.addEventListener("focus", onWake);
-    window.addEventListener("online", onWake);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onWake);
-      window.removeEventListener("pageshow", onWake);
-      window.removeEventListener("focus", onWake);
-      window.removeEventListener("online", onWake);
-    };
-  }, [boot, reload]);
+    const tripEnded = !!end && nowMs >= Date.parse(end) && endedTripRef.current !== end;
+    const newDay = realToday !== state.today && midnightReloadRef.current !== realToday;
+    if (tripEnded) endedTripRef.current = end;
+    if (newDay) midnightReloadRef.current = realToday;
+    if (tripEnded || newDay) void workspace.current?.refresh();
+  }, [boot, state, nowMs, offline]);
 
   useEffect(() => {
     const onHash = () => setCabin(readCabin());
@@ -570,6 +866,11 @@ function OrbitApp() {
     const onChange = () => {
       setDesktop(mq.matches);
       if (!mq.matches) {
+        // Resizing must not unmount an open foreground call and lose its unsent draft.
+        if (document.querySelector("dialog.orbit-call[open]")) {
+          suspended.current = false;
+          return;
+        }
         setDockOpen((open) => {
           if (open) suspended.current = true;
           return false;
@@ -600,70 +901,74 @@ function OrbitApp() {
     return undefined;
   }, [dockOpen, desktop, cabin]);
 
-  const savePrefs = useCallback((body: Record<string, unknown>) => {
-    if (userId.current === null) return Promise.resolve();
-    stateRequest.current++;
-    const seq = ++prefMutationSeq.current;
-    if (typeof body.skin === "string") {
-      pendingSkinRef.current = body.skin as Skin;
-    }
-    return api("/api/me/preferences", "PATCH", body)
-      .catch(() => undefined)
-      .finally(() => {
-        if (seq === prefMutationSeq.current) {
-          pendingSkinRef.current = null;
-        }
-      });
-  }, []);
+  const savePref = useCallback((key: Parameters<PreferenceSync["save"]>[0], value: string, success?: string) => {
+    const session = preferences.current;
+    if (!session) return;
+    const zone = key === "home_timezone" || key === "secondary_timezone";
+    session.save(key, value, (saved, conflict, refreshed) => {
+      if (preferences.current !== session) return;
+      prefRevision.current++;
+      const current = session.current;
+      syncAppearance(current);
+      const message = makeT(current.locale);
+      if (conflict) toast(message("settingsConflict"));
+      else if (!saved) toast(message(zone ? "accountPrefUnknown" : "accountPrefFailed"));
+      else if (success && !getDeviceSkinPin() && current[key] === value) toast(message(success));
+      if (zone || !saved || refreshed) void reload();
+    });
+  }, [reload, syncAppearance, toast]);
+
   const toggleLang = useCallback(() => {
     const next: Locale = locale === "zh" ? "en" : "zh";
     setLocale(next);
-    void savePrefs({ locale: next });
-  }, [locale, savePrefs]);
+    savePref("locale", next);
+  }, [locale, savePref]);
   const toggleTheme = useCallback(() => {
     const next: Theme = theme === "dark" ? "light" : "dark";
     setTheme(next);
-    void savePrefs({ theme: next });
-  }, [theme, savePrefs]);
-  const setSkin = useCallback((next: Skin) => {
-    if (getDeviceSkinPin() !== null) {
-      writeDeviceSkinPin(next);
-      applySkinDom(next, theme, minimalTone);
-      if (userId.current !== null) toast(t("skinSavedDevice"));
-    } else {
-      applySkinDom(next, theme, minimalTone);
-      if (userId.current !== null) {
-        void savePrefs({ skin: next });
-        toast(t("skinSavedAccount"));
-      }
+    savePref("theme", next);
+  }, [theme, savePref]);
+  const setDeviceSkinPin = useCallback((pin: Skin | null) => {
+    writeDeviceSkinPin(pin);
+    if (getDeviceSkinPin() !== pin) {
+      toast(t("devicePrefFailed"));
+      return;
     }
-  }, [theme, minimalTone, savePrefs, toast, t]);
+    if (pin !== null) {
+      applySkinDom(pin, theme, minimalTone);
+      if (userId.current !== null) toast(t("skinSavedDevice"));
+    } else if (preferences.current) {
+      // Following the account restores its existing look; do not upload a
+      // device-only choice and overwrite the settings of every other device.
+      syncAppearance(preferences.current.current);
+      toast(t("skinFollowingAccount"));
+    }
+  }, [theme, minimalTone, syncAppearance, toast, t]);
+  const setSkin = useCallback((next: Skin) => {
+    if (getDeviceSkinPin() !== null) return setDeviceSkinPin(next);
+    applySkinDom(next, theme, minimalTone);
+    savePref("skin", next, "skinSavedAccount");
+  }, [theme, minimalTone, savePref, setDeviceSkinPin]);
   const setMinimalTone = useCallback((next: MinimalTone) => {
     applySkinDom(skin, theme, next);
-    if (userId.current !== null) {
-      void savePrefs({ minimal_tone: next });
-      toast(t("minimalToneSaved"));
-    }
-  }, [skin, theme, savePrefs, toast, t]);
+    if (getDeviceSkinPin()) {
+      try {
+        toast(t(localStorage.getItem("orbit.minimal_tone") === next ? "skinSavedDevice" : "devicePrefFailed"));
+      } catch { toast(t("devicePrefFailed")); }
+    } else savePref("minimal_tone", next, "minimalToneSaved");
+  }, [skin, theme, savePref, toast, t]);
   const toggleSkin = useCallback(() => {
     setSkin(skin === "minimal" ? "companion" : "minimal");
   }, [skin, setSkin]);
-  const setDeviceSkinPin = useCallback((pin: Skin | null) => {
-    writeDeviceSkinPin(pin);
-    if (pin !== null) {
-      applySkinDom(pin, theme, minimalTone);
-      toast(t("skinSavedDevice"));
-    } else {
-      applySkinDom(skin, theme, minimalTone);
-      void savePrefs({ skin });
-      toast(t("skinSavedAccount"));
-    }
-  }, [skin, theme, minimalTone, savePrefs, toast, t]);
   const openTrash = useCallback((cab?: Cabin | "all") => {
     setTrashCabin(cab || "all");
     setTrashOpen(true);
   }, []);
   const go = useCallback((c: Cabin) => {
+    setFlightClick(undefined);
+    // A full-screen phone conversation would cover the result. Keep a split dock open.
+    if (!window.matchMedia(SPLIT_DOCK_MQ).matches) setDockOpen(false);
+    setPendingRecord(undefined);
     setCabin((prev) => {
       if (prev !== c) {
         cabinHistoryRef.current = [...cabinHistoryRef.current.slice(-11), prev];
@@ -672,42 +977,92 @@ function OrbitApp() {
     });
     window.history.replaceState(null, "", `#${c}`);
   }, []);
+  const openRecord = useCallback((target: RecordTarget) => {
+    if (userId.current === null) return;
+    go(target.cabin);
+    setPendingRecord({ ...target, userId: userId.current });
+  }, [go]);
   const openCalendarTool = (tool: CalendarTool) => {
     setCalendarTool(tool);
     go("schedule");
   };
+  const openScheduleDay = (date: string, blockId?: number, meetingLinkId?: number) => {
+    setScheduleDate(date);
+    openCalendarTool({ date, blockId, meetingLinkId });
+  };
+  const chatJobs = useChatJobs(boot === "ready" && !offline ? state?.user.id : undefined, done => {
+    if (done.some(job => !state?.messages.some(message => message.id === job.message_id))) {
+      void workspace.current?.refresh();
+    }
+  });
   const openDock = useCallback((mode?: "router" | "direct" | "roundtable", target?: string, messageId?: number) => {
     setFocusMessage(messageId);
-    if (mode) setDockMode(mode);
-    if (target) setDockTarget(target);
+    setDockMode(mode ?? "router");
+    setDockTarget(mode === "direct" && target ? target : ASSISTANT_SLUG);
     setDockOpen(true);
+  }, []);
+  const openMailDraft = useCallback((mailId: string) => {
+    setQuickImportInit({mailId});
+    setQuickImportOpen(true);
+  }, []);
+  const openFileDraft = useCallback((fileDraftId: string) => {
+    setQuickImportInit({fileDraftId});
+    setQuickImportOpen(true);
   }, []);
   const openQuickImport = useCallback(() => {
     setQuickImportInit(null);
     setQuickImportOpen(true);
   }, []);
-  const setSecondary = useCallback((tz: string) => { void api("/api/me/preferences", "PATCH", { secondary_timezone: tz }).then(() => reload()); }, [reload]);
-  const setHome = useCallback((tz: string) => { void api("/api/me/preferences", "PATCH", { home_timezone: tz }).then(() => reload()); }, [reload]);
-  const logout = async () => {
-    await api("/api/auth/logout", "POST").catch(() => undefined);
+  const setSecondary = useCallback((tz: string) => savePref("secondary_timezone", tz), [savePref]);
+  const setHome = useCallback((tz: string) => savePref("home_timezone", tz), [savePref]);
+  const logout = async (confirmed = false) => {
     const id = userId.current;
-    if (id !== null && !isTemporaryDevice()) await clearPrivateInbox(id).catch(() => undefined);
-    await clearAllOfflineCaches();
-    clearSession();
+    const epoch = currentOfflineEpoch();
+    if (id === null || signOutPending.current) return;
+    signOutPending.current = true;
+    try {
+      if (!confirmed && (drafts.peerProposals.size || drafts.taskWrites.size || drafts.taskDetails.size || drafts.task.size || drafts.trip.size || drafts.itinerary.size || drafts.ledger.size || drafts.debt.size ||
+          state?.ledgers?.some(book => hasLedgerTab(book.id)) || await hasPrivateDrafts(id).catch(() => true))) {
+        if (epoch === currentOfflineEpoch()) setSignOutStep("drafts");
+        return;
+      }
+      if (epoch !== currentOfflineEpoch()) return;
+      setSignOutStep("busy");
+      await api("/api/auth/logout", "POST", undefined, pushLogoutHeaders());
+      if (epoch !== currentOfflineEpoch()) return;
+      void forgetPushDevice();
+      clearSession();
+      await Promise.all([
+        clearAllOfflineCaches(),
+        !isTemporaryDevice() && clearPrivateInbox(id).catch(() => undefined),
+      ]);
+    } catch {
+      // An interrupted request may not have reached the server. Keep drafts
+      // intact and avoid implying the cookie is gone until confirmed.
+      if (userId.current === id && epoch === currentOfflineEpoch()) setSignOutStep("failed");
+    } finally {
+      signOutPending.current = false;
+    }
   };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (e.altKey && e.key.toLowerCase() === "l") { e.preventDefault(); toggleLang(); }
-      else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette(true); }
-      else if (e.key === "Escape") setPalette(false);
+      else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (document.querySelector('dialog[open]')) { e.preventDefault(); return; }
+        if (document.querySelector('.scrim:not(.top), .modal[aria-modal="true"]')) return;
+        e.preventDefault();
+        setPhoneMenu(null);
+        setPalette(true);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [toggleLang]);
 
   useEffect(() => {
-    const anyOverlay = dockOpen || palette || trashOpen || releasesOpen || Boolean(ritual) || quickImportOpen || Boolean(pasteDraft);
+    const anyOverlay = dockOpen || palette || trashOpen || releasesOpen || Boolean(ritual) || quickImportOpen;
     if (boot !== "ready" || anyOverlay) {
       setEdgeDragPx(0);
       return;
@@ -784,11 +1139,11 @@ function OrbitApp() {
       window.removeEventListener("touchend", onEnd);
       window.removeEventListener("touchcancel", onEnd);
     };
-  }, [boot, dockOpen, palette, trashOpen, releasesOpen, ritual, quickImportOpen, pasteDraft]);
+  }, [boot, dockOpen, palette, trashOpen, releasesOpen, ritual, quickImportOpen]);
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (boot !== "ready" || !state) return;
+      if (boot !== "ready" || !state || e.defaultPrevented || document.querySelector('[role="dialog"], .scrim')) return;
       const el = document.activeElement as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
       const text = e.clipboardData?.getData("text")?.trim() || "";
@@ -804,13 +1159,7 @@ function OrbitApp() {
         setQuickImportOpen(true);
         return;
       }
-      void api<{ draft: BookingDraft }>(`/api/trips/${trip.id}/ingest/parse`, "POST", { text })
-        .then(({ draft }) => {
-          if (userId.current !== state.user.id) return;
-          const travelers = draft.travelers ?? (draft.kind === "transit" ? [selected?.traveler || state.user.username] : []);
-          setPasteDraft({ tripId: trip.id, draft: { ...draft, travelers } });
-        })
-        .catch(() => undefined);
+      prepareBookingReview({ uid: state.user.id, tripId: trip.id, text, upload: null, visibility: null });
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
@@ -823,13 +1172,13 @@ function OrbitApp() {
     return <GuestLedgerView token={ledgerToken} locale={locale} t={t} />;
   }
   if (portalToken !== null) {
-    return <GuestPortalView token={portalToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
+    return <GuestPortalView key={portalToken} token={portalToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
   }
   if (tripCoopToken !== null) {
-    return <GuestTripCoopView token={tripCoopToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
+    return <GuestTripCoopView key={tripCoopToken} token={tripCoopToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
   }
   if (tripExpensesToken !== null) {
-    return <GuestTripExpenseSummary token={tripExpensesToken} locale={locale} t={t} />;
+    return <GuestTripExpenseSummary key={tripExpensesToken} token={tripExpensesToken} locale={locale} t={t} />;
   }
   if (tripToken !== null) {
     return <GuestTripView token={tripToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
@@ -837,9 +1186,20 @@ function OrbitApp() {
   if (meetToken) {
     return <GuestMeetView token={meetToken} t={t} locale={locale} theme={theme} toggleLang={toggleLang} toggleTheme={toggleTheme} />;
   }
+  if (boot === "unavailable" || boot === "changed") {
+    return <main className="boot">
+      <section className="session-recovery" role="alert">
+        <OrbitMark size={34} />
+        <h1>{t(boot === "changed" ? "sessionChanged" : "workspaceUnavailable")}</h1>
+        <p>{t(boot === "changed" ? "sessionChangedHelp" : "workspaceRetryHelp")}</p>
+        <button type="button" className="btn primary" onClick={() => window.location.reload()}>{t("workspaceRetry")}</button>
+      </section>
+    </main>;
+  }
   if (friendToken !== null && boot !== "loading") {
     return (
       <GuestFriendView
+        key={state?.user.id ?? "visitor"}
         token={friendToken}
         bindToken={friendBindToken}
         inviteCode={friendInviteCode}
@@ -872,24 +1232,39 @@ function OrbitApp() {
     return <LoginView t={t} locale={locale} theme={theme} skin={skin} toggleLang={toggleLang} toggleTheme={toggleTheme} toggleSkin={toggleSkin} onAuthed={enter} />;
   }
 
-  const ctx: Ctx = { agentPage, locale, t, b, state: liveState, reload, run, go, cabin, scheduleDate: scheduleDate || liveState.schedule_date || liveState.today, setScheduleDate, openDock, openRitual: setRitual, openQuickImport, openTrash, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin, dockMode, offline, hideSamples, setHideSamples };
+  // A drawer's passive cleanup runs after the new workspace has committed.
+  // Check the new snapshot before flushing an old editor on navigation.
+  const canStillEditTask: Ctx["canStillEditTask"] = (id, projectId) => {
+    const latest = committedState.current;
+    if (latest?.user.id !== liveState.user.id ||
+        !latest.tasks.some(task => task.id === id && task.project_id === projectId)) return false;
+    return projectId == null || latest.projects.some(p => p.id === projectId && p.role !== "viewer");
+  };
+  const ctx: Ctx = { drafts, canStillEditTask, openRecord, pendingRecord, consumeRecord, chatJobs, agentPage, locale, t, b, state: liveState,
+    acceptTimer: timer => {
+      const received = Date.now();
+      setState(prev => !prev || prev.user.id !== liveState.user.id ? prev : {
+        ...prev, focus_timer: mergeClock(prev.focus_timer, timer, received),
+      });
+    },
+    reload, run, go, cabin, scheduleDate: scheduleDate || liveState.schedule_date || liveState.today, setScheduleDate, openScheduleDay, openPeerSchedule: peer => openCalendarTool({ peer }), dockOpen, openDock, openRitual: setRitual, openQuickImport, openMailDraft, openFileDraft, openTrash, setSecondary, setHome, toast, toggleLang, toggleTheme, skin, setSkin, toggleSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin, dockMode, offline, hideSamples, setHideSamples };
   const trashTotal = liveState.trash_summary?.total ?? 0;
-  const lead = liveState.agents.find((a) => a.slug === LEAD[cabin]) ?? liveState.agents[0];
-  const perchAgent = dockMode === "direct" ? (liveState.agents.find((a) => a.slug === dockTarget) ?? lead) : lead;
+  const perchAgent = assistantOf(liveState.agents);
   const pending = pendingCount;
   const incomingFriends = liveState.connections?.incoming_requests.length ?? 0;
   const unreadChat = dockOpen || seenMsgId < 0
     ? 0
-    : liveState.messages.filter((m) => m.sender === "agent" && m.id > seenMsgId).length;
+    : liveState.messages.filter((m) => m.mode === "router" && m.sender === "agent" && m.id > seenMsgId).length;
   const group = NAV.find((n) => n.id === cabin)!.group;
   const tz = liveState.timezones;
-  const validMobileNav = Array.isArray(mobileNav) && mobileNav.length === 4 && new Set(mobileNav).size === 4 && mobileNav.every(isCabin) ? mobileNav : (["triage", "schedule", "work", "trips"] as Cabin[]);
-  const View = cabin === "schedule" ? null : { triage: TriageView, work: WorkView, trips: TripsView, ledger: LedgerView, life: LifeView, connections: ConnectionsView, agents: AgentsView }[cabin];
+  const validMobileNav = Array.isArray(mobileNav) && mobileNav.length === DEFAULT_MOBILE_NAV.length && new Set(mobileNav).size === mobileNav.length && mobileNav.every(isCabin) ? mobileNav : DEFAULT_MOBILE_NAV;
+  const View = cabin === "schedule" ? null : cabin === "triage" ? TriageView : CABINS[cabin];
 
   return (
     <AppContext.Provider value={ctx}>
       <OrbitActionBusProvider>
-        <div className="app" data-dock={dockOpen && desktop ? "split" : "closed"}>
+        <div className="app" data-dock={dockOpen && desktop ? "split" : "closed"}
+          data-perch-space={perchAgent && cabin !== "trips" && cabin !== "schedule" ? "" : undefined}>
           <div className="ios-status-cap" aria-hidden="true" />
           <nav className="rail" aria-label={t("navMain")}>
             <button type="button" className="rail-brand" onClick={() => go("triage")} aria-label="Orbit">
@@ -914,7 +1289,7 @@ function OrbitApp() {
                 <button
                   type="button"
                   className="rail-utility rail-utility-trash"
-                  onClick={() => openTrash(cabin)}
+                  onClick={() => openTrash()}
                   title={t("trashTitle")}
                   aria-label={t("trashTitle")}
                 >
@@ -928,7 +1303,7 @@ function OrbitApp() {
                   <strong>{liveState.user.display_name}</strong>
                   <small className="tnum">{tzCity(tz.home, locale)} · {tz.home.offset}</small>
                 </div>
-                <button type="button" className="icon-btn" onClick={logout} aria-label={t("signOut")} title={t("signOut")}><LogoutIcon size={16} /></button>
+                <button type="button" className="icon-btn" onClick={() => void logout()} aria-label={t("signOut")} title={t("signOut")}><LogoutIcon size={16} /></button>
               </div>
             </div>
           </nav>
@@ -951,7 +1326,8 @@ function OrbitApp() {
               </div>
               <span className="topbar-sep" aria-hidden="true" />
               <button type="button" className="top-pill today-timezone-link" onClick={() => openCalendarTool("timezones")} aria-label={t("todayTimezones")} title={t("todayTimezones")}><Globe size={14} /><span>{t("todayTimezones")}</span></button>
-              {offline && <span className="badge pin">{t("offlineBadge")}</span>}
+              <ActiveFocus />
+              {offline && <span className="badge pin" title={t("offlineBadge")}>{t("offlineShort")}</span>}
               <div className="grow" />
               <button type="button" className="top-pill cmd-btn" onClick={() => setPalette(true)} aria-label={t("cmdk")}><SearchIcon size={14} /><span>{t("cmdkShort")}</span></button>
               <button
@@ -978,7 +1354,7 @@ function OrbitApp() {
                   aria-expanded={topMenuOpen}
                   aria-label={t("topMoreMenu")}
                   title={t("topMoreMenu")}
-                  onClick={() => setTopMenuOpen((v) => !v)}
+                  onClick={() => setPhoneMenu(topMenuOpen ? null : "top")}
                 >
                   <MoreHorizontal size={17} />
                 </button>
@@ -990,14 +1366,14 @@ function OrbitApp() {
                       data-action="connections"
                       className="topbar-more-item"
                       data-current={cabin === "connections" || undefined}
-                      onClick={() => { setTopMenuOpen(false); go("connections"); }}
+                      onClick={() => { setPhoneMenu(null); go("connections"); }}
                     >
                       <ConnectionsIcon size={15} />
                       <span>{t("navConnections")}</span>
                       {incomingFriends > 0 && <em className="topbar-more-tag tnum">{incomingFriends}</em>}
                     </button>
                     <button type="button" role="menuitem" data-action="trash" className="topbar-more-item"
-                      onClick={() => { setTopMenuOpen(false); openTrash(cabin); }}>
+                      onClick={() => { setPhoneMenu(null); openTrash(); }}>
                       <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" />
                       <span>{t("trashBtn")}</span>
                     </button>
@@ -1007,7 +1383,7 @@ function OrbitApp() {
                       data-action="agents"
                       className="topbar-more-item"
                       data-current={cabin === "agents" || undefined}
-                      onClick={() => { setTopMenuOpen(false); go("agents"); }}
+                      onClick={() => { setPhoneMenu(null); go("agents"); }}
                     >
                       <SettingsIcon size={15} />
                       <span>{t("navAgents")}</span>
@@ -1017,7 +1393,7 @@ function OrbitApp() {
                       role="menuitem"
                       data-action="skin"
                       className="topbar-more-item"
-                      onClick={() => { setTopMenuOpen(false); toggleSkin(); }}
+                      onClick={() => { setPhoneMenu(null); toggleSkin(); }}
                     >
                       {skin === "minimal" ? <Sparkles size={15} strokeWidth={1.75} /> : <Briefcase size={15} strokeWidth={1.75} />}
                       <span>{t(skin === "minimal" ? "skinSwitchToCompanion" : "skinSwitchToMinimal")}</span>
@@ -1028,7 +1404,7 @@ function OrbitApp() {
                       role="menuitem"
                       data-action="theme"
                       className="topbar-more-item"
-                      onClick={() => { setTopMenuOpen(false); toggleTheme(); }}
+                      onClick={() => { setPhoneMenu(null); toggleTheme(); }}
                     >
                       {theme === "dark" ? <SunIcon size={15} /> : <MoonIcon size={15} />}
                       <span>{t(theme === "dark" ? "topThemeToLight" : "topThemeToDark")}</span>
@@ -1038,7 +1414,7 @@ function OrbitApp() {
                       role="menuitem"
                       data-action="lang"
                       className="topbar-more-item"
-                      onClick={() => { setTopMenuOpen(false); toggleLang(); }}
+                      onClick={() => { setPhoneMenu(null); toggleLang(); }}
                     >
                       <Globe size={15} strokeWidth={1.75} />
                       <span>{t("language")}</span>
@@ -1050,7 +1426,7 @@ function OrbitApp() {
                       role="menuitem"
                       data-action="signout"
                       className="topbar-more-item is-danger"
-                      onClick={() => { setTopMenuOpen(false); logout(); }}
+                      onClick={() => { setPhoneMenu(null); logout(); }}
                     >
                       <LogoutIcon size={15} />
                       <span>{t("signOut")}</span>
@@ -1064,7 +1440,15 @@ function OrbitApp() {
               <span>{t("offlineBadge")} · {syncedAt ? t("todaySyncAt",{time:new Date(syncedAt).toLocaleString(locale,{dateStyle:"short",timeStyle:"short"})}) : t("todaySyncNone")}</span>
               <button type="button" className="today-text-link" onClick={() => void reload()}>{t("todayTrySync")}</button>
             </div>}
-            {isTemporaryDevice() && !offline && <small className="today-sync" title={t("deviceTempHint")}>{t("deviceTemporary")} · {t("deviceTempHint")}</small>}
+            {updateReady && !offline && <div className="today-sync workspace-update" role="status">
+              <span>{t("workspaceUpdateReady")}</span>
+              <span className="row-gap">
+                <button type="button" className="today-text-link" onClick={() => setUpdateReady(false)}>{t("lifeLater")}</button>
+                <button type="button" className="today-text-link" onClick={() => window.location.reload()}>{t("workspaceUpdateNow")}</button>
+              </span>
+            </div>}
+            {temporaryDevice && !offline && <small className="today-sync" title={t("deviceTempHint")}>{t("deviceTemporary")} · {t("deviceTempHint")}</small>}
+            <SaveRecovery key={liveState.user.id} />
             <OrbitFollowBar />
             <OrbitMainStage cabin={cabin} onScrolledChange={setMainScrolled}>
               {View ? <View /> : <ScheduleView tool={calendarTool} onToolOpened={() => setCalendarTool(null)} />}
@@ -1072,7 +1456,7 @@ function OrbitApp() {
             <div id="trip-desktop-dock-slot" />
           </div>
 
-          <CopilotDock open={dockOpen} focusMessage={focusMessage} onClose={() => setDockOpen(false)} mode={dockMode} setMode={setDockMode} target={dockTarget} setTarget={setDockTarget} />
+          <CopilotDock open={dockOpen} onReady={setDockReady} focusMessage={focusMessage} onClose={closeDock} mode={dockMode} setMode={setDockMode} target={dockTarget} setTarget={setDockTarget} />
         </div>
 
         {perchAgent && (
@@ -1084,26 +1468,23 @@ function OrbitApp() {
             unreadChat={unreadChat}
             isQuiet={tz.home.state === "quiet"}
             dockOpen={dockOpen}
-            overlayOpen={palette || trashOpen || releasesOpen || Boolean(ritual) || quickImportOpen || Boolean(pasteDraft)}
-            onOpenDock={() => setDockOpen(true)}
+            overlayOpen={palette || trashOpen || releasesOpen || Boolean(ritual) || quickImportOpen}
+            onOpenDock={() => openDock()}
             t={t}
           />
         )}
 
-        <div className="orbit-bottom-bars">
+        <div ref={bottomBarsRef} className="orbit-bottom-bars">
           <div id="trip-phone-dock-slot" />
-          {mobileMore && <div className="today-mobile-menu" role="dialog" aria-label={t("todayMore")}>
-            <div className="today-mobile-menu-head"><strong>{t(navEditing ? "todayCustomizeHint" : "todayMore")}</strong><button type="button" className="btn sm" disabled={navEditing && navDraft.length !== 4} onClick={() => { if (navEditing) { setMobileNav(navDraft); setNavEditing(false); } else { setNavDraft([...validMobileNav]); setNavEditing(true); } }}>{t(navEditing ? "todayDone" : "todayCustomize")}</button></div>
-            <div className="today-mobile-menu-grid">{NAV.filter((n) => navEditing || !validMobileNav.includes(n.id)).map((n) => <button key={n.id} type="button" aria-pressed={navEditing ? navDraft.includes(n.id) : undefined} disabled={navEditing && navDraft.length >= 4 && !navDraft.includes(n.id)} onClick={() => { if (navEditing) setNavDraft((all) => all.includes(n.id) ? all.filter((id) => id !== n.id) : [...all, n.id]); else { setMobileMore(false); go(n.id); } }}><n.icon size={18} /><span>{t(n.key)}</span></button>)}</div>
-          </div>}
+          {mobileMore && <MobileNavMenu selected={validMobileNav} onSave={setMobileNav} onClose={() => setPhoneMenu(null)} />}
           <nav className="bottom-dock" aria-label={t("navMain")}>
             {validMobileNav.map((id) => { const n = NAV.find((entry) => entry.id === id)!; return (
-              <button type="button" key={n.id} data-cabin={n.id} aria-current={cabin === n.id ? "page" : undefined} onClick={() => { setMobileMore(false); go(n.id); }}>
+              <button type="button" key={n.id} data-cabin={n.id} onPointerDown={() => warmCabin(n.id)} aria-current={cabin === n.id ? "page" : undefined} onClick={() => { setPhoneMenu(null); go(n.id); }}>
                 <n.icon size={22} /><span>{t(n.id === "schedule" ? "todayNavSchedule" : n.id === "work" ? "todayNavWork" : n.id === "trips" ? "todayNavTrips" : n.key)}</span>
                 {n.id === "triage" && pending > 0 && <i className="dot tnum">{pending}</i>}
               </button>
             ); })}
-            <button type="button" aria-expanded={mobileMore} aria-label={t("todayMore")} onClick={() => { setMobileMore((v) => !v); setNavEditing(false); }}><MoreHorizontal size={22} /><span>{t("todayMore")}</span></button>
+            <button type="button" aria-expanded={mobileMore} aria-haspopup="dialog" aria-controls={mobileMore ? "mobile-nav-menu" : undefined} aria-current={!validMobileNav.includes(cabin) ? "page" : undefined} aria-label={t("todayMore")} onClick={() => setPhoneMenu(mobileMore ? null : "bottom")}><MoreHorizontal size={22} /><span>{t("todayMore")}</span></button>
           </nav>
         </div>
         {palette && (
@@ -1114,41 +1495,36 @@ function OrbitApp() {
             onOpenReleases={openReleases}
           />
         )}
-        <TrashModal open={trashOpen} initialCabin={trashCabin} onClose={() => setTrashOpen(false)} />
-        <ReleaseNotesModal
-          open={releasesOpen}
+        {trashOpen && <TrashModal initialCabin={trashCabin} onClose={() => setTrashOpen(false)} />}
+        {releasesOpen && <ReleaseNotesModal
+          onViewed={markReleaseSeen}
           onClose={closeReleases}
           locale={locale}
           t={t}
           buildRev={liveState.version}
           onJumpCabin={go}
-        />
+        />}
+        {signOutStep && <Modal title={t("signOut")} closeLabel={t("close")}
+          onClose={() => { if (!signOutPending.current) setSignOutStep(null); }}>
+          <div className="stack">
+            <p className="session-detail" role={signOutStep === "failed" ? "alert" : "status"}>
+              {t(signOutStep === "failed" ? "signOutFailed" : signOutStep === "busy" ? "signingOut" : "signOutDrafts")}
+            </p>
+            {signOutStep !== "busy" && <div className="session-actions">
+              <button type="button" className="btn" onClick={() => setSignOutStep(null)}>{t("cancel")}</button>
+              <button type="button" className={signOutStep === "drafts" ? "btn danger" : "btn primary"}
+                onClick={() => void logout(signOutStep === "drafts")}>
+                {t(signOutStep === "drafts" ? "signOutDiscard" : "signOutRetry")}
+              </button>
+            </div>}
+          </div>
+        </Modal>}
         {ritual && <DailyRitualModal initialMode={ritual} onClose={() => setRitual(null)} />}
         {quickImportOpen && (
           <QuickIngestModal
             initial={quickImportInit}
             onClose={() => { setQuickImportOpen(false); setQuickImportInit(null); }}
           />
-        )}
-        {pasteDraft && (
-          <Modal title={t("pasteDetectedTitle")} closeLabel={t("close")} onClose={() => setPasteDraft(null)}>
-            <div className="stack">
-              <strong>{pasteDraft.draft.badge} · {locale === "en" ? pasteDraft.draft.title_en : pasteDraft.draft.title_zh}</strong>
-              <p className="muted small tnum">{pasteDraft.draft.date && `${pasteDraft.draft.date} · `}{pasteDraft.draft.start_time}–{pasteDraft.draft.end_time} · {locale === "en" ? pasteDraft.draft.meta_en : pasteDraft.draft.meta_zh}</p>
-              <div className="row-gap end">
-                <button type="button" className="btn" onClick={() => setPasteDraft(null)}>{t("cancel")}</button>
-                <button type="button" className="btn primary" onClick={async () => {
-                  const d = pasteDraft.draft;
-                  const ok = await run(() => api(`/api/trips/${pasteDraft.tripId}/ingest/commit`, "POST", {
-                    kind: d.kind, day_index: d.day_index, date: d.date || undefined, travelers: d.travelers, badge: d.badge, title_zh: d.title_zh, title_en: d.title_en || d.title_zh,
-                    start_time: d.start_time, end_time: d.end_time, origin_tz: d.origin_tz, dest_tz: d.dest_tz, day_offset: d.day_offset,
-                    meta_zh: d.meta_zh, meta_en: d.meta_en || d.meta_zh,
-                  }));
-                  if (ok) { toast(t("bookingAdded")); setPasteDraft(null); go("trips"); }
-                }}>{t("commitBooking")}</button>
-              </div>
-            </div>
-          </Modal>
         )}
         {edgeDragPx > 14 && (
           <div
@@ -1164,7 +1540,7 @@ function OrbitApp() {
           </div>
         )}
         {toastState && (
-          <div className="toast" role="status">
+          <div ref={toastRef} className="toast" role="status">
             <span>{toastState.msg}</span>
             {toastState.undoTrashId && (
               <button
@@ -1178,8 +1554,9 @@ function OrbitApp() {
                     await api(`/api/trash/${id}/restore`, "POST");
                     await reload();
                     toast(t("trashRestored"));
-                  } catch {
-                    toast(t("trashRestoreFailed"));
+                  } catch (error) {
+                    toast(t(restoreErrorKey(error)));
+                    if (error instanceof ApiError && error.status === 409) void reload();
                   }
                 }}
               >
@@ -1226,7 +1603,7 @@ function RailNav({ cabin, go, t, pending, incomingFriends }: { cabin: Cabin; go:
         <div key={g} className="rail-group" data-group={g}>
           {g !== "crew" && <span className="rail-label">{t(`group_${g}`)}</span>}
           {NAV.filter((n) => n.group === g).map((n) => (
-            <button type="button" key={n.id} data-cabin={n.id} className="rail-btn" aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)} title={t(n.key)}>
+            <button type="button" key={n.id} data-cabin={n.id} className="rail-btn" onPointerEnter={() => warmCabin(n.id)} onFocus={() => warmCabin(n.id)} aria-current={cabin === n.id ? "page" : undefined} onClick={() => go(n.id)} title={t(n.key)}>
               <n.icon size={17} />
               <span className="rail-text">{t(n.key)}</span>
               {n.id === "triage" && pending > 0 && <i className="rail-count tnum">{pending}</i>}
@@ -1249,34 +1626,6 @@ function OrbitMainStage({ cabin, children, onScrolledChange }: { cabin: Cabin; c
     if (col) delete col.dataset.scrolled;
     onScrolledChange(() => false);
   }, [cabin, onScrolledChange]);
-  // Pointer-follow spotlight: feed cursor coordinates to the hovered surface (mouse only, rAF throttled).
-  useEffect(() => {
-    const root = scrollRef.current;
-    if (!root || typeof window.matchMedia !== "function") return;
-    if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
-    let raf = 0;
-    let last: PointerEvent | null = null;
-    const apply = () => {
-      raf = 0;
-      const ev = last;
-      if (!ev) return;
-      const host = (ev.target as Element | null)?.closest?.<HTMLElement>(".card, .task, .seat, .pool-item");
-      if (!host) return;
-      const rect = host.getBoundingClientRect();
-      host.style.setProperty("--mx", `${Math.round(ev.clientX - rect.left)}px`);
-      host.style.setProperty("--my", `${Math.round(ev.clientY - rect.top)}px`);
-    };
-    const onMove = (ev: PointerEvent) => {
-      if (ev.pointerType !== "mouse") return;
-      last = ev;
-      if (!raf) raf = requestAnimationFrame(apply);
-    };
-    root.addEventListener("pointermove", onMove, { passive: true });
-    return () => {
-      root.removeEventListener("pointermove", onMove);
-      if (raf) cancelAnimationFrame(raf);
-    };
-  }, []);
   return (
     <div
       ref={scrollRef}

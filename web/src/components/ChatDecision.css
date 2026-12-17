@@ -1,0 +1,30 @@
+.orbit-plan-card[data-notice] .orbit-plan-status {
+  color: var(--danger);
+}
+.orbit-plan-notice {
+  margin: 0;
+  padding: 9px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.orbit-plan-card .orbit-plan-notice {
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--danger) 4%, transparent);
+}
+.orbit-plan-card[data-notice="planReselectProject"] .orbit-plan-status,
+.orbit-plan-card[data-state="unverified"] .orbit-plan-status,
+.orbit-plan-card[data-state="unverified"] .orbit-plan-notice,
+.orbit-plan-card .orbit-plan-notice[data-partial] {
+  color: var(--amber);
+}
+.orbit-plan-card[data-state="unverified"] .orbit-plan-notice,
+.orbit-plan-card .orbit-plan-notice[data-partial] {
+  background: color-mix(in srgb, var(--amber) 5%, transparent);
+}
+.orbit-plan-card[data-notice="planReselectProject"] .orbit-plan-notice {
+  background: color-mix(in srgb, var(--amber) 5%, transparent);
+  color: var(--text);
+}
+.orbit-plan-notice .btn { display: flex; margin-top: 6px; }

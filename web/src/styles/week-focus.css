@@ -158,6 +158,12 @@
 .week-day-button time { color: var(--text2); font-size: 12px; white-space: nowrap; }
 .week-minutes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .week-minutes .badge { padding-inline: 5px; }
+.week-day:has(> .week-empty:not(button)) .week-minutes .badge {
+  color: var(--text2);
+  background: transparent;
+  border: 0;
+  font-weight: 450;
+}
 
 .week-blocks {
   display: grid;
@@ -276,7 +282,19 @@ html.dark .blk-trip-ic {
 }
 
 .blk .blk-t { flex: 1; align-self: center; }
-.blk .blk-acts { top: auto; bottom: 3px; }
+.schedule-block-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.schedule-block-actions .btn { height: auto; min-height: 40px; padding: 8px 12px; white-space: normal; }
+.schedule-block-actions .btn.schedule-block-remove:enabled { color: var(--danger); margin-inline-start: auto; }
+@media (pointer: coarse) {
+  .blk .blk-resize { display: none; }
+  .schedule-block-actions .btn { min-height: 44px; }
+}
 .blk .blk-focus {
   flex: none;
   display: grid;
@@ -295,7 +313,42 @@ html.dark .blk-trip-ic {
 .blk .blk-focus:focus-visible { border-color: var(--border2); background: var(--surface); }
 .blk .blk-focus:focus-visible { outline-offset: -2px; }
 .blk[data-compact="true"] .blk-focus { align-self: center; width: 18px; height: 18px; }
+@media (pointer: coarse) {
+  .blk[data-compact="false"][data-route] { column-gap: 2px; }
+  .blk[data-compact="false"] .blk-focus {
+    width: 32px;
+    height: 32px;
+    margin: -3px -5px -3px 0;
+  }
+}
 
+.active-focus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  padding: 0 10px;
+  min-height: 32px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.active-focus:hover { background: var(--bg3); }
+@container topbar (max-width: 680px) {
+  .topbar:has(.active-focus) .top-version-pill { display: none; }
+  .active-focus { min-height: 36px; padding-inline: 7px; font-size: 12px; }
+}
+.focus-note { text-align: center; text-wrap: pretty; }
+.focus-note span { display: block; }
+.focus-note[role=alert] { color: var(--danger); }
+.focus-actions .btn { min-height: 40px; }
+.focus-actions .btn:only-child { min-width: 144px; }
 .modal.focus-hud {
   margin: auto;
   gap: 15px;
@@ -308,7 +361,14 @@ html.dark .blk-trip-ic {
 .focus-hud::backdrop { background: rgb(16 20 17 / 55%); backdrop-filter: blur(4px); }
 @media (max-width: 680px) {
   .focus-hud::backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; }
-  .modal.focus-hud { margin-top: max(24px, calc(var(--safe-top-ui) + 18px)); }
+  .focus-hud .focus-presets .chip { min-height: 38px; }
+  .focus-hud .focus-actions .btn { min-height: 44px; padding-inline: 10px; }
+  .focus-hud .modal-hd .icon-btn { width: 40px; height: 40px; }
+}
+.focus-hud .focus-actions .btn[data-focus-action="confirm-discard"] {
+  background: var(--danger-bg);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  color: var(--danger);
 }
 .focus-hud .modal-hd h2 { flex: 1; min-width: 0; }
 .focus-target { color: var(--text2); text-align: center; font-weight: 600; overflow-wrap: anywhere; }
@@ -349,6 +409,8 @@ html.dark .blk-trip-ic {
   .week-matrix { grid-template-columns: minmax(0, 1fr); }
   .week-day { padding: 9px 10px; }
   .week-day-head { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+  .week-day-button { flex: 1; justify-content: flex-start; align-items: center; min-height: 36px; }
+  .week-day:has(> .week-empty:not(button)) { gap: 0; padding-block: 6px; }
   .tl-wrap .tl-head strong { white-space: normal; line-height: 1.25; }
   .tl .blk[data-compact="true"] { gap: 4px; padding-block: 0; }
   .tl .blk[data-compact="true"] .blk-t strong {
@@ -685,24 +747,36 @@ html.dark .month-dot[data-kind="trip"] { background: #6bc4d8; }
 .schedule-date-control { position: relative; }
 .schedule-date-drag { position: relative; }
 .schedule-date-handle { touch-action: pan-y; user-select: none; cursor: grab; }
-.schedule-date-handle:active { cursor: grabbing; }
+/* The date preview stays in place while pressed, unlike a regular tap target. */
+.schedule-date-control .schedule-date-drag .schedule-date-handle:enabled:active { cursor: grabbing; scale: none; }
 .schedule-date-preview {
-  position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%);
-  z-index: 3; display: grid; justify-items: center; gap: 4px; min-width: max-content;
-  padding: 8px 12px; border: 1px solid var(--border2); border-radius: 10px;
-  background: var(--surface-raised); box-shadow: 0 5px 18px rgba(31, 46, 37, .14);
-  color: var(--text); font-size: 12px; pointer-events: none;
+  position: absolute; z-index: 1; display: grid; place-items: center;
+  white-space: nowrap; pointer-events: none;
 }
-.schedule-date-dots { display: flex; gap: 5px; }
-.schedule-date-dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); opacity: .7; }
+/* In the top toolbar preview in place. Keep the label's width and pointer target stable. */
+.schedule-navigation .schedule-date-preview { inset: 0; color: var(--accent); }
+.schedule-navigation .schedule-date-preview + .schedule-date-handle { border-color: var(--accent); background: var(--accent-bg); }
+.schedule-navigation .schedule-date-preview + .schedule-date-handle .tnum { opacity: 0; }
+.schedule-date-dots { display: none; }
 @media (max-width: 639px) {
+  /* The phone control is portaled into the bottom bar, below the finger. */
+  .schedule-date-preview {
+    left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%); gap: 4px; min-width: max-content;
+    padding: 8px 12px; border: 1px solid var(--border2); border-radius: 10px;
+    background: var(--surface-raised); box-shadow: 0 5px 18px rgba(31, 46, 37, .14);
+    color: var(--text); font-size: 12px;
+  }
+  .schedule-date-dots { display: flex; gap: 5px; }
+  .schedule-date-dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); opacity: .7; }
   .schedule-combined-nav { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
   .schedule-combined-nav .seg { order: 2; }
   .schedule-bottom-date { order: 1; display: flex; justify-content: center; }
   .schedule-bottom-date-inner { display: flex; justify-content: center; padding: 4px 0 5px; }
   body:has(.schedule-bottom-date) .companion-perch.companion-perch { margin-bottom: 104px; }
-  body:has(.schedule-bottom-date) .toast { margin-bottom: 84px; }
-  body:has(.schedule-bottom-date) .main { padding-bottom: calc(230px + var(--safe-bottom)); }
+  /* Calendar navigation has a second row. Keep it clear even when the
+     generic single-row cabin styles load after this stylesheet. */
+  body:has(.cabin-section-nav .schedule-bottom-date) .toast { margin-bottom: 92px; }
+  body:has(.cabin-section-nav .schedule-bottom-date) .main { padding-bottom: calc(230px + var(--safe-bottom)); }
 }
 .tl-overlap-legend { display: flex; flex-wrap: wrap; gap: 5px 14px; padding: 7px 14px; font-size: 11px; color: var(--text2); }
 .blk-title-button { display: block; width: 100%; min-width: 0; padding: 0; border: 0; color: inherit; background: transparent; text-align: left; cursor: pointer; }

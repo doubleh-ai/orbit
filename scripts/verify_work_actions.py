@@ -198,7 +198,7 @@ def exercise(page, label, locale, pid):
         page.keyboard.press("Escape")
         expect(menu).to_be_hidden()
         expect(more).to_have_attribute("aria-expanded", "false")
-    for step, name in (("report", "Forge 周报" if zh else "Forge Weekly Report"),
+    for step, name in (("report", "项目周报" if zh else "Weekly report"),
                        ("settings", "项目设置" if zh else "Project settings")):
         if more.is_visible():
             more.click()

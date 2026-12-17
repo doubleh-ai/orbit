@@ -1,14 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Check, Sparkles } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowUpRight } from "lucide-react";
 import { CURRENT_VERSION, RELEASES, type ReleaseVisualId } from "../releases";
-import { useSwipeDismiss } from "../swipeBack";
 import type { Cabin, Locale } from "../types";
-import { CloseIcon } from "./Icons";
 import { MascotAvatar } from "./MascotAvatar";
-import "../styles/release-notes.css";
 
-interface Props {
-  open: boolean;
+export interface ReleaseProps {
+  onViewed?: () => void;
   onClose: () => void;
   locale: Locale;
   t: (key: string, vars?: Record<string, string | number>) => string;
@@ -19,6 +16,49 @@ interface Props {
 function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; locale: Locale }) {
   const zh = locale === "zh";
   switch (visual) {
+    case "photo_queue":
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="14" className="rn-panel" />
+          {[1, 0.7, 0.38].map((progress, i) => (
+            <g key={i} transform={`translate(${33 + i * 102} 24)`}>
+              <rect width="84" height="72" rx="13" className="rn-card-surface" />
+              <rect width="84" height="72" rx="13" fill="none" stroke="currentColor" opacity=".15" />
+              <rect width="84" height="72" rx="13" fill="none" stroke="var(--accent)" strokeWidth="3"
+                strokeLinecap="round" pathLength="100" strokeDasharray={`${progress * 100} 100`} />
+              <circle cx={22 + i * 10} cy="20" r="7" className="rn-pill-accent" opacity=".7" />
+              <path d="M7 54 30 31 47 48 58 37 77 55V60Q77 65 71 65H13Q7 65 7 60Z" className="rn-pill-accent" opacity=".4" />
+              <circle cx="78" cy="6" r="9" className="rn-card-surface" />
+              <path d="m75 3 6 6m-6 0 6-6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </g>
+          ))}
+          <text x="33" y="126" className="rn-txt-sm">{zh ? "把这几张票据放到本次出行" : "Save these receipts to this trip"}</text>
+        </svg>
+      );
+    case "navi_task_receipt":
+    case "calendar_access":
+    case "flight_transfer":
+    case "expense_receipt":
+    case "push_receipt": {
+      const [title, source, detail, outcome] = {
+        navi_task_receipt: zh ? ["Navi", "整理周报", "明早留半小时", "已排入日程 · 09:30 – 10:00"] : ["Navi", "Weekly report", "Block 30 minutes tomorrow morning", "Scheduled · 09:30 – 10:00"],
+        calendar_access: zh ? ["他人行程", "提议时段", "共享权限已变更", "请重新选择成员"] : ["Shared calendar", "Propose a time", "Sharing permissions changed", "Choose a member again"],
+        flight_transfer: zh ? ["改签核对", "17:00   机场接驳", "17:10   航班到达", "接驳早于到达 10 分钟"] : ["Flight change", "17:00   Airport shuttle", "17:10   Flight arrival", "Shuttle leaves 10 minutes before arrival"],
+        expense_receipt: zh ? ["账本", "车费   JPY 1,300", "重新连接后核对回执", "已入账 · 共 1 笔"] : ["Ledger", "Taxi   JPY 1,300", "Checked receipt after reconnecting", "Recorded · 1 entry"],
+        push_receipt: zh ? ["通知回执", "电脑   浏览器已接受", "手机   显示失败", "检查手机通知权限"] : ["Notification receipts", "Desktop   Accepted by browser", "Phone   Display failed", "Check phone notification settings"],
+      }[visual];
+      return (
+        <svg viewBox="0 0 360 156" className="rn-svg" aria-hidden="true">
+          <rect x="14" y="10" width="332" height="136" rx="14" className="rn-panel" />
+          <text x="30" y="35" className="rn-txt-bold">{title}</text>
+          <rect x="28" y="46" width="304" height="58" rx="9" className="rn-card-surface" />
+          <text x="43" y="69" className="rn-txt-bold">{source}</text>
+          <text x="43" y="90" className="rn-txt-sm">{detail}</text>
+          <circle cx="36" cy="125" r="4" className="rn-pill-accent" />
+          <text x="49" y="129" className="rn-mono-accent">{outcome}</text>
+        </svg>
+      );
+    }
     case "ledger_entry_split":
     case "ledger_personal_report": {
       const split = visual === "ledger_entry_split";
@@ -1787,57 +1827,12 @@ function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; local
   }
 }
 
-export function ReleaseNotesModal({ open, onClose, locale, t, buildRev, onJumpCabin }: Props) {
+export function ReleaseHistory({ onViewed, onClose, locale, t, onJumpCabin }: ReleaseProps) {
   const [selected, setSelected] = useState(CURRENT_VERSION);
-  const modalRef = useRef<HTMLDivElement>(null);
-  useSwipeDismiss(modalRef, { enabled: open, interactive: true, onDismiss: onClose });
-
-  useEffect(() => {
-    if (!open) return;
-    setSelected(CURRENT_VERSION);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
-  if (!open) return null;
-
+  useEffect(() => { onViewed?.(); }, [onViewed]);
   const entry = RELEASES.find((r) => r.version === selected) ?? RELEASES[0];
-  const revLabel = buildRev && buildRev !== "dev" ? buildRev : "";
-
   return (
-    <div className="scrim" onMouseDown={onClose}>
-      <div
-        ref={modalRef}
-        className="modal rn-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("whatsNewTitle")}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <header className="rn-hd">
-          <div className="rn-hd-main">
-            <span className="rn-hd-ic" aria-hidden="true"><Sparkles size={17} strokeWidth={1.75} /></span>
-            <div className="rn-hd-copy">
-              <div className="rn-hd-row">
-                <h2>{t("whatsNewTitle")}</h2>
-                <span className="rn-ver-tag tnum">
-                  {CURRENT_VERSION}{revLabel ? ` · ${revLabel}` : ""}
-                </span>
-              </div>
-              <p className="muted small">{t("whatsNewSub")}</p>
-            </div>
-          </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label={t("close")}>
-            <CloseIcon size={18} />
-          </button>
-        </header>
-
+    <>
         <nav className="rn-tabs" aria-label={t("whatsNewTitle")}>
           {RELEASES.map((rel) => (
             <button
@@ -1902,17 +1897,6 @@ export function ReleaseNotesModal({ open, onClose, locale, t, buildRev, onJumpCa
             ))}
           </div>
         </div>
-
-        <footer className="rn-ft">
-          <span className="muted small tnum">
-            {t("whatsNewBuild", { v: CURRENT_VERSION, rev: buildRev || "dev" })}
-          </span>
-          <button type="button" className="btn primary sm" onClick={onClose}>
-            <Check size={14} strokeWidth={2} aria-hidden="true" />
-            <span>{t("whatsNewGotIt")}</span>
-          </button>
-        </footer>
-      </div>
-    </div>
+    </>
   );
 }

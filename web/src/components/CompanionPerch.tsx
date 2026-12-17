@@ -49,11 +49,13 @@ export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0,
   useLayoutEffect(() => {
     const perch = perchRef.current;
     const root = document.getElementById("root");
-    const slot = document.getElementById("trip-desktop-dock-slot");
-    if (cabin !== "trips" || !perch || !root || !slot) return;
+    if (!perch || !root || (cabin !== "trips" && cabin !== "schedule")) return;
+    const slot = cabin === "trips" ? document.getElementById("trip-desktop-dock-slot") : null;
     let fullWidth = 0;
     let frame = 0;
     const update = () => {
+      root.style.setProperty("--companion-width", `${perch.offsetWidth}px`);
+      if (!slot) return;
       const stage = perch.querySelector<HTMLElement>(".perch-stage");
       const card = perch.querySelector<HTMLElement>(".perch-card");
       const tabs = slot.querySelectorAll<HTMLElement>(".trip-desktop-sections .seg button");
@@ -65,22 +67,23 @@ export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0,
           : fullWidth && slot.clientWidth < navWidth + fullWidth + 48 ? "compact" : "full";
         root.dataset.tripFooterLayout = mode;
       }
-      root.style.setProperty("--trip-perch-width", `${perch.offsetWidth}px`);
       root.style.setProperty("--trip-perch-height", `${perch.offsetHeight}px`);
     };
     const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(update); };
     const observer = new ResizeObserver(schedule);
     observer.observe(perch);
-    observer.observe(slot);
-    const contentObserver = new MutationObserver(schedule);
-    contentObserver.observe(slot, { childList: true, subtree: true, characterData: true });
+    const contentObserver = slot ? new MutationObserver(schedule) : null;
+    if (slot) {
+      observer.observe(slot);
+      contentObserver?.observe(slot, { childList: true, subtree: true, characterData: true });
+    }
     update();
     return () => {
       observer.disconnect();
-      contentObserver.disconnect();
+      contentObserver?.disconnect();
       cancelAnimationFrame(frame);
       delete root.dataset.tripFooterLayout;
-      root.style.removeProperty("--trip-perch-width");
+      root.style.removeProperty("--companion-width");
       root.style.removeProperty("--trip-perch-height");
     };
   }, [cabin, skin, compact]);

@@ -299,7 +299,7 @@ def test_history_and_single_call_roundtable_stream(owner, monkeypatch):
     assert [turn["mode"] for turn in wire["history"]["recent_turns"]] == ["router", "router"]
     assert "deployment window" not in json.dumps(wire["history"])
     ledger = _result(owner.get("/api/state"))["llm_ledger"]
-    (live_roundtable,) = (row for row in ledger if row["mode"] == "roundtable" and row["model"] == "gpt-4o-mini")
+    (live_roundtable,) = (row for row in ledger if row["mode"] == "roundtable" and row["model"] == "gpt-6.3-astra")
     assert live_roundtable["prompt_tokens"] == 100
 
 
@@ -368,6 +368,48 @@ def test_frontier_gpt6_display_name_vision_and_param_adaptation(owner, monkeypat
     assert "max_tokens" in adapt_calls[0]["payload"] and "temperature" in adapt_calls[0]["payload"]
     assert "max_completion_tokens" in adapt_calls[1]["payload"] and "temperature" in adapt_calls[1]["payload"]
     assert "max_completion_tokens" in adapt_calls[2]["payload"] and "temperature" not in adapt_calls[2]["payload"]
+
+
+@pytest.mark.parametrize("escaped", [True, False])
+def test_progressive_reply_handles_every_unicode_boundary(escaped):
+    reply = '\U0001f534 P1｜Beta 上线延期申请\n请确认。\n\n\U0001f7e0 P2｜接口对齐会\n备注 "a\\b"。'
+    raw = json.dumps({"reply": reply, "actions": []}, ensure_ascii=escaped)
+    decoder = llm._ProgressiveReplyDecoder()
+    chunks = [decoder.feed(raw[:end]) for end in range(1, len(raw) + 1)]
+    assert [chunk for chunk in chunks if chunk] == list(reply)
+    assert "".join(chunks).encode("utf-8") == llm.normalize_plan_payload(json.loads(raw))["reply"].encode("utf-8")
+
+
+def test_progressive_reply_holds_high_surrogate_and_redacts_secret():
+    decoder = llm._ProgressiveReplyDecoder()
+    prefix = r'{"conclusion":"secret=example_key \ud83d'
+    assert decoder.feed(prefix) == "[redacted] "
+    assert decoder.feed(prefix + r"\udd3") == ""
+    assert decoder.feed(prefix + r'\udd34\nok"}') == "\U0001f534\nok"
+    # Malformed pairs must not break UTF-8 encoding or swallow the next character.
+    assert llm._ProgressiveReplyDecoder().feed(r'{"reply":"\ud83dA\udd34"}') == "\ufffdA\ufffd"
+
+
+def test_sse_split_surrogate_matches_saved_reply(owner, monkeypatch):
+    reply = "\U0001f534 P1｜Beta\n需要确认。\n\n\U0001f7e0 P2｜会议\n按计划。"
+    raw = json.dumps({"reply": reply, "actions": []})
+    cut = raw.index(r"\udd34")
+    parts = (raw[:cut], raw[cut:cut + 6], raw[cut + 6:])
+
+    class Gateway:
+        def open(self, request, *, timeout):
+            frames = [json.dumps({"choices": [{"delta": {"content": part}}]}) for part in parts]
+            return io.BytesIO("".join(f"data: {frame}\n\n" for frame in [*frames, "[DONE]"]).encode())
+
+    monkeypatch.setenv("ORBIT_LLM_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("ORBIT_LLM_API_KEY", "fixture-gateway-key")
+    monkeypatch.setattr(ops, "build_llm_opener", lambda *_: Gateway())
+    events = _sse(owner.post("/api/chat/stream", {"message": "哪些要先看？"}))
+    assert [ev["text"] for ev in events if ev["type"] == "delta"] == [reply[0], reply[1:]]
+    assert events[-1]["type"] == "done"
+    saved = events[-1]["messages"][-1]
+    assert saved["content"]["zh"] == reply
+    assert _result(owner.get(f"/api/chat/messages/{saved['id']}"))["content"]["zh"] == reply
 
 
 def test_progressive_sse_upstream_streaming_and_ui_intents(owner, monkeypatch):

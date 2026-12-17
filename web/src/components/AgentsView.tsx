@@ -1,12 +1,16 @@
 import { CabinSectionNav } from "./CabinSectionNav";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Download, Pencil, ZoomIn } from "lucide-react";
-import { api } from "../api";
-import { useAgentPage, useApp } from "../ctx";
+import { api, ApiError } from "../api";
+import { expectedSettings, versionHeader } from "../preferenceSync";
+import { QuietHours } from "./QuietHours";
+import { assistantOf } from "../assistant";
+import { useAgentPage, useApp, useRecordTarget, type GoogleTarget } from "../ctx";
 import { GoogleConnections } from "./GoogleConnections";
 import { TripVisibilityPreference } from "./TripFileVisibility";
 import { tzCity } from "../time";
-import type { Agent } from "../types";
+import type { Agent, Channel } from "../types";
+import { livePushStatus } from "../directPush";
 import { Modal, Seg, Select, Switch } from "../ui";
 import { useUiState } from "../uiCache";
 import { setCompanionEdition, useCompanionEdition } from "../companionEdition";
@@ -17,37 +21,78 @@ import { MemoryDuty } from "./MemoryDuty";
 import { PwaCenterCard } from "./PwaCenterCard";
 import { useActionBus } from "./OrbitActionBus";
 import "./ConversationPicker.css";
+import "./AgentsView.css";
 
 type Tab = "seats" | "finops" | "time" | "memory";
 
+// Keep failures next to the affected control, including while retrying a draft.
+function useSettingsPatch() {
+  const { reload } = useApp();
+  return async (path: string, body: object) => {
+    try {
+      await api(path, "PATCH", body);
+      await reload();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
+function navigateSettings(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  const button = event.target as HTMLElement;
+  const group = button.closest(".seg, .seat-drawer .animals");
+  if (!group || !button.matches("button")) return;
+  const items = Array.from(group.querySelectorAll<HTMLButtonElement>("button:enabled"));
+  const index = items.indexOf(button as HTMLButtonElement);
+  if (index < 0) return;
+  const next = event.key === "ArrowRight" ? index + 1 : event.key === "ArrowLeft" ? index - 1 :
+    event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : null;
+  if (next === null) return;
+  event.preventDefault();
+  const target = items[(next + items.length) % items.length];
+  target.focus();
+  // Navigation can change pages. A preference (especially autonomy) still needs Enter or Space.
+  if (group.closest(".agent-section-list")) target.click();
+}
+
 function IllustratedPicker({ agent, onClose }: { agent: Agent; onClose: () => void }) {
-  const { state, t, b, run } = useApp();
+  const { state, t, b, offline } = useApp();
+  const saveSettings = useSettingsPatch();
   const animals = state.mascots.animals;
   const [preview, setPreview] = useState(agent.animal_id);
   const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
   const index = Math.max(0, animals.findIndex((item) => item.id === preview));
   const selected = animals[index];
   if (!selected) return null;
   const current = selected.id === agent.animal_id;
-  const step = (by: number) => {
-    if (!saving) setPreview(animals[(index + by + animals.length) % animals.length].id);
+  const choose = (id: string) => {
+    setFailed(false);
+    setPreview(id);
   };
+  const step = (by: number) => choose(animals[(index + by + animals.length) % animals.length].id);
   async function apply() {
-    if (saving || current) return;
+    if (offline || saving || current) return;
+    setFailed(false);
     setSaving(true);
-    const success = await run(async () => {
-      await api(`/api/agents/${agent.id}`, "PATCH", { animal_id: selected.id });
-      return true;
-    });
+    const success = await saveSettings(`/api/agents/${agent.id}`, { animal_id: selected.id });
     setSaving(false);
     if (success) onClose();
+    else setFailed(true);
   }
   return (
-    <Modal title={t("illustratedPick", { name: agent.name })} closeLabel={t("close")} onClose={onClose}>
+    <Modal title={t("illustratedPick", { name: agent.name })} closeLabel={t("close")} onClose={() => { if (!saving) onClose(); }}>
       <div className="illustrated-picker" onKeyDown={(event) => {
-        if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+        if (saving || event.altKey || event.ctrlKey || event.metaKey) return;
+        const next = event.key === "ArrowRight" ? index + 1 : event.key === "ArrowLeft" ? index - 1 :
+          event.key === "Home" ? 0 : event.key === "End" ? animals.length - 1 : null;
+        if (next === null) return;
         event.preventDefault();
-        step(event.key === "ArrowRight" ? 1 : -1);
+        const target = (next + animals.length) % animals.length;
+        choose(animals[target].id);
+        event.currentTarget.querySelectorAll<HTMLButtonElement>(".animal")[target]?.focus();
       }}>
         <div className="illustrated-stage">
           <button type="button" className="icon-btn" aria-label={t("previousAnimal")} disabled={saving} onClick={() => step(-1)}><ChevronLeft size={18} /></button>
@@ -64,14 +109,16 @@ function IllustratedPicker({ agent, onClose }: { agent: Agent; onClose: () => vo
         <div className="animals" role="group" aria-label={t("pickAnimal")}>
           {animals.map((a) => (
             <button key={a.id} type="button" className="animal" title={b(a.name)} disabled={saving}
-              aria-pressed={selected.id === a.id} data-on={selected.id === a.id} onClick={() => setPreview(a.id)}>
+              autoFocus={current && selected.id === a.id} tabIndex={selected.id === a.id ? 0 : -1}
+              aria-pressed={selected.id === a.id} data-on={selected.id === a.id} onClick={() => choose(a.id)}>
               <CompanionThumbnail animal={a.id} alt={b(a.name)} width={40} height={40} />
             </button>
           ))}
         </div>
+        {failed && <p className="settings-error" role="alert">{t("accountPrefUnknown")}</p>}
         <div className="illustrated-actions">
-          <button type="button" className="btn" onClick={onClose}>{t("close")}</button>
-          <button type="button" className={current ? "btn" : "btn primary"} onClick={apply} disabled={saving || current}>
+          <button type="button" className="btn" onClick={onClose} disabled={saving}>{t("close")}</button>
+          <button type="button" className={current ? "btn" : "btn primary"} onClick={apply} disabled={offline || saving || current}>
             <Check size={15} />{current ? t("currentAnimal") : t("applyAnimal", { name: agent.name })}
           </button>
         </div>
@@ -80,9 +127,18 @@ function IllustratedPicker({ agent, onClose }: { agent: Agent; onClose: () => vo
   );
 }
 
-function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; onToggle: () => void }) {
-  const { state, t, b, run, skin } = useApp();
-  const patch = (body: Record<string, string>) => run(() => api(`/api/agents/${agent.id}`, "PATCH", body));
+function AssistantProfile({ agent }: { agent: Agent }) {
+  const [expanded, setExpanded] = useState(false);
+  const { state, t, b, skin, offline } = useApp();
+  const saveSettings = useSettingsPatch();
+  const [save, setSave] = useState<"saving" | "failed" | null>(null);
+  const busy = save === "saving";
+  async function patch(body: { animal_id?: string; autonomy_gear?: string }) {
+    if (busy || offline || body.animal_id === agent.animal_id || body.autonomy_gear === agent.gear) return;
+    setSave("saving");
+    const ok = await saveSettings(`/api/agents/${agent.id}`, body);
+    setSave(ok ? null : "failed");
+  }
   const [closeup, setCloseup] = useState(false);
   const curAnimal = state.mascots.animals.find((a) => a.id === agent.animal_id);
   const minimal = skin === "minimal";
@@ -105,7 +161,7 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
     />
   );
   return (
-    <article className="card seat" data-edition={minimal ? undefined : edition}>
+    <article className="card seat" data-assistant={agent.slug} data-edition={minimal ? undefined : edition}>
       <header>
         {closeupLabel && !minimal ? (
           <button type="button" className="seat-portrait" aria-label={closeupLabel} title={closeupLabel}
@@ -117,43 +173,55 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
         <div className="grow seat-meta">
           <div className="row-gap wrap">
             <h3>{agent.name}</h3>
-            {!minimal && curAnimal && <span className="badge">{b(curAnimal.name)}</span>}
+            <span className="muted small">{t("assistantRole")}</span>
           </div>
-          <p className="muted small">{b(agent.role)}</p>
-          <p className="small">{b(agent.charter)}</p>
-          <div className="chips">{agent.connectors.map((c) => <span key={c} className="chip">{c}</span>)}</div>
+          {!minimal && <div className="seat-appearance">
+            {curAnimal && <span>{b(curAnimal.name)}</span>}
+            {edition === "story" ? (
+              <button type="button" className="seat-toggle" aria-haspopup="dialog" onClick={() => setCloseup(true)}>
+                {t("browseIllustrations")}<ArrowUpRight size={14} aria-hidden="true" />
+              </button>
+            ) : (
+              <button type="button" className="seat-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                {expanded ? t("collapseMascot") : t("customizeMascot")}
+                <span className="select-chev"><ChevronDownIcon size={14} /></span>
+              </button>
+            )}
+          </div>}
         </div>
+        <p className="seat-about">{t("assistantAbout")}</p>
       </header>
-      <div className="field">{t("gear")}
-        <Seg value={agent.gear} label={t("gear")} onChange={(g) => patch({ autonomy_gear: g })}
-          options={(["shadow", "copilot", "autopilot"] as const).map((g) => ({ id: g, label: t(`gear_${g}`) }))} />
-      </div>
-      {!minimal && edition === "story" && (
-        <button type="button" className="seat-toggle" aria-haspopup="dialog" onClick={() => setCloseup(true)}>
-          <span>{t("browseIllustrations")}</span><ArrowUpRight size={15} />
-        </button>
-      )}
-      {!minimal && edition === "classic" && (
-        <>
-          <button type="button" className="seat-toggle" aria-expanded={expanded} onClick={onToggle}>
-            <span>{expanded ? t("collapseMascot") : t("customizeMascot")}</span>
-            <span className="select-chev"><ChevronDownIcon size={14} /></span>
-          </button>
-          {expanded && (
-            <div className="seat-drawer stack">
-              <div className="field">{t("pickAnimal")}
-                <div className="animals" role="listbox" aria-label={t("pickAnimal")}>
-                  {state.mascots.animals.map((a) => (
-                    <button type="button" key={a.id} role="option" aria-selected={agent.animal_id === a.id} title={b(a.name)} className="animal" data-on={agent.animal_id === a.id}
-                      onClick={() => patch({ animal_id: a.id })}>
-                      <CompanionThumbnail animal={a.id} alt={b(a.name)} width={40} height={40} loading="lazy" />
-                    </button>
-                  ))}
-                </div>
-              </div>
+      {!minimal && edition === "classic" && expanded && (
+        <div className="seat-drawer stack">
+          <div className="field">{t("pickAnimal")}
+            <div className="animals" role="listbox" aria-label={t("pickAnimal")}>
+              {state.mascots.animals.map((a) => (
+                <button type="button" key={a.id} role="option" aria-selected={agent.animal_id === a.id} title={b(a.name)} className="animal" data-on={agent.animal_id === a.id}
+                  disabled={busy || offline} onClick={() => patch({ animal_id: a.id })}>
+                  <CompanionThumbnail animal={a.id} alt={b(a.name)} width={40} height={40} loading="lazy" />
+                </button>
+              ))}
             </div>
-          )}
-        </>
+          </div>
+        </div>
+      )}
+      <section className="assistant-setting assistant-permissions" aria-label={t("gear")}>
+        <strong>{t("gear")}</strong>
+        <fieldset disabled={busy || offline} aria-busy={busy}>
+          <Seg value={agent.gear} label={t("gear")} onChange={(g) => patch({ autonomy_gear: g })}
+            options={(["shadow", "copilot", "autopilot"] as const).map((g) => ({ id: g, label: t(`gear_${g}`) }))} />
+        </fieldset>
+        <p className="small muted" aria-live="polite">{t(`gearHint_${agent.gear}`)}</p>
+      </section>
+      {save === "failed" && <p className="settings-error" role="alert">{t("accountPrefUnknown")}</p>}
+      {!minimal && (
+        <section className="assistant-setting companion-edition" data-edition={edition} aria-label={t("companionEdition")}>
+          <strong>{t("companionEdition")}</strong>
+          <Seg label={t("companionEdition")} value={edition} onChange={setCompanionEdition} options={[
+            { id: "story", label: t("companionStory") }, { id: "classic", label: t("companionClassic") },
+          ]} />
+          <p className="small muted">{t(edition === "story" ? "companionStoryHint" : "companionClassicHint")}</p>
+        </section>
       )}
       {closeup && !minimal && edition === "story" && <IllustratedPicker agent={agent} onClose={() => setCloseup(false)} />}
       {closeup && !minimal && edition === "classic" && closeupLabel && (
@@ -169,25 +237,32 @@ function Seat({ agent, expanded, onToggle }: { agent: Agent; expanded: boolean; 
 }
 
 export function AgentsView() {
-  const { state, t, b, locale, run, offline, setHome, setSecondary, openQuickImport, toast, skin, setSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin } = useApp();
+  const { state, t, b, locale, offline, setHome, setSecondary, openQuickImport, toast, skin, setSkin, minimalTone, setMinimalTone, deviceSkinPin, setDeviceSkinPin } = useApp();
   const actionBus = useActionBus();
   const [tab, setTab] = useUiState<Tab>(state.user.id, "agents.tab", "seats");
   useAgentPage({ tab });
-  const policy = state.notification_policy;
-  const savePolicy = (patch: Partial<NonNullable<typeof policy>>) =>
-    run(() => api("/api/notifications/policy", "PATCH", {...policy,...patch}));
-  const edition = useCompanionEdition();
-  const [openSeat, setOpenSeat] = useState<number | null>(null);
+  const assistant = assistantOf(state.agents);
   const [editRouteSeat, setEditRouteSeat] = useState<Agent | null>(null);
-  const [webhooks, setWebhooks] = useState<Record<number, string>>({});
+  const [webhook, setWebhook] = useState<WebhookDraft | null>(null);
+  const [showFeed, setShowFeed] = useState(false);
+  const [googleRequest, setGoogleRequest] = useState<GoogleTarget>();
 
   useEffect(() => {
-    const open = () => setTab("time");
-    window.addEventListener("orbit:google", open);
-    return () => window.removeEventListener("orbit:google", open);
+    const openMemory = () => setTab("memory");
+    const openAssistant = () => setTab("seats");
+    window.addEventListener("orbit:focus-memory", openMemory);
+    window.addEventListener("orbit:focus-assistant", openAssistant);
+    return () => {
+      window.removeEventListener("orbit:focus-memory", openMemory);
+      window.removeEventListener("orbit:focus-assistant", openAssistant);
+    };
   }, [setTab]);
 
   useEffect(() => {
+    if (window.location.hash.startsWith("#agents?google=")) {
+      setTab("time");
+      return;
+    }
     try {
       const f = sessionStorage.getItem("orbit.focus_agents_tab") as Tab | null;
       if (f && ["seats", "finops", "time", "memory"].includes(f)) {
@@ -196,24 +271,36 @@ export function AgentsView() {
       }
     } catch { /* ignore */ }
   }, []);
+  useRecordTarget("agents", target => {
+    if (target.kind === "google") {
+      setTab("time");
+      setGoogleRequest(target);
+      return;
+    }
+    if (target.kind === "notifications") {
+      setTab("time");
+      return ".settings-view .pwa-card";
+    }
+    setTab("memory");
+    return `.memory-bank [data-memory-id="${CSS.escape(target.id)}"]`;
+  });
   const tz = state.timezones;
-  const icsUrl = `${window.location.origin}${state.user.ics_path}`;
+  const icsUrl = !offline && state.user.ics_path ? `${window.location.origin}${state.user.ics_path}` : "";
+  useEffect(() => { if (!icsUrl) setShowFeed(false); }, [icsUrl]);
   const totalToday = state.agents.reduce((acc, a) => acc + a.today_cost_cny, 0);
-  const totalBudget = state.agents.reduce((acc, a) => acc + a.monthly_budget_cny, 0);
-  const testBriefing = async () => {
-    const ok = await run(() => api("/api/notifications/test-briefing", "POST"));
-    if (ok) toast(t("briefingSent"));
-  };
+  const effectiveModel = assistant?.effective_model || assistant?.primary_model || state.llm_gateway.model;
   const copy = async () => {
+    if (!icsUrl) return;
     try {
       await navigator.clipboard.writeText(icsUrl);
       toast(t("copied"));
     } catch {
-      toast(icsUrl);
+      setShowFeed(true);
+      toast(t("settingsCopyManual"), { dismissOnAction: true });
     }
   };
   return (
-    <div className="stack-lg">
+    <div className="stack-lg settings-view" onKeyDown={navigateSettings}>
       <div className="agents-nav row-gap wrap">
         <CabinSectionNav><div className="agent-section-list"><Seg value={tab} label={t("navAgents")} onChange={setTab} options={[
           { id: "seats", label: t("tabSeats"), shortLabel: t("agentSeatsCompact") },
@@ -225,24 +312,11 @@ export function AgentsView() {
 
       {tab === "memory" && <MemoryDuty />}
 
-      {tab === "seats" && skin !== "minimal" && (
-        <div className="companion-edition" data-edition={edition}>
-          <div>
-            <strong>{t("companionEdition")}</strong>
-            <p className="small muted">{t(edition === "story" ? "companionStoryHint" : "companionClassicHint")}</p>
-          </div>
-          <Seg label={t("companionEdition")} value={edition} onChange={setCompanionEdition} options={[
-            { id: "story", label: t("companionStory") }, { id: "classic", label: t("companionClassic") },
-          ]} />
+      {tab === "seats" && (assistant ? (
+        <div className="seats assistant-profile stack">
+          <AssistantProfile key={assistant.id} agent={assistant} />
         </div>
-      )}
-      {tab === "seats" && (
-        <div className="grid-2 seats">
-          {state.agents.map((a) => (
-            <Seat key={a.id} agent={a} expanded={openSeat === a.id} onToggle={() => setOpenSeat(openSeat === a.id ? null : a.id)} />
-          ))}
-        </div>
-      )}
+      ) : <p role="status">{t("assistantUnavailable")}</p>)}
 
       {tab === "finops" && (
         <div className="stack-lg">
@@ -255,52 +329,28 @@ export function AgentsView() {
             <p className="small muted">{t(actionBus.execMode === "guided" ? "execGuidedHint" : "execFastHint")}</p>
             {actionBus.execMode === "guided" && <p className="small muted">{t("agentActionNote")}</p>}
           </section>
-          <section className="card metric-strip metric-strip-3">
-            <div className="metric-cell">
-              <div className="metric-lbl"><span>{t("finopsActiveSeats")}</span></div>
-              <div className="metric-val tnum">{state.agents.length}</div>
-            </div>
-            <div className="metric-cell">
-              <div className="metric-lbl"><span>{t("finopsTotalToday")}</span></div>
-              <div className="metric-val tnum">¥{totalToday.toFixed(2)}</div>
-            </div>
-            <div className="metric-cell">
-              <div className="metric-lbl"><span>{t("finopsTotalBudget")}</span></div>
-              <div className="metric-val tnum">¥{totalBudget.toFixed(0)}</div>
-            </div>
-          </section>
           <section className="card pad stack">
             <div className="row-gap wrap">
-              <div className="grow">
-                <h3>{t("finops")}</h3>
-                <p className="muted small">{b(state.llm_gateway.label)}</p>
-              </div>
-              <span className={`badge ${state.llm_gateway.mode === "live_gateway" ? "shield" : ""}`}>{state.llm_gateway.provider}</span>
+              <h3 className="grow">{t("finops")}</h3>
+              {assistant && <button type="button" className="btn sm" onClick={() => setEditRouteSeat(assistant)}>
+                <Pencil size={14} strokeWidth={1.65} aria-hidden="true" />{t("seatEditRoute")}
+              </button>}
             </div>
-            <div className="table-wrap finops-wrap">
-              <table className="finops-table">
-                <thead><tr><th>{t("seat")}</th><th>{t("route")}</th><th>{t("costToday")}</th><th>{t("budgetMonth")}</th><th /></tr></thead>
-                <tbody>
-                  {state.agents.map((a) => (
-                    <tr key={a.id}>
-                      <td><span className="who"><MascotAvatar url={a.avatar_url} name={a.name} size={24} ring={false} /> {a.name}</span></td>
-                      <td className="tnum">
-                        <span>{a.effective_model || a.primary_model}</span>
-                        {a.primary_model && a.effective_model && a.primary_model !== a.effective_model && (
-                          <small className="muted finops-route-sub">({a.primary_model})</small>
-                        )}
-                      </td>
-                      <td className="tnum"><span className="finops-label" aria-hidden="true">{t("costToday")}</span>¥{a.today_cost_cny.toFixed(3)}</td>
-                      <td className="tnum"><span className="finops-label" aria-hidden="true">{t("budgetMonth")}</span>¥{a.monthly_budget_cny.toFixed(0)}</td>
-                      <td>
-                        <button type="button" className="icon-btn" title={t("seatEditRoute")} aria-label={t("seatEditRoute")} onClick={() => setEditRouteSeat(a)}>
-                          <Pencil size={14} strokeWidth={1.65} aria-hidden="true" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="assistant-finops">
+              <div>
+                <span className="muted small">{t("assistantActiveModel")}</span>
+                <strong className="tnum">{effectiveModel || b(state.llm_gateway.label)}</strong>
+                <small className="muted">{b(state.llm_gateway.label)} · {state.llm_gateway.provider}</small>
+              </div>
+              <div>
+                <span className="muted small">{t("finopsTotalToday")}</span>
+                <strong className="tnum">¥{totalToday.toFixed(3)}</strong>
+                {assistant && totalToday > assistant.today_cost_cny && <small className="muted">{t("assistantOtherCosts")}</small>}
+              </div>
+              <div>
+                <span className="muted small">{t("budgetMonth")}</span>
+                <strong className="tnum">{assistant ? "¥" + assistant.monthly_budget_cny.toFixed(2) : "—"}</strong>
+              </div>
             </div>
             {editRouteSeat && <SeatRouteModal agent={editRouteSeat} onClose={() => setEditRouteSeat(null)} />}
             {state.llm_ledger.length > 0 && (
@@ -308,8 +358,7 @@ export function AgentsView() {
                 <h4 className="small muted">{t("recentLedger")}</h4>
                 <div className="list">
                   {state.llm_ledger.slice(0, 6).map((r) => (
-                    <div key={r.id} className="list-row">
-                      <span className="badge">{r.agent_slug}</span>
+                    <div key={r.id} className="list-row assistant-cost-row">
                       <span className="small tnum muted">{r.model}</span>
                       <span className="grow small">{r.summary}</span>
                       <span className="small tnum">¥{r.cost_cny.toFixed(4)}</span>
@@ -322,9 +371,31 @@ export function AgentsView() {
         </div>
       )}
 
-      {tab === "time" && <GoogleConnections key={state.user.id}/>}
+      {tab === "time" && <GoogleConnections key={state.user.id} request={googleRequest} onHandled={setGoogleRequest}/>}
       {tab === "time" && (
-        <div className="grid-2">
+        <div className="grid-2 settings-grid">
+          <div className="stack-lg">
+            <section className="card pad stack settings-zones">
+              <h3>{t("zonesTitle")}</h3>
+              <div className="field"><span>{t("homeZone")}</span>
+                <Select ariaLabel={t("homeZone")} disabled={offline} value={tz.home.tz} onChange={setHome} options={tz.catalog.map((c) => ({ value: c.tz, label: `${tzCity(c, locale)} · ${c.tz} · ${c.offset}` }))} />
+              </div>
+              <div className="field"><span>{t("secondaryZone")}</span>
+                <Select ariaLabel={t("secondaryZone")} disabled={offline} value={tz.secondary.tz} onChange={setSecondary} options={tz.catalog.map((c) => ({ value: c.tz, label: `${tzCity(c, locale)} · ${c.tz} · ${c.offset}` }))} />
+              </div>
+              <QuietHours />
+              <div className="field">{t("icsTitle")}
+                <div className="row-gap wrap">
+                  <button type="button" className="btn sm" disabled={!icsUrl} onClick={copy}><CopyIcon size={14} /> {t("copy")}</button>
+                  <button type="button" className="btn sm ghost" disabled={!icsUrl} aria-expanded={showFeed}
+                    onClick={() => setShowFeed(!showFeed)}>{t(showFeed ? "settingsHideFeed" : "settingsShowFeed")}</button>
+                </div>
+                {icsUrl && showFeed && <input readOnly aria-label={t("icsTitle")} value={icsUrl} onFocus={(e) => e.target.select()} />}
+                <small className="muted">{t(icsUrl ? "icsHint" : "settingsLinkOffline")}</small>
+              </div>
+            </section>
+            <NotificationSettings draft={webhook} setDraft={setWebhook} />
+          </div>
           <div className="stack-lg">
             <section className="card pad stack">
               <h3>{t("skinSyncTitle")}</h3>
@@ -366,20 +437,6 @@ export function AgentsView() {
               </div>
             </section>
             <section className="card pad stack">
-              <h3>{t("zonesTitle")}</h3>
-              <div className="field"><span>{t("homeZone")}</span>
-                <Select ariaLabel={t("homeZone")} value={tz.home.tz} onChange={setHome} options={tz.catalog.map((c) => ({ value: c.tz, label: `${tzCity(c, locale)} · ${c.tz} · ${c.offset}` }))} />
-              </div>
-              <div className="field"><span>{t("secondaryZone")}</span>
-                <Select ariaLabel={t("secondaryZone")} value={tz.secondary.tz} onChange={setSecondary} options={tz.catalog.map((c) => ({ value: c.tz, label: `${tzCity(c, locale)} · ${c.tz} · ${c.offset}` }))} />
-              </div>
-              <p className="muted small">{t("quietHint", { range: state.user.quiet_hours })}</p>
-              <div className="field">{t("icsTitle")}
-                <div className="copy-row"><code>{icsUrl}</code><button type="button" className="btn sm" onClick={copy}><CopyIcon size={14} /> {t("copy")}</button></div>
-                <small className="muted">{t("icsHint")}</small>
-              </div>
-            </section>
-            <section className="card pad stack">
               <h3>{t("dataSovereignty")}</h3>
               <TripVisibilityPreference />
               <div>
@@ -388,60 +445,217 @@ export function AgentsView() {
                 </a>
               </div>
             </section>
-          </div>
-          <div className="stack-lg">
-            <PwaCenterCard onOpenQuickImport={openQuickImport} />
-            <section className="card pad stack channels-card">
-            <div className="row-gap wrap">
-              <div className="grow">
-                <h3>{t("channelsTitle")}</h3>
-                <p className="muted small">{t("channelsHint")}</p>
-              </div>
-              <button type="button" className="btn sm" disabled={offline} onClick={() => void testBriefing()}>{t("testBriefing")}</button>
-            </div>
-            {policy && <div className="stack channel-policy">
-              <label className="switch">{t("careSummary")}<Switch label={t("careSummary")} disabled={offline} checked={policy.summary_only} onChange={(summary_only) => void savePolicy({summary_only})} /></label>
-              <div className="field"><span>{t("careUrgent")}</span>
-                <Select ariaLabel={t("careUrgent")} disabled={offline} value={policy.urgent} onChange={(v) => void savePolicy({urgent:v as typeof policy.urgent})}
-                  options={["all","travel","none"].map((value) => ({value,label:t(`care_${value}`)}))} />
-              </div>
-              {state.notification_logs.slice(0, 3).some((l) => ["delivery_unknown","failed","retry_pending"].includes(l.status)) && <small>{t("careHelp")}</small>}
-            </div>}
-            <small className="muted">{t("webhookFallback")}</small>
-            {state.channels.map((c) => (
-              <div key={c.id} className="list-row">
-                <strong className="grow">{c.label}</strong>
-                <label className="switch"><Switch label={c.label + " · " + t("enabled")} disabled={offline} checked={c.enabled} onChange={(enabled) => void run(() => api(`/api/channels/${c.id}`, "PATCH", {enabled}))} /> {t("enabled")}</label>
-                <label className="switch"><Switch label={c.label + " · " + t("respectDnd")} disabled={offline} checked={c.respect_focus_dnd} onChange={(respect_focus_dnd) => void run(() => api(`/api/channels/${c.id}`, "PATCH", {respect_focus_dnd}))} /> {t("respectDnd")}</label>
-                {c.enabled && (
-                  <input
-                    className="webhook-in" disabled={offline}
-                    value={webhooks[c.id] ?? c.webhook_url ?? ""}
-                    onChange={(e) => setWebhooks({ ...webhooks, [c.id]: e.target.value })}
-                    onBlur={() => {
-                      const val = (webhooks[c.id] ?? c.webhook_url ?? "").trim();
-                      if (val !== (c.webhook_url ?? "")) void run(() => api(`/api/channels/${c.id}`, "PATCH", { webhook_url: val }));
-                    }}
-                    placeholder={t("webhookPh")}
-                    aria-label={`${c.label} webhook`}
-                  />
-                )}
-              </div>
-            ))}
-            {state.notification_logs.length > 0 && (
-              <div className="stack">
-                {state.notification_logs.slice(0, 3).map((lg) => (
-                  <div key={lg.id} className="notice small">
-                    <strong>{lg.provider}</strong> · {lg.title} <span className="muted">({["retry_pending","delivery_unknown","summary_queued","failed","accepted"].includes(lg.status) ? t(`care_${lg.status}`) : lg.status} · {new Date(lg.created_at * 1000).toLocaleString(locale)})</span>
-                  </div>
-                ))}
-              </div>
-            )}
-            </section>
+            <PwaCenterCard onOpenQuickImport={openQuickImport} onShowPushSettings={() => {
+              const row = document.getElementById("device-notifications");
+              row?.scrollIntoView({ block: "center" });
+              (row?.querySelector<HTMLInputElement>("input[role=switch]:enabled") ?? row)?.focus({ preventScroll: true });
+            }} />
           </div>
         </div>
       )}
     </div>
+  );
+}
+
+type WebhookDraft = { id: number; version: string; original: string; value: string };
+type BriefingResult = { results: { provider: string; status: string; outcome?: string; log_id?: number }[] };
+
+function validEndpoint(value: string) {
+  if (!value) return true;
+  try {
+    const url = new URL(value);
+    return /^https?:\/\//.test(value) && !!url.hostname && !/\s/.test(value);
+  } catch { return false; }
+}
+
+function NotificationSettings({ draft, setDraft }: {
+  draft: WebhookDraft | null; setDraft: React.Dispatch<React.SetStateAction<WebhookDraft | null>>;
+}) {
+  const { state, t, reload, offline, locale, toast } = useApp();
+  const policy = state.notification_policy;
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const [receipt, setReceipt] = useState<BriefingResult | null>(null);
+  useEffect(() => {
+    if (!receipt) return;
+    const results = receipt.results.map(item => {
+      const status = item.outcome ?? item.status;
+      const outcome = livePushStatus(status, item.log_id, state.notification_logs);
+      return status === outcome ? item : { ...item, outcome };
+    });
+    if (results.some((item, i) => item !== receipt.results[i])) {
+      setReceipt(current => current === receipt ? { results } : current);
+    }
+  }, [receipt, state.notification_logs]);
+  const locked = offline || busy;
+  const edited = state.channels.find(c => c.id === draft?.id);
+  const changed = !!draft && (!edited || (!edited.enabled && edited.provider !== "webpush") ||
+    edited.version !== draft.version || failure === "settingsConflict");
+  const value = draft?.value.trim() ?? "";
+  const invalid = !validEndpoint(value);
+  // Offline snapshots from older builds can still contain intermediate audit events.
+  const logs = state.notification_logs.filter(log => !["attempting", "retry_pending"].includes(log.status));
+  const earlier = logs.slice(3);
+  const needsReview = (status: string) => ["delivery_unknown", "failed", "webpush_error", "browser_rejected"].includes(status);
+  const reviewCount = earlier.filter(log => needsReview(log.status)).length;
+  const statusLabel = (status: string) => [
+    "retry_pending", "delivery_unknown", "summary_queued", "failed", "accepted", "delivered_local", "attempting", "expired",
+    "cancelled", "delivered_direct", "delivered_webpush", "webpush_error", "device_fetched",
+    "browser_accepted", "browser_rejected",
+  ].includes(status) ? t(`care_${status}`) : t("careStatusUnavailable");
+  function receiptRow(log: typeof logs[number]) {
+    const status = log.status === "accepted" && log.detail === "queued (direct)" ? "delivered_direct" : log.status;
+    const sent = new Date(log.created_at * 1000);
+    return <li key={log.id}>
+      <div className="delivery-heading">
+        <strong>{log.device_label || log.provider}</strong>
+        <span className={needsReview(status) ? "settings-error" : "muted"}>{statusLabel(status)}</span>
+      </div>
+      <span>{log.title}</span>
+      <small className="muted">
+        <time dateTime={sent.toISOString()}>{sent.toLocaleString(locale, {
+          timeZone: state.timezones.home.tz, timeZoneName: "short", month: "short", day: "numeric",
+          hour: "2-digit", minute: "2-digit",
+        })}</time>
+        {(log.attempts ?? 0) > 1 && <> · {t("careAttempts", { count: log.attempts! })}</>}
+      </small>
+      {needsReview(status) && <small>{t(status === "delivery_unknown" ? "careUnknownHelp"
+        : status === "browser_rejected" ? "careBrowserHelp" : "careHelp")}</small>}
+    </li>;
+  }
+
+  async function update(path: string, body: object, headers: Record<string, string>, saveDraft = false) {
+    if (locked) return;
+    setBusy(true);
+    setFailure("");
+    setReceipt(null);
+    try {
+      await api(path, "PATCH", body, headers);
+      await reload();
+      if (saveDraft) {
+        setDraft(current => current === draft ? null : current);
+        toast(t("settingsSaved"), { dismissOnAction: true });
+      }
+    } catch (error) {
+      const conflict = error instanceof ApiError && error.status === 412;
+      setFailure(conflict ? "settingsConflict" : "accountPrefUnknown");
+      if (conflict) await reload();
+    } finally {
+      setBusy(false);
+    }
+  }
+  function savePolicy(patch: Partial<NonNullable<typeof policy>>) {
+    if (policy) void update("/api/notifications/policy", patch, expectedSettings(policy, patch));
+  }
+  async function testBriefing() {
+    if (locked || draft) return;
+    setBusy(true);
+    setReceipt(null);
+    setFailure("");
+    try {
+      const result = await api<BriefingResult>("/api/notifications/test-briefing", "POST", undefined,
+        versionHeader(state.briefing_version));
+      setReceipt(result);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.message === "notification test in progress") {
+        setFailure("notificationTestBusy");
+      } else setFailure(error instanceof ApiError && error.status === 412 ? "briefingChanged" : "briefingUnknown");
+    } finally {
+      await reload();
+      setBusy(false);
+    }
+  }
+  function edit(channel: Channel | null) {
+    const url = channel?.webhook_url ?? "";
+    setDraft(channel && { id: channel.id, version: channel.version, original: url, value: url });
+    setFailure("");
+    setReceipt(null);
+  }
+  return (
+    <section className="card pad stack channels-card" aria-busy={busy}>
+      <div className="row-gap wrap">
+        <h3 className="grow">{t("channelsTitle")}</h3>
+        <button type="button" className="btn sm" disabled={locked || !!draft} onClick={testBriefing}>{t("testBriefing")}</button>
+      </div>
+      {receipt && (
+        <div className="settings-receipt small" role="status">
+          <strong>{t("careTestSnapshot")}</strong>
+          {receipt.results.length ? receipt.results.map((item, index) => (
+            <div key={index}><strong>{item.provider}</strong> · {statusLabel(item.outcome ?? item.status)}</div>
+          )) : t("settingsNoChannels")}
+        </div>
+      )}
+      {policy && <div className="stack channel-policy">
+        <label className="switch">{t("settingsFocusDnd")}
+          <Switch label={t("settingsFocusDnd")} disabled={locked || !!draft} checked={state.user.focus_dnd}
+            onChange={(focus_dnd) => void update("/api/me/preferences", { focus_dnd }, expectedSettings(state.user, { focus_dnd }))} />
+        </label>
+        <label className="switch">{t("careSummary")}
+          <Switch label={t("careSummary")} disabled={locked || !!draft} checked={policy.summary_only}
+            onChange={(summary_only) => savePolicy({ summary_only })} />
+        </label>
+        <div className="field"><span>{t("careUrgent")}</span>
+          <Select ariaLabel={t("careUrgent")} disabled={locked || !!draft} value={policy.urgent}
+            onChange={(v) => savePolicy({ urgent: v as typeof policy.urgent })}
+            options={["all", "travel", "none"].map((v) => ({ value: v, label: t(`care_${v}`) }))} />
+        </div>
+      </div>}
+      {failure && !draft && <p className="settings-error" role="alert">{t(failure)}</p>}
+      <small className="muted">{t("webhookFallback")}</small>
+      {state.channels.map((c) => {
+        const path = "/api/channels/" + c.id;
+        const devices = c.provider === "webpush";
+        const label = devices ? t("settingsDeviceNotifications") : c.label;
+        // Existing custom hooks remain editable even while devices are paused.
+        const canEditHook = devices ? !!c.webhook_url : c.enabled;
+        return (
+          <div key={c.id} className="list-row settings-channel" id={devices ? "device-notifications" : undefined}
+            tabIndex={devices ? -1 : undefined}>
+            <label className="switch"><Switch label={label + " · " + t("enabled")} disabled={locked || !!draft}
+              checked={c.enabled} onChange={(enabled) => void update(path, { enabled }, versionHeader(c.version))} />
+              <strong>{label}</strong>
+            </label>
+            {canEditHook && c.id !== draft?.id && <button type="button" className="btn sm ghost"
+              disabled={locked || !!draft} onClick={() => edit(c)}>
+              {t(offline ? "settingsEditWebhook" : c.webhook_url ? "settingsEditWebhook" : "settingsSetWebhook")}
+            </button>}
+            {devices && <small className="muted device-channel-hint">
+              {t("settingsDeviceHint")}{c.webhook_url && <> {t("settingsDeviceHook")}</>}
+            </small>}
+            {draft && draft.id === c.id && (
+              <form className="stack settings-webhook" onSubmit={(e) => {
+                e.preventDefault();
+                if (!changed && !invalid && value !== draft.original) void update(path, { webhook_url: value }, versionHeader(draft.version), true);
+              }}>
+                <input className="webhook-in" disabled={locked || changed} autoFocus value={draft.value}
+                  autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={400} inputMode="url"
+                  onChange={(e) => { setFailure(""); setDraft({ ...draft, value: e.target.value }); }}
+                  placeholder={t("webhookPh")} aria-label={c.label + " webhook"} aria-invalid={invalid} />
+                {changed || failure || invalid ? <small role="alert" className="settings-error">
+                  {t(changed ? "settingsChannelChanged" : invalid ? "settingsInvalidWebhook" : "accountPrefUnknown")}
+                </small> : <small className="muted">{t(!value && draft.original
+                  ? devices ? "settingsClearDeviceHook" : "settingsClearWebhook"
+                  : "settingsWebhookHint")}</small>}
+                <div className="row-gap end">
+                  <button type="button" className="btn sm" disabled={busy} onClick={() => edit(null)}>{t("cancel")}</button>
+                  <button className="btn sm primary" disabled={locked || changed || invalid || value === draft.original}>{t("save")}</button>
+                </div>
+              </form>
+            )}
+          </div>
+        );
+      })}
+      {logs.length > 0 && <section className="delivery-history small" aria-label={t("careHistory")}>
+        <h4>{t("careHistory")}</h4>
+        <ul>{logs.slice(0, 3).map(receiptRow)}</ul>
+        {earlier.length > 0 && <details>
+          <summary>{t("careEarlier", { count: earlier.length })}
+            {reviewCount > 0 && <span> · {t("careReviewCount", { count: reviewCount })}</span>}
+          </summary>
+          <ul>{earlier.map(receiptRow)}</ul>
+        </details>}
+      </section>}
+    </section>
   );
 }
 
@@ -458,7 +672,7 @@ function SeatRouteModal({ agent, onClose }: { agent: Agent; onClose: () => void 
       fallback_model: fallbackModel.trim(),
       monthly_budget_cny: Math.max(0, Number(budget) || 0),
     }));
-    if (ok) { toast(t("workSave")); onClose(); }
+    if (ok) { toast(t("settingsSaved"), { dismissOnAction: true }); onClose(); }
   }
 
   return (
@@ -474,7 +688,7 @@ function SeatRouteModal({ agent, onClose }: { agent: Agent; onClose: () => void 
         </label>
         <label className="field">
           <span>{t("budgetMonth")} (CNY)</span>
-          <input type="number" step="1" min="0" value={budget} onChange={(e) => setBudget(e.target.value)} required />
+          <input type="number" step="0.01" min="0" max="100000" value={budget} onChange={(e) => setBudget(e.target.value)} required />
         </label>
         <div className="row-gap end">
           <button type="button" className="btn" onClick={onClose}>{t("cancel")}</button>

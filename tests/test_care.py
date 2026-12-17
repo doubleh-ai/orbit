@@ -80,12 +80,14 @@ def test_channel_retry_only_for_known_non_submission_and_no_repeat(owner, monkey
             raise TimeoutError()
         class Response:
             status = 200
+            def read(self, limit):
+                return b'{"code":200}'
             def __enter__(self):
                 return self
             def __exit__(self, *_):
                 pass
         return Response()
-    monkeypatch.setattr(notify.urllib.request, "urlopen", handler)
+    monkeypatch.setattr("server.notification_http.post", handler)
     with db.get_db() as conn:
         user = dict(conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone())
         conn.execute("DELETE FROM notification_channels WHERE user_id=?", (uid,))

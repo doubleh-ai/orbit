@@ -11,10 +11,10 @@ import urllib.parse
 import urllib.request
 import unicodedata
 from collections.abc import Sequence
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import expense_split, geo_catalog, ops, timezones, trip_locations
+from . import expense_split, geo_catalog, ops, timezones, trip_locations, trip_status
 from .trip_calendar import ensure_trip_date as ensure_trip_date
 
 AIRPORTS: dict[str, dict] = {
@@ -365,7 +365,39 @@ def _extract_ordered_airports(text: str) -> list[tuple[str, dict]]:
     return out
 
 
-def infer_transit_codes(title_zh: str, title_en: str = "", meta_zh: str = "") -> tuple[str, str]:
+_NON_RAIL_STOP = re.compile(
+    r"汽车站|汽車站|客运站|客運站|长途车站|巴士站|公交(?:车)?站|加油站|充电站|收费站|服务站|"
+    r"\b(?:bus|coach|gas|petrol|service|charging|filling|police|fire)\s+station\b", re.I,
+)
+_RAIL_HINT_RE = re.compile(
+    r"高铁|高鐵|动车|動車|火车|火車|铁路|鉄道|列车|列車|新干线|新幹線|地铁|地鐵|地下鉄|"
+    r"车站|車站|[一-龥]站(?=$|[\s→-]|到|至)|駅|(?:机场|空港)快[线線]|"
+    r"(?<![a-z])(?:train|rail|railway|railroad|station|shinkansen|subway|metro|"
+    r"jr|skyliner|narita express|n['’]ex|airport express)(?![a-z])", re.I,
+)
+_RAIL_NUMBER = re.compile(r"(?<![a-z0-9])[GDZTKC]\s?\d{1,4}(?![a-z0-9])", re.I)
+_FLIGHT_HINT = re.compile(r"航班|机票|飞机|航站楼|\bflights?\b|(?<![a-z0-9])(?:[a-z]{2}|\d[a-z])\s?\d{1,4}[a-z]?(?![a-z0-9])", re.I)
+
+
+def is_rail_transit(title_zh: str, title_en: str = "", meta_zh: str = "", badge: str = "") -> bool:
+    """Classify the ride before any city aliases can turn stations into airports."""
+    route = f"{title_zh or ''} {title_en or ''} {badge or ''}".strip()
+    if _NON_RAIL_STOP.search(route):
+        return False
+    if _RAIL_HINT_RE.search(route) or (meta_zh or "").startswith(("铁路 · ", "Train · ")):
+        return True
+    # A terminal (T2), a gate (G12) or the onward train in the notes is not
+    # evidence against a flight with a genuine route or flight number.
+    if (_FLIGHT_HINT.search(route) or re.search(r"登机口|机场|空港|\b(?:terminal|gate|airport)\b", route, re.I)
+            or len({s for s in re.findall(r"\b[A-Z]{3}\b", route.upper()) if s in AIRPORTS}) >= 2):
+        return False
+    return bool(_RAIL_NUMBER.fullmatch((badge or "").strip()) or _RAIL_HINT_RE.match(meta_zh or "")
+                or any(len(m[0].replace(" ", "")) >= 4 for m in _RAIL_NUMBER.finditer(route)))
+
+
+def infer_transit_codes(title_zh: str, title_en: str = "", meta_zh: str = "", badge: str = "") -> tuple[str, str]:
+    if is_rail_transit(title_zh, title_en, meta_zh, badge) or _NON_RAIL_STOP.search(f"{title_zh} {title_en}"):
+        return "", ""
     for probe in (title_zh, title_en, f"{title_zh}\n{title_en}\n{meta_zh}"):
         aps = _extract_ordered_airports(probe or "")
         if len(aps) >= 2:
@@ -378,9 +410,9 @@ def _compute_arrival(depart_hhmm: str, duration_min: int, origin_tz: str, dest_t
     d = date.fromisoformat(travel_date) if re.match(r"^\d{4}-\d{2}-\d{2}$", travel_date or "") else date.today()
     h, m = map(int, depart_hhmm.split(":"))
     start_dt = datetime(d.year, d.month, d.day, h, m, tzinfo=ZoneInfo(origin_tz))
-    end_dt = (start_dt + timedelta(minutes=duration_min)).astimezone(ZoneInfo(dest_tz))
+    end_dt = (start_dt.astimezone(UTC) + timedelta(minutes=duration_min)).astimezone(ZoneInfo(dest_tz))
     day_offset = (end_dt.date() - d).days
-    return end_dt.strftime("%H:%M"), max(day_offset, 0)
+    return end_dt.strftime("%H:%M"), day_offset
 
 
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -466,7 +498,7 @@ def _try_gemini_booking(text: str, image_data_url: str, trip_tz: str) -> dict | 
         "text": (
             "Extract a travel booking into strict JSON with keys: "
             "kind ('transit' or 'stay'), badge (flight/train/confirmation code), title_zh, title_en, "
-            "start_time (HH:MM), end_time (HH:MM), origin_tz (IANA), dest_tz (IANA), day_offset (int 0..2), "
+            "start_time (HH:MM), end_time (HH:MM), origin_tz (IANA), dest_tz (IANA), day_offset (int -1..3), "
             "meta_zh, meta_en. Default timezone: " + trip_tz + ". Return JSON only."
         )
     }]
@@ -497,6 +529,50 @@ def _try_gemini_booking(text: str, image_data_url: str, trip_tz: str) -> dict | 
     return None
 
 
+def printed_day_offset(text: str) -> int:
+    """Use a ticket's signed clock suffix, never the hyphen of an ISO date."""
+    match = re.search(r"\d{1,2}:\d{2}\s*[（(]?\s*([+＋][1-3]|[-−]1)(?![\d:])", text)
+    if match:
+        return int(match[1].replace("−", "-").replace("＋", "+"))
+    return int(bool(re.search(r"\+1|次日|next day", text, re.I)))
+
+
+_BOOKING_NUMBER = re.compile(r"(?<![a-z0-9])(?:[A-Z]{2}\d{2,4}|[GDZKC]\d{1,4}|T\d{2,4})(?![a-z0-9])", re.I)
+
+
+def _rail_booking(text, badge, clocks, trip_tz):
+    # Only retain the station pair from one printed route. A ticket's notes
+    # and passenger details are not part of its public itinerary title.
+    if not clocks:
+        return None
+    for line in text.splitlines():
+        clean = re.sub(r"\d{4}-\d\d-\d\d|\d{1,2}月\d{1,2}[日号]?|\d{1,2}:\d{2}(?:\s*\+1)?", " ", line)
+        if badge and (number := re.search(re.escape(badge), clean, re.I)):
+            tail = clean[number.end():]
+            if _ROUTE_SPLIT_RE.search(tail) and not _ROUTE_SPLIT_RE.search(clean[:number.start()]):
+                clean = tail
+            else:
+                clean = clean[:number.start()] + " " + tail
+        parts = [p.strip(" ·|,，-–—~～") for p in re.split(r"→|->|—>|\s+to\s+|至|到", clean, flags=re.I)]
+        if len(parts) != 2 or not all(re.fullmatch(r"[^\W\d_][^\d@#·|,，:：;；]{0,49}", p) for p in parts):
+            continue
+        title = " → ".join(parts)
+        return {"kind": "transit", "badge": badge or "TRAIN", "title_zh": title, "title_en": title,
+                "start_time": clocks[0], "end_time": clocks[1] if len(clocks) >= 2 else "",
+                "origin_tz": trip_tz, "dest_tz": trip_tz, "day_offset": printed_day_offset(text),
+                "meta_zh": "", "meta_en": "", "engine": "rules"}
+    return None
+
+
+def _relative_booking_day(text, days):
+    match = re.search(r"day\s*(\d{1,2})|第\s*(\d{1,2})\s*天", text, re.I)
+    if match:
+        return max(1, min(60, int(match.group(1) or match.group(2))))
+    if days > 1 and re.search(r"返程|回程|\breturn\b", text, re.I):
+        return min(60, days)
+    return None
+
+
 def parse_booking(
     text: str,
     filename: str = "",
@@ -507,7 +583,7 @@ def parse_booking(
     *,
     use_gateway: bool = True,
 ) -> dict:
-    combined = f"{text or ''}\n{filename or ''}".strip()
+    combined = (text or "").strip()
     booking_date = _extract_iso_date_hint(text or "", trip_start)
     llm = _try_gemini_booking(text, image_data_url, trip_tz) if use_gateway else None
     if llm:
@@ -515,13 +591,9 @@ def parse_booking(
         return llm
 
     low = combined.lower()
-    day_index = 1
-    m_day = re.search(r"(?:day\s*(\d{1,2})|第\s*(\d{1,2})\s*天)", low)
-    if m_day:
-        day_index = max(1, min(60, int(m_day.group(1) or m_day.group(2))))
-    elif re.search(r"返程|回程|return", low) and trip_days > 1:
-        day_index = min(60, trip_days)
-    else:
+    relative_day = _relative_booking_day(low, trip_days)
+    day_index = relative_day or 1
+    if relative_day is None:
         m_date = re.search(r"(\d{4}-\d{2}-\d{2})", combined)
         if m_date and re.match(r"^\d{4}-\d{2}-\d{2}$", trip_start or ""):
             try:
@@ -531,8 +603,8 @@ def parse_booking(
             if 1 <= delta <= 60:
                 day_index = delta
 
-    m_flight = re.search(r"\b([A-Z]{2}\d{2,4}|[GD]\d{2,4})\b", combined.upper())
-    is_hotel = bool(re.search(r"酒店|旅馆|民宿|温泉|度假村|入住|退房|hotel|ryokan|inn|resort|check-in|check-out", low)) and not m_flight
+    m_flight = _BOOKING_NUMBER.search(combined.upper())
+    is_hotel = not m_flight and re.search(r"酒店|旅馆|民宿|温泉|度假村|入住|退房|\b(?:hotel|ryokan|inn|resort|check-in|check-out)\b", low)
     times = re.findall(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", combined)
     norm_times = [f"{int(h):02d}:{m}" for h, m in times]
 
@@ -541,11 +613,14 @@ def parse_booking(
         badge = f"#{m_code.group(1).upper()}" if m_code else "#STAY"
         first_line = next((ln.strip() for ln in (text or "").splitlines() if ln.strip()), "")
         cleaned = re.sub(r"(?:确认单|预订确认|入住|退房|确认号|订单号|[#][A-Z0-9-]+|\d{1,2}:\d{2}|[：:·])", " ", first_line)
+        # Show the property once. The review renders dates and nights separately.
+        cleaned = re.sub(r"(?:\bDay\s*\d{1,2}\b|第\s*\d{1,2}\s*天|\d{1,2}\s*(?:晚|夜|泊|nights?)\b"
+                         r"|\b\d{4}-\d{2}-\d{2}\b)", " ", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"\s+", " ", cleaned).strip()
-        title = cleaned[:48] if cleaned else ("目的地精选酒店" if not filename else filename.rsplit(".", 1)[0][:48])
-        check_in = norm_times[0] if len(norm_times) >= 1 else "15:00"
-        check_out = norm_times[1] if len(norm_times) >= 2 else "11:00"
-        end_day = _infer_stay_end_day(combined, day_index, trip_start, trip_days)
+        title = (cleaned or first_line)[:48]
+        check_in = norm_times[0] if norm_times else ""
+        check_out = norm_times[1] if len(norm_times) >= 2 else ""
+        end_day = _infer_stay_end_day(combined, day_index, trip_start)
         return {
             "kind": "stay",
             "date": booking_date,
@@ -559,20 +634,26 @@ def parse_booking(
             "origin_tz": "",
             "dest_tz": trip_tz,
             "day_offset": 0,
-            "meta_zh": f"入住 {check_in} · 退房 {check_out}（当地时间）",
-            "meta_en": f"Check-in {check_in} · check-out {check_out} (local time)",
+            "meta_zh": f"入住 {check_in} · 退房 {check_out}（当地时间）" if check_out else "",
+            "meta_en": f"Check-in {check_in} · check-out {check_out} (local time)" if check_out else "",
             "engine": "image-fallback" if image_data_url else "rules",
         }
 
+    route_line = next((line for line in combined.splitlines() if _ROUTE_SPLIT_RE.search(line)), combined)
+    if _NON_RAIL_STOP.search(route_line):
+        return {}
+    if is_rail_transit(route_line, badge=m_flight.group(0) if m_flight else ""):
+        ride = _rail_booking(combined, m_flight.group(0) if m_flight else "", norm_times, trip_tz)
+        return {**ride, "date": booking_date, "day_index": day_index} if ride else {}
+
     airports = _extract_ordered_airports(combined)
-    orig_code, orig_info = airports[0] if len(airports) >= 1 else ("KIX", AIRPORTS["KIX"])
-    dest_code, dest_info = airports[1] if len(airports) >= 2 else ("PVG", AIRPORTS["PVG"])
-    if orig_code == dest_code:
-        dest_code, dest_info = ("PVG", AIRPORTS["PVG"]) if orig_code != "PVG" else ("KIX", AIRPORTS["KIX"])
-    badge = m_flight.group(1) if m_flight else "FLIGHT"
-    start_t = norm_times[0] if len(norm_times) >= 1 else "14:10"
-    end_t = norm_times[1] if len(norm_times) >= 2 else "16:00"
-    day_offset = 1 if re.search(r"\+1|次日|next day", low) else 0
+    if len(airports) != 2 or not norm_times:
+        return {}
+    (orig_code, orig_info), (dest_code, dest_info) = airports
+    badge = m_flight.group(0) if m_flight else "FLIGHT"
+    start_t = norm_times[0]
+    end_t = norm_times[1] if len(norm_times) >= 2 else ""
+    day_offset = printed_day_offset(low)
 
     meta_bits_zh, meta_bits_en = [], []
     if re.search(r"商务舱|business", low):
@@ -581,7 +662,7 @@ def parse_booking(
     elif re.search(r"头等舱|first", low):
         meta_bits_zh.append("头等舱")
         meta_bits_en.append("First")
-    else:
+    elif re.search(r"经济舱|economy", low):
         meta_bits_zh.append("经济舱")
         meta_bits_en.append("Economy")
     m_seat = re.search(r"\b(\d{1,2}[A-K])\b", combined.upper())
@@ -620,15 +701,14 @@ _BOOKING_KIND_MAP = {
     "stay": "stay", "hotel": "stay", "ryokan": "stay", "inn": "stay", "resort": "stay", "lodging": "stay",
     "activity": "activity", "tour": "activity", "ticket": "activity", "stop": "activity",
 }
-_RAIL_HINT_RE = re.compile(r"(?:^[GDZTK]\d+|高铁|动车|新干线|火车站|车站|shinkansen|station|rail|train)", re.IGNORECASE)
 _HHMM_FLEX_RE = re.compile(r"^\s*([01]?\d|2[0-3]):([0-5]\d)\s*$")
 
 
-def _infer_stay_end_day(combined: str, day_index: int, trip_start: str, trip_days: int) -> int:
+def _infer_stay_end_day(combined: str, day_index: int, trip_start: str) -> int:
     m_nights = re.search(r"(\d{1,2})\s*(?:晚|夜|泊|nights?)\b", combined, re.IGNORECASE)
     if m_nights:
-        nights = max(1, min(30, int(m_nights.group(1))))
-        return min(60, day_index + nights)
+        nights = int(m_nights.group(1))
+        return day_index + nights if nights and day_index + nights <= 60 else 0
     if re.match(r"^\d{4}-\d{2}-\d{2}$", trip_start or ""):
         iso_dates = re.findall(r"(\d{4}-\d{2}-\d{2})", combined)
         if len(iso_dates) >= 2:
@@ -647,8 +727,7 @@ def _infer_stay_end_day(combined: str, day_index: int, trip_start: str, trip_day
                     return d_out
             except ValueError:
                 pass
-    if trip_days >= 2 and day_index < trip_days:
-        return min(60, trip_days if day_index == 1 else day_index + 1)
+    # The trip length alone is not evidence of the check-out date.
     return 0
 
 
@@ -657,8 +736,27 @@ _TRAVELER_CLEAN_RE = re.compile(r"[^a-z0-9\u4e00-\u9fff._-]+")
 
 def normalize_traveler_id(raw: object) -> str:
     s = str(raw or "").strip().lstrip("@").lower()
-    s = _TRAVELER_CLEAN_RE.sub("_", s).strip("._-")[:32]
-    return s
+    # Registered logins are already identifiers. Slugifying them could turn
+    # a personal booking into someone else's (or into an empty, shared list).
+    if re.fullmatch(r"[a-z0-9._-]{3,32}", s):
+        return s
+    return _TRAVELER_CLEAN_RE.sub("_", s).strip("._-")[:32]
+
+
+def selected_travelers(raw: object, allowed: set[str]) -> list[str] | None:
+    """An explicit [] means everybody. Never silently drop a rejected choice."""
+    if not isinstance(raw, list) or len(raw) > 16:
+        return None
+    keys = []
+    for value in raw:
+        if not isinstance(value, str):
+            return None
+        key = value.strip().removeprefix("@").lower()
+        if not key or key not in allowed or normalize_traveler_id(key) != key:
+            return None
+        if key not in keys:
+            keys.append(key)
+    return keys
 
 
 def normalize_travelers_list(raw: object) -> list[str]:
@@ -689,7 +787,7 @@ def parse_travelers_json(raw: object) -> list[str]:
     return normalize_travelers_list(raw)
 
 
-def parse_companions_json(raw: object) -> list[dict]:
+def parse_companions_json(raw: object, *, include_guest_ids: bool = False) -> list[dict]:
     if not raw:
         return []
     data = raw
@@ -718,10 +816,15 @@ def parse_companions_json(raw: object) -> list[dict]:
             "role": "companion",
             "is_external": True,
         })
+        # A local draft key is private to the signed-in roster. Older guests
+        # have no proven identity; do not infer one from a reusable handle.
+        if include_guest_ids and isinstance(c.get("guest_id"), str) and re.fullmatch(r"[0-9a-f]{32}", c["guest_id"]):
+            out[-1]["guest_id"] = c["guest_id"]
     return out
 
 
-def merge_trip_travelers(members: list[dict] | None, companions_raw: object = None) -> list[dict]:
+def merge_trip_travelers(members: list[dict] | None, companions_raw: object = None,
+                         *, include_guest_ids: bool = False) -> list[dict]:
     out: list[dict] = []
     seen: set[str] = set()
     for m in members or []:
@@ -736,7 +839,7 @@ def merge_trip_travelers(members: list[dict] | None, companions_raw: object = No
             "handle": f"@{uname}",
             "is_external": False,
         })
-    for c in parse_companions_json(companions_raw):
+    for c in parse_companions_json(companions_raw, include_guest_ids=include_guest_ids):
         if c["username"] not in seen:
             seen.add(c["username"])
             out.append(c)
@@ -824,7 +927,7 @@ def normalize_booking_draft(
     if day_index > 60:
         day_index = max(1, min(60, trip_days))
     try:
-        day_offset = max(0, min(3, int(raw.get("day_offset") or 0)))
+        day_offset = max(-1 if kind == "transit" else 0, min(3, int(raw.get("day_offset") or 0)))
     except (TypeError, ValueError):
         day_offset = 0
 
@@ -837,7 +940,19 @@ def normalize_booking_draft(
     raw_dest_tz = str(raw.get("dest_tz") or "").strip()
     safe_trip_tz = trip_tz if timezones.valid_tz(trip_tz) else "Asia/Tokyo"
 
-    if kind == "transit":
+    if kind == "transit" and (raw_kind in ("rail", "train", "bus", "ferry")
+                              or _NON_RAIL_STOP.search(f"{title_zh} {title_en}")
+                              or is_rail_transit(title_zh, title_en, meta_zh, badge)):
+        # Persist the mode when the model supplied it only as the booking kind.
+        if raw_kind in ("rail", "train") and not is_rail_transit(title_zh, title_en, meta_zh, badge):
+            if not badge:
+                badge = "TRAIN"
+            else:
+                meta_zh = ("铁路 · " + meta_zh).rstrip(" ·")[:160]
+                meta_en = ("Train · " + meta_en).rstrip(" ·")[:160]
+        origin_tz = raw_origin_tz if timezones.valid_tz(raw_origin_tz) else safe_trip_tz
+        dest_tz = raw_dest_tz if timezones.valid_tz(raw_dest_tz) else safe_trip_tz
+    elif kind == "transit":
         ocode = str(raw.get("origin_code") or "").strip().upper()
         dcode = str(raw.get("dest_code") or "").strip().upper()
         if ocode not in AIRPORTS:
@@ -852,8 +967,7 @@ def normalize_booking_draft(
                 dcode = found[1][0]
             elif not dcode and len(found) == 1 and found[0][0] != ocode:
                 dcode = found[0][0]
-        is_rail = bool(_RAIL_HINT_RE.search(badge) or _RAIL_HINT_RE.search(f"{title_zh} {title_en}"))
-        if not is_rail and ocode and dcode and ocode != dcode:
+        if ocode and dcode and ocode != dcode:
             title_zh = _enrich_flight_title(title_zh, ocode, dcode, lang="zh")[:120]
             title_en = _enrich_flight_title(title_en, ocode, dcode, lang="en")[:120]
         origin_tz = raw_origin_tz if timezones.valid_tz(raw_origin_tz) else (
@@ -872,7 +986,7 @@ def normalize_booking_draft(
     except (TypeError, ValueError):
         end_day = 0
     if kind == "stay" and end_day <= day_index:
-        end_day = _infer_stay_end_day(f"{title_zh} {meta_zh} {meta_en}", day_index, trip_start, trip_days)
+        end_day = _infer_stay_end_day(f"{title_zh} {meta_zh} {meta_en}", day_index, trip_start)
 
     return {
         "kind": kind,
@@ -901,7 +1015,9 @@ def distinct_booking_drafts(drafts: list[dict]) -> list[dict]:
         badge = re.sub(r"\s+", "", draft.get("badge") or "").upper()
         day = draft.get("date") or draft.get("day_index")
         origin, dest = draft.get("origin_code"), draft.get("dest_code")
-        if not origin or not dest:
+        if draft["kind"] == "transit" and is_rail_transit(draft.get("title_zh"), draft.get("title_en"), draft.get("meta_zh"), badge):
+            origin = dest = ""
+        elif not origin or not dest:
             airports = _extract_ordered_airports(draft.get("title_zh") or "")
             if len(airports) == 2:
                 origin, dest = (code for code, _ in airports)
@@ -946,28 +1062,43 @@ def parse_bookings_local(
     trip_tz: str = "Asia/Tokyo",
     trip_start: str = "",
     trip_days: int = 5,
+    *,
+    require_all: bool = False,
 ) -> list[dict]:
+    # Original bytes and filenames are not itinerary evidence. A local parser
+    # cannot see a photo, so only use supplied text or extracted PDF lines.
+    def recognized(chunk):
+        return parse_booking(chunk, "", "", trip_tz, trip_start, trip_days, use_gateway=False) or None
+
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    if not lines:
+        return []
     flight_lines: list[tuple[str, str]] = []
     carried_date = ""
     for ln in lines:
         hint = _extract_iso_date_hint(ln, trip_start)
         if hint:
             carried_date = hint
-        if re.search(r"\b([A-Z]{2}\d{2,4}|[GD]\d{2,4})\b", ln.upper()):
+        if _BOOKING_NUMBER.search(ln):
             flight_lines.append((ln, hint or carried_date))
+    if require_all and (len(flight_lines) > 8 or len(_BOOKING_NUMBER.findall(text)) != len(flight_lines)):
+        return []
     if len(flight_lines) >= 2:
         out: list[dict] = []
         for ln, d_hint in flight_lines[:8]:
             chunk = f"{d_hint} {ln}" if d_hint and d_hint not in ln else ln
-            out.append(parse_booking(chunk, "", "", trip_tz, trip_start, trip_days, use_gateway=False))
+            if draft := recognized(chunk):
+                out.append(draft)
+            elif require_all:
+                return []
         return out
     enriched_text = text or ""
     if enriched_text and not re.search(r"\d{4}-\d{2}-\d{2}", enriched_text):
         hint = _extract_iso_date_hint(enriched_text, trip_start)
         if hint:
             enriched_text = f"{hint} {enriched_text}"
-    return [parse_booking(enriched_text, filename, image_data_url, trip_tz, trip_start, trip_days, use_gateway=False)]
+    draft = recognized(enriched_text)
+    return [draft] if draft else []
 
 
 def _wmo_label(code: int) -> tuple[str, str, str]:
@@ -1286,22 +1417,33 @@ def _airport_card(code: str, info: dict) -> dict:
     }
 
 
-def _transit_minutes(item: dict, km: float, default_tz: str) -> int:
-    ms = _HHMM_RE.match((item.get("start_time") or "").strip())
-    me = _HHMM_RE.match((item.get("end_time") or "").strip())
-    if ms and me:
-        try:
-            otz = item.get("origin_tz") or default_tz
-            dtz = item.get("dest_tz") or otz
-            base = date(2026, 1, 1)
-            dt1 = datetime(base.year, base.month, base.day, int(ms.group(1)), int(ms.group(2)), tzinfo=ZoneInfo(otz))
-            arr_day = base + timedelta(days=max(int(item.get("day_offset") or 0), 0))
-            dt2 = datetime(arr_day.year, arr_day.month, arr_day.day, int(me.group(1)), int(me.group(2)), tzinfo=ZoneInfo(dtz))
-            diff = int(round((dt2 - dt1).total_seconds() / 60))
-            if 15 <= diff <= 1440:
-                return diff
-        except Exception:
-            pass
+def _itinerary_start(project: dict, fallback_day: str = "") -> date:
+    try:
+        return date.fromisoformat(project.get("start_date") or fallback_day)
+    except (ValueError, TypeError):
+        return date.today()  # Undated trips can still use relative days.
+
+
+def _itinerary_zones(item: dict, fallback: str) -> tuple[str, str]:
+    """Apply the same per-endpoint fallback for maps, calendar export and transfer alerts."""
+    origin, dest = trip_status.transit_zones(item)
+    if not timezones.valid_tz(fallback):
+        fallback = "Asia/Tokyo"
+    return origin or fallback, dest or fallback
+
+
+def _itinerary_times(item: dict, default_tz: str, trip_start: date) -> tuple[datetime | None, datetime | None]:
+    origin, dest = _itinerary_zones(item, default_tz)
+    clocks = {"day_index": int(item.get("day_index") or 1), "day_offset": int(item.get("day_offset") or 0),
+              "origin_tz": origin, "dest_tz": dest, "start_time": _norm_hhmm(item.get("start_time")),
+              "end_time": _norm_hhmm(item.get("end_time"))}
+    return trip_status.scheduled_transit({"start_date": trip_start.isoformat()}, clocks)
+
+
+def _transit_minutes(item: dict, km: float, default_tz: str, trip_start: date) -> int:
+    depart, arrive = _itinerary_times(item, default_tz, trip_start)
+    if depart and arrive:
+        return int((arrive.astimezone(UTC) - depart.astimezone(UTC)).total_seconds() / 60)
     return max(45, int(round(km / 12.5 + 25)))
 
 
@@ -1397,6 +1539,35 @@ def _project_coords(stops: list[dict], pad_x: float = 96.0, pad_y: float = 68.0,
     }
 
 
+def _rail_endpoint(text: str) -> tuple[str, dict] | None:
+    # Exact station names only. Neither a similarly named airport nor a
+    # nearby city centre establishes the location of a specific station.
+    name = text.strip().casefold()
+    if re.fullmatch(r"上海虹桥站?|shanghai hongqiao(?: (?:railway )?station)?", name):
+        # https://en.wikipedia.org/wiki/Shanghai_Hongqiao_railway_station
+        point = (31.196306, 121.316139, "上海虹桥站", "Shanghai Hongqiao Station")
+    elif re.fullmatch(r"杭州东站?|hangzhou east(?: (?:railway )?station)?", name):
+        # https://en.wikipedia.org/wiki/Hangzhou_East_railway_station
+        point = (30.293500, 120.208361, "杭州东站", "Hangzhou East Station")
+    elif name in ("杭州", "hangzhou"):
+        # https://en.wikipedia.org/wiki/Hangzhou
+        point = (30.267, 120.153, "杭州", "Hangzhou")
+    else:
+        point = WEATHER_COORDS.get(name)
+    if point:
+        lat, lon, zh, en = point
+    else:
+        geo = geo_catalog.geocode_place(text, allow_network=False, exact_venue=True)
+        if not geo:
+            city = geo_catalog.geocode_place(text, allow_network=False)
+            if not city or name != city["name_zh"].casefold() or _RAIL_HINT_RE.search(name):
+                return None
+            geo = city
+        lat, lon, zh, en = geo["lat"], geo["lon"], geo["name_zh"], geo["name_en"]
+    return zh, {"lat": lat, "lon": lon, "city_zh": zh, "city_en": en,
+                "local_name": zh, "local_address": zh, "local_note": ""}
+
+
 def _resolve_transit_endpoint(text: str, default_tz: str) -> tuple[str, dict] | None:
     hit = resolve_airport(text)
     if hit:
@@ -1422,10 +1593,14 @@ def _build_transit_corridor(
     base_lon: float,
     city_zh: str,
     city_en: str,
+    unlocated: list[dict] | None = None,
 ) -> tuple[list[dict], list[dict], float, dict]:
+    if unlocated is None:
+        unlocated = []
     stops: list[dict] = []
     legs: list[dict] = []
     default_tz = project.get("timezone") or "Asia/Tokyo"
+    trip_start = _itinerary_start(project)
     last_stop_by_track: dict[tuple[int, tuple[str, ...]], tuple[str, dict]] = {}
     total_km = 0.0
     ordered_items = sorted(
@@ -1436,20 +1611,31 @@ def _build_transit_corridor(
         day_num = int(it.get("day_index") or 1)
         it_travelers = parse_travelers_json(it.get("travelers") if "travelers" in it else it.get("travelers_json"))
         track_key = (day_num, tuple(it_travelers))
-        aps = _extract_ordered_airports(it.get("title_zh", ""))
-        if len(aps) < 2:
+        rail = trip_status.is_rail(it)
+        ground = rail or bool(_NON_RAIL_STOP.search(f"{it.get('title_zh', '')} {it.get('title_en', '')}"))
+        aps = [] if ground else _extract_ordered_airports(it.get("title_zh", ""))
+        if not ground and len(aps) < 2:
             aps = _extract_ordered_airports(it.get("title_en", ""))
-        if len(aps) < 2:
+        if not ground and len(aps) < 2:
             aps = _extract_ordered_airports(f"{it.get('title_zh', '')}\n{it.get('title_en', '')}\n{it.get('meta_zh', '')}")
-        if len(aps) < 2:
+        if (not ground or rail) and len(aps) < 2:
             for probe in (it.get("title_zh", ""), it.get("title_en", "")):
                 parts = [p.strip() for p in _ROUTE_SPLIT_RE.split((probe or "").strip()) if p.strip()]
                 if len(parts) >= 2:
-                    ep_a = _resolve_transit_endpoint(parts[0], default_tz)
-                    ep_b = _resolve_transit_endpoint(parts[-1], default_tz)
+                    ep_a = _rail_endpoint(parts[0]) if rail else _resolve_transit_endpoint(parts[0], default_tz)
+                    ep_b = _rail_endpoint(parts[-1]) if rail else _resolve_transit_endpoint(parts[-1], default_tz)
                     if ep_a and ep_b and ep_a[0] != ep_b[0]:
                         aps = [ep_a, ep_b]
                         break
+        if ground and not aps:
+            unlocated.append({
+                "id": it["id"], "day": day_num, "kind": "transit", "position_source": "unresolved",
+                "time": it.get("start_time") or "", "badge": it.get("code_badge") or "", "travelers": it_travelers,
+                "title": {"zh": it.get("title_zh") or "", "en": it.get("title_en") or it.get("title_zh") or ""},
+                "meta": {"zh": it.get("meta_zh") or "", "en": it.get("meta_en") or ""},
+                "local_name": "", "local_address": "", "local_note": "",
+            })
+            continue
         if len(aps) >= 2:
             (ocode, oinfo), (dcode, dinfo) = aps[0], aps[1]
         elif len(aps) == 1:
@@ -1465,7 +1651,7 @@ def _build_transit_corridor(
         if prev and prev[0] == ocode:
             orig_stop = prev[1]
         else:
-            o_geo = _airport_card(ocode, oinfo)
+            o_geo = oinfo if rail else _airport_card(ocode, oinfo)
             orig_stop = {
                 "id": int(it["id"]) * 10 + 1,
                 "day": day_num,
@@ -1473,13 +1659,14 @@ def _build_transit_corridor(
                 "time": it.get("start_time") or "",
                 "badge": ocode,
                 "travelers": it_travelers,
-                "title": {"zh": f"{oinfo['city_zh']} ({ocode})", "en": f"{oinfo['city_en']} ({ocode})"},
+                "title": ({"zh": oinfo["city_zh"], "en": oinfo["city_en"]} if rail else
+                          {"zh": f"{oinfo['city_zh']} ({ocode})", "en": f"{oinfo['city_en']} ({ocode})"}),
                 "meta": {"zh": it.get("meta_zh", ""), "en": it.get("meta_en", "")},
                 **o_geo,
             }
             stops.append(orig_stop)
 
-        d_geo = _airport_card(dcode, dinfo)
+        d_geo = dinfo if rail else _airport_card(dcode, dinfo)
         dest_stop = {
             "id": int(it["id"]) * 10 + 2,
             "day": day_num,
@@ -1487,7 +1674,8 @@ def _build_transit_corridor(
             "time": it.get("end_time") or "",
             "badge": dcode,
             "travelers": it_travelers,
-            "title": {"zh": f"{dinfo['city_zh']} ({dcode})", "en": f"{dinfo['city_en']} ({dcode})"},
+            "title": ({"zh": dinfo["city_zh"], "en": dinfo["city_en"]} if rail else
+                      {"zh": f"{dinfo['city_zh']} ({dcode})", "en": f"{dinfo['city_en']} ({dcode})"}),
             "meta": {"zh": it.get("meta_zh", ""), "en": it.get("meta_en", "")},
             **d_geo,
         }
@@ -1495,7 +1683,7 @@ def _build_transit_corridor(
         last_stop_by_track[track_key] = (dcode, dest_stop)
 
         km = _haversine_km(orig_stop["lat"], orig_stop["lon"], dest_stop["lat"], dest_stop["lon"])
-        mins = _transit_minutes(it, km, default_tz)
+        mins = _transit_minutes(it, km, default_tz, trip_start)
         total_km += km
         legs.append({
             "seq": len(legs) + 1,
@@ -1527,13 +1715,13 @@ def build_route_map(project: dict, items: list[dict]) -> dict:
     local_items = [it for it in items if it["kind"] in ("stay", "activity")]
     transit_items = [it for it in items if it["kind"] == "transit"]
 
+    unlocated = []
     transit_stops, transit_legs, transit_km, transit_bbox = (
-        _build_transit_corridor(project, transit_items, base_lat, base_lon, city_zh, city_en)
+        _build_transit_corridor(project, transit_items, base_lat, base_lon, city_zh, city_en, unlocated)
         if transit_items else ([], [], 0.0, None)
     )
 
     stops: list[dict] = []
-    unlocated = []
     stops_by_day = {}
     for it in local_items:
         geo = resolve_spot_and_card(it)
@@ -1670,20 +1858,8 @@ def summarize_expenses(expenses: list[dict], members: list[str], *, payments: Se
             balances[key] = round(balances[key] - value, 2)
     pending_total = round(sum(pending.values()), 2)
     share = round((total_cny - pending_total) / len(people), 2) if people else 0.0
-    debtors = [[p, -bal] for p, bal in balances.items() if bal <= -0.01]
-    creditors = [[p, bal] for p, bal in balances.items() if bal >= 0.01]
-    settlements: list[dict] = []
-    i = j = 0
-    while i < len(debtors) and j < len(creditors):
-        amt = round(min(debtors[i][1], creditors[j][1]), 2)
-        if amt >= 0.01:
-            settlements.append({"from_user": debtors[i][0], "to_user": creditors[j][0], "amount_cny": amt})
-        debtors[i][1] -= amt
-        creditors[j][1] -= amt
-        if debtors[i][1] < 0.005:
-            i += 1
-        if creditors[j][1] < 0.005:
-            j += 1
+    settlements = [{"from_user": payer, "to_user": recipient, "amount_cny": amount}
+                   for payer, recipient, amount in expense_split.settlements(balances)]
     return {
         "total_cny": round(total_cny, 2),
         "fair_share_cny": share,
@@ -1697,75 +1873,300 @@ def summarize_expenses(expenses: list[dict], members: list[str], *, payments: Se
     }
 
 
-def parse_receipt_local(text: str, default_currency: str = "JPY") -> dict:
+def parse_receipt_local(text: str, default_currency: str = "JPY", *,
+                        extra_units: dict[str, tuple[str, ...]] | None = None) -> dict:
+    """Only a confirmed price pair can become a trip expense without review.
+
+    Keep default_currency for older callers. A trip's default is not evidence
+    for a particular payment, especially for the shared ¥ and $ symbols.
+    """
     raw = (text or "").strip()
     low = raw.lower()
-    currency = default_currency if default_currency in FX_TO_CNY else "JPY"
-    if re.search(r"usd|\$|美元", low):
-        currency = "USD"
-    elif re.search(r"eur|€|欧元", low):
-        currency = "EUR"
-    elif re.search(r"gbp|£|英镑", low):
-        currency = "GBP"
-    elif re.search(r"hkd|港币", low):
-        currency = "HKD"
-    elif re.search(r"sgd|新币", low):
-        currency = "SGD"
-    elif re.search(r"cny|rmb|人民币|元", low) and not re.search(r"日元|jpy|円", low):
-        currency = "CNY"
-    elif re.search(r"jpy|円|日元", low):
-        currency = "JPY"
-    nums = [float(m.replace(",", "")) for m in re.findall(r"(?:¥|￥|\$|€|£)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d{1,2})?)", raw)]
-    amount = max((n for n in nums if 0 < n <= 10_000_000), default=0.0)
-    category = "dining"
-    if re.search(r"酒店|旅馆|民宿|hotel|ryokan|inn|stay", low):
+    bill = re.sub(r"[^\S\n]+", " ", unicodedata.normalize("NFKC", raw).upper())
+    dates = re.compile(r"(?<!\d)(\d{4}) *([./年-]) *(\d{1,2}) *([./月-]) *(\d{1,2})(?: *日)?(?!\d)")
+
+    def payment_date() -> str | None:
+        days = set()
+        if re.search(r"(?<!\d)\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}(?!\d)", bill):
+            return None
+        for found in dates.finditer(bill):
+            if (found[2], found[4]) not in {("-", "-"), (".", "."), ("/", "/"), ("年", "月")}:
+                return None
+            try:
+                days.add(date(int(found[1]), int(found[3]), int(found[5])))
+            except ValueError:
+                return None
+            # Do not reinterpret part of an order reference or an expiry,
+            # issue, service or print date as the purchase day.
+            left = bill[max(0, found.start() - 64):found.start()]
+            right = bill[found.end():found.end() + 32]
+            if (re.search(r"[A-Z0-9_#/.-]\Z|(?:号|代码|订单|流水|到期|失效|有效期?|截止|打印|开票|出票|"
+                          r"入住|退房|离店|出发|乘车|乘船|预订|生产|还款|保质|结算|"
+                          r"(?<![A-Z])(?:ORDER|REFERENCE|REF|TICKET|INVOICE|NO|ID|PRINT(?:ED)?|ISSUED?|EXPIR[A-Z]*|"
+                          r"VALID|DUE|CHECK[ -]?(?:IN|OUT)|DEPARTURE))(?:日期|时间|日|期|至|于| DATE| TIME| ON| UNTIL)?"
+                          r"[\s:：=.#-]*$", left)
+                    or re.match(r"(?!T\d{2}:)[A-Z_/-]|[.]\d| *(?:到期|过期|截止|打印|失效|起至|至\d)", right)):
+                return None
+        return next(iter(days)).isoformat() if len(days) == 1 else None
+
+    spent_date = payment_date()
+    units = {
+        "CNY": ("CNY", "RMB", "CN¥", "人民币", "人民幣", "元", "块钱"),
+        "JPY": ("JPY", "YEN", "JP¥", "日元", "日币", "日圓", "円"),
+        "USD": ("USD", "US$", "美金", "美元"),
+        "EUR": ("EUR", "€", "欧元"),
+        "GBP": ("GBP", "£", "英镑"),
+        "HKD": ("HKD", "HK$", "港币", "港幣", "港元"),
+        "SGD": ("SGD", "S$", "SG$", "新加坡元", "新币"),
+    }
+    if extra_units:
+        units.update(extra_units)
+    codes = {token: code for code, names in units.items() for token in names}
+    marker = r"(?<![A-Z])(?:" + "|".join(map(re.escape, codes)) + r")(?![A-Z])"
+    # Dates and times may flank a valid price on the same line.
+    # Keep a separator so stripping them can never splice digits into a price.
+    bill = dates.sub(" | ", bill)
+    bill = re.sub(r"(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)", " | ", bill)
+    bill = re.sub(r"\((税込|含税|INCL\.? TAX)\)", "", bill)
+    bill = re.sub(rf"\(({marker})\) *:? *", r"\1 ", bill)
+    bill = re.sub(r"(?<=\d) *块(?=[。!? ]*(?:\n|$))", "块钱", bill)
+    declared = {codes[token] for token in re.findall(rf"(?:币种|货币|通貨|CURRENCY) *[:=]? *({marker})", bill)}
+    # Keep a complete numeric token, including bad separators, for validation.
+    # A partial match on a malformed price can be worse than missing a price.
+    unit = rf"(?:{marker}|[¥$])"
+    number = r"[0-9]+(?:[.,][0-9]+)*"
+    price = re.compile(rf"(?P<before>(?!元|块钱){unit}(?: ?[¥$])?) *(?P<value>{number})(?: ?(?P<after>{unit}))?"
+                       rf"|(?<![\d.,])(?P<value_only>{number}) ?(?P<suffix>{unit})")
+    labels = re.compile(
+        r"(?P<other>小计|小計|单价|原价|折扣|优惠券?|找零|找回|税额|税费|余额|实收|小费|"
+        r"(?<![A-Z])(?:SUB[ -]?TOTAL|DISCOUNT|CHANGE|TAX|TIP|BALANCE|TENDERED|CASH|UNIT PRICE)(?![A-Z]))"
+        r"(?:金额| AMOUNT)?|(?P<paid>实际支付|实付|支付金额|付款金额|扣款金额|TOTAL PAID|AMOUNT PAID|PAID AMOUNT|(?<![A-Z])PAID)"
+        r"(?:金额)?|(?P<total>合计|合計|总计|总价|总金额|应付|GRAND TOTAL|(?<![A-Z])TOTAL|AMOUNT DUE)(?:金额| AMOUNT)?"
+        r"|(?P<amount>金额|金額|(?<![A-Z])AMOUNT)"
+    )
+    fields = list(labels.finditer(bill))
+    rank = {"paid": 3, "total": 2, "amount": 1, "other": 0}
+    best = max((rank[field.lastgroup] for field in fields), default=0)
+    # A missing/invalid payment field must not fall back to a subtotal or item.
+    sections = []
+    for i, field in enumerate(fields):
+        if best and rank[field.lastgroup] == best:
+            end = fields[i + 1].start() if i + 1 < len(fields) else len(bill)
+            sections.append(bill[field.end():end].lstrip(" :=\n"))
+    if not fields:
+        sections.append(bill)
+
+    def payment() -> tuple[float | None, str | None]:
+        if len(sections) != 1 or re.search(
+            r"退款|退费|冲销|冲正|退货|退回|作废|未支付|未付款|预估|估算|REFUND|REVERSAL|CREDIT NOTE|VOID|UNPAID|ESTIMATE", bill
+        ):
+            return None, None
+        section = sections[0]
+        if best and len(declared) == 1 and re.match(r"[0-9¥$]", section):
+            section = next(iter(declared)) + " " + section
+        match = price.match(section) if best else price.search(section)
+        if not match or price.search(section, match.end()):
+            return None, None
+        suffix = match["after"] or match["suffix"] or ""
+        tokens = (match["before"] or "") + " " + suffix
+        currencies = declared | {codes[symbol] for symbol in re.findall(marker, tokens)}
+        if len(currencies) != 1:
+            return None, None
+        code = currencies.pop()
+        if ("¥" in tokens and code not in ("CNY", "JPY")) or ("$" in tokens and code not in ("USD", "HKD", "SGD", "AUD", "CAD", "NZD", "TWD")):
+            return None, None
+        left = section[max(0, match.start() - 40):match.start()].rsplit("\n", 1)[-1]
+        right = section[match.end():match.end() + 40].split("\n", 1)[0]
+        if (re.search(r"(?:[-−–—▲△(+#/.,\d号负]|订单|电话|ORDER|ID|INVOICE|NO|AUD|CAD|NZD|KRW|TWD|MYR|CHF|THB) *:? *$|[A-Z]$", left)
+                or re.match(r"(?: *[-−–—%+)/:~×*\d]|[A-Z]| X *\d|年|月|日|点|件|万|千|百|起)", right)
+                or re.match(rf" *(?:{unit}|[澳加韩台纽]元|AUD|CAD|NZD|KRW|TWD|MYR|CHF|THB)", right)
+                or (not suffix and re.match(r"[.,](?: *\d|[^ \u4e00-\u9fff])", right))):
+            return None, None
+        value = match["value"] or match["value_only"]
+        if len(value) > 13 or not re.fullmatch(r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?", value):
+            return None, code
+        parsed = float(value.replace(",", ""))
+        return (parsed if 0 < parsed <= 10_000_000 else None), code
+
+    amount, currency = payment()
+    category = "other"
+    if re.search(r"酒店|旅馆|民宿|hotel|ryokan|(?<![a-z])inn(?![a-z])|stay", low):
         category = "stay"
-    elif re.search(r"机票|航班|新干线|jr|地铁|出租车|taxi|uber|rail|train|bus|suica|transit", low):
+    elif re.search(r"机票|航班|新干线|地铁|出租车|打车|车费|公交|车票|轮渡|渡轮|船票|轮船|渡船|客轮|"
+                   r"(?<![a-z])(?:jr|bus|rail)(?![a-z])|taxi|uber|train|suica|transit|ferr(?:y|ies)", low):
         category = "transit"
     elif re.search(r"门票|博物馆|缆车|乐园|ticket|museum|pass", low):
         category = "tickets"
     elif re.search(r"药妆|免税|购物|商店|百货|shop|store|mall|uniqlo|donki", low):
         category = "shopping"
+    elif re.search(r"餐|饭|拉面|寿司|咖啡|奶茶|便当|外卖|火锅|小吃|甜品|夜宵|食堂|"
+                   r"dining|breakfast|lunch|dinner|restaurant|ramen|café|cafe|coffee|pizza", low):
+        category = "dining"
     first_line = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "")
     title = re.sub(r"(?:合计|总计|total|amount|¥|￥|\$|€|£|\d[\d,\.]*)", " ", first_line, flags=re.I)
     title = re.sub(r"\s+", " ", title).strip()[:80] or ("小票消费" if currency == "CNY" else "旅途消费")
     return {
         "title": title,
-        "amount": round(amount, 2) if amount > 0 else 1000.0 if currency == "JPY" else 100.0,
+        "amount": amount,
         "currency": currency,
         "category": category,
+        "spent_date": spent_date,
     }
 
 
+_VAULT_MONTH = (
+    r"(?:JAN(?:UARY)?|FEB(?:RUARY)?|MAR(?:CH)?|APR(?:IL)?|MAY|JUN(?:E)?|JUL(?:Y)?|AUG(?:UST)?|"
+    r"SEP(?:T(?:EMBER)?)?|OCT(?:OBER)?|NOV(?:EMBER)?|DEC(?:EMBER)?)\.?"
+)
+_VAULT_DATE = re.compile(
+    r"(?<![A-Z0-9_#])(?:"
+    r"(\d{4}) *([-/.年]) *(\d{1,2}) *([-/.月]) *(\d{1,2})(?: *日)?"
+    rf"|({_VAULT_MONTH}) +(\d{{1,2}})(?:ST|ND|RD|TH)?,? +(\d{{4}})"
+    rf"|(\d{{1,2}})(?:ST|ND|RD|TH)?[ -]+({_VAULT_MONTH}),?[ -]+(\d{{4}})"
+    r"|(?P<first>\d{1,2})(?P<sep>[-./])(?P<second>\d{1,2})(?P=sep)(?P<year>\d{4})"
+    r")(?!\d|[.]\d|[A-SU-Z_]|T(?!\d{2}:))"
+)
+_VAULT_DEADLINE = re.compile(
+    r"(?:到期|失效|过期|截止|届满|有效期(?:限)?(?:截止|终止)?(?:至|到)?|有效至|"
+    r"(?:下(?:一)?次|下期|下个)(?:自动)?(?:扣费|扣款|续费|续订|付款|支付|收费|账单|账期|体检|保养|检查|接种)|"
+    r"(?<!已)(?<!本次)(?<!上次)(?:续费|续订)|"
+    r"(?<![A-Z])(?:EXPIRES?|EXPIRY|EXPIRATION|DATE OF EXPIRY|DATE OF EXPIRATION|VALID (?:UNTIL|THROUGH|THRU|TO)|"
+    r"RENEWS?|RENEWAL|NEXT (?:CHARGE|RENEWAL|BILLING|BILL|PAYMENT|CHECKUP|SERVICE)|"
+    r"WILL BE (?:CHARGED|BILLED)|PAYMENT DUE|DUE DATE))"
+    r"(?:日期|时间|日|期| DATE| TIME)?(?:是|为|于|在|至| ON| BY| IS)?[\s:=.]*$"
+)
+_VAULT_HISTORY = re.compile(
+    r"(?:签发|发证|生效|开通|交易|订单|支付|付款|开票|账单|消费|(?:已|上次|本次)(?:自动)?(?:扣费|续费|续订|扣款)|"
+    r"ISSUED?|DATE OF ISSUE|VALID FROM|START|TRANSACTION|PAYMENT|INVOICE|BILLED|BILLING|STATEMENT|"
+    r"(?:LAST|PREVIOUS) RENEWAL)"
+    r"(?:日期|时间|日|期| DATE| TIME)?(?:是|为|于|在| ON| IS)?[\s:=.]*$"
+)
+_VAULT_RANGE = re.compile(r"\s*(?:起\s*)?(?:至|到(?!期)|~|〜|–|—|-{1,2}|TO\b|THROUGH\b|UNTIL\b)\s*")
+_VAULT_CYCLES = {
+    "once": (0, r"一次性|一次付清|买断|(?<![A-Z])(?:ONE[ -]?(?:TIME|OFF)|ONCE(?! (?:A|PER|EVERY) ))(?![A-Z])"),
+    "monthly": (30, r"每个?月|按月|(?<!首)(?<!半)月(?:付|费|订阅|缴)|包月|/ *月|每 *30 *天|"
+                    r"(?<![A-Z])(?:MONTHLY|(?:PER |EVERY |ONCE A |/ *)(?:MONTH|MO)|EVERY 30 DAYS)(?![A-Z])"),
+    "quarterly": (90, r"每季|按季|季(?:度)?(?:付|费|订阅|缴)|包季|/ *季|每 *90 *天|每 *3 *个月|"
+                      r"(?<![A-Z])(?:QUARTERLY|(?:PER |EVERY |ONCE A |/ *)(?:QUARTER|QTR)|EVERY (?:3 MONTHS|90 DAYS))(?![A-Z])"),
+    "yearly": (365, r"每年|按年|(?<!半)年(?:付|费|订阅|缴)|包年|/ *年|每 *365 *天|"
+                    r"(?<![A-Z])(?:YEARLY|ANNUAL(?:LY)?|(?:PER |EVERY |ONCE A |/ *)(?:YEAR|YR)|EVERY 365 DAYS)(?![A-Z])"),
+}
+
+
+def _vault_day(match: re.Match) -> str:
+    if match[1]:
+        if match[2] + match[4] not in ("--", "//", "..", "年月"):
+            return ""
+        year, month, day = int(match[1]), int(match[3]), int(match[5])
+    elif match["year"]:
+        # When the year comes last, only a day over twelve resolves the
+        # month/day ordering without assuming the sender's locale.
+        month, day = sorted((int(match["first"]), int(match["second"])))
+        if day <= 12:
+            return ""
+        year = int(match["year"])
+    else:
+        year, day = int(match[8] or match[11]), int(match[7] or match[9])
+        month = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split().index((match[6] or match[10])[:3]) + 1
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        return ""
+
+
+def _vault_expiry(bill: str) -> str:
+    """Select a labelled deadline, never just the first date on the page."""
+    matches = list(_VAULT_DATE.finditer(bill))
+    deadlines, ends = set(), set()
+    for i, match in enumerate(matches):
+        before = bill[matches[i - 1].end() if i else 0:match.start()]
+        after = bill[match.end():matches[i + 1].start() if i + 1 < len(matches) else len(bill)]
+        day = _vault_day(match)
+        if i and re.fullmatch(r"\s*(?:或(?:者)?|OR|/)\s*", before):
+            return ""
+        # Never take the beginning of a period, including an open-ended
+        # period or one with an unreadable end date.
+        if _VAULT_RANGE.match(after):
+            continue
+        if i and _VAULT_RANGE.fullmatch(before):
+            start = _vault_day(matches[i - 1])
+            prefix = bill[matches[i - 2].end() if i > 1 else 0:matches[i - 1].start()]
+            if start and day and start <= day and re.search(
+                r"有效|期限|服务期|订阅期|保障期|会员|护照|签证|VALID|COVERAGE|SUBSCRIPTION PERIOD|SERVICE PERIOD", prefix
+            ):
+                ends.add(day)
+            continue
+        # An intervening label usually belongs to the next date.
+        if _VAULT_HISTORY.search(before) and not re.search(r"下(?:一)?次|下期|下个|NEXT |WILL BE ", before):
+            continue
+        suffix = re.match(
+            r" *(?:(?:将|自动)?(?:到期|失效|过期|截止|续费|续订)|(?:将|自动)(?:扣费|扣款))"
+            r"(?!成功|失败|日期|日|时间|为|是|[:=])", after
+        )
+        if (_VAULT_DEADLINE.search(before) and not re.match(r" *(?:签发|生效|交易|开票|开通)", after)) or (
+            suffix and not (i + 1 < len(matches) and _VAULT_DEADLINE.search(after))
+            and not re.search(r"(?:已|曾|上次|本次)(?:于|在)? *$", before)
+        ):
+            deadlines.add(day)
+    if deadlines or ends:
+        candidates = deadlines or ends
+        return next(iter(candidates)) if len(candidates) == 1 else ""
+    # Keep the common short form "护照 2032-02-29". Do not reinterpret
+    # unlabeled dates on invoices, statements or transaction notifications.
+    if len(matches) == 1 and re.fullmatch(
+        r"(?:中国|普通|公务|个人|我的)?(?:护照|驾驶证|身份证|签证|PASSPORT|VISA)\s*:?\s*\|", _VAULT_DATE.sub("|", bill)
+    ):
+        return _vault_day(matches[0])
+    return ""
+
+
+def _vault_price(bill: str) -> tuple[float, str, bool]:
+    # Reuse the receipt parser's strict amount and currency-pair checks,
+    # without allowing a receipt total to override a second plan price.
+    price_context = re.sub(r"(?<!\d)\d+(?:\.\d+)? *(?:[GMT]B|[GMT](?![A-Z])|天|DAYS?)", " ", bill)
+    has_price = bool(re.search(
+        r"[$¥€£₩₹]|[0-9] *(?:元|円|块|/[ ]*(?:月|季|年|MO|YR|YEAR|QUARTER))|"
+        r"人民币|日元|美元|欧元|英镑|港币|港元|新币|台币|日币|韩元|澳元|加元|"
+        r"(?:金额|价格|费用|月费|年费|月付|年付|季付|每月|每年|每季|PRICE|AMOUNT|MONTHLY|QUARTERLY|ANNUAL) *[:=]? *[0-9]|"
+        r"[0-9] *(?:每月|每年|每季|PER MONTH|PER YEAR|PER QUARTER)|"
+        r"(?<![A-Z])(?:CNY|RMB|JPY|USD|EUR|GBP|HKD|SGD|AUD|CAD|NZD|KRW|TWD|MYR|CHF|THB)(?![A-Z])", price_context
+    ))
+    if re.search(r"首月|首年|首季|首次|优惠|折扣|原价|促销|限时|试用|立减|"
+                 r"INTRODUCTORY|FIRST (?:MONTH|YEAR|QUARTER)|PROMO|DISCOUNT|TRIAL|SAVE |% OFF", bill):
+        return 0.0, "", has_price
+    bill = re.sub(r"/ *(?:个月|月|季度?|年|MONTH|MO|QUARTER|QTR|YEAR|YR)(?![A-Z])", " ", bill)
+    bill = re.sub(r"(?<=[\u4e00-\u9fff]),|\| *[.,]", " ", bill)
+    bill = re.sub(r"实付|实际支付|总计|合计|支付金额|付款金额|扣款金额|总价|应付|金额|"
+                  r"(?<![A-Z])(?:TOTAL|PAID|AMOUNT)(?![A-Z])", " ", bill)
+    price = parse_receipt_local(bill)
+    if price["amount"] is None or not price["currency"]:
+        return 0.0, "", has_price
+    return price["amount"], price["currency"], False
+
+
 def parse_vault_local(text: str, today_iso: str = "") -> dict:
+    """Build a draft from explicit evidence. No date arithmetic or implicit monthly charge."""
     raw = (text or "").strip()
-    low = raw.lower()
+    bill = re.sub(r"[^\S\n]+", " ", unicodedata.normalize("NFKC", raw).upper())
+    expiry = _vault_expiry(bill)
+    bill = _VAULT_DATE.sub(" | ", bill)
+    cycles = [key for key, (_, pattern) in _VAULT_CYCLES.items() if re.search(pattern, bill)]
     kind = "document"
-    if re.search(r"订阅|会员|月付|年付|续费|icloud|netflix|spotify|chatgpt|pro|plus|subscription|billing|plan", low):
-        kind = "subscription"
-    elif re.search(r"体检|保养|牙科|疫苗|年检|checkup|routine|maintenance", low):
+    if re.search(r"护照|签证|身份证|驾驶证|(?<![A-Z])(?:PASSPORT|VISA RENEWAL)(?![A-Z])", bill):
+        kind = "document"
+    elif re.search(r"体检|保养|牙科|疫苗|年检|CHECKUP|ROUTINE|MAINTENANCE", bill):
         kind = "routine"
-    m_date = re.search(r"(\d{4}[-/\.]\d{1,2}[-/\.]\d{1,2})", raw)
-    expiry = ""
-    if m_date:
-        parts = re.split(r"[-/\.]", m_date.group(1))
-        try:
-            expiry = date(int(parts[0]), int(parts[1]), int(parts[2])).isoformat()
-        except ValueError:
-            expiry = ""
-    if not expiry:
-        base = date.fromisoformat(today_iso) if re.match(r"^\d{4}-\d{2}-\d{2}$", today_iso or "") else date.today()
-        expiry = (base + timedelta(days=30 if kind == "subscription" else 365)).isoformat()
-    receipt = parse_receipt_local(raw, default_currency="CNY")
-    billing_cycle = ""
-    cadence_days = 0
+    elif (any(key != "once" for key in cycles)
+          or re.search(r"订阅|会员|续费|续订|扣费|扣款|(?<![A-Z])(?:ICLOUD|NETFLIX|SPOTIFY|CHATGPT|PRO|PLUS|"
+                       r"SUBSCRIPTION|MEMBERSHIP|BILLING|PLAN|RENEWS?|RENEWAL|NEXT CHARGE)(?![A-Z])", bill)):
+        kind = "subscription"
+    amount, currency, price_uncertain = 0.0, "", False
+    billing_cycle, cadence_days = "once", 0
     if kind == "subscription":
-        if re.search(r"年|year|annual|365", low):
-            billing_cycle, cadence_days = "yearly", 365
-        elif re.search(r"季|quarter|90", low):
-            billing_cycle, cadence_days = "quarterly", 90
-        else:
-            billing_cycle, cadence_days = "monthly", 30
+        amount, currency, price_uncertain = _vault_price(bill)
+        billing_cycle = cycles[0] if len(cycles) == 1 else ""
+        if billing_cycle:
+            cadence_days = _VAULT_CYCLES[billing_cycle][0]
     first_line = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "")
     title = first_line[:80] or ("新订阅" if kind == "subscription" else "证照记录")
     return {
@@ -1775,27 +2176,23 @@ def parse_vault_local(text: str, today_iso: str = "") -> dict:
         "title_en": title,
         "expiry_date": expiry,
         "cadence_days": cadence_days,
-        "amount": receipt["amount"] if kind == "subscription" else 0.0,
-        "currency": receipt["currency"] if kind == "subscription" else "CNY",
-        "billing_cycle": billing_cycle or "once",
+        "amount": amount,
+        "currency": currency,
+        "price_uncertain": price_uncertain,
+        "billing_cycle": billing_cycle,
         "note": "",
     }
 
 
 def trip_itinerary_ics(project: dict, items: list[dict], fallback_day: str = "") -> str:
-    from datetime import timezone as _tz
     from . import config as _cfg
 
     def _esc(val: str) -> str:
         return (val or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r", " ").replace("\n", " ")
 
     trip_tz = project.get("timezone") if timezones.valid_tz(project.get("timezone") or "") else "Asia/Tokyo"
-    start_str = project.get("start_date") or fallback_day
-    try:
-        trip_start = date.fromisoformat(start_str)
-    except ValueError:
-        trip_start = date.today()
-    stamp = datetime.now(_tz.utc).strftime("%Y%m%dT%H%M%SZ")
+    trip_start = _itinerary_start(project, fallback_day)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     lines = [
         "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//doubleh//Orbit Trips//EN",
         "CALSCALE:GREGORIAN", f"X-WR-CALNAME:{_esc(project.get('name_zh') or project.get('name_en') or 'Orbit Trip')}",
@@ -1813,18 +2210,22 @@ def trip_itinerary_ics(project: dict, items: list[dict], fallback_day: str = "")
         lines.append(f"UID:orbit-trip-{project['id']}-item-{it['id']}@{_cfg.public_domain()}")
         lines.append(f"DTSTAMP:{stamp}")
         if ms:
-            otz = it.get("origin_tz") if timezones.valid_tz(it.get("origin_tz") or "") else trip_tz
-            dtz = it.get("dest_tz") if timezones.valid_tz(it.get("dest_tz") or "") else otz
+            if it.get("kind") == "transit":
+                otz, dtz = _itinerary_zones(it, trip_tz)
+            else:
+                otz = it.get("origin_tz") if timezones.valid_tz(it.get("origin_tz") or "") else trip_tz
+                dtz = it.get("dest_tz") if timezones.valid_tz(it.get("dest_tz") or "") else otz
             dt1 = datetime(day_d.year, day_d.month, day_d.day, int(ms.group(1)), int(ms.group(2)), tzinfo=ZoneInfo(otz))
+            dt1 = dt1.astimezone(UTC)
             if me:
-                arr_d = day_d + timedelta(days=max(int(it.get("day_offset") or 0), 0))
-                dt2 = datetime(arr_d.year, arr_d.month, arr_d.day, int(me.group(1)), int(me.group(2)), tzinfo=ZoneInfo(dtz))
+                arr_d = day_d + timedelta(days=int(it.get("day_offset") or 0))
+                dt2 = datetime(arr_d.year, arr_d.month, arr_d.day, int(me.group(1)), int(me.group(2)), tzinfo=ZoneInfo(dtz)).astimezone(UTC)
                 if dt2 <= dt1:
                     dt2 = dt1 + timedelta(minutes=60)
             else:
                 dt2 = dt1 + timedelta(minutes=90 if it.get("kind") == "transit" else 60)
-            lines.append(f"DTSTART:{dt1.astimezone(_tz.utc).strftime('%Y%m%dT%H%M%SZ')}")
-            lines.append(f"DTEND:{dt2.astimezone(_tz.utc).strftime('%Y%m%dT%H%M%SZ')}")
+            lines.append(f"DTSTART:{dt1.strftime('%Y%m%dT%H%M%SZ')}")
+            lines.append(f"DTEND:{dt2.strftime('%Y%m%dT%H%M%SZ')}")
         else:
             lines.append(f"DTSTART;VALUE=DATE:{day_d.strftime('%Y%m%d')}")
             lines.append(f"DTEND;VALUE=DATE:{(day_d + timedelta(days=1)).strftime('%Y%m%d')}")
@@ -1847,89 +2248,156 @@ def _effective_travelers(items: list[dict], travelers: list[dict] | None = None)
                 "username": u,
                 "display_name": str(t.get("display_name") or u),
             })
+    # Assigned names may refer to former members. Only infer a roster when
+    # the caller did not supply one (e.g. a standalone itinerary preview).
+    if travelers is not None:
+        return roster
     for it in items:
         for u in parse_travelers_json(it.get("travelers") if "travelers" in it else it.get("travelers_json")):
-            if u not in seen:
+            if u not in seen and not u.startswith(("已移除_", "待确认_")):
                 seen.add(u)
                 roster.append({"username": u, "display_name": u})
     return roster
 
 
+_FLIGHT_NUMBER = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z][A-Z0-9]|[0-9][A-Z])\s?\d{1,4}[A-Z]?(?![A-Za-z0-9])", re.I)
+_SHORT_RAIL_NUMBER = re.compile(r"[GDZTK]\d+", re.I)
+FLIGHT_HINT = re.compile(r"航班|机票|飞机|\bflights?\b", re.I)
+
+def booked_flight_codes(item) -> tuple[str, str] | None:
+    """Apply one eligibility rule to itinerary meetups and device reminders."""
+    row = dict(item)
+    for name in ("title_zh", "title_en", "meta_zh"):
+        row[name] = row.get(name) or ""
+    row["code_badge"] = row.get("code_badge") or row.get("badge") or ""
+    text = f"{row['title_zh']} {row['title_en']}"
+    if is_flight_estimate(row["code_badge"]) or trip_status.is_ground_transit(row):
+        return None
+    origin, destination = infer_transit_codes(row["title_zh"], row["title_en"], row["meta_zh"], row["code_badge"])
+    badge = row["code_badge"].strip().upper()
+    airport_codes = set(re.findall(r"\b[A-Z]{3}\b", text.upper()))
+    # Accept hand-entered ca123 and a full title like "ca 123", not ordinary phrases like "meet at 10".
+    flight_codes = (code for code in _FLIGHT_NUMBER.findall(text)
+                    if code.isupper() or not re.search(r"\s", code) or code in (row["title_zh"], row["title_en"]))
+    is_flight = (FLIGHT_HINT.search(text) or badge == "FLIGHT"
+                 or any(not _SHORT_RAIL_NUMBER.fullmatch(code) for code in flight_codes)
+                 or (origin != destination and {origin, destination} <= airport_codes)
+                 or (_FLIGHT_NUMBER.fullmatch(badge) and not _SHORT_RAIL_NUMBER.fullmatch(badge)))
+    if not is_flight:
+        return None
+    return origin, destination
+
+
+def _leg_airports(item: dict) -> tuple[str, str]:
+    return infer_transit_codes(item.get("title_zh"), item.get("title_en"), item.get("meta_zh"),
+                               item.get("code_badge") or item.get("badge"))
+
+
+def _radar_legs(project: dict, items: list[dict]) -> list[dict]:
+    """Order each leg by instant, retaining the two ticket-local days for the itinerary."""
+    start = _itinerary_start(project)
+    fallback = project.get("timezone") or "Asia/Tokyo"
+    legs = []
+    for i, item in enumerate(items, 1):
+        if item.get("kind") != "transit":
+            continue
+        origin, dest = _leg_airports(item)
+        day = int(item.get("day_index") or 1)
+        offset = int(item.get("day_offset") or 0)
+        depart, arrive = _itinerary_times(item, fallback, start)
+        if not (depart or arrive):
+            continue
+        legs.append({
+            "id": int(item.get("id") or -i), "badge": item.get("code_badge") or "",
+            "title": item.get("title_zh") or item.get("title_en") or "",
+            "travelers": parse_travelers_json(item.get("travelers", item.get("travelers_json"))),
+            "day": day, "arrival_day": day + offset, "origin": origin, "dest": dest,
+            "depart": depart, "arrive": arrive, "rail": trip_status.is_rail(item),
+        })
+    return sorted(legs, key=lambda leg: ((leg["depart"] or leg["arrive"]).timestamp(), leg["id"]))
+
+
+TIGHT_CONNECTION_MINUTES = 90
+
+
+def supersedes_arrival(departure, arrival, dest, onward, origin, *, same_trip_day):
+    """A delayed connection should not turn an intermediate stop into a new meetup."""
+    if not onward:
+        return False
+    same_station = origin == dest and onward.astimezone(arrival.tzinfo).date() == arrival.date()
+    if onward.timestamp() >= arrival.timestamp():
+        minutes = (onward.timestamp() - arrival.timestamp()) / 60
+        return same_trip_day or same_station or (bool(dest) and origin == dest and minutes < TIGHT_CONNECTION_MINUTES)
+    return same_station and departure is not None and onward.timestamp() > departure.timestamp()
+
+
 def compute_trip_convergences(project: dict, items: list[dict], travelers: list[dict] | None = None) -> list[dict]:
     """Detect arrival meetup points and departure split points when travelers take different flights."""
+    if (project.get("status") or "").lower() in {"cancelled", "canceled"}:
+        return []
     roster = _effective_travelers(items, travelers)
     if len(roster) < 2:
         return []
     name_by_u = {t["username"]: t["display_name"] for t in roster}
-    tz = project.get("timezone") or "Asia/Tokyo"
-    ref_start = project.get("start_date") or date.today().isoformat()
-    try:
-        base_d = date.fromisoformat(ref_start)
-    except ValueError:
-        base_d = date.today()
-
-    transits = [i for i in items if i.get("kind") == "transit"]
     stays = [i for i in items if i.get("kind") == "stay"]
-
-    by_day_user: dict[int, dict[str, list[dict]]] = {}
-    for tr in transits:
-        assigned = parse_travelers_json(tr.get("travelers") if "travelers" in tr else tr.get("travelers_json"))
-        if not assigned:
-            continue
-        day_num = int(tr.get("day_index") or 1)
-        for u in assigned:
-            by_day_user.setdefault(day_num, {}).setdefault(u, []).append(tr)
+    legs = _radar_legs(project, [item for item in items if item.get("kind") == "transit" and booked_flight_codes(item)])
+    departures: dict[int, dict[str, dict]] = {}
+    arrivals: dict[int, dict[str, dict]] = {}
+    for u in name_by_u:
+        itinerary = [leg for leg in legs if not leg["travelers"] or u in leg["travelers"]]
+        for leg in itinerary:
+            if leg["depart"]:
+                departures.setdefault(leg["day"], {}).setdefault(u, leg)
+            arrival = leg["arrive"]
+            if not arrival or not leg["dest"]:
+                continue
+            # Match the reminder's final-stop rule, including a shared onward connection.
+            if any(supersedes_arrival(leg["depart"], arrival, leg["dest"], other["depart"], other["origin"],
+                                      same_trip_day=other["day"] == leg["day"])
+                   for other in itinerary if other is not leg):
+                continue
+            landings = arrivals.setdefault(leg["arrival_day"], {})
+            if u not in landings or arrival.timestamp() > landings[u]["arrive"].timestamp():
+                landings[u] = leg
 
     hints: list[dict] = []
-    for day_num, user_legs in sorted(by_day_user.items()):
-        if len(user_legs) < 2:
-            continue
-        day_d = base_d + timedelta(days=max(day_num - 1, 0))
+    for day_num in sorted(arrivals.keys() | departures.keys()):
         final_arrivals: list[dict] = []
         first_departures: list[dict] = []
-        for u, legs in user_legs.items():
-            legs_sorted = sorted(legs, key=lambda x: (x.get("start_time") or "99:99", int(x.get("id") or 0)))
-            last_leg = legs_sorted[-1]
-            first_leg = legs_sorted[0]
-            _, d_code = infer_transit_codes(last_leg.get("title_zh", ""), last_leg.get("title_en", ""), last_leg.get("meta_zh", ""))
-            o_code, d_first = infer_transit_codes(first_leg.get("title_zh", ""), first_leg.get("title_en", ""), first_leg.get("meta_zh", ""))
-            me = _HHMM_RE.match((last_leg.get("end_time") or "").strip())
-            if d_code and me:
-                dtz = last_leg.get("dest_tz") if timezones.valid_tz(last_leg.get("dest_tz") or "") else tz
-                arr_d = day_d + timedelta(days=max(int(last_leg.get("day_offset") or 0), 0))
-                arr_dt = datetime(arr_d.year, arr_d.month, arr_d.day, int(me.group(1)), int(me.group(2)), tzinfo=ZoneInfo(dtz))
-                ap_info = AIRPORTS.get(d_code, {})
-                final_arrivals.append({
-                    "username": u,
-                    "display_name": name_by_u.get(u, u),
-                    "item_id": int(last_leg.get("id") or 0),
-                    "dest_code": d_code,
-                    "city_zh": ap_info.get("city_zh", d_code),
-                    "city_en": ap_info.get("city_en", d_code),
-                    "arr_time": f"{int(me.group(1)):02d}:{me.group(2)}",
-                    "arr_dt": arr_dt,
-                    "badge": last_leg.get("code_badge") or "",
-                })
-            ms = _HHMM_RE.match((first_leg.get("start_time") or "").strip())
-            if o_code and ms:
-                otz = first_leg.get("origin_tz") if timezones.valid_tz(first_leg.get("origin_tz") or "") else tz
-                dep_dt = datetime(day_d.year, day_d.month, day_d.day, int(ms.group(1)), int(ms.group(2)), tzinfo=ZoneInfo(otz))
-                ap_o = AIRPORTS.get(o_code, {})
-                ap_d = AIRPORTS.get(d_first, {}) if d_first else {}
-                first_departures.append({
-                    "username": u,
-                    "display_name": name_by_u.get(u, u),
-                    "item_id": int(first_leg.get("id") or 0),
-                    "orig_code": o_code,
-                    "dest_code": d_first or "",
-                    "orig_city_zh": ap_o.get("city_zh", o_code),
-                    "orig_city_en": ap_o.get("city_en", o_code),
-                    "dest_city_zh": ap_d.get("city_zh", d_first or ""),
-                    "dest_city_en": ap_d.get("city_en", d_first or ""),
-                    "dep_time": f"{int(ms.group(1)):02d}:{ms.group(2)}",
-                    "dep_dt": dep_dt,
-                    "badge": first_leg.get("code_badge") or "",
-                })
+        for u, leg in arrivals.get(day_num, {}).items():
+            d_code = leg["dest"]
+            ap_info = AIRPORTS.get(d_code, {})
+            final_arrivals.append({
+                "username": u,
+                "display_name": name_by_u[u],
+                "item_id": leg["id"],
+                "dest_code": d_code,
+                "city_zh": ap_info.get("city_zh", d_code),
+                "city_en": ap_info.get("city_en", d_code),
+                "arr_time": leg["arrive"].strftime("%H:%M"),
+                "arr_dt": leg["arrive"].timestamp(),
+                "badge": leg["badge"],
+            })
+        for u, leg in departures.get(day_num, {}).items():
+            o_code, d_first = leg["origin"], leg["dest"]
+            if not o_code:
+                continue
+            ap_o = AIRPORTS.get(o_code, {})
+            ap_d = AIRPORTS.get(d_first, {})
+            first_departures.append({
+                "username": u,
+                "display_name": name_by_u[u],
+                "item_id": leg["id"],
+                "orig_code": o_code,
+                "dest_code": d_first,
+                "orig_city_zh": ap_o.get("city_zh", o_code),
+                "orig_city_en": ap_o.get("city_en", o_code),
+                "dest_city_zh": ap_d.get("city_zh", d_first),
+                "dest_city_en": ap_d.get("city_en", d_first),
+                "dep_time": leg["depart"].strftime("%H:%M"),
+                "dep_dt": leg["depart"].timestamp(),
+                "badge": leg["badge"],
+            })
 
         by_dest_city: dict[str, list[dict]] = {}
         for arr in final_arrivals:
@@ -1943,7 +2411,7 @@ def compute_trip_convergences(project: dict, items: list[dict], travelers: list[
                 continue
             group.sort(key=lambda x: x["arr_dt"])
             first_a, last_a = group[0], group[-1]
-            wait_min = max(0, int(round((last_a["arr_dt"] - first_a["arr_dt"]).total_seconds() / 60)))
+            wait_min = max(0, int(round((last_a["arr_dt"] - first_a["arr_dt"]) / 60)))
             same_airport = len({g["dest_code"] for g in group}) == 1
             loc_code = first_a["dest_code"] if same_airport else "/".join(dict.fromkeys(g["dest_code"] for g in group))
             loc_zh = f"{first_a['city_zh']} ({loc_code})"
@@ -1965,6 +2433,7 @@ def compute_trip_convergences(project: dict, items: list[dict], travelers: list[
             hints.append({
                 "day": day_num,
                 "kind": "meetup",
+                "last_arrival_at": int(last_a["arr_dt"]),
                 "location_code": loc_code,
                 "location_name": {"zh": loc_zh, "en": loc_en},
                 "wait_min": wait_min,
@@ -2008,7 +2477,7 @@ def compute_trip_convergences(project: dict, items: list[dict], travelers: list[
                 continue
             group.sort(key=lambda x: x["dep_dt"])
             first_d, last_d = group[0], group[-1]
-            gap_min = max(0, int(round((last_d["dep_dt"] - first_d["dep_dt"]).total_seconds() / 60)))
+            gap_min = max(0, int(round((last_d["dep_dt"] - first_d["dep_dt"]) / 60)))
             loc_code = "/".join(dict.fromkeys(g["orig_code"] for g in group))
             loc_zh = f"{first_d['orig_city_zh']} ({loc_code})"
             loc_en = f"{first_d['orig_city_en']} ({loc_code})"
@@ -2050,92 +2519,126 @@ def compute_trip_convergences(project: dict, items: list[dict], travelers: list[
 
 
 def detect_transfer_alerts(project: dict, items: list[dict], travelers: list[dict] | None = None) -> list[dict]:
-    tz = project.get("timezone") or "Asia/Tokyo"
-    transits = [i for i in items if i.get("kind") == "transit"]
+    if (project.get("status") or "").lower() in trip_status.INACTIVE_STATUSES:
+        return []
+    legs = _radar_legs(project, items)
     roster = _effective_travelers(items, travelers)
-    ref_start = project.get("start_date") or date.today().isoformat()
-    try:
-        base_d = date.fromisoformat(ref_start)
-    except ValueError:
-        base_d = date.today()
+    # The same pair can be adjacent for some travelers and interrupted for others.
+    pairs: dict[tuple[int, int], list[dict]] = {}
+    for person in roster or [{"username": ""}]:
+        track = [i for i, leg in enumerate(legs) if not leg["travelers"] or person["username"] in leg["travelers"]]
+        for a, b in zip(track, track[1:]):
+            pairs.setdefault((a, b), []).append(person)
 
-    def _scan_subset(subset: list[dict], traveler_tag: dict | None, seen_pairs: set[tuple[int, int, int]]) -> list[dict]:
-        by_day: dict[int, list[dict]] = {}
-        for tr in subset:
-            by_day.setdefault(int(tr.get("day_index") or 1), []).append(tr)
-        out: list[dict] = []
-        for day_num, legs in sorted(by_day.items()):
-            if len(legs) < 2:
-                continue
-            legs.sort(key=lambda x: (x.get("start_time") or "99:99", int(x.get("id") or 0)))
-            day_d = base_d + timedelta(days=max(day_num - 1, 0))
-            for a, b in zip(legs, legs[1:]):
-                pair_key = (day_num, int(a.get("id") or 0), int(b.get("id") or 0))
-                if pair_key in seen_pairs:
-                    continue
-                me = _HHMM_RE.match((a.get("end_time") or "").strip())
-                ms = _HHMM_RE.match((b.get("start_time") or "").strip())
-                if not (me and ms):
-                    continue
-                dtz = a.get("dest_tz") if timezones.valid_tz(a.get("dest_tz") or "") else tz
-                otz = b.get("origin_tz") if timezones.valid_tz(b.get("origin_tz") or "") else dtz
-                arr_d = day_d + timedelta(days=max(int(a.get("day_offset") or 0), 0))
-                dt_arr = datetime(arr_d.year, arr_d.month, arr_d.day, int(me.group(1)), int(me.group(2)), tzinfo=ZoneInfo(dtz))
-                dt_dep = datetime(day_d.year, day_d.month, day_d.day, int(ms.group(1)), int(ms.group(2)), tzinfo=ZoneInfo(otz))
-                layover = int(round((dt_dep - dt_arr).total_seconds() / 60))
-                if layover < 0:
-                    continue
-                _, d1 = infer_transit_codes(a.get("title_zh", ""), a.get("title_en", ""), a.get("meta_zh", ""))
-                o2, _ = infer_transit_codes(b.get("title_zh", ""), b.get("title_en", ""), b.get("meta_zh", ""))
-                b1 = a.get("code_badge") or d1 or "前序航班"
-                b2 = b.get("code_badge") or o2 or "后序航班"
-                tr_a = parse_travelers_json(a.get("travelers") if "travelers" in a else a.get("travelers_json"))
-                tr_b = parse_travelers_json(b.get("travelers") if "travelers" in b else b.get("travelers_json"))
-                involved = list(dict.fromkeys(tr_a + tr_b))
-                prefix_zh = f"{traveler_tag['display_name']} · " if (traveler_tag and involved and len(roster) >= 2) else ""
-                prefix_en = f"{traveler_tag['display_name']} · " if (traveler_tag and involved and len(roster) >= 2) else ""
-                if d1 and o2 and d1 != o2 and layover < 240:
-                    seen_pairs.add(pair_key)
-                    out.append({
-                        "kind": "cross_airport_transfer",
-                        "severity": "warn",
-                        "agent": "roam",
-                        "travelers": involved,
-                        "title": {
-                            "zh": f"{prefix_zh}第 {day_num} 天跨机场中转紧迫：{d1} → {o2} 仅余 {layover} 分钟",
-                            "en": f"{prefix_en}Day {day_num} cross-airport transfer tight: {d1} → {o2} ({layover} min)",
-                        },
-                        "detail": {
-                            "zh": f"{b1} 抵达 {d1} 后需换乘至 {o2} 搭乘 {b2}，跨机场通关与地面交通建议至少预留 240 分钟。",
-                            "en": f"Moving from {d1} ({b1}) to {o2} ({b2}) requires immigration plus ground transfer; allow at least 240 min.",
-                        },
-                    })
-                elif layover < 90:
-                    seen_pairs.add(pair_key)
-                    out.append({
-                        "kind": "tight_transfer",
-                        "severity": "warn",
-                        "agent": "roam",
-                        "travelers": involved,
-                        "title": {
-                            "zh": f"{prefix_zh}第 {day_num} 天联程转机偏紧：{b1} → {b2} 间隔 {layover} 分钟",
-                            "en": f"{prefix_en}Day {day_num} tight connection: {b1} → {b2} ({layover} min)",
-                        },
-                        "detail": {
-                            "zh": "同日衔接不足 90 分钟，请核对是否行李直挂及航站楼换乘耗时，提前预留快速通道。",
-                            "en": "Under 90 min between legs; verify through-checked baggage and terminal transfer time.",
-                        },
-                    })
-        return out
-
-    seen_pairs: set[tuple[int, int, int]] = set()
-    if len(roster) <= 1:
-        return _scan_subset(transits, roster[0] if roster else None, seen_pairs)
-    alerts: list[dict] = []
-    for tv in roster:
-        my_legs = [t for t in transits if item_applies_to_traveler(t, tv["username"])]
-        alerts.extend(_scan_subset(my_legs, tv, seen_pairs))
+    alerts = []
+    for (i, j), people in sorted(pairs.items()):
+        a, b = legs[i], legs[j]
+        if not (a["arrive"] and b["depart"]):
+            continue
+        layover = int(round((b["depart"].timestamp() - a["arrive"].timestamp()) / 60))
+        d1, o2 = a["dest"], b["origin"]
+        cross = bool(d1 and o2 and d1 != o2)
+        if layover >= (240 if cross else TIGHT_CONNECTION_MINUTES):
+            continue
+        if layover < 0 and (
+            is_flight_estimate(a["badge"]) or is_flight_estimate(b["badge"])
+            or all(a[key] == b[key] for key in ("origin", "dest", "depart", "arrive", "badge", "title"))
+        ):
+            # Approximate search slots and duplicate tickets are not confirmed missed connections.
+            continue
+        day_num = b["day"]
+        b1 = a["badge"] or a["title"] or d1 or "A"
+        b2 = b["badge"] or b["title"] or o2 or "B"
+        personal = a["travelers"] or b["travelers"] or len(people) < len(roster)
+        involved = [p["username"] for p in people] if personal else []
+        prefix = f"{people[0]['display_name']} · " if involved and len(people) == 1 and len(roster) >= 2 else ""
+        if layover < 0:
+            kind = "overlap_transfer"
+            title = {
+                "zh": f"{prefix}第 {day_num} 天接驳冲突：{b2} 比 {b1} 抵达早 {-layover} 分钟出发",
+                "en": f"{prefix}Day {day_num}: {b2} departs {-layover} min before {b1} arrives",
+            }
+            detail = {
+                "zh": "按现有时间无法衔接，请核对票段、日期和时区。",
+                "en": "These legs do not connect as scheduled. Check your tickets, dates and time zones.",
+            }
+        elif cross:
+            kind = "cross_airport_transfer"
+            title = {
+                "zh": f"{prefix}第 {day_num} 天跨机场中转紧迫：{d1} → {o2} 仅余 {layover} 分钟",
+                "en": f"{prefix}Day {day_num} cross-airport transfer tight: {d1} → {o2} ({layover} min)",
+            }
+            detail = {
+                "zh": f"{b1} 抵达 {d1} 后需换乘至 {o2} 搭乘 {b2}，跨机场通关与地面交通建议至少预留 240 分钟。",
+                "en": f"Moving from {d1} ({b1}) to {o2} ({b2}) requires immigration plus ground transfer; allow at least 240 min.",
+            }
+        else:
+            kind = "tight_transfer"
+            title = {
+                "zh": f"{prefix}第 {day_num} 天联程转机偏紧：{b1} → {b2} 间隔 {layover} 分钟",
+                "en": f"{prefix}Day {day_num} tight connection: {b1} → {b2} ({layover} min)",
+            }
+            detail = {
+                "zh": "两段衔接不足 90 分钟，请核对是否行李直挂及航站楼换乘耗时，提前预留快速通道。",
+                "en": "Under 90 min between legs; verify through-checked baggage and terminal transfer time.",
+            }
+            if a["rail"] or b["rail"]:
+                title["zh"] = f"{prefix}第 {day_num} 天换乘时间较短，{b1} → {b2} 间隔 {layover} 分钟"
+                detail = {
+                    "zh": "请核对抵达和出发地点，预留换乘、安检和检票时间。",
+                    "en": "Check the arrival and departure points and allow time for transfers, security and ticket checks.",
+                }
+        alerts.append({"kind": kind, "severity": "warn",
+                       "agent": "roam", "travelers": involved, "title": title, "detail": detail})
     return alerts
+
+
+def _outbound_air_legs(legs):
+    """Keep an explicit airport rail pickup out of the flight search endpoints."""
+    if not any(trip_status.is_rail(leg) for leg in legs):
+        return legs
+    if len(legs) != 2 or not trip_status.is_rail(legs[-1]):
+        return []
+    flight, pickup = legs
+    if trip_status.is_rail(flight):
+        return []
+    _, airport = _leg_airports(flight)
+    if not airport or not flight.get("end_time") or not pickup.get("start_time"):
+        return []
+    if (int(flight.get("day_index") or 1) + int(flight.get("day_offset") or 0) != int(pickup.get("day_index") or 1)
+            or flight["end_time"] > pickup["start_time"]
+            or (flight.get("dest_tz") and pickup.get("origin_tz") and flight["dest_tz"] != pickup["origin_tz"])):
+        return []
+    for field in ("title_zh", "title_en"):
+        parts = _ROUTE_SPLIT_RE.split(pickup.get(field) or "")
+        if len(parts) == 2 and re.search(rf"\b{re.escape(airport)}\b", parts[0]):
+            return [flight]
+    return []
+
+
+def _return_alert(project, legs, trip_len, traveler=None):
+    name = traveler["display_name"] if traveler else ""
+    alert = {
+        "kind": "missing_return", "severity": "warn", "agent": "roam",
+        "title": {"zh": f"{name} 尚未录入返程交通".strip(),
+                  "en": "No return trip logged yet" + (f" for {name}" if name else "")},
+        "detail": {"zh": "如果已订好返程，可以直接导入订单。", "en": "If you have booked the return trip, import your confirmation."},
+    }
+    if traveler:
+        alert["travelers"] = [traveler["username"]]
+    # Never use a station as a departure or arrival airport.
+    air = _outbound_air_legs(legs)
+    if air:
+        destination, _ = _leg_airports(air[0])
+        _, origin = _leg_airports(air[-1])
+        if origin and destination and origin != destination:
+            alert["detail"] = {
+                "zh": f"可查询第 {trip_len} 天 {origin} → {destination} 的返程航班，或导入已订确认单。",
+                "en": f"Search return flights {origin} → {destination} for Day {trip_len}, or import a confirmation.",
+            }
+            alert["suggested_search"] = {"origin": origin, "destination": destination,
+                                         "date": project.get("end_date") or project.get("start_date") or ""}
+    return alert
 
 
 def trip_radar(
@@ -2224,45 +2727,11 @@ def trip_radar(
                     },
                 })
             elif all(int(t.get("day_index") or 1) == 1 for t in tv_legs):
-                first_t, last_t = tv_legs[0], tv_legs[-1]
-                o_first, _ = infer_transit_codes(first_t.get("title_zh", ""), first_t.get("title_en", ""), first_t.get("meta_zh", ""))
-                _, d_last = infer_transit_codes(last_t.get("title_zh", ""), last_t.get("title_en", ""), last_t.get("meta_zh", ""))
-                ret_orig = d_last or "KIX"
-                ret_dest = o_first or "PVG"
-                alerts.append({
-                    "kind": "missing_return",
-                    "severity": "warn",
-                    "agent": "roam",
-                    "travelers": [tv["username"]],
-                    "title": {
-                        "zh": f"{tv['display_name']} 尚未录入返程交通（已有去程 {last_t.get('code_badge') or '航班'}）",
-                        "en": f"No return flight yet for {tv['display_name']} (outbound {last_t.get('code_badge') or 'flight'} logged)",
-                    },
-                    "detail": {
-                        "zh": f"建议补齐 {tv['display_name']} 第 {trip_len} 天 {ret_orig} → {ret_dest} 的返程航班，支持与同行人分流返程。",
-                        "en": f"Log {tv['display_name']}'s Day {trip_len} return flight ({ret_orig} → {ret_dest}); separate return flights are supported.",
-                    },
-                    "suggested_search": {"origin": ret_orig, "destination": ret_dest, "date": project.get("end_date") or project.get("start_date") or ""},
-                })
-    elif len(transits) == 1 and trip_len >= 2:
-        t0 = transits[0]
-        codes = re.findall(r"\b[A-Z]{3}\b", f"{t0.get('title_en', '')} {t0.get('title_zh', '')}")
-        ret_orig = codes[1] if len(codes) >= 2 else "KIX"
-        ret_dest = codes[0] if len(codes) >= 2 else "PVG"
-        alerts.append({
-            "kind": "missing_return",
-            "severity": "warn",
-            "agent": "roam",
-            "title": {
-                "zh": f"尚未录入返程交通（已有去程 {t0.get('code_badge') or '航班'}）",
-                "en": f"No return flight yet (outbound {t0.get('code_badge') or 'flight'} logged)",
-            },
-            "detail": {
-                "zh": f"建议查询第 {trip_len} 天 {ret_orig} → {ret_dest} 的直飞返程航班，或直接导入已订确认单。",
-                "en": f"Search direct return flights {ret_orig} → {ret_dest} for Day {trip_len}, or import a booking confirmation.",
-            },
-            "suggested_search": {"origin": ret_orig, "destination": ret_dest, "date": project.get("end_date") or project.get("start_date") or ""},
-        })
+                alerts.append(_return_alert(project, tv_legs, trip_len, tv))
+    elif trip_len >= 2 and transits:
+        ordered = sorted(transits, key=lambda t: (int(t.get("day_index") or 1), t.get("start_time") or "99:99"))
+        if len(ordered) == 1 or (len(ordered) == 2 and trip_status.is_rail(ordered[-1]) and _outbound_air_legs(ordered)):
+            alerts.append(_return_alert(project, ordered, trip_len))
 
     rain_days = [d for d in weather if d["precip_pct"] >= 50]
     cold_days = [d for d in weather if d["min_c"] <= 6]
@@ -2317,6 +2786,6 @@ def trip_radar(
         "timezone": tz,
         "weather_source": source,
         "weather": weather,
-        "alerts": alerts,
+        "alerts": [] if (project.get("status") or "").lower() in trip_status.INACTIVE_STATUSES else alerts,
         "convergences": compute_trip_convergences(project, items, roster),
     }

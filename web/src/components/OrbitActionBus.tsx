@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { useApp } from "../ctx";
+import { useApp, type ActiveAgentPage } from "../ctx";
 import type { OrbitUiIntent } from "../types";
 import "../styles/agent-cursor.css";
 
@@ -11,6 +11,7 @@ interface ActionBusCtx {
   followEnabled: boolean;
   setFollowEnabled: (enabled: boolean) => void;
   isControlling: boolean;
+  cancelScheduleFollow: (blockId: string | number) => void;
   enqueue: (intents: OrbitUiIntent[], opts?: { speaker?: string; force?: boolean; mode?: ExecMode; onBeforeMobileJump?: () => void }) => void;
 }
 
@@ -101,44 +102,52 @@ function pulseElement(el: HTMLElement | null) {
   window.setTimeout(() => el.classList.remove("agent-focus-pulse"), 1450);
 }
 
-function findTargetElement(intent: OrbitUiIntent): HTMLElement | null {
+function needsRecord(intent: OrbitUiIntent) {
+  return intent.target_id != null && ["block", "task", "contact", "vault", "trip", "trip_item", "memory"].includes(intent.target_kind ?? "");
+}
+
+function findTargetElement(intent: OrbitUiIntent, page: ActiveAgentPage | null): HTMLElement | null {
   const id = intent.target_id !== undefined && intent.target_id !== null ? String(intent.target_id) : "";
   if (intent.action_id === "trips.focus_address") return document.querySelector<HTMLElement>(`[data-route-item-id="${CSS.escape(id)}"]`);
+  if (intent.target_kind === "memory") return document.querySelector<HTMLElement>(`[data-memory-id="${CSS.escape(id)}"]`);
   const selectors: string[] = [];
   if (intent.target_kind === "ritual" && id) selectors.push(`[data-ritual="${CSS.escape(id)}"]`);
-  if (intent.target_kind === "trip" && id) selectors.push(`[data-trip-id="${CSS.escape(id)}"]`, ".trip-head");
+  if (intent.target_kind === "trip" && id && page?.selection.project_id === Number(id)) selectors.push(".trip-head");
   if (intent.target_kind === "task" && id) selectors.push(`[data-task-id="${CSS.escape(id)}"]`);
   if (intent.target_kind === "block" && id) selectors.push(`[data-block-id="${CSS.escape(id)}"]`);
   if (intent.target_kind === "trip_item" && id) selectors.push(`[data-trip-item-id="${CSS.escape(id)}"]`);
   if (intent.target_kind === "vault" && id) selectors.push(`[data-vault-id="${CSS.escape(id)}"]`);
   if (intent.target_kind === "contact" && id) selectors.push(`[data-contact-id="${CSS.escape(id)}"]`);
-  if (intent.target_kind === "memory") selectors.push(".memory-duty");
-  selectors.push(".cabin-stage .card", ".cabin-stage section", ".cabin-stage");
+  // Never claim success or pulse an unrelated card when opening a specific record.
+  if (!needsRecord(intent)) selectors.push(".cabin-stage .card", ".cabin-stage section", ".cabin-stage");
   for (const sel of selectors) {
     const el = document.querySelector<HTMLElement>(sel);
     if (el && rectFor(el)) return el;
   }
-  return document.querySelector<HTMLElement>(".cabin-stage");
+  return null;
 }
 
-async function prepareTarget(intent: OrbitUiIntent) {
-  if (intent.action_id !== "trips.focus_address") return findTargetElement(intent);
-  window.dispatchEvent(new CustomEvent("orbit:focus-trip-address", { detail: Number(intent.target_id) }));
-  await nextFrames(2);
-  const initial = findTargetElement(intent);
+function waitForTarget(run: ActiveRun, find: () => HTMLElement | null, timeout: number) {
+  const initial = find();
   if (initial) return initial;
   return new Promise<HTMLElement | null>((resolve) => {
-    const observer = new MutationObserver(() => {
-      const el = findTargetElement(intent);
-      if (el) finish(el);
-    });
+    const check = () => {
+      const el = find();
+      if (el || document.querySelector(".cabin-stage .page-load-error")) finish(el);
+    };
+    const observer = new MutationObserver(check);
     function finish(el: HTMLElement | null) {
       observer.disconnect();
+      window.removeEventListener("orbit:selection", check);
       window.clearTimeout(timer);
+      run.wake = null;
       resolve(el);
     }
-    const timer = window.setTimeout(() => finish(null), 12000);
+    const timer = window.setTimeout(() => finish(null), timeout);
+    run.wake = () => finish(null);
+    window.addEventListener("orbit:selection", check);
     observer.observe(document.body, { childList: true, subtree: true });
+    check();
   });
 }
 
@@ -154,7 +163,7 @@ function nextFrames(count = 2): Promise<void> {
 }
 
 export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
-  const { go, cabin, setScheduleDate, openRitual, t, b, skin } = useApp();
+  const { go, cabin, agentPage, setScheduleDate, openScheduleDay, openRitual, t, b, skin, state, toast } = useApp();
   const [execMode, setExecModeState] = useState<ExecMode>(() => {
     try { return localStorage.getItem(EXEC_MODE_KEY) === "guided" ? "guided" : "fast"; } catch { return "fast"; }
   });
@@ -169,6 +178,7 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
 
   const cursorRef = useRef<HTMLDivElement | null>(null);
   const activeRef = useRef<ActiveRun | null>(null);
+  const batchRef = useRef<OrbitUiIntent[]>([]);
   const waitingRef = useRef<{ intent: OrbitUiIntent; speaker: string; reason: "manual" | "pause" } | null>(null);
   const lastManualAt = useRef<number>(-Infinity);
   const execModeRef = useRef<ExecMode>(execMode);
@@ -222,7 +232,8 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
     const run = activeRef.current;
     if (!run || run.stopped) return;
     run.stopped = true;
-    if (!run.controlling) return;
+    if (reason === "manual") batchRef.current = [];
+    if (!run.controlling) { run.wake?.(); return; }
     hideControl(run);
     if (reason === "manual" || reason === "pause") {
       waitingRef.current = { intent: run.intent, speaker: run.speaker, reason };
@@ -298,17 +309,57 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
     const timing = reduced ? { ...GUIDED_TIMINGS, moveMs: 160, dwellMs: 280, finishHoldMs: 520 } : GUIDED_TIMINGS;
 
     const executeNav = () => {
+      if (intent.target_kind === "block" && intent.date) {
+        // Switch out of week/month mode before looking for the exact time block.
+        openScheduleDay(intent.date);
+        return;
+      }
       if (intent.date) setScheduleDate(intent.date);
       go(intent.cabin);
+    };
+
+    const preciseTarget = needsRecord(intent);
+    const targetMissing = () => {
+      const message = t(intent.target_kind === "memory" ? "memoryTargetMissing"
+        : intent.action_id === "trips.focus_address" ? "mapTargetMissing" : "planTargetMissing");
+      if (compact) toast(message);
+      else showBanner(message);
     };
 
     const executeTarget = () => {
       if (intent.target_kind === "ritual" && (intent.target_id === "kickoff" || intent.target_id === "shutdown")) {
         openRitual(intent.target_id);
-      } else if (intent.target_kind === "trip" && intent.target_id !== undefined && intent.target_id !== null) {
-        const chip = document.querySelector<HTMLButtonElement>(`[data-trip-id="${CSS.escape(String(intent.target_id))}"]`);
-        if (chip && chip.dataset.on !== "true") chip.click();
       }
+    };
+
+    const prepareTarget = async () => {
+      const mounted = () => intent.cabin === "triage" || (agentPage.current?.cabin === intent.cabin
+        && agentPage.current.userId === state.user.id);
+      // A lazy cabin can take much longer than the cursor animation. Its layout
+      // effect publishes the selection before its focus listeners are attached.
+      if (!mounted()) {
+        const stage = await waitForTarget(run, () => mounted() ? document.querySelector<HTMLElement>(".cabin-stage") : null, 15000);
+        if (!stage || run.stopped) return null;
+        await nextFrames(2);
+      }
+      if (run.stopped || !mounted() || cabinRef.current !== intent.cabin) return null;
+      if (intent.target_kind === "memory") window.dispatchEvent(new Event("orbit:focus-memory"));
+      else if (intent.action_id === "trips.focus_address") {
+        window.dispatchEvent(new CustomEvent("orbit:focus-trip-address", { detail: Number(intent.target_id) }));
+      } else if (intent.target_kind === "trip" && intent.target_id != null) {
+        // The picker may hide older trips. Use the same direct selection as Search.
+        try {
+          sessionStorage.removeItem("orbit.focus_trip_item_id");
+          sessionStorage.removeItem("orbit.open_trip_share");
+          sessionStorage.setItem("orbit.focus_trip_id", String(intent.target_id));
+          window.dispatchEvent(new Event("orbit:focus-trip"));
+        } catch { /* The selected id is still checked below. */ }
+      }
+      await nextFrames(2);
+      if (run.stopped) return null;
+      // A streamed receipt may arrive just before the workspace refresh.
+      return waitForTarget(run, () => mounted() ? findTargetElement(intent, agentPage.current) : null,
+        intent.action_id === "trips.focus_address" ? 12000 : 2000);
     };
 
     if (run.fast) {
@@ -316,14 +367,14 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
       await nextFrames(3);
       if (run.stopped) return;
       executeTarget();
-      const target = await prepareTarget(intent);
+      const target = await prepareTarget();
       if (run.stopped) return;
-      if (!target && intent.action_id === "trips.focus_address") {
-        showBanner(t("mapTargetMissing"));
+      if (!target) {
+        if (preciseTarget) targetMissing();
         activeRef.current = null;
         return;
       }
-      if (intent.action_id === "trips.focus_address") target?.scrollIntoView({ block: "center", behavior: "instant" });
+      if (preciseTarget) target?.scrollIntoView({ block: "center", behavior: "instant" });
       pulseElement(target);
       showBanner(t("followCompleted", { label: b(intent.label) }));
       activeRef.current = null;
@@ -335,6 +386,7 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
       setIsControlling(true);
       setCursorVisible(true);
       await nextFrames(1);
+      if (run.stopped) return;
       const cursor = cursorRef.current;
       const bounds = cursorBounds();
       cursor?.classList.add("is-entering");
@@ -390,11 +442,11 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
       }
       if (run.stopped) return;
 
-      const targetEl = await prepareTarget(intent);
+      const targetEl = await prepareTarget();
       if (run.stopped) return;
-      if (!targetEl && intent.action_id === "trips.focus_address") {
+      if (!targetEl) {
         run.stopped = true;
-        showBanner(t("mapTargetMissing"));
+        if (preciseTarget) targetMissing();
         return;
       }
       const isInteractiveTarget = intent.target_kind === "ritual" || intent.target_kind === "trip" || intent.change_kind === "write";
@@ -415,23 +467,46 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
       }
       if (activeRef.current === run) activeRef.current = null;
     }
-  }, [b, go, hideControl, openRitual, setScheduleDate, showBanner, spawnRipple, t]);
+  }, [agentPage, b, go, hideControl, openRitual, openScheduleDay, setScheduleDate, showBanner, spawnRipple, state.user.id, t, toast]);
 
   const enqueue = useCallback((
     intents: OrbitUiIntent[],
     opts?: { speaker?: string; force?: boolean; mode?: ExecMode; onBeforeMobileJump?: () => void },
   ) => {
-    const valid = intents.filter((item) => item && item.protocol === "orbit.ui_intent.v1" && item.cabin);
+    const valid = intents.filter((item) => {
+      if (!item || item.protocol !== "orbit.ui_intent.v1" || !item.cabin) return false;
+      if (item.target_kind !== "memory") return true;
+      // Skip stale receipts before closing the phone drawer or leaving the current tab.
+      if (item.cabin !== "agents" || !item.target_id || (opts?.force && !state.memories?.some(m => m.id === item.target_id))) {
+        toast(t("memoryTargetMissing"));
+        return false;
+      }
+      return true;
+    });
     if (!valid.length) return;
-    if (activeRef.current?.controlling) stopActive("superseded");
+    batchRef.current = valid;
+    stopActive("superseded");
     if (isCompact() && opts?.force && opts.onBeforeMobileJump) opts.onBeforeMobileJump();
     const speaker = opts?.speaker || "Navi";
     void (async () => {
       for (const intent of valid) {
+        if (batchRef.current !== valid) break;
         await performIntent(intent, speaker, Boolean(opts?.force), opts?.mode);
       }
     })();
-  }, [performIntent, stopActive]);
+  }, [performIntent, state.memories, stopActive, t, toast]);
+
+  // Editing a block takes over its own replay, including the preceding create-task step.
+  // Keep the user's follow preference and manual grace period intact.
+  const cancelScheduleFollow = useCallback((blockId: string | number) => {
+    if (!batchRef.current.some(i => i.target_kind === "block" && i.target_id === blockId)) return;
+    batchRef.current = [];
+    stopActive("superseded");
+    activeRef.current = null;
+    waitingRef.current = null;
+    clearBannerTimers();
+    setBanner(null);
+  }, [stopActive]);
 
   const setExecMode = useCallback((mode: ExecMode) => {
     setExecModeState(mode);
@@ -471,13 +546,18 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
   }, [setFollowEnabled]);
 
   useEffect(() => {
+    // A hash, keyboard or navigation change also cancels outstanding batch steps.
+    if (activeRef.current && activeRef.current.intent.cabin !== cabin) stopActive("manual");
+  }, [cabin, stopActive]);
+
+  useEffect(() => {
     const onManual = (event: Event) => {
       if (event.type === "pointermove") {
         const pe = event as PointerEvent;
         if (!activeRef.current?.controlling || Math.hypot(pe.movementX || 0, pe.movementY || 0) < 6) return;
       }
       const target = event.target as HTMLElement | null;
-      if (target?.closest(".main, .rail") && !target.closest(".copilot-shell, .copilot-follow-bar")) {
+      if (target?.closest(".main, .rail, .bottom-dock") && !target.closest(".copilot-shell, .copilot-follow-bar")) {
         lastManualAt.current = Date.now();
         stopActive("manual");
       }
@@ -486,15 +566,17 @@ export function OrbitActionBusProvider({ children }: { children: ReactNode }) {
     window.addEventListener("pointerdown", onManual, { passive: true, capture: true });
     window.addEventListener("pointermove", onManual, { passive: true, capture: true });
     return () => {
+      batchRef.current = [];
+      stopActive("superseded");
       window.removeEventListener("wheel", onManual, true);
       window.removeEventListener("pointerdown", onManual, true);
       window.removeEventListener("pointermove", onManual, true);
       clearBannerTimers();
     };
-  }, [stopActive]);
+  }, [stopActive, state.user.id]);
 
   return (
-    <ActionBusContext.Provider value={{ execMode, setExecMode, followEnabled, setFollowEnabled, isControlling, enqueue }}>
+    <ActionBusContext.Provider value={{ execMode, setExecMode, followEnabled, setFollowEnabled, isControlling, enqueue, cancelScheduleFollow }}>
       <BannerContext.Provider value={{ banner, jumpNow, toggleMode, toggleFollow }}>
         {children}
         <div className="agent-cursor-stage" data-address={activeRef.current?.intent.action_id === "trips.focus_address"} aria-hidden="true" hidden={!cursorVisible}>

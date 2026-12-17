@@ -3,18 +3,50 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32.png?v=center" />
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg?v=center" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png?v=center" />
     <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
     <meta name="theme-color" content="#faf8f3" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Orbit" />
     <title>Orbit</title>
-    <script src="/boot.js"></script>
+    <style>
+      #orbit-launch {
+        position: fixed; inset: 0; display: grid; place-items: center;
+        color: #203329; text-align: center; font: 15px/1.55 system-ui, sans-serif;
+      }
+      html.dark #orbit-launch { color: #dcebe1; color-scheme: dark; }
+      #orbit-launch img { color-scheme: light; }
+      html.dark #orbit-launch img { color-scheme: dark; }
+      #orbit-launch section { position: absolute; top: calc(50% + 32px); padding: 0 20px;
+        max-width: 24rem; visibility: hidden; animation: launch-help 0s 8s forwards; }
+      #orbit-launch p { margin: 0 0 18px; text-wrap: balance; }
+      html[data-launch-error] #orbit-launch img { transform: translateY(-48px); }
+      html[data-launch-error] #orbit-launch section { top: calc(50% - 14px); }
+      @keyframes launch-help { to { visibility: visible; } }
+      #orbit-launch a { display: inline-flex; align-items: center; min-height: 44px;
+        padding: 0 20px; background: #28694f; color: white; border-radius: 24px; text-decoration: none; }
+      html[data-skin="minimal"] #orbit-launch a { background: #17181c; border-radius: 10px; }
+      html.dark[data-skin="minimal"] #orbit-launch a { background: #eeeff2; color: #17181c; }
+      html[data-launch-error] #orbit-launch section { visibility: visible; animation: none; }
+      html[data-launch-error] #orbit-launch .waiting, html:not([data-launch-error]) #orbit-launch .failed,
+      html:lang(zh) #orbit-launch [lang="en"], html:lang(en) #orbit-launch [lang="zh"] { display: none; }
+    </style>
+    <script src="/boot.js?v=0196"></script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main id="orbit-launch">
+        <img src="/favicon.svg?v=center" alt="Orbit" width="34" height="34" />
+        <section>
+          <p role="status" class="waiting">{{boot:bootDelayed}}</p>
+          <p role="alert" class="failed">{{boot:bootFailed}}</p>
+          <a href="">{{boot:workspaceRetry}}</a>
+        </section>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

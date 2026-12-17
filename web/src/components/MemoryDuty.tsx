@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { BookOpen, CalendarClock, Plus, Radar, Trash2, Undo2 } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../ctx";
+import { ASSISTANT_SLUG } from "../assistant";
 import type { AutopilotRun, CompanionMemory, MemoryCategory, MemoryScope } from "../types";
 import { wallTimeField, wallTimeSeconds } from "../time";
 import { Empty, Select, Switch } from "../ui";
@@ -11,7 +12,7 @@ const AGENT_SLUGS: Record<string, string> = { orbit: "navi", atlas: "tempo", voy
 
 export function MemoryDuty() {
   const { state, locale, t, b, run, toast } = useApp();
-  const [agentKey, setAgentKey] = useState(state.agents[0]?.slug ?? "orbit");
+  const [agentKey, setAgentKey] = useState<string>(ASSISTANT_SLUG);
   const [category, setCategory] = useState<MemoryCategory>("preference");
   const [content, setContent] = useState("");
   const [pending, setPending] = useState("");
@@ -31,8 +32,8 @@ export function MemoryDuty() {
     setException(!!memory?.exception);
     setProject(memory?.project_id ? String(memory.project_id) : "");
     setContent(memory?.content ?? "");
+    setAgentKey(memory ? AGENT_SLUGS[memory.agent_key] ?? memory.agent_key : ASSISTANT_SLUG);
     if (memory) {
-      setAgentKey(AGENT_SLUGS[memory.agent_key] ?? memory.agent_key);
       setCategory(memory.category);
       form.current?.scrollIntoView({ block:"center" });
       form.current?.querySelector<HTMLInputElement>('input[type="text"]')?.focus();
@@ -43,7 +44,6 @@ export function MemoryDuty() {
   const dateFormat = new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
     timeZone: state.user.home_timezone, dateStyle: "medium", timeStyle: "short",
   });
-  const agentName = (key: string) => state.agents.find((agent) => agent.slug === (AGENT_SLUGS[key] ?? key))?.name ?? key;
 
   async function mutate<T>(key: string, request: () => Promise<T>) {
     if (pending) return;
@@ -82,23 +82,16 @@ export function MemoryDuty() {
         <form ref={form} className="memory-form" onSubmit={(event) => { event.preventDefault(); void addMemory(); }}>
           <div className="memory-options">
             <div className="field">
-              <span>{t("memoryCompanion")}</span>
-              <Select ariaLabel={t("memoryCompanion")} value={agentKey} onChange={setAgentKey}
-                options={state.agents.map((agent) => ({ value: agent.slug, label: agent.name }))} />
-            </div>
-            <div className="field">
               <span>{t("memoryCategory")}</span>
               <Select ariaLabel={t("memoryCategory")} value={category} onChange={(value) => setCategory(value as MemoryCategory)}
                 options={CATEGORIES.map((value) => ({ value, label: t(`memoryCategory_${value}`) }))} />
             </div>
-          </div>
-          <div className="memory-options">
             <div className="field">
               <span>{t("rememberScope")}</span>
               <Select ariaLabel={t("rememberScope")} value={scope} onChange={(v) => {setScope(v as MemoryScope);setProject("");}}
                 options={["global", "once", "project", "trip"].map((value) => ({value, label:t(`remember_${value}`)}))} />
             </div>
-            {needsTarget && <div className="field"><span>{t("rememberWhere")}</span>
+            {needsTarget && <div className="field care-wide"><span>{t("rememberWhere")}</span>
               <Select ariaLabel={t("rememberWhere")} value={project} onChange={setProject}
                 options={[{value:"",label:t("rememberWhere")}, ...targets.map((p) => ({value: String(p.id), label:b(p.name)}))]} /></div>}
             <label className="field care-wide"><span>{t("rememberExpires")} · {tz}</span>
@@ -122,9 +115,8 @@ export function MemoryDuty() {
         {memories.length > 0 && (
           <ul className="memory-list">
             {memories.map((memory) => (
-              <li key={memory.id} className="memory-entry" data-active={memory.active}>
+              <li key={memory.id} className="memory-entry" data-memory-id={memory.id} data-active={memory.active}>
                 <div className="chips">
-                  <span className="badge">{agentName(memory.agent_key)}</span>
                   <span className="badge">{t(`memoryCategory_${memory.category}`)}</span>
                   {memory.active && !memory.expired && Object.keys(memory.rule_json).length > 0 && (
                     <span className="badge shield"><CalendarClock size={13} strokeWidth={1.65} aria-hidden="true" /> {t("memoryRuleActive")}</span>
@@ -178,7 +170,6 @@ export function MemoryDuty() {
             {runs.map((entry) => (
               <li className="duty-entry" data-status={entry.status} key={entry.id}>
                 <div className="chips">
-                  <span className="badge">{agentName(entry.agent_key)}</span>
                   <span className="badge">{t(`gear_${entry.gear}`)}</span>
                   <span className={`badge${entry.status === "completed" ? " shield" : ""}`}>{t(`dutyStatus_${entry.status}`)}</span>
                 </div>

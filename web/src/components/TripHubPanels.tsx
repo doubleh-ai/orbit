@@ -3,27 +3,35 @@ import {
   Check, Cloud, Copy, Download, ExternalLink, Eye, FileText, FolderArchive, HardDrive,
   Image as ImageIcon, KeyRound, Link2, Lock, Pencil, Plus, RefreshCw, Share2, Trash2, Unlink, Upload, UserPlus, Users,
 } from "lucide-react";
+import { formatBytes } from "../formatBytes";
 import { keepEdit, readEdit } from "../privateInbox";
-import { ApiError, api } from "../api";
-import { bookingFile, uploadTripDocument } from "../bookingImport";
+import { ApiError, api, hasPendingUpload, SESSION_INVALIDATED } from "../api";
+import { AttachmentTile } from "./AttachmentTile";
+import { AttachmentUploadQueue } from "../attachmentUploadQueue";
+import { ledgerPeople } from "../ledgerPeople";
+import { bookingFile, pendingDocument, uploadTripDocument } from "../bookingImport";
+import { isTemporaryDevice, subscribeDevicePrivacy } from "../devicePrivacy";
 import { useApp } from "../ctx";
+import { useTripDraft } from "./useTripDraft";
 import { uploadStatusLabel, type UploadStatus } from "../uploadUi";
 import { linkedTripItemIds } from "../tripDocuments";
 import { TRIP_FILE_ACCEPT, isTripPdf, tripVaultFileFailure, tripVaultRequestFailure } from "../tripVaultUpload";
 import {
   currentOfflineEpoch,
+  OfflineSaveError,
   cacheFileUrl,
   cacheTripOfflinePack,
   canonicalFileCacheUrl,
   evictCachedFile,
+  isFileCachedOffline,
   readOrFetchFileBlob,
   useOfflineVaultStats,
 } from "../offlineVault";
-import { copyTripPassLink } from "./GuestTripView";
-import { Monogram } from "./MascotAvatar";
-import { TripFileReview, TripVisibilityPreference, type TripUploadFile } from "./TripFileVisibility";
+import { copyTripPassLink } from "./copyTripPassLink";
+import { ProjectRoster } from "./ProjectRoster";
+import { TripFileReview, TripVisibilityPreference, type RestoredDocument, type TripUploadFile } from "./TripFileVisibility";
 import type {
-  Bi, Locale, Project, RecoverableTripAttachment, TripCoopSettings, TripDocKind, TripDocument, TripGDriveConfig, TripHubState, TripItem, TripLinkedDoc, TripTodo, TripTodoStage,
+  Bi, Project, RecoverableTripAttachment, TripCoopSettings, TripDocKind, TripDocument, TripGDriveConfig, TripHubState, TripItem, TripLinkedDoc, TripTodo, TripTodoStage,
 } from "../types";
 import { Empty, Modal, Select, Switch } from "../ui";
 import "../styles/trip-hub.css";
@@ -67,12 +75,6 @@ export const TODO_STAGE_FILTERS: { id: "all" | TripTodoStage; labelKey: string }
   { id: "on_trip", labelKey: "tripTodoStage_on_trip" },
   { id: "return", labelKey: "tripTodoStage_return" },
 ];
-
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 export function formatFreeGb(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0";
@@ -203,28 +205,30 @@ export function TripMemoMarkdown({ markdown }: { markdown: string }) {
   return <div className="trip-memo-md">{nodes}</div>;
 }
 
-export function TripDocPreviewModal({
-  doc,
-  codeParam = "",
-  t,
-  onClose,
-}: {
+type PreviewProps = {
   doc: { title: string; ext: string; mime_type: string; file_url: string; original_name?: string; gdrive_web_url?: string } | null;
   codeParam?: string;
   t: (k: string, vars?: Record<string, string | number>) => string;
   onClose: () => void;
-}) {
+};
+
+export function TripDocPreviewModal(props: PreviewProps) {
+  if (!props.doc) return null;
+  return <TripFilePreview key={props.doc.file_url} {...props} />;
+}
+
+function TripFilePreview({doc, codeParam = "", t, onClose}: PreviewProps) {
+  const [saved, setSaved] = useState(false);
   const [blobUrl, setBlobUrl] = useState<string>("");
   const [cachedBlob, setCachedBlob] = useState<Blob | null>(null);
-  const [loadingBlob, setLoadingBlob] = useState<boolean>(false);
+  const [loadingBlob, setLoadingBlob] = useState<boolean>(true);
   const [offlineMiss, setOfflineMiss] = useState<boolean>(false);
 
-  const sep = doc ? (doc.file_url.includes("?") ? "&" : "?") : "?";
-  const authQs = doc && codeParam ? `${sep}code=${encodeURIComponent(codeParam)}` : "";
-  const previewUrl = doc ? `${doc.file_url}${authQs}` : "";
-
+  const previewUrl = doc?.file_url || "";
+  const guestFile = previewUrl.startsWith("/api/public/");
+  const [retryFile, setRetryFile] = useState(0);
   useEffect(() => {
-    if (!doc || !previewUrl) {
+    if (!previewUrl) {
       setBlobUrl("");
       setCachedBlob(null);
       setOfflineMiss(false);
@@ -233,13 +237,19 @@ export function TripDocPreviewModal({
     let alive = true;
     let createdUrl = "";
     setLoadingBlob(true);
+    setSaved(false);
     setOfflineMiss(false);
-    void readOrFetchFileBlob(previewUrl)
+    setBlobUrl("");
+    setCachedBlob(null);
+    void readOrFetchFileBlob(previewUrl, codeParam)
       .then(({ blob }) => {
         if (!alive) return;
         createdUrl = URL.createObjectURL(blob);
         setCachedBlob(blob);
         setBlobUrl(createdUrl);
+        if (previewUrl.startsWith("/api/trips/")) {
+          void isFileCachedOffline(previewUrl).then(cached => { if (alive) setSaved(cached); });
+        }
       })
       .catch(() => {
         if (!alive) return;
@@ -256,11 +266,9 @@ export function TripDocPreviewModal({
       alive = false;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [doc, previewUrl]);
+  }, [previewUrl, codeParam, retryFile]);
 
   if (!doc) return null;
-  const dlSep = previewUrl.includes("?") ? "&" : "?";
-  const downloadUrl = `${previewUrl}${dlSep}download=1`;
   const isPdf = doc.mime_type === "application/pdf" || doc.ext === "pdf";
   const fileName = doc.original_name || `${doc.title}.${doc.ext}`;
   const canSystemShare = Boolean(
@@ -286,7 +294,7 @@ export function TripDocPreviewModal({
     <Modal title={`${doc.title}.${doc.ext}`} closeLabel={t("close")} onClose={onClose}>
       <div className="trip-doc-preview-box">
         <div className="row-gap wrap end">
-          {cachedBlob && (
+          {saved && (
             <span className="badge shield">
               <Check size={11} strokeWidth={2.2} /> {t("offlineReadyBadge")}
             </span>
@@ -302,26 +310,75 @@ export function TripDocPreviewModal({
               <Cloud size={14} strokeWidth={1.7} /> {t("tripGdriveOpenLink")}
             </a>
           )}
-          <a className="btn primary sm" href={blobUrl || downloadUrl} download={fileName}>
+          {blobUrl && <a className="btn primary sm" href={blobUrl} download={fileName}>
             <Download size={14} strokeWidth={1.7} /> {t("tripDocDownload")}
-          </a>
+          </a>}
         </div>
-        {offlineMiss ? (
-          <Empty>{t("offlineFileNotCachedYet")}</Empty>
-        ) : loadingBlob && !blobUrl ? (
-          <p className="muted small" role="status">{t("loading")}</p>
+        {!blobUrl ? (
+          loadingBlob ? <p className="muted small" role="status">{t("loading")}</p> :
+            <div className="stack" role="alert">
+              <Empty>{t(guestFile ? "guestFileRetry" : offlineMiss ? "offlineFileNotCachedYet" : "tripDocRetry")}</Empty>
+              <button type="button" className="btn" onClick={() => setRetryFile(n => n + 1)}>{t("workspaceRetry")}</button>
+            </div>
         ) : isPdf ? (
-          <iframe className="trip-doc-iframe" src={blobUrl || previewUrl} title={doc.title} />
+          <iframe className="trip-doc-iframe" src={blobUrl} title={doc.title} />
         ) : (
-          <img className="trip-doc-preview-img" src={blobUrl || previewUrl} alt={doc.title} />
+          <img className="trip-doc-preview-img" src={blobUrl} alt={doc.title} />
         )}
       </div>
     </Modal>
   );
 }
 
-function RecoverableTripDocuments({ tripId, attachments, onArchived }: {
+type VaultSharing = {
+  scope?: string;
+  additionalAccess: string;
+};
+
+function sharingError(error: unknown) {
+  if (!(error instanceof ApiError)) return;
+  if (error.message === "project members changed") return "tripReviewRoster";
+  if (error.message === "trip sharing changed") return "tripReviewSharing";
+}
+
+// Ordinary member sharing takes one tap. Surface access beyond the roster
+// before sharing either a stored original or a recovered chat attachment.
+function ShareOriginal({ sharing, name, disabled, onShare }: {
+  sharing: VaultSharing; name: string; disabled: boolean; onShare: () => void;
+}) {
+  const { t } = useApp();
+  const [review, setReview] = useState<string>();
+  const label = t("tripDocMakeShared");
+  return <>
+    <button type="button" className="btn ghost sm" disabled={disabled || !sharing.scope}
+      title={sharing.scope ? label : t("tripSharingUnavailable")}
+      onClick={() => sharing.additionalAccess ? setReview(sharing.scope) : onShare()}>
+      <Users size={13} strokeWidth={1.75} /> <span>{label}</span>
+    </button>
+    {review && <Modal title={label} closeLabel={t("close")} onClose={() => setReview(undefined)}>
+      <div className="stack">
+        <strong style={{overflowWrap: "anywhere"}}>{name}</strong>
+        <p>{t("tripUploadAudience")} · {sharing.additionalAccess || t("tripDocSharedBadge")}</p>
+        {review !== sharing.scope && <p role="alert">{t("tripReviewSharing")}</p>}
+        <div className="row-gap wrap end">
+          <button type="button" className="btn" onClick={() => setReview(undefined)}>{t("cancel")}</button>
+          <button type="button" className="btn primary" disabled={disabled || !sharing.scope}
+            onClick={() => {
+              if (review !== sharing.scope) { setReview(sharing.scope); return; }
+              setReview(undefined);
+              onShare();
+            }}>{review === sharing.scope ? label : t("tripConfirmSharing")}</button>
+        </div>
+      </div>
+    </Modal>}
+  </>;
+}
+
+function RecoverableTripDocuments({ tripId, membersVersion, sharing, attachments, onArchived, onReloadState }: {
+  sharing: VaultSharing;
   tripId: number;
+  membersVersion?: string;
+  onReloadState: () => Promise<void>;
   attachments: RecoverableTripAttachment[];
   onArchived: () => Promise<void>;
 }) {
@@ -333,11 +390,16 @@ function RecoverableTripDocuments({ tripId, attachments, onArchived }: {
     if (saving) return;
     setSaving(id);
     try {
-      await api(`/api/chat/attachments/${encodeURIComponent(id)}/archive-to-trip`, "POST", { project_id: tripId, visibility });
+      await api(`/api/chat/attachments/${encodeURIComponent(id)}/archive-to-trip`, "POST", {
+        project_id: tripId, visibility, members_version: visibility === "shared" ? membersVersion : undefined,
+        vault_scope: visibility === "shared" ? sharing.scope : undefined,
+      });
       await onArchived();
       toast(t("chatSavedToVaultToast"));
-    } catch {
-      toast(t("actionFailed"));
+    } catch (error) {
+      const issue = sharingError(error);
+      toast(t(issue || "actionFailed"));
+      if (issue) await onReloadState().catch(() => undefined);
     } finally {
       setSaving(null);
     }
@@ -363,7 +425,8 @@ function RecoverableTripDocuments({ tripId, attachments, onArchived }: {
           <div className="row-gap wrap">
             <button type="button" className="btn ghost sm" onClick={() => setPreview(att)}>{t("tripDocPreview")}</button>
             <button type="button" className="btn sm" disabled={saving !== null} onClick={() => void archive(att.id, "private")}>{t("tripRecoverPrivate")}</button>
-            <button type="button" className="btn sm" disabled={saving !== null} onClick={() => void archive(att.id, "shared")}>{t("tripRecoverShared")}</button>
+            <ShareOriginal sharing={sharing} name={att.original_name} disabled={saving !== null}
+              onShare={() => void archive(att.id, "shared")} />
           </div>
         </div>
       ))}
@@ -383,20 +446,46 @@ type VaultUploadJob = {
   tripId: number;
   autoExtract: boolean;
   transitTraveler?: string;
+  membersVersion?: string;
+  vaultScope?: string;
   progress: number;
   status: UploadStatus;
+  retrying?: boolean;
+  controller?: AbortController;
   reason?: string;
 };
 
 // Keep upload state across tabs and trips, isolated by user and sign-in epoch.
 let queue: VaultUploadJob[] = [];
+const transfers = new AttachmentUploadQueue();
+function discardVaultUploads() {
+  const stale = queue;
+  setUploadJobs(() => []);
+  for (const job of stale) transfers.stop(job.id);
+}
+if (typeof window !== "undefined") {
+  window.addEventListener(SESSION_INVALIDATED, discardVaultUploads);
+  const checkOwner = () => {
+    if (queue.length && (queue[0].epoch !== currentOfflineEpoch() || isTemporaryDevice())) discardVaultUploads();
+  };
+  window.addEventListener("storage", checkOwner);
+  window.addEventListener("orbit:offline-vault-changed", checkOwner);
+  subscribeDevicePrivacy(checkOwner);
+}
 const watchers = new Set<() => void>();
 const subscribe = (notify: () => void) => { watchers.add(notify); return () => { watchers.delete(notify); }; };
 function setUploadJobs(update: (jobs: VaultUploadJob[]) => VaultUploadJob[]) {
   const epoch = currentOfflineEpoch();
   const next = update(queue).filter(j => j.epoch === epoch);
-  const finished = new Set(next.filter(j => j.status === "done").slice(-12));
-  queue = next.filter(j => j.status !== "done" || finished.has(j));
+  // Keep settled photos in place while neighbors are uploading, so a
+  // late receipt never slides a different cancel target under the finger.
+  const active = new Set(next.filter(j => !j.pdf && j.status !== "done" && j.status !== "failed").map(j => j.tripId));
+  const keepTile = (j: VaultUploadJob) => !j.pdf && !!j.file && active.has(j.tripId);
+  // Limit only the invisible receipt history. Even completions from a
+  // different trip must never evict an on-screen thumbnail during a batch.
+  const finished = new Set(next.filter(j => j.status === "done" && !keepTile(j)).slice(-12));
+  queue = next.filter(j => j.status !== "done" || keepTile(j) || finished.has(j))
+    .map(j => j.status === "done" && j.file && !keepTile(j) ? { ...j, file: undefined } : j);
   watchers.forEach(notify => notify());
 }
 function useUploads(uid: number) {
@@ -412,8 +501,13 @@ export function TripUploadSummary({ visibleTrip }: { visibleTrip: number | null 
   if (!projects.length) return null;
   return <div className="notice small" role="status">
     <strong>{t(visibleTrip ? "tripUploadElsewhere" : "tripVaultUploading")}</strong>
-    {projects.map(p => <p key={p.id} style={{ overflowWrap: "anywhere" }}>{b(p.name)} · {jobs.filter(j => j.tripId === p.id)
-      .map(job => uploadStatusLabel(job, t, "tripVaultErrorRetry")).join(" · ")}</p>)}
+    {projects.map(p => {
+      const current = jobs.filter(j => j.tripId === p.id);
+      const stopped = current.filter(j => j.status === "failed").length;
+      return <p key={p.id} style={{ overflowWrap: "anywhere" }}>{[b(p.name),
+        current.length > stopped && t("tripUploadCount", { n: current.length - stopped }),
+        stopped > 0 && t("tripUploadStopped", { n: stopped })].filter(Boolean).join(" · ")}</p>;
+    })}
   </div>;
 }
 
@@ -448,12 +542,47 @@ export function TripVaultPanel({
 }) {
   const [filter, setFilter] = useState<"all" | TripDocKind>("all");
   const [autoExtract, setAutoExtract] = useState(true);
-  const [reviewFiles, setReviewFiles] = useState<File[]>([]);
+  const [resumable, setResumable] = useState(false);
+  const [selection, setSelection] = useState<{ files: File[]; epoch: string }>();
+  const checking = !!selection;
+  const [review, setReview] = useState<{
+    files: File[]; epoch: string; autoExtract: boolean; traveler?: string;
+    visibility: TripUploadFile["visibility"]; retryId?: string; accessChanged?: boolean;
+    restored?: Map<File, RestoredDocument>;
+  }>();
+  const roster = trip.travelers?.length ? trip.travelers : trip.members;
+  const travelers = ledgerPeople([], t, roster, "tripTrackNameOnly");
+  const missingTraveler = review?.autoExtract && review.traveler && !roster.some(person => person.username === review.traveler);
+  const extract = !!review?.autoExtract && !missingTraveler;
   const [togglingVisId, setTogglingVisId] = useState<string | null>(null);
   const { state: appState } = useApp();
   const myUid = appState.user.id;
+  const temporary = isTemporaryDevice();
   const uploadJobs = useUploads(myUid).filter(j => j.tripId === trip.id);
-  const uploading = uploadJobs.some(j => j.status !== "failed" && j.status !== "done");
+  const pending = uploadJobs.filter(job => job.status !== "done");
+  const photos = uploadJobs.filter((job): job is VaultUploadJob & { file: File } => !job.pdf && !!job.file);
+  const pdfs = pending.filter(job => job.pdf);
+  const epoch = currentOfflineEpoch();
+  useEffect(() => {
+    if (temporary || !canWrite || pending.length) { setResumable(false); return; }
+    let active = true;
+    const refresh = () => {
+      void hasPendingUpload(String(myUid), `/api/trips/${trip.id}/documents`).then(found => {
+        if (active) setResumable(found);
+      });
+    };
+    refresh();
+    window.addEventListener("storage", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      active = false;
+      window.removeEventListener("storage", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [myUid, trip.id, epoch, temporary, canWrite, pending.length]);
+  useEffect(() => {
+    if (!canWrite || temporary || review?.epoch !== epoch) setReview(undefined);
+  }, [canWrite, temporary, epoch, review]);
   const completed = uploadJobs.filter(j => j.status === "done").map(j => j.id).join(",");
   const lastCompleted = useRef("");
   useEffect(() => {
@@ -496,51 +625,182 @@ export function TripVaultPanel({
   const itemById = new Map(items.map((it) => [it.id, it]));
 
   const defaultVisibility = appState.user.trip_document_visibility || "private";
+  const linkAccess = hub?.coop?.enabled && hub.coop.include_vault ? t("tripUploadLinkAudience") : "";
+  const sharing = {
+    scope: hub?.vault_scope?.shared,
+    additionalAccess: [linkAccess, gd.configured ? t("tripSharedBackups") : ""].filter(Boolean).join(" · "),
+  };
+  const audience = (visibility: TripUploadFile["visibility"]) => {
+    const version = hub?.vault_scope?.[visibility];
+    return version && JSON.stringify([trip.members_version, version, extract, review?.traveler]);
+  };
+  async function refreshAudience() {
+    await Promise.all([onRefreshHub(), onReloadState()]).catch(() => undefined);
+  }
 
   function pickFiles(fileList: FileList | null) {
-    if (!fileList?.length || !canWrite || uploading) return;
-    setReviewFiles(Array.from(fileList));
+    if (!fileList?.length || !canWrite || checking || review || isTemporaryDevice()) return;
+    setSelection({ files: Array.from(fileList), epoch });
   }
 
-  async function handleFiles(files: TripUploadFile[]) {
-    setReviewFiles([]);
-    const jobs: VaultUploadJob[] = files.map((entry) => ({
-      uid: myUid, ...bookingFile(entry.file), visibility: entry.visibility, name: entry.file.name,
-      pdf: isTripPdf(entry.file),
-      tripId: trip.id, autoExtract, transitTraveler,
-      progress: 0, status: "queued",
-    }));
-    setUploadJobs((current) => [...current, ...jobs]);
-    for (const job of jobs) await uploadOne(job);
-  }
-  async function uploadOne(job: VaultUploadJob) {
-    if (!job.file) return;
-
-    const update = (patch: Partial<VaultUploadJob>) => {
-      setUploadJobs((all) => all.map((item) => item.id === job.id ? { ...item, ...patch } : item));
+  useEffect(() => {
+    if (!selection) return;
+    if (!canWrite || temporary || selection.epoch !== epoch || review) {
+      setSelection(undefined);
+      return;
+    }
+    // The local resume hint may appear before the trip's audience arrives.
+    // Keep the selection while loading. Missing data is not a changed scope.
+    if (!hub && !loadFailed) return;
+    let active = true;
+    const { files } = selection;
+    const check = async () => {
+      const restored = new Map<File, RestoredDocument>();
+      // Check sequentially so selecting a batch never loads every PDF into memory at once.
+      for (const file of files) {
+        if (tripVaultFileFailure(file)) continue;
+        const match = await pendingDocument(file, myUid, trip.id, transitTraveler, trip.members_version, hub?.vault_scope);
+        if (!active || epoch !== currentOfflineEpoch() || isTemporaryDevice()) return;
+        if (!match) continue;
+        // Never widen the current preference or carry a previous audience into a new context.
+        const visibility = match.exact && match.choice.visibility === "shared" ? defaultVisibility : "private";
+        const fileOnly = !match.exact || !match.choice.auto_parse;
+        const matches = match.exact && visibility === match.choice.visibility && (fileOnly || autoExtract);
+        restored.set(file, { visibility, fileOnly, matches, accessChanged: !!hub && !match.exact && !match.conflict });
+      }
+      setReview({ files, epoch, autoExtract: autoExtract && files.some(file => !restored.get(file)?.fileOnly),
+        traveler: transitTraveler, visibility: defaultVisibility, restored });
     };
-    update({ status: "uploading", progress: 0, reason: "" });
+    void check().catch(() => {
+      if (active) toast(t("tripVaultErrorRetry"));
+    }).finally(() => {
+      if (active) setSelection(undefined);
+    });
+    return () => { active = false; };
+  }, [selection, canWrite, temporary, epoch, review, hub, loadFailed, myUid, trip.id, trip.members_version,
+    transitTraveler, defaultVisibility, autoExtract]);
+
+  function reviewHint(entries: TripUploadFile[], mixed: boolean) {
+    const options = (file: File) => review?.restored?.get(file);
+    const prior = entries.filter(entry => options(entry.file));
+    const changed = prior.some(entry => {
+      const previous = options(entry.file);
+      return !previous?.matches || previous.visibility !== entry.visibility;
+    });
+    const parse = extract && entries.some(entry => !options(entry.file)?.fileOnly);
+    const summary = [
+      b(trip.name),
+      mixed ? "" : t(missingTraveler ? "tripUploadMissingTraveler" : parse ? "tripVaultAutoExtract" : "tripFileOnly"),
+      parse && review?.traveler ? t("tripFlightFor", { name: travelers.label(review.traveler) }) : "",
+    ].filter(Boolean).join(" · ");
+    return [
+      summary,
+      prior.length ? t(changed ? "tripVaultResumeChanged" : "tripVaultResumeCheck") : "",
+      parse && (trip.visibility === "shared" || hub?.coop.enabled) ? t("tripItineraryAudience") : "",
+    ].filter(Boolean).join("\n");
+  }
+
+  function handleFiles(files: TripUploadFile[]) {
+    setReview(undefined);
+    if (!review || !canWrite || review.epoch !== currentOfflineEpoch() || isTemporaryDevice()) return;
+    const jobs: VaultUploadJob[] = files.map((entry) => {
+      const parse = extract && !review.restored?.get(entry.file)?.fileOnly;
+      return {
+        uid: myUid, ...bookingFile(entry.file), visibility: entry.visibility, name: entry.file.name,
+        pdf: isTripPdf(entry.file), tripId: trip.id, autoExtract: parse,
+        transitTraveler: parse ? review.traveler : undefined,
+        membersVersion: parse || entry.visibility === "shared" ? trip.members_version : undefined,
+        vaultScope: parse || entry.visibility === "shared" ? hub?.vault_scope?.[entry.visibility] : undefined,
+        progress: 0, status: "queued", retrying: !!review.retryId,
+      };
+    });
+    setUploadJobs(current => [...current.filter(j => j.id !== review.retryId), ...jobs]);
+    schedule(jobs);
+  }
+
+  function schedule(jobs: VaultUploadJob[]) {
+    transfers.add(jobs.map(job => ({
+      id: job.id, exclusive: job.pdf || job.autoExtract,
+      // Two re-selections of a large file may resume the same chunk stream.
+      // Serialize only possible collisions. The server still compares content.
+      resource: job.file && job.file.size > 1024 * 1024
+        ? JSON.stringify([job.tripId, job.visibility, job.name, job.file.size]) : undefined,
+      run: slot => uploadOne(job, slot.controller),
+    })));
+  }
+
+  function retry(job: VaultUploadJob) {
+    if (!job.file || !canWrite || isTemporaryDevice() || job.epoch !== currentOfflineEpoch() || transfers.has(job.id)) return;
+    if (job.reason === "tripReviewRoster" || job.reason === "tripReviewSharing") {
+      // Only refresh the audience. Never inherit the new tab's extraction mode or traveler.
+      setReview({ files: [job.file], epoch: job.epoch, retryId: job.id, visibility: job.visibility,
+        autoExtract: job.autoExtract, traveler: job.transitTraveler, accessChanged: job.reason === "tripReviewSharing" });
+      return;
+    }
+    if (job.reason && ["uploadCheckTrip", "uploadErrorSize", "uploadErrorPermission"].includes(job.reason)) {
+      toast(t(job.reason));
+      return;
+    }
+    const queued: VaultUploadJob = { ...job, status: "queued", retrying: true, reason: "", progress: 0 };
+    setUploadJobs(all => all.map(item => item.id === job.id ? queued : item));
+    schedule([queued]);
+  }
+
+  function dismiss(job: VaultUploadJob) {
+    setUploadJobs(all => all.filter(item => item.id !== job.id));
+    transfers.stop(job.id);
+    if (job.controller || job.reason === "uploadPaused") {
+      toast(t("tripUploadStopHint"));
+      void Promise.all([onRefreshHub(), onReloadState()]).catch(() => undefined);
+    }
+  }
+
+  async function uploadOne(job: VaultUploadJob, controller: AbortController) {
+    if (!job.file || job.epoch !== currentOfflineEpoch() || !queue.some(item => item.id === job.id)) return;
+    const update = (patch: Partial<VaultUploadJob>) => {
+      setUploadJobs(all => all.map(item => item.id === job.id ? { ...item, ...patch } : item));
+    };
+    if (isTemporaryDevice()) { update({ status: "failed", reason: "uploadTemporary" }); return; }
     const { file, visibility } = job;
-    const invalid = tripVaultFileFailure(file);
-    if (invalid) { update({ status: "failed", reason: invalid.reason }); return; }
+    update({ status: "uploading", controller });
     try {
-      const doc = await uploadTripDocument({ file, id: job.id, epoch: job.epoch }, myUid, job.tripId, visibility,
-        (progress) => update({ progress, status: progress >= 100 ? "processing" : "uploading" }),
-        job.autoExtract, job.transitTraveler);
-      if (filter !== "all" && doc.doc_kind !== filter) setFilter("all");
-      update({ status: "done", progress: 100, file: undefined });
-    } catch (error) { update({ status: "failed", reason: tripVaultRequestFailure(file, error).reason }); }
+      await uploadTripDocument({ file, id: job.id, epoch: job.epoch }, job.uid, job.tripId, visibility,
+        progress => update({ progress, status: progress >= 100 ? "processing" : "uploading", retrying: false }),
+        job.autoExtract, job.transitTraveler, job.membersVersion, controller.signal,
+        () => update({ status: "uploading", retrying: true }), job.vaultScope);
+      update({ status: "done", progress: 100, controller: undefined, retrying: false });
+    } catch (error) {
+      const reason = controller.signal.aborted ? "uploadPaused" : tripVaultRequestFailure(file, error).reason;
+      update({ status: "failed", reason, controller: undefined, retrying: false });
+      if ((reason === "tripReviewRoster" || reason === "tripReviewSharing") && job.epoch === currentOfflineEpoch()) {
+        await refreshAudience();
+      }
+    }
+  }
+
+  function jobLabel(job: VaultUploadJob) {
+    return [job.name, t(job.visibility === "private" ? "tripDocPrivateBadge" : "tripDocSharedBadge"),
+      job.retrying && job.controller ? t("uploadRetrying") : uploadStatusLabel(job, t, "tripVaultErrorRetry")].join(" · ");
+  }
+
+  function retryLabel(job: VaultUploadJob) {
+    return t(job.reason === "tripReviewRoster" || job.reason === "tripReviewSharing" ? "tripReviewUploads" : job.reason === "uploadPaused" ? "uploadResume" : "weekRetry");
   }
 
   async function toggleVisibility(doc: TripDocument) {
     const next = doc.visibility === "private" ? "shared" : "private";
     setTogglingVisId(doc.id);
     try {
-      await api(`/api/trips/${trip.id}/documents/${doc.id}`, "PATCH", { visibility: next });
+      await api(`/api/trips/${trip.id}/documents/${doc.id}`, "PATCH", {
+        visibility: next, members_version: next === "shared" ? trip.members_version : undefined,
+        vault_scope: next === "shared" ? sharing.scope : undefined,
+      });
       await Promise.all([onRefreshHub(), onReloadState()]);
       toast(next === "private" ? t("tripDocNowPrivateToast") : t("tripDocNowSharedToast"));
-    } catch {
-      toast(t("actionFailed"));
+    } catch (error) {
+      const issue = sharingError(error);
+      toast(t(issue || "actionFailed"));
+      if (issue) await refreshAudience();
     } finally {
       setTogglingVisId(null);
     }
@@ -562,8 +822,8 @@ export function TripVaultPanel({
     try {
       await cacheFileUrl(doc.file_url);
       toast(t("offlineOneSavedToast"));
-    } catch {
-      toast(t("actionFailed"));
+    } catch (error) {
+      toast(t(error instanceof OfflineSaveError ? error.key : "actionFailed"));
     } finally {
       setCachingDocId(null);
     }
@@ -574,8 +834,8 @@ export function TripVaultPanel({
     try {
       const res = await cacheTripOfflinePack(trip.id, (p) => api(p));
       toast(t("offlineTripPackSavedToast", { n: res.cachedDocs }));
-    } catch {
-      toast(t("actionFailed"));
+    } catch (error) {
+      toast(t(error instanceof OfflineSaveError ? error.key : "actionFailed"));
     } finally {
       setCachingTrip(false);
     }
@@ -601,11 +861,12 @@ export function TripVaultPanel({
   async function syncOneDoc(doc: TripDocument) {
     setSyncingDocId(doc.id);
     try {
-      await api(`/api/trips/${trip.id}/documents/${doc.id}/sync-gdrive`, "POST", {});
+      await api(`/api/trips/${trip.id}/documents/${doc.id}/sync-gdrive`, "POST", {vault_scope: sharing.scope});
       await onRefreshHub();
       toast(t("tripGdriveSyncedToast", { n: 1 }));
-    } catch {
-      toast(t("actionFailed"));
+    } catch (error) {
+      toast(t(sharingError(error) || "actionFailed"));
+      await refreshAudience();
     } finally {
       setSyncingDocId(null);
     }
@@ -614,11 +875,16 @@ export function TripVaultPanel({
   async function syncAllDocs() {
     setSyncingAll(true);
     try {
-      const res = await api<{ synced: number }>(`/api/trips/${trip.id}/gdrive/sync-all`, "POST", {});
+      const selected = docs.filter(d => d.visibility === "shared" && !d.gdrive_file_id).map(d => d.id);
+      const res = await api<{ synced: number; total_pending: number }>(`/api/trips/${trip.id}/gdrive/sync-all`, "POST", {
+        vault_scope: sharing.scope, document_ids: selected,
+      });
       await onRefreshHub();
-      toast(t("tripGdriveSyncedToast", { n: res.synced }));
-    } catch {
-      toast(t("actionFailed"));
+      toast(t(res.synced < res.total_pending ? "tripSyncPartial" : "tripGdriveSyncedToast",
+        { n: res.synced, total: res.total_pending }));
+    } catch (error) {
+      toast(t(sharingError(error) || "actionFailed"));
+      await refreshAudience();
     } finally {
       setSyncingAll(false);
     }
@@ -677,61 +943,67 @@ export function TripVaultPanel({
 
   return (
     <div className="stack-lg">
-      <section className="trip-storage-bar">
-        <div className="trip-storage-info">
-          <span className="trip-storage-ic"><HardDrive size={18} strokeWidth={1.75} /></span>
-          <div className="trip-storage-copy">
-            <strong>
-              <span>{t("tripStorageTitle")}</span>
-              <span className={`badge${allTripDocsCached ? " shield" : ""}`}>
-                <Check size={11} strokeWidth={2} /> {t("offlineTripVaultStatus", { cached: cachedInTripCount, total: docs.length })}
-              </span>
-              <span className={`badge${gd.configured ? " shield" : ""}`}>
-                <Cloud size={12} strokeWidth={1.75} /> {gd.configured ? t("tripGdriveConnected") : t("tripGdriveNotSet")}
-              </span>
-            </strong>
-            <p className="tnum">{t("tripStorageFreeSummary", { count: docs.length, used: usedStr, free: freeGbStr })}</p>
-          </div>
-        </div>
-        <div className="trip-storage-actions">
-          <button
-            type="button"
-            className={`btn sm${allTripDocsCached ? "" : " primary"}`}
-            disabled={cachingTrip}
-            onClick={() => void cacheAllOfflineForTrip()}
-          >
-            <Download size={13} strokeWidth={1.75} />
-            <span>{cachingTrip ? t("offlineCachingBtn") : allTripDocsCached ? t("offlineTripReadyBtn", { n: cachedInTripCount }) : t("offlineSaveTripBtn")}</span>
-          </button>
-          {gd.configured && docs.some((d) => !d.gdrive_file_id) && canWrite && (
-            <button type="button" className="btn sm primary" disabled={syncingAll} onClick={() => void syncAllDocs()}>
-              <RefreshCw size={13} strokeWidth={1.75} /> {syncingAll ? t("tripGdriveSyncing") : t("tripGdriveSyncAllBtn")}
-            </button>
-          )}
-          {trip.role === "owner" && (
-            <button type="button" className="btn sm" onClick={openGdriveModal}>
-              <Cloud size={14} strokeWidth={1.75} /> {t("tripGdriveConfigBtn")}
-            </button>
-          )}
-        </div>
-      </section>
+      <div className="trip-vault-tools">
+        <details className="trip-vault-settings">
+          <summary>{t("tripVaultPreferences")}</summary>
+          <section className="trip-storage-bar">
+            <div className="trip-storage-info">
+              <span className="trip-storage-ic"><HardDrive size={18} strokeWidth={1.75} /></span>
+              <div className="trip-storage-copy">
+                <strong>
+                  <span>{t("tripStorageTitle")}</span>
+                  {!temporary && <span className={`badge${allTripDocsCached ? " shield" : ""}`}>
+                    <Check size={11} strokeWidth={2} /> {t("offlineTripVaultStatus", { cached: cachedInTripCount, total: docs.length })}
+                  </span>}
+                  <span className={`badge${gd.configured ? " shield" : ""}`}>
+                    <Cloud size={12} strokeWidth={1.75} /> {gd.configured ? t("tripGdriveConnected") : t("tripGdriveNotSet")}
+                  </span>
+                </strong>
+                <p className="tnum">{t("tripStorageFreeSummary", { count: docs.length, used: usedStr, free: freeGbStr })}</p>
+              </div>
+            </div>
+            <div className="trip-storage-actions">
+              {gd.configured && docs.some((d) => d.visibility === "shared" && !d.gdrive_file_id) && canWrite && (
+                <button type="button" className="btn sm primary" disabled={syncingAll || !!syncingDocId || !sharing.scope} onClick={() => void syncAllDocs()}>
+                  <RefreshCw size={13} strokeWidth={1.75} /> {syncingAll ? t("tripGdriveSyncing") : t("tripGdriveSyncAllBtn")}
+                </button>
+              )}
+              {trip.role === "owner" && (
+                <button type="button" className="btn sm" onClick={openGdriveModal}>
+                  <Cloud size={14} strokeWidth={1.75} /> {t("tripGdriveConfigBtn")}
+                </button>
+              )}
+            </div>
+          </section>
+          {canWrite && !temporary && <TripVisibilityPreference />}
+        </details>
+        {!temporary && <button
+          type="button"
+          className="btn sm"
+          title={t("offlineTripVaultStatus", { cached: cachedInTripCount, total: docs.length })}
+          disabled={cachingTrip}
+          onClick={() => void cacheAllOfflineForTrip()}
+        >
+          <Download size={13} strokeWidth={1.75} />
+          <span>{cachingTrip ? t("offlineCachingBtn") : allTripDocsCached ? t("offlineTripReadyBtn", { n: cachedInTripCount }) : t("offlineSaveTripBtn")}</span>
+        </button>}
+      </div>
 
-      <section className="card pad stack">
+      <section className="card pad stack"
+        onDragOver={temporary ? e => e.preventDefault() : undefined}
+        onDrop={temporary ? e => e.preventDefault() : undefined}>
         <div className="row-gap wrap">
           <div className="grow">
             <h3>{t("tripVaultTitle")}</h3>
-            <p className="muted small">{t("tripMemberVaultScope")}</p>
           </div>
-          {canWrite && (
+          {canWrite && !temporary && (
             <label className="row-gap small trip-vault-autoextract">
               <span>{t("tripVaultAutoExtract")}</span>
               <Switch checked={autoExtract} onChange={setAutoExtract} label={t("tripVaultAutoExtract")} />
             </label>
           )}
         </div>
-        {canWrite && <TripVisibilityPreference />}
-
-        {canWrite && (
+        {canWrite && !temporary && (
           <label
             className="trip-vault-dropzone"
             data-dragging={dragging || undefined}
@@ -744,13 +1016,13 @@ export function TripVaultPanel({
             }}
           >
             <span className="trip-vault-drop-ic"><Upload size={18} strokeWidth={1.8} /></span>
-            <strong>{uploading ? t("tripVaultUploading") : t("tripVaultUploadBtn")}</strong>
-            <span className="muted small">{t("tripVaultDropHint")}</span>
+            <strong>{t(checking ? "loading" : "tripVaultUploadBtn")}</strong>
+            <span className="muted small">{t(resumable ? "tripVaultResume" : "tripVaultDropHint")}</span>
             <input
               type="file"
+              disabled={checking}
               accept={TRIP_FILE_ACCEPT}
               multiple
-              disabled={uploading}
               onChange={(e) => {
                 pickFiles(e.currentTarget.files);
                 e.currentTarget.value = "";
@@ -759,15 +1031,35 @@ export function TripVaultPanel({
           </label>
         )}
 
-        <p className="muted small">{t("uploadResumeTripHint")}</p>
-        {uploadJobs.length > 0 && <div className="notice small" aria-live="polite">
-          {uploadJobs.map((job) => <div key={job.id} style={{ overflowWrap: "anywhere", marginBottom: 8 }}>
-            <strong>{job.name}</strong> · {t(job.visibility === "private" ? "tripDocPrivateBadge" : "tripDocSharedBadge")} · {job.pdf ? "PDF" : t("uploadKindImage")} · {uploadStatusLabel(job, t, "tripVaultErrorRetry")}
+        {canWrite && temporary && <p className="muted small">{t("uploadTemporary")}</p>}
+        {photos.length > 0 && <ul className="attachment-strip trip-vault-photos" aria-label={t("tripVaultUploading")}>
+          {photos.map(job => {
+            const failed = job.status === "failed";
+            const paused = job.reason === "uploadPaused";
+            const state = paused ? "paused" : job.retrying && job.controller ? "retrying" : job.status;
+            const action = job.controller ? t(job.status === "processing" ? "uploadPauseWait" : "uploadPause")
+              : failed && canWrite && !temporary ? retryLabel(job) : undefined;
+            return <AttachmentTile key={job.id} file={job.file} state={state} progress={job.progress} label={jobLabel(job)}
+              action={action} onAction={job.controller ? () => job.controller?.abort() : () => retry(job)}
+              removeLabel={state === "done" ? undefined : t(failed ? "uploadDismiss" : "cancel") + " · " + job.name} onRemove={() => dismiss(job)} />;
+          })}
+        </ul>}
+        {pdfs.length > 0 && <div className="notice small" aria-live="polite">
+          {pdfs.map(job => <div key={job.id} className="row-gap wrap trip-upload-actions">
+            <span className="grow">{jobLabel(job)}</span>
             {job.status === "uploading" && <progress max={100} value={job.progress} aria-label={job.name} />}
-            {job.status === "failed" && canWrite && <button type="button" className="btn sm" disabled={uploading} onClick={() => void uploadOne(job)}>{t("weekRetry")}</button>}
+            {job.controller && <button type="button" className="btn sm" onClick={() => job.controller?.abort()}>
+              {t(job.status === "processing" ? "uploadPauseWait" : "uploadPause")}
+            </button>}
+            {job.status === "failed" && job.reason !== "uploadCheckTrip" && canWrite && !temporary &&
+              <button type="button" className="btn sm" onClick={() => retry(job)}>{retryLabel(job)}</button>}
+            {(job.status === "queued" || job.status === "failed") && <button type="button" className="btn sm ghost"
+              onClick={() => dismiss(job)}>{t(job.status === "queued" ? "cancel" : "uploadDismiss")}</button>}
           </div>)}
         </div>}
-        {hub && <TripVaultFilters docs={docs} filter={filter} onChange={setFilter} t={t} />}
+        {pending.some(job => job.status === "failed" && job.file && job.file.size > 1024 * 1024) &&
+          <p className="muted small">{t("uploadResumeTripHint")}</p>}
+        {hub && docs.length > 0 && <TripVaultFilters docs={docs} filter={filter} onChange={setFilter} t={t} />}
 
         {!hub ? (
           <div role="status">
@@ -780,7 +1072,7 @@ export function TripVaultPanel({
             <button type="button" className="btn sm" onClick={() => setFilter("all")}>{t("tripVaultShowAll")}</button>
           </div>
         ) : !visibleDocs.length ? (
-          <Empty>{t("tripVaultEmpty")}</Empty>
+          pending.length === 0 && <Empty>{t("tripVaultEmpty")}</Empty>
         ) : (
           <div className="trip-doc-grid">
             {visibleDocs.map((doc) => {
@@ -804,10 +1096,10 @@ export function TripVaultPanel({
                       <span className="badge">{t(`tripDocKind_${doc.doc_kind}`)}</span>
                       {doc.visibility === "private" ? (
                         <span className="badge"><Lock size={11} strokeWidth={2} /> {t("tripDocPrivateBadge")}</span>
-                      ) : trip.members.length > 1 ? (
+                      ) : (
                         <span className="badge pin"><Users size={11} strokeWidth={2} /> {t("tripDocSharedBadge")}</span>
-                      ) : null}
-                      {isDocCached(doc) && (
+                      )}
+                      {!temporary && isDocCached(doc) && (
                         <span className="badge shield">
                           <Check size={11} strokeWidth={2.2} /> {t("offlineReadyBadge")}
                         </span>
@@ -831,7 +1123,7 @@ export function TripVaultPanel({
                       >
                         <Download size={13} strokeWidth={1.75} /> {t("tripDocDownload")}
                       </a>
-                      {!isDocCached(doc) && (
+                      {!temporary && !isDocCached(doc) && (
                         <button
                           type="button"
                           className="btn ghost sm"
@@ -843,23 +1135,19 @@ export function TripVaultPanel({
                       )}
                     </div>
                     <div className="row-gap">
-                      {canWrite && doc.uploader_user_id === myUid && (
-                        <button
-                          type="button"
-                          className="btn ghost sm"
-                          disabled={togglingVisId === doc.id}
-                          onClick={() => void toggleVisibility(doc)}
-                          title={doc.visibility === "private" ? t("tripDocMakeShared") : t("tripDocMakePrivate")}
-                        >
-                          {doc.visibility === "private" ? <Users size={13} strokeWidth={1.75} /> : <Lock size={13} strokeWidth={1.75} />}
-                          <span>{doc.visibility === "private" ? t("tripDocMakeShared") : t("tripDocMakePrivate")}</span>
-                        </button>
+                      {canWrite && doc.uploader_user_id === myUid && (doc.visibility === "private"
+                        ? <ShareOriginal sharing={sharing} name={doc.title} disabled={togglingVisId === doc.id}
+                            onShare={() => void toggleVisibility(doc)} />
+                        : <button type="button" className="btn ghost sm" disabled={togglingVisId === doc.id}
+                            onClick={() => void toggleVisibility(doc)} title={t("tripDocMakePrivate")}>
+                            <Lock size={13} strokeWidth={1.75} /> <span>{t("tripDocMakePrivate")}</span>
+                          </button>
                       )}
-                      {gd.configured && !doc.gdrive_file_id && canWrite && (
+                      {gd.configured && doc.visibility === "shared" && !doc.gdrive_file_id && canWrite && (
                         <button
                           type="button"
                           className="btn ghost sm"
-                          disabled={syncingDocId === doc.id}
+                          disabled={syncingAll || !!syncingDocId || !sharing.scope}
                           onClick={() => void syncOneDoc(doc)}
                           title={t("tripGdriveSyncOne")}
                         >
@@ -891,15 +1179,21 @@ export function TripVaultPanel({
         )}
       </section>
 
-      {reviewFiles.length > 0 && (
-        <TripFileReview files={reviewFiles} initial={defaultVisibility} acceptLabel={t("tripUploadConfirmed")}
-          hint={[t("pwaTargetTrip"), b(trip.name), t(autoExtract ? "tripVaultAutoExtract" : "tripTabVaultShort"),
-            trip.visibility === "shared" ? trip.members.map(m => m.display_name || m.username).join("、") : t("tripOnlyPrivate"),
-            autoExtract && trip.visibility === "shared" ? t("tripPrivateFileHint") : ""].filter(Boolean).join(" · ")}
-          onAccept={(entries) => void handleFiles(entries)} onClose={() => setReviewFiles([])} />
+      {canWrite && !temporary && review && review.epoch === epoch && (
+        <TripFileReview files={review.files} initial={review.visibility} restored={review.restored}
+          acceptLabel={t(missingTraveler ? "tripFileOnly" : "tripUploadConfirmed")}
+          audience={{shared: audience("shared"), private: audience("private")}}
+          onRefresh={refreshAudience}
+          hint={reviewHint} extract={extract}
+          accessChanged={review.accessChanged}
+          members={trip.members.map(m => travelers.label(m.username))}
+          sharedHint={[linkAccess, hub?.vault_auto_sync ? t("tripUploadDriveAudience")
+            : gd.configured ? t("tripSharedBackups") : ""].filter(Boolean).join(" · ")}
+          onAccept={handleFiles} onClose={() => setReview(undefined)} />
       )}
       {canWrite && !!hub?.recoverable_attachments?.length && (
-        <RecoverableTripDocuments tripId={trip.id} attachments={hub.recoverable_attachments} onArchived={onRefreshHub} />
+        <RecoverableTripDocuments tripId={trip.id} membersVersion={trip.members_version} sharing={sharing} onReloadState={refreshAudience}
+          attachments={hub.recoverable_attachments} onArchived={onRefreshHub} />
       )}
 
       {gdriveOpen && (
@@ -1019,7 +1313,7 @@ export function TripTodoEditModal({ todo, latest, t, onSave, onClose }: {
 }
 
 export function TripTodosMemoPanel({
-  tripId,
+  tripId, focusTodo, clearFocus,
   hub,
   canWrite,
   retentionDays,
@@ -1028,6 +1322,8 @@ export function TripTodosMemoPanel({
   onRefreshHub,
 }: {
   tripId: number;
+  focusTodo: number | null;
+  clearFocus: (id: null) => void;
   hub: TripHubState | null;
   canWrite: boolean;
   retentionDays: number;
@@ -1036,22 +1332,26 @@ export function TripTodosMemoPanel({
   onRefreshHub: () => Promise<void>;
 }) {
   const [stageFilter, setStageFilter] = useState<"all" | TripTodoStage>("all");
-  const [todoTitle, setTodoTitle] = useState("");
-  const [todoStage, setTodoStage] = useState<TripTodoStage>("pre_trip");
-  const [todoAssignee, setTodoAssignee] = useState("");
-  const [addingTodo, setAddingTodo] = useState(false);
+  const todo = useTripDraft<{ title: string; stage: TripTodoStage; assignee: string }>(tripId, "todo");
+  const { title: todoTitle = "", stage: todoStage = "pre_trip", assignee: todoAssignee = "" } = todo.fields ?? {};
+  const addingTodo = todo.busy;
+  function editTodo(changes: Partial<NonNullable<typeof todo.fields>>) {
+    const next = { title: todoTitle, stage: todoStage, assignee: todoAssignee, ...changes };
+    todo.change(next.title || next.assignee || next.stage !== "pre_trip" ? next : undefined);
+  }
   const [editingTodo, setEditingTodo] = useState<TripTodo | null>(null);
 
   const memo = hub?.memo ?? { body_md: "", updated_by: "", updated_at: 0 };
-  const [editingMemo, setEditingMemo] = useState(false);
-  const [memoDraft, setMemoDraft] = useState(memo.body_md);
-  const [savingMemo, setSavingMemo] = useState(false);
-  const [memoBase, setMemoBase] = useState(hub?.memo?.version);
+  type Draft = { draft: string; base?: string };
+  const memoEdit = useTripDraft<Draft>(tripId, "memo");
+  const editingMemo = canWrite && !!memoEdit.fields;
+  const memoDraft = memoEdit.fields?.draft ?? memo.body_md;
+  const memoBase = memoEdit.fields?.base;
+  const savingMemo = memoEdit.busy;
   const memoConflict = !!memoBase && !!hub && memoBase !== hub.memo.version;
-  const { state } = useApp();
+  const { state, drafts, run } = useApp();
   const uid = state.user.id;
   const memoKey = "memo." + tripId;
-  type Draft = { draft: string; base?: string };
   const [recovered, setRecovered] = useState<Draft>();
   useEffect(() => {
     let live = true;
@@ -1059,30 +1359,32 @@ export function TripTodosMemoPanel({
     return () => { live = false; };
   }, [uid, memoKey]);
   function adoptMemo() {
-    setMemoBase(hub?.memo.version); setMemoDraft(memo.body_md); setEditingMemo(true);
+    memoEdit.change({ base: hub?.memo.version, draft: memo.body_md });
   }
 
   const todos = hub?.todos ?? [];
   const openCount = todos.filter((td) => !td.done).length;
   const visibleTodos = stageFilter === "all" ? todos : todos.filter((td) => td.stage === stageFilter);
 
-  async function addTodo() {
-    if (!todoTitle.trim() || addingTodo) return;
-    setAddingTodo(true);
-    try {
-      await api(`/api/trips/${tripId}/todos`, "POST", {
-        title: todoTitle.trim(),
-        stage: todoStage,
-        assignee: todoAssignee.trim(),
-      });
-      setTodoTitle("");
-      setTodoAssignee("");
-      await onRefreshHub();
-    } catch {
-      toast(t("actionFailed"));
-    } finally {
-      setAddingTodo(false);
-    }
+  useEffect(() => {
+    if (!focusTodo || !hub) return;
+    if (stageFilter !== "all") { setStageFilter("all"); return; }
+    const row = document.querySelector<HTMLElement>(`[data-trip-todo-id="${focusTodo}"]`);
+    if (row) {
+      row.scrollIntoView({ block: "center" });
+      row.focus({ preventScroll: true });
+    } else toast(t("searchRecordMissing"));
+    clearFocus(null);
+  }, [focusTodo, hub, stageFilter, clearFocus, toast, t]);
+
+  function addTodo() {
+    if (!canWrite || !todoTitle.trim() || addingTodo) return;
+    const payload = { title: todoTitle.trim(), stage: todoStage, assignee: todoAssignee.trim() };
+    todo.submit(async () => {
+      const saved = await run(() => drafts.creations.submit(`/api/trips/${tripId}/todos`, payload));
+      if (saved) await onRefreshHub();
+      return !!saved;
+    });
   }
 
   async function toggleTodo(td: TripTodo) {
@@ -1109,15 +1411,14 @@ export function TripTodosMemoPanel({
   }
 
   async function saveMemo() {
-    if (memoConflict || !hub) return;
-    setSavingMemo(true);
+    if (!canWrite || memoConflict || !hub) return false;
     try {
       await api(`/api/trips/${tripId}/memo`, "PUT", { body_md: memoDraft, base_version: memoBase });
       await keepEdit(uid, memoKey, null).catch(() => undefined);
       setRecovered(undefined);
       await onRefreshHub();
-      setEditingMemo(false);
       toast(t("tripMemoSavedToast"));
+      return true;
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) await onRefreshHub();
       else if (err instanceof TypeError || !navigator.onLine || (err instanceof ApiError && !err.status)) {
@@ -1128,8 +1429,7 @@ export function TripTodosMemoPanel({
           toast(t("tripDraftKept"));
         } catch { toast(t("tripDraftNotStored")); }
       } else toast(t("actionFailed"));
-    } finally {
-      setSavingMemo(false);
+      return false;
     }
   }
 
@@ -1167,7 +1467,8 @@ export function TripTodosMemoPanel({
           <form className="trip-todo-form" onSubmit={(e) => { e.preventDefault(); void addTodo(); }}>
             <input
               value={todoTitle}
-              onChange={(e) => setTodoTitle(e.target.value)}
+              readOnly={addingTodo}
+              onChange={(e) => editTodo({ title: e.target.value })}
               placeholder={t("tripTodoAddPh")}
               aria-label={t("tripTodoAddPh")}
               maxLength={160}
@@ -1176,7 +1477,8 @@ export function TripTodosMemoPanel({
             <Select
               ariaLabel={t("tripTodosTitle")}
               value={todoStage}
-              onChange={(v) => setTodoStage(v as TripTodoStage)}
+              disabled={addingTodo}
+              onChange={(v) => editTodo({ stage: v as TripTodoStage })}
               options={[
                 { value: "pre_trip", label: t("tripTodoStage_pre_trip") },
                 { value: "booking", label: t("tripTodoStage_booking") },
@@ -1186,7 +1488,8 @@ export function TripTodosMemoPanel({
             />
             <input
               value={todoAssignee}
-              onChange={(e) => setTodoAssignee(e.target.value)}
+              readOnly={addingTodo}
+              onChange={(e) => editTodo({ assignee: e.target.value })}
               placeholder={t("tripTodoAssigneePh")}
               aria-label={t("tripTodoAssigneePh")}
               maxLength={40}
@@ -1202,7 +1505,7 @@ export function TripTodosMemoPanel({
             <Empty>{t("tripTodoEmpty")}</Empty>
           ) : (
             visibleTodos.map((td) => (
-              <div key={td.id} className="trip-todo-row">
+              <div key={td.id} className="trip-todo-row" data-trip-todo-id={td.id} tabIndex={-1}>
                 <label className="check">
                   <input type="checkbox" checked={td.done} disabled={!canWrite} onChange={() => void toggleTodo(td)} />
                   <span className="box"><Check size={13} strokeWidth={2} /></span>
@@ -1253,21 +1556,22 @@ export function TripTodosMemoPanel({
         </div>
 
         {canWrite && hub && recovered && !editingMemo && <button type="button" className="btn sm" onClick={() => {
-          setMemoDraft(recovered.draft); setMemoBase(recovered.base); setEditingMemo(true);
+          memoEdit.change(recovered);
         }}>{t("tripDraftRestore")}</button>}
         {editingMemo ? (
           <div className="stack">
-            {memoConflict && <TripConflict t={t} latest={memo.body_md} adopt={adoptMemo} retain={() => setMemoBase(hub?.memo.version)} />}
+            {memoConflict && <TripConflict t={t} latest={memo.body_md} adopt={adoptMemo} retain={() => memoEdit.change({ draft: memoDraft, base: hub?.memo.version })} />}
             <textarea
               className="area trip-memo-area"
               rows={9}
               value={memoDraft}
-              onChange={(e) => setMemoDraft(e.target.value)}
+              readOnly={savingMemo}
+              onChange={(e) => memoEdit.change({ draft: e.target.value, base: memoBase })}
               placeholder={t("tripMemoPlaceholder")}
             />
             <div className="row-gap end">
-              <button type="button" className="btn sm" onClick={() => setEditingMemo(false)} disabled={savingMemo}>{t("cancel")}</button>
-              <button type="button" className="btn primary sm" onClick={() => void saveMemo()} disabled={savingMemo || memoConflict || !hub}>
+              <button type="button" className="btn sm" onClick={() => memoEdit.change()} disabled={savingMemo}>{t("cancel")}</button>
+              <button type="button" className="btn primary sm" onClick={() => memoEdit.submit(saveMemo)} disabled={savingMemo || memoConflict || !hub}>
                 <Check size={14} strokeWidth={1.9} /> {t("tripMemoSaveBtn")}
               </button>
             </div>
@@ -1364,7 +1668,6 @@ export function TripCoopShareModal({
   trip,
   coop,
   t,
-  locale,
   toast,
   onClose,
   onCoopChange,
@@ -1373,7 +1676,6 @@ export function TripCoopShareModal({
   trip: Project;
   coop: TripCoopSettings | null;
   t: (k: string, vars?: Record<string, string | number>) => string;
-  locale: Locale;
   toast: (msg: string) => void;
   onClose: () => void;
   onCoopChange: (next: TripCoopSettings) => void;
@@ -1383,14 +1685,25 @@ export function TripCoopShareModal({
   const [busy, setBusy] = useState(false);
   const [passInput, setPassInput] = useState("");
   const [inviteUser, setInviteUser] = useState("");
-  const [inviteRole, setInviteRole] = useState<"editor" | "viewer">("editor");
+  const [inviteRole, setInviteRole] = useState<"editor" | "viewer">("viewer");
+  const [fromFriend, setFromFriend] = useState<number>();
+  const [inviteChanged, setInviteChanged] = useState("");
+  const [review, setReview] = useState<{ name: string; saveHandle?: string } | null>(null);
+  const [reviewError, setReviewError] = useState("");
+  const memberInput = useRef<HTMLInputElement>(null);
   const [notFoundHandle, setNotFoundHandle] = useState("");
 
   const memberUsernames = new Set(trip.members.map((m) => m.username.toLowerCase()));
   const uninvitedFriends = (state.connections?.friends ?? []).filter(
     (f) => !memberUsernames.has(f.username.toLowerCase()),
   );
-  const externalContacts = state.connections?.external_contacts ?? [];
+  const invitedAccount = inviteUser.trim().replace(/^@/, "").trim().toLowerCase();
+  const staleFriend = !!inviteChanged || (fromFriend !== undefined && !uninvitedFriends.some(
+    f => f.friendship_id === fromFriend && f.username === invitedAccount));
+  const included = memberUsernames.has(invitedAccount);
+  const takenNames = new Set([...trip.members, ...(trip.companions ?? [])].map(p => p.display_name.trim().toLowerCase()));
+  const externalContacts = (state.connections?.external_contacts ?? []).filter(c =>
+    !takenNames.has(c.display_name.trim().toLowerCase()));
 
   const cur: TripCoopSettings = coop ?? {
     enabled: false,
@@ -1415,19 +1728,25 @@ export function TripCoopShareModal({
     }
   }
 
-  async function inviteMember(overrideUsername?: string) {
-    const uname = (overrideUsername ?? inviteUser).trim().replace(/^@/, "").trim().toLowerCase();
-    if (!uname || busy) return;
+  async function inviteMember() {
+    const uname = invitedAccount;
+    if (!uname || busy || staleFriend || included) return;
     setBusy(true);
     setNotFoundHandle("");
     try {
-      await api(`/api/projects/${trip.id}/members`, "POST", { username: uname, role: inviteRole });
+      await api(`/api/projects/${trip.id}/members`, "POST", { username: uname, role: inviteRole, friendship_id: fromFriend, members_version: trip.members_version });
       setInviteUser("");
+      setFromFriend(undefined);
+      setInviteRole("viewer");
       await onReloadState();
       toast(t("tripCoopMemberInvited"));
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
+      if (err instanceof ApiError && err.status === 404 && fromFriend === undefined && err.message === "user not found") {
         setNotFoundHandle(uname);
+      } else if (err instanceof ApiError && [403, 404, 409].includes(err.status)) {
+        setInviteChanged(err.message === "traveler key conflict" ? "tripTrackConflict" : "memberRosterChanged");
+        setInviteRole("viewer");
+        await onReloadState();
       } else {
         toast(t("actionFailed"));
       }
@@ -1436,62 +1755,46 @@ export function TripCoopShareModal({
     }
   }
 
-  async function saveExternalAndCopyCoop(displayName: string, handleRaw = "") {
-    if (busy) return;
-    setBusy(true);
-    try {
-      if (handleRaw) {
-        await api("/api/connections/contacts", "POST", {
-          display_name: displayName,
-          handle: `@${handleRaw.replace(/^@/, "")}`,
-          circle: "travel",
-          timezone: trip.timezone || state.user.home_timezone || "Asia/Shanghai",
-        });
-      }
-      await api(`/api/trips/${trip.id}/companions`, "POST", {
-        display_name: displayName,
-        handle: handleRaw ? `@${handleRaw.replace(/^@/, "")}` : "",
-      }).catch(() => undefined);
-      let activeCoop = cur;
-      if (!activeCoop.enabled || !activeCoop.share_path) {
-        const res = await api<{ coop: TripCoopSettings }>(`/api/trips/${trip.id}/coop`, "PATCH", { enabled: true });
-        activeCoop = res.coop;
-        onCoopChange(res.coop);
-      }
-      const shareUrl = `${window.location.origin}${activeCoop.share_path}`;
-      await copyTripPassLink(shareUrl);
-      await onReloadState();
-      setNotFoundHandle("");
-      setInviteUser("");
-      toast(t("connExternalTripLinkCopied", { name: displayName, trip: b(trip.name) }));
-    } catch {
-      toast(t("actionFailed"));
-    } finally {
-      setBusy(false);
-    }
+  function reviewCompanion(name: string, saveHandle?: string) {
+    setReviewError("");
+    setReview({ name, saveHandle });
   }
 
-  async function removeMember(username: string) {
+  async function addCompanion() {
+    if (busy || !review || !review.name.trim()) return;
     setBusy(true);
+    setReviewError("");
     try {
-      await api(`/api/projects/${trip.id}/members/${encodeURIComponent(username)}`, "DELETE");
+      await api(`/api/trips/${trip.id}/companions`, "POST", {
+        display_name: review.name.trim(), require_new: true, save_contact_handle: review.saveHandle, members_version: trip.members_version,
+      });
+      setReview(null);
+      setNotFoundHandle("");
+      setInviteUser("");
+      setFromFriend(undefined);
+      setInviteRole("viewer");
       await onReloadState();
-      toast(t("tripCoopMemberRemoved"));
-    } catch {
-      toast(t("actionFailed"));
+      toast(t("connCompanionSaved"));
+    } catch (err) {
+      if (err instanceof ApiError && [403, 404, 409].includes(err.status)) {
+        setReviewError(t(err.status === 409 && err.message !== "project members changed" ? "connCompanionConflict" : "memberRosterChanged"));
+        await onReloadState();
+      } else setReviewError(t("actionFailed"));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Modal title={t("tripCoopModalTitle")} closeLabel={t("close")} onClose={onClose}>
+    <Modal title={`${t("tripCoopModalTitle")} · ${b(trip.name)}`} closeLabel={t("close")} onClose={() => !busy && onClose()}>
       <div className="stack">
-        <p className="muted small">{t("tripCoopModalHint")}</p>
+        <p className="muted small">{t(cur.enabled ? "connCoopOnHint" : "connCoopOffHint")}</p>
 
         <label className="trip-coop-switch-row">
           <span><Share2 size={14} strokeWidth={1.75} /> {t("tripCoopEnableLink")}</span>
-          <Switch checked={cur.enabled} disabled={busy} onChange={(next) => void patchCoop({ enabled: next })} label={t("tripCoopEnableLink")} />
+          <Switch checked={cur.enabled} disabled={busy} onChange={next => void patchCoop(next
+            ? { enabled: true, allow_write: false, include_vault: false, include_memo: false, rotate_token: true }
+            : { enabled: false })} label={t("tripCoopEnableLink")} />
         </label>
 
         {cur.enabled && fullCoopUrl && (
@@ -1582,9 +1885,16 @@ export function TripCoopShareModal({
           <strong className="trip-coop-sec-hd"><Users size={14} strokeWidth={1.75} /> {t("tripCoopMembersTitle")}</strong>
           <form className="trip-coop-invite-row" onSubmit={(e) => { e.preventDefault(); void inviteMember(); }}>
             <input
+              ref={memberInput} disabled={busy}
               value={inviteUser}
               onChange={(e) => {
                 setInviteUser(e.target.value);
+                const next = e.target.value.trim().replace(/^@/, "").trim().toLowerCase();
+                if (next === invitedAccount) return;
+                setInviteChanged("");
+                setFromFriend(uninvitedFriends.find(f => f.username === next)?.friendship_id);
+                setReview(null);
+                setInviteRole("viewer");
                 if (notFoundHandle) setNotFoundHandle("");
               }}
               placeholder={t("tripCoopInviteUserPh")}
@@ -1593,18 +1903,23 @@ export function TripCoopShareModal({
             />
             <Select
               ariaLabel={t("tripCoopMembersTitle")}
-              value={inviteRole}
+              value={inviteRole} disabled={busy || staleFriend || included || !invitedAccount}
               onChange={(v) => setInviteRole(v as "editor" | "viewer")}
               options={[
                 { value: "editor", label: t("role_editor") },
                 { value: "viewer", label: t("role_viewer") },
               ]}
             />
-            <button type="submit" className="btn sm primary" disabled={busy || !inviteUser.trim()}>
+            <button type="submit" className="btn sm primary" disabled={busy || !invitedAccount || staleFriend || included}>
               <UserPlus size={13} strokeWidth={1.75} /> {t("tripCoopInviteBtn")}
             </button>
           </form>
 
+          {invitedAccount && !notFoundHandle && (staleFriend || included
+            ? <p className="small" role="alert">{t(included ? "connReviewIncluded" : inviteChanged || "memberRosterChanged")}</p>
+            : <p className="small muted access-preview" role="status">
+                @{invitedAccount} · {t(`role_${inviteRole}`)} · {t("connReviewTrip")} {inviteRole === "editor" && t("connReviewEdit")}
+              </p>)}
           {notFoundHandle && (
             <div className="conn-fallback-box" role="status">
               <p>{t("connTripFallbackCard", { user: notFoundHandle })}</p>
@@ -1612,7 +1927,7 @@ export function TripCoopShareModal({
                 type="button"
                 className="btn sm primary"
                 disabled={busy}
-                onClick={() => void saveExternalAndCopyCoop(notFoundHandle, notFoundHandle)}
+                onClick={() => reviewCompanion(notFoundHandle, "@" + notFoundHandle)}
               >
                 <Share2 size={13} strokeWidth={1.8} />
                 <span>{t("connTripFallbackSaveBtn")}</span>
@@ -1632,7 +1947,15 @@ export function TripCoopShareModal({
                         type="button"
                         className="conn-quick-chip"
                         disabled={busy}
-                        onClick={() => void inviteMember(f.username)}
+                        onClick={() => {
+                          setInviteUser(f.username);
+                          setInviteChanged("");
+                          setFromFriend(f.friendship_id);
+                          setNotFoundHandle("");
+                          setReview(null);
+                          setInviteRole("viewer");
+                          memberInput.current?.focus();
+                        }}
                       >
                         <Plus size={12} strokeWidth={2} />
                         <span>{f.alias || f.display_name}</span>
@@ -1652,9 +1975,9 @@ export function TripCoopShareModal({
                         type="button"
                         className="conn-quick-chip is-external"
                         disabled={busy}
-                        onClick={() => void saveExternalAndCopyCoop(c.display_name, "")}
+                        onClick={() => { setInviteUser(""); setNotFoundHandle(""); setFromFriend(undefined); setInviteChanged(""); reviewCompanion(c.display_name); }}
                       >
-                        <Link2 size={12} strokeWidth={1.85} />
+                        <Plus size={12} strokeWidth={1.85} />
                         <span>{c.display_name}</span>
                         {c.handle && <small>{c.handle}</small>}
                       </button>
@@ -1664,53 +1987,22 @@ export function TripCoopShareModal({
               )}
             </div>
           )}
-          <div className="chips">
-            {trip.members.map((m) => (
-              <span key={m.username} className="chip">
-                <Monogram name={m.display_name} size={18} />
-                <span>{m.display_name}</span>
-                <small className="muted">({locale === "zh" ? t(`role_${m.role}`) : m.role})</small>
-                {m.role !== "owner" && (
-                  <button
-                    type="button"
-                    className="icon-btn sm"
-                    disabled={busy}
-                    onClick={() => void removeMember(m.username)}
-                    aria-label={t("deleteBooking")}
-                  >
-                    <Trash2 size={12} strokeWidth={1.65} />
-                  </button>
-                )}
-              </span>
-            ))}
-            {(trip.companions ?? []).map((comp) => (
-              <span key={`comp-${comp.username}`} className="chip">
-                <Monogram name={comp.display_name} size={18} />
-                <span>{comp.display_name}</span>
-                <small className="muted">({t("connBadgeExternal")})</small>
-                <button
-                  type="button"
-                  className="icon-btn sm"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      await api(`/api/trips/${trip.id}/companions/${encodeURIComponent(comp.username)}`, "DELETE");
-                      await onReloadState();
-                      toast(t("tripCompanionRemovedToast"));
-                    } catch {
-                      toast(t("actionFailed"));
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                  aria-label={t("deleteBooking")}
-                >
-                  <Trash2 size={12} strokeWidth={1.65} />
-                </button>
-              </span>
-            ))}
-          </div>
+          {review && <form className="stack conn-companion-review" onSubmit={e => { e.preventDefault(); void addCompanion(); }}>
+            <label className="field">
+              <span>{t("connCompanionName")}</span>
+              <input autoFocus value={review.name} maxLength={48} required disabled={busy}
+                onChange={e => { setReview({ ...review, name: e.target.value }); setReviewError(""); }} />
+            </label>
+            <p className="muted small">{t("connCompanionPreview")}</p>
+            {reviewError && <p role="alert">{reviewError}</p>}
+            <div className="row-gap end">
+              <button className="btn sm" type="button" disabled={busy} onClick={() => setReview(null)}>{t("cancel")}</button>
+              <button className="btn sm primary" type="submit" disabled={busy || !review.name.trim() || review.name.length > 48}>
+                {t("connCompanionOk")}
+              </button>
+            </div>
+          </form>}
+          <ProjectRoster project={trip} busy={busy} setBusy={setBusy} />
         </div>
       </div>
     </Modal>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
 import { Minus, Plus, RotateCcw } from "lucide-react";
 import {
   computeMercatorScaleBar,
@@ -46,10 +46,28 @@ interface ProjectedPin {
   gy: number;
 }
 
-const W = 1000;
-const H = 520;
+// The server sends schematic coordinates in a 1000 × 520 reference frame.
+// Keep a common projection for land, leaders and route endpoints. Labels,
+// pins and controls stay in CSS pixels even in a narrow split pane.
+function useMapSize(active: boolean) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState({ W: 1000, H: 520 });
+  useLayoutEffect(() => {
+    const node = stageRef.current;
+    if (!node || !active) return;
+    const measure = () => {
+      const W = node.clientWidth, H = node.clientHeight;
+      if (W && H) setSize(prev => prev.W === W && prev.H === H ? prev : { W, H });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [active]);
+  return { stageRef, ...size };
+}
 
-function separatePins(raw: ProjectedPin[], minSep: number): ProjectedPin[] {
+function separatePins(raw: ProjectedPin[], minSep: number, W: number, H: number): ProjectedPin[] {
   const nodes = raw.map((p) => ({ ...p }));
   if (nodes.length < 2 || minSep <= 0) return nodes;
   for (let iter = 0; iter < 16; iter++) {
@@ -80,7 +98,7 @@ export function RouteMapCanvas({
   stops,
   legs,
   travelers = [],
-  bbox,
+  bbox: sourceBox,
   useTransit,
   mapDay,
   mapStyle,
@@ -93,6 +111,14 @@ export function RouteMapCanvas({
   b,
 }: Props) {
   const isTileMode = mapStyle === "real" || mapStyle === "amap";
+  const { stageRef, W, H } = useMapSize(stops.length > 0);
+  const sourceW = sourceBox?.width ?? 1000, sourceH = sourceBox?.height ?? 520;
+  const scale = Math.min(W / sourceW, H / sourceH);
+  const offsetX = (W - sourceW * scale) / 2, offsetY = (H - sourceH * scale) / 2;
+  const bbox = useMemo(() => sourceBox && ({
+    ...sourceBox, width: W, height: H,
+    pad_x: sourceBox.pad_x * scale + offsetX, pad_y: sourceBox.pad_y * scale + offsetY,
+  }), [sourceBox, W, H, scale, offsetX, offsetY]);
   const stopsKey = useMemo(
     () => `${useTransit ? "t" : "l"}:${mapDay}:${mapStyle}:${stops.map((s) => `${s.id}@${s.lat},${s.lon}`).join("|")}`,
     [stops, useTransit, mapDay, mapStyle],
@@ -107,14 +133,13 @@ export function RouteMapCanvas({
       return { lat: s.lat, lon: s.lon };
     });
     return fitMercatorViewport(pts, W, H, useTransit);
-  }, [stopsKey]);
+  }, [stopsKey, W, H]);
 
   const [vp, setVp] = useState(initialVp);
-  useEffect(() => {
+  useLayoutEffect(() => {
     setVp(initialVp);
   }, [initialVp]);
 
-  const stageRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ startX: number; startY: number; startCenterX: number; startCenterY: number; moved: boolean } | null>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -197,19 +222,19 @@ export function RouteMapCanvas({
       }
     }
     return out;
-  }, [isTileMode, vp]);
+  }, [isTileMode, vp, W, H]);
 
-  // Project stops into 1000x520 SVG coordinate space
+  // Project stops into the same inner box as the raster and land layers.
   const { pins, pinByStopId } = useMemo(() => {
     const uniqueRaw: ProjectedPin[] = [];
     const seen = new Map<string, ProjectedPin>();
     const byId = new Map<number, ProjectedPin>();
 
     for (const st of stops) {
-      let x = st.x;
-      let y = st.y;
-      let gx = st.gx ?? st.x;
-      let gy = st.gy ?? st.y;
+      let x = st.x * scale + offsetX;
+      let y = st.y * scale + offsetY;
+      let gx = (st.gx ?? st.x) * scale + offsetX;
+      let gy = (st.gy ?? st.y) * scale + offsetY;
       if (isTileMode) {
         const [lat, lon] = mapStyle === "amap" ? wgs84ToGcj02(st.lat, st.lon) : [st.lat, st.lon];
         const [mx, my] = projectMercator(lon, lat, vp.centerLon, vp.centerLat, vp.zoom, W, H);
@@ -229,8 +254,8 @@ export function RouteMapCanvas({
       byId.set(st.id, entry);
     }
 
-    const separated = isTileMode ? separatePins(uniqueRaw, 48) : uniqueRaw;
-    if (isTileMode) {
+    const separated = separatePins(uniqueRaw, !isTileMode && W < 550 ? 60 : 48, W, H);
+    if (separated.length > 1) {
       const remapped = new Map<string, ProjectedPin>();
       for (const p of separated) {
         remapped.set(p.stop.kind === "transit" ? `${p.stop.lat}:${p.stop.lon}` : String(p.stop.id), p);
@@ -241,7 +266,7 @@ export function RouteMapCanvas({
       }
     }
     return { pins: separated, pinByStopId: byId };
-  }, [stops, isTileMode, mapStyle, vp, mapDay]);
+  }, [stops, isTileMode, mapStyle, vp, mapDay, W, H, scale, offsetX, offsetY]);
 
   // Underlay vector coastlines
   const landPaths = useMemo(() => {
@@ -253,7 +278,7 @@ export function RouteMapCanvas({
     }
     if (!bbox) return [];
     return LAND_POLYGONS.map((p) => ({ id: p.id, d: polygonPath(p.ring, bbox) })).filter((p) => p.d);
-  }, [isTileMode, vp, bbox]);
+  }, [isTileMode, vp, bbox, W, H]);
 
   const scaleBar = isTileMode
     ? computeMercatorScaleBar(vp.centerLat, vp.zoom)
@@ -278,6 +303,45 @@ export function RouteMapCanvas({
     }
   }
 
+  // Prefer labels over distance badges. Reserve controls and markers first,
+  // then place each name on a free side of its marker.
+  const compact = W < 550;
+  const labelSize = compact ? 12 : 14;
+  const occupied = pins.map(({ stop, x, y }) => {
+    const radius = stop.kind === "transit" ? 23 : 17;
+    return { x, y, rx: radius, ry: radius };
+  });
+  if (scaleBar) occupied.push({ x: 43 + scaleBar.px / 2, y: H - 34, rx: scaleBar.px / 2 + 34, ry: 14 });
+  occupied.push({ x: W - 27, y: isTileMode ? 58 : 30, rx: 24, ry: isTileMode ? 58 : 16 });
+  if (isTileMode) occupied.push({ x: W - 80, y: H - 16, rx: 80, ry: 16 });
+  const overlaps = (x: number, y: number, rx: number, ry: number) =>
+    occupied.some(p => Math.abs(x - p.x) < rx + p.rx && Math.abs(y - p.y) < ry + p.ry);
+  const labels = new Map<number, { tx: number; ty: number; text: string }>();
+  const candidates = pins.map(({ stop, x, y }) => {
+    const raw = stop.kind === "transit" ? b(stop.title).replace(/\s*\([A-Z]{3}\)\s*$/, "") : b(stop.title);
+    const limit = Math.max(4, Math.floor(Math.min(250, W * 0.6) / labelSize));
+    const chars = Array.from(raw);
+    const text = chars.length > limit ? chars.slice(0, limit - 1).join("") + "…" : raw;
+    const rx = Math.min(chars.length, limit) * labelSize / 2 + 5;
+    const ry = labelSize / 2 + 4;
+    const gap = stop.kind === "transit" ? 26 : 20;
+    const cx = Math.min(W - rx - 3, Math.max(rx + 3, x));
+    const options = [
+      [cx, y + gap + ry], [cx, y - gap - ry],
+      [x + gap + rx, y], [x - gap - rx, y],
+      [Math.min(W - rx - 2, cx + 18), y + gap + ry], [Math.max(rx + 2, cx - 18), y + gap + ry],
+      [Math.min(W - rx - 2, cx + 18), y - gap - ry], [Math.max(rx + 2, cx - 18), y - gap - ry],
+    ].filter(([u, v]) => u >= rx && v >= ry && u <= W - rx && v <= H - ry && !overlaps(u, v, rx, ry));
+    return { id: stop.id, options, text, rx, ry };
+  });
+  // Place the most constrained labels first. The stop list always includes full names.
+  for (const { id, options, text, rx, ry } of candidates.sort((a, b) => a.options.length - b.options.length)) {
+    const place = options.find(([u, v]) => !overlaps(u, v, rx, ry));
+    if (!place) continue;
+    const [tx, ty] = place;
+    occupied.push({ x: tx, y: ty, rx, ry });
+    labels.set(id, { tx, ty, text });
+  }
   const placedBadges: { x: number; y: number; w: number }[] = [];
 
   if (stops.length === 0) {
@@ -291,7 +355,7 @@ export function RouteMapCanvas({
   const tileBaseStyle = mapStyle === "amap" ? "amap" : theme === "dark" ? "dark" : "street";
   const showDarkRef = mapStyle === "real" && theme === "dark";
 
-  return (
+  return (<>
     <div
       ref={stageRef}
       className="route-canvas route-canvas-stage"
@@ -400,10 +464,10 @@ export function RouteMapCanvas({
           const isFlight = useTransit || lg.kind === "transit";
           const fromPin = pinByStopId.get(lg.from_id);
           const toPin = pinByStopId.get(lg.to_id);
-          const x1 = fromPin ? fromPin.x : lg.x1;
-          const y1 = fromPin ? fromPin.y : lg.y1;
-          const x2 = toPin ? toPin.x : lg.x2;
-          const y2 = toPin ? toPin.y : lg.y2;
+          const x1 = fromPin ? fromPin.x : lg.x1 * scale + offsetX;
+          const y1 = fromPin ? fromPin.y : lg.y1 * scale + offsetY;
+          const x2 = toPin ? toPin.x : lg.x2 * scale + offsetX;
+          const y2 = toPin ? toPin.y : lg.y2 * scale + offsetY;
           const dx = x2 - x1;
           const dy = y2 - y1;
           const dist = Math.hypot(dx, dy) || 1;
@@ -452,7 +516,7 @@ export function RouteMapCanvas({
 
           const isFocused = activeLegSeq === seq;
           const isDimmed = activeLegSeq !== null && !isFocused;
-          const baseBadge = lg.badge || `${Math.round(lg.distance_km)}km`;
+          const baseBadge = lg.badge || `${Number(lg.distance_km.toFixed(1))} km`;
           const shortBadge = travelerShort ? `${baseBadge}·${travelerShort}` : baseBadge;
           const badgeTxtW = shortBadge.length * 7.6 + (travelerShort ? 18 : 12);
           const seqW = 20;
@@ -471,14 +535,12 @@ export function RouteMapCanvas({
           let lx = (sx + ex) / 2;
           let ly = (sy + ey) / 2;
           let foundSpot = false;
-          for (const tCand of [0.42, 0.30, 0.56, 0.22, 0.68]) {
+          for (const tCand of compact || !useTransit ? [] : [0.42, 0.30, 0.56, 0.22, 0.68]) {
             const { bx, by, nx, ny } = evalAt(tCand);
             for (const nOff of [0, -28, 28, -48, 48]) {
               const candX = Math.min(W - pillW / 2 - 12, Math.max(pillW / 2 + 12, bx + nx * nOff));
               const candY = Math.min(H - 28, Math.max(22, by + ny * nOff));
-              const hitsPin = pins.some(
-                (p) => Math.abs(candX - p.x) < pillW / 2 + 30 && Math.abs(candY - p.y) < 38,
-              );
+              const hitsPin = overlaps(candX, candY, pillW / 2 + 5, 16);
               const hitsBadge = placedBadges.some(
                 (prev) => Math.abs(candX - prev.x) < (pillW + prev.w) / 2 + 8 && Math.abs(candY - prev.y) < 28,
               );
@@ -491,15 +553,7 @@ export function RouteMapCanvas({
             }
             if (foundSpot) break;
           }
-          if (!foundSpot) {
-            const fb = evalAt(0.42);
-            lx = Math.min(W - pillW / 2 - 12, Math.max(pillW / 2 + 12, fb.bx));
-            ly = Math.min(H - 28, Math.max(22, fb.by));
-            for (const prev of placedBadges) {
-              if (Math.abs(prev.x - lx) < (pillW + prev.w) / 2 + 6 && Math.abs(prev.y - ly) < 26) ly += 28;
-            }
-          }
-          placedBadges.push({ x: lx, y: ly, w: pillW });
+          if (foundSpot) placedBadges.push({ x: lx, y: ly, w: pillW });
           const pathD = isFlight
             ? `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`
             : `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${ex.toFixed(1)} ${ey.toFixed(1)}`;
@@ -563,8 +617,15 @@ export function RouteMapCanvas({
                 </g>
               )}
               {/* Interactive sequence + flight badge pill */}
-              <g
+              {foundSpot && <g
                 className="map-leg-pill"
+                role="button"
+                tabIndex={0}
+                aria-label={`${seq} · ${shortBadge}`}
+                aria-pressed={isFocused}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelectLeg(isFocused ? null : seq); }
+                }}
                 style={{ cursor: "pointer" }}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -609,22 +670,16 @@ export function RouteMapCanvas({
                 >
                   {shortBadge}
                 </text>
-              </g>
+              </g>}
             </g>
           );
         })}
 
         {/* Airport / Spot Pins */}
         {pins.map(({ stop: st, x, y, gx, gy }, idx) => {
-          const anchor = x < 170 ? "start" : x > W - 170 ? "end" : "middle";
-          const tx = x < 170 ? Math.max(16, x - 18) : x > W - 170 ? Math.min(W - 16, x + 18) : x;
+          const label = labels.get(st.id);
           const pinText = st.kind === "transit" && st.badge ? st.badge : String(idx + 1);
           const radius = st.kind === "transit" ? 21 : 15;
-          const hasPinBelow = pins.some(
-            (other) => other.stop.id !== st.id && other.y > y && other.y - y < 86 && Math.abs(other.x - x) < 145,
-          );
-          const labelY = hasPinBelow ? y - radius - 10 : y + radius + 19;
-          const shortLabel = st.kind === "transit" ? b(st.title).replace(/\s*\([A-Z]{3}\)\s*$/, "") : b(st.title);
           return (
             <g
               key={st.id}
@@ -655,20 +710,20 @@ export function RouteMapCanvas({
               <text x={x} y={y + 4.5} textAnchor="middle" fill="var(--accent-ink)" fontSize="12" fontWeight="700" fontFamily="var(--mono)">
                 {pinText}
               </text>
-              <text
-                x={tx}
-                y={labelY}
-                textAnchor={anchor}
+              {label && <text
+                x={label.tx}
+                y={label.ty + labelSize * 0.35}
+                textAnchor="middle"
                 fill="var(--text)"
-                fontSize="14"
+                fontSize={labelSize}
                 fontWeight="650"
                 paintOrder="stroke"
                 stroke="var(--surface)"
                 strokeWidth="5.5"
                 strokeLinejoin="round"
               >
-                {shortLabel}
-              </text>
+                {label.text}
+              </text>}
             </g>
           );
         })}
@@ -731,5 +786,22 @@ export function RouteMapCanvas({
         </div>
       )}
     </div>
-  );
+    {!useTransit && legs.length > 0 && (
+      <div className="map-route-choices">
+        {legs.map((leg, i) => {
+          const seq = leg.seq ?? i + 1;
+          const start = stops.findIndex(s => s.id === leg.from_id) + 1;
+          const end = stops.findIndex(s => s.id === leg.to_id) + 1;
+          const selected = activeLegSeq === seq;
+          const distance = `${Number(leg.distance_km.toFixed(1))} km`;
+          return <button type="button" className="chip pick tnum" key={seq}
+            data-on={selected} aria-pressed={selected}
+            aria-label={`${b(leg.from_title)} → ${b(leg.to_title)} · ${distance}`}
+            onClick={() => onSelectLeg(selected ? null : seq)}>
+            <strong>{start} → {end}</strong> {distance}
+          </button>;
+        })}
+      </div>
+    )}
+  </>);
 }

@@ -342,15 +342,19 @@ def test_owner_purchase_context_is_separate_and_personal_titles_redact_other_mem
     body = {"member_key": B, "include_purchase_context": True}
     assert jo.post(f"{path}/preview", body).status_code == 403
     detailed = ok(maya.post(f"{path}/preview", body))
-    assert detailed["purchase_context"] == [{"index": 0, "amount": 175, "count": 3}]
+    assert detailed["purchase_context"] == [{"index": 0, "amount": 175, "amount_base": 175, "count": 3,
+                                             "own_weight": 1, "total_weight": 7}]
     assert detailed["preview_token"] == default["preview_token"]
     assert detailed["report"]["entries"] == default["report"]["entries"]
 
     assert maya.post(f"{path}/share", {**body, "preview_token": detailed["preview_token"]}).status_code == 422
     token = share(maya, lid, B)
     public = ok(read(maya, token))["report"]
+    # Epoch seconds can contain the purchase amount by coincidence.
+    assert isinstance(public["generated_at"], int) and public["generated_at"] > 0
+    content = json.dumps({k: v for k, v in public.items() if k != "generated_at"}, ensure_ascii=False)
     for hidden in ("purchase_context", "陈小海", third, "175", "Unrelated outing", "weight"):
-        assert hidden not in json.dumps(public, ensure_ascii=False)
+        assert hidden not in content
     full = preview(maya, lid)["report"]
     assert {row["name"]: row["weight"] for row in full["entries"][1]["shares"]} == {"maya": 2, "J": 1, "陈小海": 4}
 
@@ -378,3 +382,88 @@ def test_personal_suggestions_do_not_disclose_indirect_settlement_parties(actors
     assert public["totals"]["net"] == -40
     assert public["settlements"] == [] and public["settlements_partial"] is True
     assert "Hidden Creditor" not in json.dumps(public)
+
+
+def test_owner_can_reconcile_payer_and_member_without_publishing_private_split_basis(actors):
+    maya, jo, trip = actors
+    lid = next(b["id"] for b in ok(maya.get("/api/state"))["ledgers"] if b["project_id"] == trip)
+    base = f"/api/ledgers/{lid}"
+    path = base + "/report"
+    # Distinct accounts can share a display name. Compare by member key, never by label.
+    names = {A: "Sam", B: "Sam"}
+    dinner = ok(entry(maya, lid, 5, split_mode="equal", beneficiaries=[A, B], title="Dinner", note="Private memo"))
+    edit = f"{base}/entries/{dinner['id']}"
+    rev = ok(maya.get(edit))["version"]
+    old = preview(maya, lid, B)["preview_token"]
+    fixed = ok(maya.patch(edit, {"base_version": rev, "currency": "USD", "fx_rate_to_base": 7.5,
+                                 "amount": 10.01, "split_mode": "shares", "splits": {A: .1, B: .2}}))
+    assert maya.post(path + "/share", {"member_key": B, "preview_token": old}).status_code == 409
+    ok(maya.post(edit + "/refund", {"amount": 1.01}))
+    ok(entry(maya, lid, 12, title="Advance", split_mode="shares", splits={B: 2}))
+    ok(entry(maya, lid, 999, title="Tentative", stage="estimate"))
+    ok(entry(maya, lid, 24, title="Unallocated", allocation_pending=True))
+    ok(entry(maya, lid, 21, title="Itemizing", stage="itemizing", split_mode="equal", beneficiaries=[A, B]))
+    ok(entry(jo, lid, 1, title="Repayment", repay=True))
+    whole = preview(maya, lid)["report"]
+    people = {person["name"]: person["net"] for person in whole["people"]}
+    for key, name, weight, paid in ((A, "Sam", .1, True), (B, "Sam (2)", .2, False)):
+        params = {"member_key": key, "public_names": names}
+        detailed = ok(maya.post(path + "/preview", {**params, "include_purchase_context": True}))
+        report = detailed["report"]
+        assert report["member_name"] == name
+        assert report["totals"]["net"] == people["maya" if paid else "J"]
+        assert report["totals"].get("pending", 0) == (24 if paid else 0)
+        context = {report["entries"][row["index"]]["title"]["en"]: row for row in detailed["purchase_context"]}
+        assert set(context) == {"Dinner", "Advance", "Itemizing"}
+        assert context["Advance"]["own_weight"] == (0 if paid else 2)
+        assert context["Advance"]["count"] == 1
+        assert context["Itemizing"]["count"] == 2 and "total_weight" not in context["Itemizing"]
+        dinner = context["Dinner"]
+        assert dinner["count"] == 2 and dinner["amount"] == 10.01 and dinner["amount_base"] == 75.08
+        assert dinner["own_weight"] == weight and dinner["total_weight"] == .3
+        charge = report["entries"][dinner["index"]]
+        assert charge["split_method"] == "shares"
+        assert charge["shares"] == [{"name": name, "amount": fixed["owed"][key], "amount_base": fixed["owed_base"][key]}]
+        token = ok(maya.post(path + "/share", {**params, "preview_token": detailed["preview_token"]}))["token"]
+        public = ok(read(maya, token))["report"]
+        assert public["entries"] == report["entries"]
+        for private in ("Private memo", "Tentative", "purchase_context", "weight", A, B):
+            assert private not in json.dumps(public)
+        if not paid:
+            assert "10.01" not in json.dumps(public) and "75.08" not in json.dumps(public)
+        ok(delete(maya, path + "/share?member_key=" + key))
+        assert read(maya, token).status_code == 404
+
+
+def test_account_handles_inside_labels_never_reach_a_statement(actors):
+    maya, _, _ = actors
+    lid = create(maya, "shared")
+    with db.get_db() as conn:
+        conn.execute("UPDATE ledger_participants SET display_name=? WHERE ledger_id=? AND member_key=?",
+                     (f"Alex (@{A})", lid, A))
+    ok(entry(maya, lid, 10, title=f"Taxi · Alex (@{A})"))
+    for key in ("", B):
+        public = ok(read(maya, share(maya, lid, key)))["report"]
+        assert A not in json.dumps(public) and public["entries"][0]["payer_name"] == "#1"
+    bad = {"member_key": B, "public_names": {B: f"Traveler @{A.upper()}"}}
+    assert maya.post(f"/api/ledgers/{lid}/report/preview", bad).status_code == 422
+
+
+def test_trip_and_ledger_lock_the_same_half_cent_and_reject_inconsistent_new_amounts(actors, monkeypatch):
+    maya, _, trip = actors
+    lid = next(b["id"] for b in ok(maya.get("/api/state"))["ledgers"] if b["project_id"] == trip)
+    trip_path = f"/api/trips/{trip}/expenses"
+    monkeypatch.setattr(ledger, "default_fx_to_cny", lambda: {"CNY": 1, "USD": 7.22})
+    data = {"payer": A, "title": "Fare", "amount": .25, "currency": "USD", "beneficiaries": [A, B]}
+    ok(maya.post(trip_path, data))
+    ok(entry(maya, lid, .25, currency="USD", fx_rate_to_base=7.22, split_mode="equal", beneficiaries=[A, B]))
+    # 0.25 × 7.22 = 1.805. The original and base currency round independently.
+    for key, expected in (("", 3.62), (A, 1.80), (B, 1.82)):
+        report = preview(maya, lid, key)["report"]
+        assert report["totals"]["owed"] == expected
+        first, second = report["entries"]
+        assert first["shares"] == second["shares"]
+    assert maya.post(trip_path, {**data, "amount": 1.005}).status_code == 422
+    assert entry(maya, lid, 1.005, currency="USD", fx_rate_to_base=7.22).status_code == 422
+    assert entry(maya, lid, 33, currency="CNY", fx_rate_to_base=2).status_code == 422
+    assert preview(maya, lid)["report"]["entry_count"] == 2

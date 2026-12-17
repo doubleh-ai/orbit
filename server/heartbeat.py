@@ -9,14 +9,15 @@ from sqlite3 import Row
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from . import schedule, seed, travel, trip_changes
+from . import action_receipts, schedule, seed, travel, trip_changes
 
 
 def _run_row(row) -> dict:
     run = dict(row)
     run.pop("duty_key", None)
     run["undo_payload"] = json.loads(run["undo_payload"])
-    run["undo_payload"].pop("_document_links", None)  # Internal restore metadata may include another traveler's private file.
+    # Hide readback digests and internal links to other travelers' documents.
+    run["undo_payload"] = {k: v for k, v in run["undo_payload"].items() if not k.startswith("_")}
     return run
 
 
@@ -91,9 +92,15 @@ def _task_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
 def _vault_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
     day = local_now.date().isoformat()
     deadline = (local_now.date() + timedelta(days=30)).isoformat()
+    # A snoozed or handled expiry must not block the next document.
     document = db.execute(
-        "SELECT * FROM life_vault WHERE user_id=? AND kind='document' AND expiry_date BETWEEN ? AND ? "
-        "ORDER BY expiry_date, id LIMIT 1", (user["id"], day, deadline),
+        """SELECT * FROM life_vault v WHERE user_id=? AND kind='document' AND expiry_date BETWEEN ? AND ?
+           AND date(expiry_date,'+0 days')=expiry_date
+           AND NOT EXISTS (
+             SELECT 1 FROM triage_items i WHERE i.user_id=v.user_id AND i.kind='duty_reminder' AND i.status!='pending'
+               AND CASE WHEN json_valid(i.payload_json) THEN json_extract(i.payload_json,'$.duty_key') END
+                 = 'vault:' || v.id || ':' || v.expiry_date
+           ) ORDER BY expiry_date, id LIMIT 1""", (user["id"], day, deadline),
     ).fetchone()
     if document:
         expiry = document["expiry_date"]
@@ -103,41 +110,102 @@ def _vault_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
     return None
 
 
-def _conflict_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
+def _conflict_groups(db, uid, home, local_now):
+    """Overlapping focus blocks describe one problem even when both have a warning."""
     day = local_now.date().isoformat()
-    conflict = db.execute(
-        "SELECT f.* FROM schedule_blocks f WHERE f.user_id=? AND f.date=? AND f.track='human' AND f.kind='focus' "
-        "AND EXISTS (SELECT 1 FROM schedule_blocks s WHERE s.user_id=f.user_id AND s.date=f.date AND s.track='human' "
-        "AND s.kind IN ('meeting','external_cal') AND f.start_time<s.end_time AND s.start_time<f.end_time) "
-        "ORDER BY f.start_time, f.id LIMIT 1", (user["id"], day),
-    ).fetchone()
-    if conflict:
-        return DutySignal(f"conflict:{conflict['id']}:{day}",
-                          (f"「{conflict['title_zh']}」与其他日程冲突", f"Calendar conflict for “{conflict['title_en']}”"),
-                          ("专注时间与会议或外部日历事件重叠。请检查今日日程。",
-                           "A focus block overlaps a meeting or external event. Review today’s calendar."))
+    now_min = local_now.hour * 60 + local_now.minute
+    groups = []
+    end = 0
+    for block in schedule.blocks_for_day(db, uid, day, home, conflict_after=now_min):
+        if block["track"] != "human" or block["kind"] != "focus" or not block["conflict"]:
+            continue
+        # The calendar is sorted by start time. Adjacent intervals are independent.
+        if schedule.minutes(block["start"]) >= end:
+            groups.append({})
+        groups[-1][f"conflict:{block['id']}:{day}"] = block
+        end = max(end, schedule.minutes(block["end"]))
+    return groups
+
+
+def _conflict_cards(db, uid, day):
+    return db.execute("""
+        SELECT id,status,CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.duty_key') END AS signal
+        FROM triage_items WHERE user_id=? AND kind='duty_reminder' AND signal GLOB 'conflict:*'
+          AND (status IN ('pending','snoozed') OR substr(signal,-10)=?)
+        ORDER BY status IN ('approved','dismissed') DESC, status='snoozed' DESC, snooze_count DESC, id
+    """, (uid, day)).fetchall()
+
+
+def obsolete_conflict_ids(db, user_id: int, local_now: datetime | None = None) -> list[int]:
+    """Shared with read-only briefings that can run before the next refresh."""
+    home = schedule._user_home_tz(db, user_id)
+    local_now = local_now or datetime.now(ZoneInfo(home))
+    cards = _conflict_cards(db, user_id, local_now.date().isoformat())
+    if not any(card["status"] in ("pending", "snoozed") for card in cards):
+        return []
+    groups = _conflict_groups(db, user_id, home, local_now)
+    by_key = {key: index for index, group in enumerate(groups) for key in group}
+    retained = set()
+    obsolete = []
+    for card in cards:
+        group = by_key.get(card["signal"])
+        if group is not None and group not in retained:
+            retained.add(group)
+        elif card["status"] in ("pending", "snoozed"):
+            obsolete.append(card["id"])
+    return obsolete
+
+
+def reconcile_conflict_notices(db, user_id: int, local_now: datetime | None = None) -> int:
+    """Retire resolved and duplicate reminders before waking them or serving Today."""
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    obsolete = obsolete_conflict_ids(db, user_id, local_now)
+    # Preserve user decisions, but let a genuinely recurring conflict notify again.
+    for item_id in obsolete:
+        db.execute("""
+            UPDATE triage_items SET status='dismissed',wake_at=NULL,focus_after=NULL,missed=0,
+                   payload_json=json_remove(payload_json,'$.duty_key') WHERE id=? AND user_id=?
+        """, (item_id, user_id))
+    return len(obsolete)
+
+
+def _conflict_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
+    uid = user["id"]
+    known = {card["signal"] for card in _conflict_cards(db, uid, local_now.date().isoformat())}
+    for group in _conflict_groups(db, uid, user["home_timezone"], local_now):
+        if not known.isdisjoint(group):
+            continue
+        key, block = next(iter(group.items()))
+        return DutySignal(key,
+                          (f"「{block['title']['zh']}」有时间冲突", f"Calendar conflict for “{block['title']['en']}”"),
+                          ("请打开今日日程，核对需要调整的时段。",
+                           "Review today’s calendar to see which time needs adjusting."))
     return None
 
 
-def _trip_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
+def _trip_signal(db, user: Row, local_now: datetime, *, project_id=None) -> DutySignal | None:
     uid = user["id"]
     today = local_now.date()
     horizon = (today + timedelta(days=14)).isoformat()
     trips = db.execute(
         "SELECT p.* FROM projects p JOIN project_members m ON p.id=m.project_id "
-        "WHERE m.user_id=? AND p.domain='trip' AND p.start_date!='' "
+        "WHERE m.user_id=? AND p.domain='trip' AND p.start_date!='' AND (? IS NULL OR p.id=?) "
+        "AND lower(p.status) NOT IN ('completed','archived','cancelled','canceled') "
         "AND p.start_date<=? AND (p.end_date='' OR p.end_date>=?) "
         "ORDER BY p.start_date, p.id LIMIT 3",
-        (uid, horizon, today.isoformat()),
+        (uid, project_id, project_id, horizon, today.isoformat()),
     ).fetchall()
     for trip in trips:
         items = [dict(r) for r in db.execute(
             "SELECT * FROM trip_items WHERE project_id=? ORDER BY day_index, start_time, id",
             (trip["id"],),
-        )]
-        alerts = travel.detect_transfer_alerts(dict(trip), items)
-        if alerts:
-            first = alerts[0]
+        ) if travel.item_applies_to_traveler(dict(r), user["username"])]
+        alerts = travel.detect_transfer_alerts(dict(trip), items, [{"username": user["username"]}])
+        # Shared legs can be consecutive for another passenger only.
+        first = min((alert for alert in alerts if travel.item_applies_to_traveler(alert, user["username"])),
+                    key=lambda alert: alert["kind"] != "overlap_transfer", default=None)
+        if first:
             return DutySignal(
                 f"trip_alert:{trip['id']}:{first['kind']}",
                 (f"「{trip['name_zh']}」{first['title']['zh']}", f"“{trip['name_en']}”: {first['title']['en']}"),
@@ -153,6 +221,31 @@ def _trip_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
                      "This multi-day trip has transit/activities logged but no hotel stay yet."),
                 )
     return None
+
+
+def _retire_transfer_alerts(db, uid):
+    """A route or passenger change can make yesterday's tight connection obsolete."""
+    rows = db.execute(
+        "SELECT id,title_zh,title_en,json_extract(payload_json,'$.duty_key') AS duty_key FROM triage_items "
+        "WHERE user_id=? AND kind='duty_reminder' AND status IN ('pending','snoozed') AND json_valid(payload_json) "
+        "AND json_extract(payload_json,'$.duty_key') GLOB 'trip_alert:*:*transfer'", (uid,),
+    ).fetchall()
+    if not rows:
+        return 0
+    user = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    now = datetime.now(ZoneInfo(user["home_timezone"]))
+    retired = 0
+    for row in rows:
+        pid = row["duty_key"].split(":")[1]
+        signal = _trip_signal(db, user, now, project_id=pid)
+        if signal and signal.key == row["duty_key"] and signal.title == (row["title_zh"], row["title_en"]):
+            continue
+        retired += db.execute(
+            "UPDATE triage_items SET status='dismissed',wake_at=NULL,focus_after=NULL,missed=0,"
+            "payload_json=json_remove(payload_json, '$.duty_key') WHERE id=? AND status IN ('pending','snoozed')",
+            (row["id"],),
+        ).rowcount
+    return retired
 
 
 _STALL_SECONDS = 3 * 86400
@@ -266,9 +359,13 @@ def _rhythm_signal(db, user: Row, local_now: datetime) -> DutySignal | None:
             return None
         unchecked = db.execute(
             "SELECT h.id, h.title FROM habits h WHERE h.user_id=? AND h.active=1 "
+            "AND (h.cadence='daily' OR ?) "
             "AND NOT EXISTS (SELECT 1 FROM habit_logs l WHERE l.habit_id=h.id AND l.user_id=h.user_id "
-            "AND l.log_date=? AND l.done=1) ORDER BY h.created_at, h.id LIMIT 1",
-            (uid, day),
+            "AND l.log_date=? AND l.done=1) "
+            "AND NOT EXISTS (SELECT 1 FROM triage_items i WHERE i.user_id=h.user_id AND i.kind='duty_reminder' "
+            "AND i.status!='pending' AND CASE WHEN json_valid(i.payload_json) THEN json_extract(i.payload_json,'$.duty_key') END "
+            "= 'habit_evening:' || h.id || ':' || ?) ORDER BY h.created_at, h.id LIMIT 1",
+            (uid, local_now.weekday() < 5, day, day),
         ).fetchone()
         if unchecked:
             return DutySignal(
@@ -298,7 +395,13 @@ def duty_slot_available(db, user, day: str, start: str, end: str, *, local_now: 
 
 
 def retire_stale_snoozes(db, user_id: int) -> int:
-    return db.execute("""
+    from . import followups, notify, trip_notifications
+
+    retired = trip_notifications.reconcile_notices(db, user_id) + _retire_transfer_alerts(db, user_id)
+    retired += reconcile_conflict_notices(db, user_id)
+    retired += followups.reconcile_notices(db, user_id)
+    retired += notify.reconcile_life_notices(db, user_id, datetime.now(UTC))
+    return retired + db.execute("""
         UPDATE triage_items AS i SET status='dismissed',wake_at=NULL,focus_after=NULL
         WHERE user_id=? AND status='snoozed' AND (
           (project_id IS NOT NULL AND NOT EXISTS(
@@ -307,13 +410,30 @@ def retire_stale_snoozes(db, user_id: int) -> int:
             SELECT 1 FROM tasks t WHERE t.id=json_extract(i.payload_json,'$.task_id') AND t.status!='done'
             AND (t.owner_id=i.user_id OR EXISTS(
               SELECT 1 FROM project_members m WHERE m.user_id=i.user_id AND m.project_id=t.project_id))
-            AND (i.kind!='milestone_approval' OR t.due_date=json_extract(i.payload_json,'$.old_due'))))
+            AND (i.kind!='milestone_approval' OR (t.project_id IS i.project_id
+              AND t.due_date=json_extract(i.payload_json,'$.old_due')
+              AND (i.project_id IS NULL OR EXISTS(
+                SELECT 1 FROM project_members m WHERE m.user_id=i.user_id
+                AND m.project_id=i.project_id AND m.role IN ('owner','editor')))))))
           OR (kind='friend_request' AND json_valid(payload_json) AND NOT EXISTS(
             SELECT 1 FROM friendships f WHERE f.id=json_extract(i.payload_json,'$.friendship_id') AND f.status='pending'))
         )""", (user_id,)).rowcount
 
 
+def expired_focus_end(db, user_id: int) -> int | None:
+    # At the deadline the timer stops even if the user hasn't logged the session.
+    row = db.execute(
+        "SELECT resumed_ms + planned_min*60000 - elapsed_ms FROM focus_timers "
+        "WHERE user_id=? AND resumed_ms IS NOT NULL", (user_id,),
+    ).fetchone()
+    if row and row[0] <= int(datetime.now(UTC).timestamp() * 1000):
+        return row[0] // 1000
+    return None
+
+
 def wake_due_items(db, user_id: int, focus_end: int | None = None) -> int:
+    if focus_end is None:
+        focus_end = expired_focus_end(db, user_id)
     # Do not wake an old or withdrawn request. Keep its triggering instant for overdue receipts.
     retired = reconcile_stalled(db, user_id) + retire_stale_snoozes(db, user_id)
     return retired + db.execute(
@@ -409,6 +529,7 @@ def _run_agent(db, user: Row, agent: Row, day: str, local_now: datetime, signal:
         action_type = "auto_schedule_block"
         undo = {"kind": "delete_block", "block_id": block_id,
                 "new_date": day, "new_start": slot["start"], "new_end": slot["end"]}
+        action_receipts.seal(db, uid, undo, task_id=task["id"], date=day, start_time=slot["start"], end_time=slot["end"])
     else:
         if _has_current_proposal(db, user, local_now, signal):
             return None
@@ -454,6 +575,17 @@ def run_user_duties(db, user_id: int, lang: str = "zh", agent_key: str | None = 
     wake_due_items(db, user_id)
     expire_pending_duties(db, user_id, day)
     runs = []
+    if not agent_key:
+        # A scheduled or user-initiated full check has one owner and one gear.
+        # Preserve explicitly targeted legacy runs and their existing undo keys.
+        owner = next((a for a in agents if AGENT_ALIASES.get(a["slug"], a["slug"]) == "navi"), None)
+        if not owner:
+            return []
+        for inspect in (*_DEFAULT_SIGNALS, _stalled_work_signal, _trip_signal, _rhythm_signal):
+            signal = inspect(db, user, local_now)
+            if signal and (run := _run_agent(db, user, owner, day, local_now, signal, lang)):
+                runs.append(run)
+        return runs
     for agent in agents:
         slug = AGENT_ALIASES.get(agent["slug"], agent["slug"])
         for inspect in _SIGNALS_BY_AGENT.get(slug, _DEFAULT_SIGNALS):
@@ -486,6 +618,25 @@ def _check_block_version(row, payload) -> None:
         raise ValueError("schedule block changed after the run")
 
 
+def _check_restore_slot(db, uid, task_id, slot, *, exclude_block_id=None):
+    # A task can move to another project while its calendar entry is absent.
+    project_id = None
+    if task_id is not None:
+        task = db.execute(
+            "SELECT project_id FROM tasks WHERE id=? AND ((project_id IS NULL AND owner_id=?) OR "
+            "project_id IN (SELECT project_id FROM project_members WHERE user_id=?))",
+            (task_id, uid, uid),
+        ).fetchone()
+        if not task:
+            raise action_receipts.UndoConflict()
+        project_id = task["project_id"]
+    if not schedule.is_slot_free(db, uid, *slot, exclude_block_id=exclude_block_id,
+                                 project_id=project_id, private_calendar=True):
+        raise action_receipts.UndoConflict("原时段已不可用，本次没有撤销。请核对日程和排期规则。",
+                                           "The original time is unavailable. Nothing was undone. "
+                                           "Check your calendar and scheduling rules.")
+
+
 def _restore_trip_address(db, uid, payload):
     return db.execute(
         f"UPDATE trip_items SET address=? WHERE id=? AND project_id=? AND address=? AND {_MEMBER_SCOPE}",
@@ -507,6 +658,7 @@ def task_fingerprint(db, task_id: int) -> str:
 def reverse_run_action(db, user_id: int, payload: dict) -> None:
     """Reverse one recorded change with the same access checks as its forward action."""
     kind = payload.get("kind")
+    action_receipts.check_undo(db, user_id, payload)
     if kind in ("delete_ledger_entry", "delete_trip_expense"):
         from . import ledger
         if kind == "delete_trip_expense":
@@ -542,13 +694,21 @@ def reverse_run_action(db, user_id: int, payload: dict) -> None:
         table, id_key, scope = _DELETE_TARGETS[kind]
         args = (payload.get(id_key), user_id, user_id) if kind == "delete_task" else (payload.get(id_key), user_id)
         if kind == "delete_task" and "version" in payload and task_fingerprint(db, args[0]) != payload["version"]:
-            raise ValueError("task changed after the run")
+            raise action_receipts.UndoConflict()
+        if kind == "delete_task" and db.execute("SELECT 1 FROM focus_sessions WHERE task_id=?", (args[0],)).fetchone():
+            raise action_receipts.UndoConflict()
+        if kind == "delete_trip_project":
+            action_receipts.check_trip_empty(db, user_id, args[0])
         block = None
+        if kind == "delete_trip_item":
+            item = db.execute(f"SELECT id,project_id,kind FROM trip_items WHERE id=? AND {scope}", args).fetchone()
         if kind == "delete_block":
             block = db.execute("SELECT * FROM schedule_blocks WHERE id=? AND user_id=?", args).fetchone()
             _check_block_version(block, payload)
         if db.execute(f"DELETE FROM {table} WHERE id=? AND {scope}", args).rowcount != 1:
             raise ValueError("run target is no longer available to undo")
+        if kind == "delete_trip_item":
+            trip_changes.after_delete(db, item)
         if block:
             schedule.recompute_conflicts(db, user_id, block["date"])
     elif kind == "restore_task_status":
@@ -564,8 +724,7 @@ def reverse_run_action(db, user_id: int, payload: dict) -> None:
         block = db.execute("SELECT * FROM schedule_blocks WHERE id=? AND user_id=?", args).fetchone()
         _check_block_version(block, payload)
         previous_slot = (payload["prev_date"], payload["prev_start"], payload["prev_end"])
-        if not schedule.is_slot_free(db, user_id, *previous_slot, exclude_block_id=block["id"]):
-            raise ValueError("original schedule slot is no longer available")
+        _check_restore_slot(db, user_id, block["task_id"], previous_slot, exclude_block_id=block["id"])
         db.execute("UPDATE schedule_blocks SET date=?,start_time=?,end_time=? WHERE id=? AND user_id=?",
                    (*previous_slot, *args))
         for day in {block["date"], payload["prev_date"]}:
@@ -595,10 +754,13 @@ def reverse_run_action(db, user_id: int, payload: dict) -> None:
         if not task:
             raise ValueError("task is no longer available to undo")
         prev = payload.get("prev") or {}
+        fields = [k for k in ("status", "priority", "due_date", "estimate_min") if k in prev]
+        if not fields:
+            raise ValueError("no task fields to restore")
+        assignments = ", ".join(f"{k}=?" for k in fields)
         db.execute(
-            f"UPDATE tasks SET status=?, priority=?, due_date=?, estimate_min=?, updated_at=? WHERE {scope}",
-            (prev["status"], prev["priority"], prev["due_date"], prev["estimate_min"],
-             int(datetime.now(UTC).timestamp()), *args),
+            f"UPDATE tasks SET {assignments}, updated_at=? WHERE {scope}",
+            (*(prev[k] for k in fields), int(datetime.now(UTC).timestamp()), *args),
         )
     elif kind == "restore_trip_address":
         if not _restore_trip_address(db, user_id, payload):
@@ -637,23 +799,29 @@ def reverse_run_action(db, user_id: int, payload: dict) -> None:
         if "travelers_json" in prev:
             db.execute("UPDATE trip_items SET travelers_json=? WHERE id=?", (prev["travelers_json"] or "[]", item_id))
         if transit_version:
+            if all(key in prev for key in ("day_offset", "origin_tz", "dest_tz")):
+                db.execute("UPDATE trip_items SET day_offset=?,origin_tz=?,dest_tz=? WHERE id=?",
+                           (prev["day_offset"], prev["origin_tz"], prev["dest_tz"], item_id))
             trip_changes.after_edit(db, prior_leg, prior_trip)
     elif kind == "restore_deleted_trip_item":
         from . import trash
 
         trash.restore_trip_item(db, user_id, payload["snapshot"], original_date=payload.get("departure_date"),
-                                document_links=payload.get("_document_links", []))
+                                document_links=payload.get("_document_links", []), reminders=payload.get("_reminders"))
     elif kind == "restore_deleted_block":
         snap = payload.get("snapshot") or {}
-        if snap.get("user_id") != user_id:
+        if snap.get("user_id") != user_id or snap.get("track") != "human" or snap.get("kind") == "external_cal":
             raise ValueError("block snapshot does not belong to user")
+        if db.execute("SELECT 1 FROM schedule_blocks WHERE id=?", (snap["id"],)).fetchone():
+            raise action_receipts.UndoConflict()
+        _check_restore_slot(db, user_id, snap.get("task_id"), (snap["date"], snap["start_time"], snap["end_time"]))
         db.execute(
-            "INSERT INTO schedule_blocks(user_id,date,start_time,end_time,title_zh,title_en,track,kind,"
-            "source,agent_slug,task_id,conflict,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?)",
-            (user_id, snap["date"], snap["start_time"], snap["end_time"], snap["title_zh"], snap["title_en"],
+            "INSERT INTO schedule_blocks(id,user_id,date,start_time,end_time,title_zh,title_en,track,kind,"
+            "source,agent_slug,task_id,conflict,created_at,is_sample) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)",
+            (snap["id"], user_id, snap["date"], snap["start_time"], snap["end_time"], snap["title_zh"], snap["title_en"],
              snap.get("track", "human"), snap.get("kind", "focus"), snap.get("source", "manual"),
              snap.get("agent_slug", ""), snap.get("task_id"),
-             snap.get("created_at") or int(datetime.now(UTC).timestamp())),
+             snap.get("created_at") or int(datetime.now(UTC).timestamp()), snap.get("is_sample", 0)),
         )
         schedule.recompute_conflicts(db, user_id, snap["date"])
     elif kind == "restore_habit_log":

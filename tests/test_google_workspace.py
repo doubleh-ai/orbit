@@ -95,8 +95,23 @@ def test_docs_sheets_and_selected_mail(client):
     assert c.post("/api/google/mail", json={}).status_code == 403
     connect(c, "mail")
     assert c.post("/api/google/mail", json={"message": "sample"}).status_code == 403
-    mid = c.post("/api/google/mail", json={}).json()["matches"][0]["id"]
+    matches = c.post("/api/google/mail", json={}).json()["matches"]
+    mid = next(row["id"] for row in matches if "QA812" in row["subject"])
     assert "QA812" in c.post("/api/google/mail", json={"message": mid}).json()["text"]
+
+
+def test_default_mail_links_to_seeded_flight_and_missed_rail_transfer(client):
+    c = client
+    connect(c, "mail")
+    trip = c.get("/api/state").json()["trip_items"]
+    flight, = [i for i in trip if i["badge"] == "NH960" and i["kind"] == "transit"]
+    train, = [i for i in trip if i["project_id"] == flight["project_id"] and i.get("transport_mode") == "rail"]
+    assert flight["date"] == train["date"] and flight["dest_tz"] == train["origin_tz"] == "Asia/Tokyo"
+    options = c.post("/api/google/mail", json={"view": "kyoto-default-view"}).raise_for_status().json()["matches"]
+    assert options[0]["subject"].startswith(flight["badge"]) and "text" not in options[0]
+    result = c.post("/api/google/mail", json={"message": options[0]["id"]}).raise_for_status().json()
+    assert f"{flight['end']} → 14:20" in result["text"] and flight["end"] < train["start"] < "14:20"
+    assert c.get("/api/state").json()["trip_items"] == trip
 
 
 def test_event_ticket(client):
@@ -153,6 +168,11 @@ def test_oauth_binding_refresh_encryption_and_sync(client, monkeypatch):
         events = c.post("/api/google/day", json={"day": "2030-04-02", "zone": "Asia/Tokyo", "details": True})
         assert "Busy review" in events.text, events.text
     assert len([u for u, _ in calls if u.endswith("/events")]) == 3
+    preview = c.post("/api/google/day", json={"day": "2030-04-02", "zone": "Asia/Shanghai",
+                                              "details": True, "private_preview": True})
+    assert "Busy review" in preview.text
+    with get_db() as db:
+        assert db.execute("SELECT COUNT(*) FROM google_cache WHERE name LIKE 'events/%'").fetchone()[0] == 1
     c.post("/api/google/manage", json={"action": "disconnect"}).raise_for_status()
     assert calls[-1][0] == gl.REVOKE
 

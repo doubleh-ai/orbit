@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { isTemporaryDevice } from "./devicePrivacy";
 
@@ -42,7 +42,13 @@ export function useUiState<T>(
 ): [T, (next: T | ((prev: T) => T)) => void] {
   const [value, setValue] = useState<T>(() => readUiCache(userId, key, defaultValue));
 
+  // The initializer already read this slot. A second read on mount can
+  // overwrite navigation requested by a child (e.g. opening a search hit).
+  const slot = useRef(storageKey(userId, key));
   useEffect(() => {
+    const next = storageKey(userId, key);
+    if (slot.current === next) return;
+    slot.current = next;
     setValue(readUiCache(userId, key, defaultValue));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId, key]);

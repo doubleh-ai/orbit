@@ -493,8 +493,10 @@ html.dark .pp-screen {
   overflow-wrap: anywhere;
 }
 
+.pp-comments { display: inline-flex; align-items: center; gap: 4px; }
 .pp-ledger-meta {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   font-family: var(--mono);

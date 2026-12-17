@@ -52,6 +52,82 @@
   flex: none;
   accent-color: var(--accent);
 }
+/* Size the dialog for either scope so the photo and confirm targets stay put. */
+.trip-review-access {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+.trip-review-access > * { grid-area: 1 / 1; }
+.trip-review-access [aria-hidden="true"] { visibility: hidden; }
+.trip-review-access summary { cursor: pointer; line-height: 44px; color: var(--text2); }
+.trip-review-access strong { font-weight: 600; }
+.trip-review-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+.trip-review-file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  flex: 0 0 100px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.trip-review-file[data-wide] { flex-basis: 100%; row-gap: 5px; }
+/* The full filename is already shown below the PDF tile. */
+.trip-review-file[data-wide] .attachment-document > span { display: none; }
+.trip-review-file .attachment-strip { justify-content: center; padding-inline: 14px; }
+.trip-review-scope {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 44px;
+  width: min(100px, 100%);
+  min-width: 0;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius-inner, 10px);
+  background: var(--bg2);
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.trip-review-scope[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+@media (hover: hover) {
+  .trip-review-scope:hover { box-shadow: inset 0 0 0 1px currentColor; }
+}
+@media (max-width: 470px) {
+  .trip-review-files:has(> :nth-child(4):last-child) .trip-review-file:not([data-wide]) { flex-basis: 45%; }
+}
+.trip-vault-autoextract { cursor: pointer; min-height: 44px; }
+.trip-vault-tools {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.trip-vault-tools > button { min-height: 44px; margin-inline-start: auto; }
+.trip-vault-settings[open] { flex-basis: 100%; min-width: 0; }
+.trip-vault-settings > summary {
+  cursor: pointer;
+  color: var(--text2);
+  line-height: 44px;
+  font-size: 13px;
+}
+.trip-vault-settings .trip-visibility-preference { margin-top: 12px; }
+.trip-vault-settings .trip-visibility-options label { min-height: 44px; }
 .trip-vault-filters .chip { gap: 5px; }
 .trip-vault-filters .tnum { color: var(--text3); }
 

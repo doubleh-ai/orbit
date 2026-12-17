@@ -28,6 +28,10 @@
 
 .trip-watch-body p, .trip-watch-body dl, .trip-watch-body dd { margin: 0; }
 
+.trip-watch-report { min-width: 0; padding: 0; margin: 0; border: 0; }
+.trip-watch-report legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
+.trip-watch-report .seg { display: flex; width: 100%; }
+.trip-watch-report .seg button { flex: 1; padding-inline: 5px; min-height: 40px; }
 .trip-watch-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -35,6 +39,11 @@
 }
 @media (max-width: 720px) {
   .trip-watch-grid { grid-template-columns: minmax(0, 1fr); }
+  .trip-watch .btn, .trip-watch .select-btn, .trip-watch-form input:not([type="hidden"]) {
+    min-height: 44px;
+  }
+  .trip-watch-form input:not([type="hidden"]) { font-size: 16px; }
+  .trip-watch-form .trip-watch-actions .btn:only-child { flex: 1; }
 }
 
 .trip-watch-grid > div, .trip-watch-status, .trip-watch-change, .trip-watch-form,

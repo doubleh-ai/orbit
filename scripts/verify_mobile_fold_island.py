@@ -11,7 +11,7 @@ Verifies:
      0px overflow across all 6 cabins + sub-tabs, true 7-column Month Calendar + agenda,
      auto-compact non-clipping Companion Perch FAB, >=16px inputs.
   4. Dual-Fold unfolded inner screen (768x840, 820x880, 768x420 keyboard) & live fold<->unfold resize:
-     Right-side split Copilot drawer (not full-screen), 2-col Kanban, 3-col Crew, 2-col Seats,
+     Right-side split Copilot drawer (not full-screen), 2-col Kanban, one assistant with permission controls,
      capped map height on short viewports, auto-compact Perch on fold.
 """
 
@@ -26,6 +26,7 @@ from playwright.sync_api import Page, expect, sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 from ui_viewport_gate import _start_ephemeral_orbit, _stop_ephemeral_orbit  # noqa: E402
+from verify_assistant_tools import close_tools, open_tools  # noqa: E402
 from verify_work_actions import select_project  # noqa: E402
 
 
@@ -149,6 +150,7 @@ def run_suite() -> dict:
             page.evaluate("() => { document.documentElement.dataset.iosStandalone = 'true'; }")
             page.locator(".perch-stage").click()
             page.wait_for_timeout(200)
+            open_tools(page)
             dock_m = page.evaluate("""() => {
                 const shell = document.querySelector('.copilot-shell')?.getBoundingClientRect();
                 const backBtn = document.querySelector('.copilot-shell .dock-back-btn')?.getBoundingClientRect();
@@ -166,7 +168,7 @@ def run_suite() -> dict:
                     cpBottomEdge: cp ? Math.round(cp.bottom) : 0,
                     cpBottom: cpBox ? Math.round(cpBox.bottom) : 9999,
                     hasWebBtn: Boolean(webBtn && webBtn.width > 20),
-                    hasNativeFileOverlay: Boolean(fileIn && (fileIn.getAttribute('accept') || '').includes('image/*') && !fileIn.hidden),
+                    hasNativeFileOverlay: Boolean(fileIn && (fileIn.getAttribute('accept') || '').includes('image/*') && fileIn.getBoundingClientRect().width > 20),
                 };
             }""")
             if dock_m["backTop"] < 65 or dock_m["titleTop"] < 65 or dock_m["closeTop"] < 65:
@@ -179,6 +181,7 @@ def run_suite() -> dict:
                 errors.append("[DI copilot] missing live web-search toggle button (.dock-web-btn)")
             if not dock_m["hasNativeFileOverlay"]:
                 errors.append("[DI copilot] missing native overlaid <input type='file' accept='image/*'> inside .dock-attach-btn")
+            close_tools(page)
 
             # Simulate iOS virtual keyboard open (visualViewport shrinks to 480px)
             kbd_m = page.evaluate("""() => {
@@ -391,7 +394,7 @@ def run_suite() -> dict:
             page.locator(".copilot-shell .dock-hd .icon-btn").last.click()
             page.wait_for_timeout(120)
 
-            # Check 6-companion crew strip is removed from Triage and 2-col seats on Agents at 768x840
+            # Check 6-companion crew strip is removed from Triage and a single identity on Agents at 768x840
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
             crew_count = page.evaluate("() => document.querySelectorAll('.crew-strip').length")
             if crew_count != 0:
@@ -402,12 +405,11 @@ def run_suite() -> dict:
             if seats_tab.count() > 0:
                 seats_tab.click()
                 page.wait_for_timeout(150)
-            seat_cols = page.evaluate("""() => {
-                const seats = Array.from(document.querySelectorAll('.seats .seat')).slice(0, 2);
-                return new Set(seats.map(c => Math.round(c.getBoundingClientRect().left))).size;
-            }""")
-            if seat_cols < 2:
-                errors.append(f"[DualFold 768x840 agents] expected 2 seat cols, got {seat_cols}")
+            expect(page.locator(".seats .seat")).to_have_count(1)
+            seat = page.locator('.seats .seat[data-assistant="navi"]')
+            expect(seat).to_be_visible()
+            expect(seat.locator(".assistant-permissions .seg button")).to_have_count(3)
+            check_no_overflow(page, "DualFold 768x840 agents", errors)
 
             # Check 768x420 (unfolded + virtual keyboard) map height cap
             page.set_viewport_size({"width": 768, "height": 420})
@@ -435,8 +437,11 @@ def run_suite() -> dict:
             # 5. Minimal Office Skin verification (zero cartoon dh-companion, 0px overflow on desktop & mobile)
             page.set_viewport_size({"width": 1280, "height": 800})
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
-            page.locator(".topbar .skin-btn").click()
-            page.wait_for_timeout(250)
+            # Persist the choice before the full navigation used to verify it.
+            with page.expect_response(lambda r: r.url.endswith("/api/me/preferences") and r.request.method == "PATCH") as saved:
+                page.locator(".topbar .skin-btn").click()
+            assert saved.value.ok and saved.value.json()["user"]["skin"] == "minimal", saved.value.status
+            expect(page.locator(".companion-perch.is-minimal .perch-stage")).to_be_visible()
             min_desktop = page.evaluate("""() => ({
                 skin: document.documentElement.dataset.skin,
                 mascots: document.querySelectorAll('dh-companion').length,
@@ -519,7 +524,8 @@ def run_suite() -> dict:
             page.goto(f"{base_url}/#triage", wait_until="networkidle")
 
             page.set_viewport_size({"width": 393, "height": 852})
-            page.wait_for_timeout(160)
+            expect(page.locator(".companion-perch.is-minimal")).to_have_attribute("data-compact", "true")
+            expect(page.locator(".companion-perch.is-minimal .perch-stage")).to_be_visible()
             min_mobile = page.evaluate("""() => {
                 const btn = document.querySelector('.companion-perch.is-minimal .perch-stage')?.getBoundingClientRect();
                 return {

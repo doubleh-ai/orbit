@@ -1,5 +1,6 @@
 """SQLite storage: WAL, foreign keys, schema."""
 
+import secrets
 import sqlite3
 from contextlib import contextmanager
 
@@ -129,6 +130,27 @@ CREATE TABLE IF NOT EXISTS schedule_blocks (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS schedule_user_date ON schedule_blocks(user_id, date);
+CREATE TABLE IF NOT EXISTS notification_test_runs (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('briefing','push')),
+  token TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY(user_id,kind)
+);
+-- Keep the revision after clearing the timer so a delayed start cannot revive it.
+CREATE TABLE IF NOT EXISTS focus_timers (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL DEFAULT 0,
+  id TEXT,
+  title TEXT,
+  planned_min INTEGER,
+  task_id INTEGER,
+  block_id INTEGER,
+  started_ms INTEGER,
+  resumed_ms INTEGER,
+  paused_ms INTEGER,
+  elapsed_ms INTEGER
+);
 CREATE TABLE IF NOT EXISTS focus_sessions (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -143,6 +165,8 @@ CREATE TABLE IF NOT EXISTS focus_sessions (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS focus_sessions_user_created ON focus_sessions(user_id, created_at);
+CREATE INDEX IF NOT EXISTS focus_sessions_completed_task ON focus_sessions(task_id, user_id, actual_min)
+  WHERE status='completed';
 CREATE TABLE IF NOT EXISTS triage_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -180,6 +204,32 @@ CREATE TABLE IF NOT EXISTS chat_requests (
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   PRIMARY KEY(user_id,request_id)
 );
+CREATE TABLE IF NOT EXISTS ritual_receipts (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  request_id TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  PRIMARY KEY(user_id,request_id)
+);
+CREATE TABLE IF NOT EXISTS creation_receipts (
+  kind TEXT,
+  scope_id INTEGER,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  request_id TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  record_id INTEGER NOT NULL,
+  PRIMARY KEY(user_id,request_id)
+);
+CREATE TABLE IF NOT EXISTS chat_jobs (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  request_id TEXT NOT NULL, digest TEXT, worker TEXT, cabin TEXT,
+  status TEXT NOT NULL DEFAULT 'pending', stage TEXT,
+  background INTEGER NOT NULL DEFAULT 0, acknowledged INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY(user_id,request_id)
+);
+CREATE INDEX IF NOT EXISTS chat_jobs_expiry ON chat_jobs(status,updated_at);
 CREATE TABLE IF NOT EXISTS personal_agents (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -218,6 +268,8 @@ CREATE TABLE IF NOT EXISTS agent_messages (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS agent_messages_user_id ON agent_messages(user_id, id);
+CREATE INDEX IF NOT EXISTS agent_messages_pending ON agent_messages(user_id, id)
+  WHERE sender_kind='agent' AND action_state='' AND action_json!='';
 CREATE TABLE IF NOT EXISTS chat_attachments (
   id TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -506,6 +558,20 @@ CREATE TABLE IF NOT EXISTS user_delegation_grants (
   CHECK (host_user_id != grantee_user_id)
 );
 CREATE INDEX IF NOT EXISTS delegation_grants_grantee ON user_delegation_grants(grantee_user_id);
+-- Keep stable block ids across trash / restore. Deletion must not re-arm an add.
+CREATE TABLE IF NOT EXISTS meeting_receipts (
+  triage_id INTEGER PRIMARY KEY REFERENCES triage_items(id) ON DELETE CASCADE,
+  ref TEXT NOT NULL UNIQUE,
+  sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message_id INTEGER UNIQUE REFERENCES agent_messages(id) ON DELETE CASCADE,
+  grant_version TEXT NOT NULL,
+  title TEXT NOT NULL,
+  sender_zone TEXT NOT NULL,
+  reply TEXT NOT NULL DEFAULT '' CHECK(reply IN ('','accepted','declined','withdrawn')),
+  host_block INTEGER,
+  own_block INTEGER
+);
+CREATE INDEX IF NOT EXISTS sender_meetings ON meeting_receipts(sender_id,triage_id);
 CREATE TABLE IF NOT EXISTS ledgers (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -535,6 +601,14 @@ CREATE TABLE IF NOT EXISTS ledger_participants (
   UNIQUE(ledger_id, member_key)
 );
 CREATE INDEX IF NOT EXISTS ledger_participants_user ON ledger_participants(user_id, ledger_id);
+-- Only an original account may reclaim a recorded key after being re-invited.
+-- This is not a membership or permission. Virtual names need no extra record.
+CREATE TABLE IF NOT EXISTS ledger_retired_keys (
+  ledger_id INTEGER NOT NULL REFERENCES ledgers(id) ON DELETE CASCADE,
+  member_key TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (ledger_id, member_key)
+);
 CREATE TABLE IF NOT EXISTS ledger_report_shares (
   ledger_id INTEGER NOT NULL REFERENCES ledgers(id) ON DELETE CASCADE,
   member_key TEXT NOT NULL,
@@ -637,6 +711,26 @@ CREATE TABLE IF NOT EXISTS trip_documents (
 );
 CREATE INDEX IF NOT EXISTS trip_documents_proj ON trip_documents(project_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS trip_documents_id_project ON trip_documents(id, project_id);
+CREATE TABLE IF NOT EXISTS trip_import_receipts (
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  request_id TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  committed_ids TEXT NOT NULL,
+  saved_at INTEGER NOT NULL DEFAULT 0,
+  source_documents TEXT,
+  PRIMARY KEY(project_id,user_id,request_id)
+);
+CREATE TABLE IF NOT EXISTS trip_coop_receipts (
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  link_hash TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  committed_ids TEXT NOT NULL,
+  PRIMARY KEY(project_id,link_hash,request_id)
+);
 CREATE TABLE IF NOT EXISTS trip_upload_receipts (
   project_id INTEGER NOT NULL,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -723,6 +817,12 @@ CREATE TABLE IF NOT EXISTS user_friend_links (
   enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS friend_link_exclusions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  host_id INTEGER NOT NULL REFERENCES user_friend_links(user_id) ON DELETE CASCADE,
+  peer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  UNIQUE(host_id, peer_id)
+);
 CREATE TABLE IF NOT EXISTS friendships (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   requester_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -753,6 +853,17 @@ CREATE TABLE IF NOT EXISTS network_contacts (
   bind_token TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS friend_signup_invites (
+  invite_id INTEGER PRIMARY KEY REFERENCES invite_codes(id) ON DELETE CASCADE,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  contact_id INTEGER REFERENCES network_contacts(id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS friend_contact_invites (
+  contact_id INTEGER NOT NULL REFERENCES network_contacts(id) ON DELETE CASCADE,
+  generation INTEGER NOT NULL,
+  token TEXT NOT NULL UNIQUE,
+  PRIMARY KEY(contact_id, generation)
 );
 CREATE INDEX IF NOT EXISTS network_contacts_owner ON network_contacts(owner_id, circle, id);
 CREATE UNIQUE INDEX IF NOT EXISTS network_contacts_owner_linked ON network_contacts(owner_id, linked_user_id)
@@ -873,6 +984,8 @@ def _care_schema(db):
     _ensure_column(db, "companion_memories", "exception", "INTEGER NOT NULL DEFAULT 0")
     _ensure_column(db, "triage_items", "focus_after", "INTEGER")
     _ensure_column(db, "triage_items", "missed", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(db, "friendships", "request_bind", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(db, "friendships", "request_circle", "TEXT NOT NULL DEFAULT 'friend'")
     _ensure_column(db, "users", "notify_summary", "INTEGER NOT NULL DEFAULT 0")
     _ensure_column(db, "users", "notify_urgent", "TEXT NOT NULL DEFAULT 'all'")
     db.execute("""CREATE TABLE IF NOT EXISTS notification_holds(
@@ -903,10 +1016,35 @@ def init_db() -> None:
             + SCHEMA + "\n" + trip_watch.SCHEMA + "\n" + shared_skills.SCHEMA
         )
         google_link.init(db)
+        # Receipts persist beyond both the granting session and its busy cache.
+        db.execute("""UPDATE trip_watch_receipts SET result_json=json_remove(result_json, '$.conflict.google')
+                      WHERE json_type(CASE WHEN json_valid(result_json) THEN result_json END,
+                                      '$.conflict.google') IS NOT NULL""")
+        db.execute("INSERT OR IGNORE INTO system_settings(key,value,updated_at) "
+                   "VALUES('trip_expense_alias_secret',?,strftime('%s','now'))", (secrets.token_hex(32),))
+        db.execute("INSERT OR IGNORE INTO system_settings(key,value,updated_at) "
+                   "VALUES('meeting_option_secret',?,strftime('%s','now'))", (secrets.token_hex(32),))
         _ensure_column(db, "tasks", "is_sample", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "triage_items", "is_sample", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "triage_items", "snooze_count", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(db, "meeting_receipts", "request_change", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(db, "meeting_receipts", "decision_ref", "TEXT")
+        _ensure_column(db, "meeting_receipts", "superseded_by", "INTEGER")
+        _ensure_column(db, "meeting_receipts", "replacement_key", "TEXT")
         _ensure_column(db, "schedule_blocks", "is_sample", "INTEGER NOT NULL DEFAULT 0")
+        # ON DELETE SET NULL must not turn linked time into a standalone block
+        # eligible for automatic moves. Only remember the fact, not the deleted task.
+        if _ensure_column(db, "schedule_blocks", "task_detached", "INTEGER NOT NULL DEFAULT 0"):
+            db.execute("""UPDATE schedule_blocks SET task_detached=1 WHERE task_id IS NULL AND (
+                source IN ('kickoff','timebox','autopilot') OR id IN (
+                  SELECT CAST(link.key AS INTEGER) FROM trash_items AS t,
+                    json_each(CASE WHEN t.entity_kind='task' AND json_valid(t.payload_json)
+                                   THEN t.payload_json END, '$.time_links.schedule_blocks') AS link
+                ))""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS schedule_task_link AFTER UPDATE OF task_id ON schedule_blocks
+                      WHEN OLD.task_id IS NOT NEW.task_id BEGIN
+                        UPDATE schedule_blocks SET task_detached=(NEW.task_id IS NULL) WHERE id=NEW.id;
+                      END""")
         _ensure_column(db, "ledger_entries", "refund_of", "INTEGER")
         _ensure_column(db, "ledger_entries", "edit_revision", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "ledger_entries", "stage",
@@ -932,11 +1070,31 @@ def init_db() -> None:
         _ensure_column(db, "users", "skin", "TEXT NOT NULL DEFAULT 'companion'")
         _ensure_column(db, "users", "minimal_tone", "TEXT NOT NULL DEFAULT 'graphite'")
         _ensure_column(db, "users", "trash_retention_days", "INTEGER NOT NULL DEFAULT 30")
+        _ensure_column(db, "user_delegation_grants", "access_revision", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "creation_receipts", "kind", "TEXT")
+        _ensure_column(db, "creation_receipts", "scope_id", "INTEGER")
         _ensure_column(db, "ledger_entries", "request_id", "TEXT")
         _ensure_column(db, "ledger_entries", "request_digest", "TEXT")
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS ledger_entry_request ON ledger_entries(ledger_id,created_by_user_id,request_id) "
                    "WHERE request_id IS NOT NULL")
         _ensure_column(db, "ledgers", "purpose", "TEXT NOT NULL DEFAULT '' CHECK(purpose IN ('','debt'))")
+        # History cursors must notice edits even to rows outside the workspace
+        # preview, including linked trip changes, trash restoration and moves.
+        _ensure_column(db, "ledgers", "history_revision", "INTEGER NOT NULL DEFAULT 0")
+        # A revision number may recur after rollback or in another database.
+        # Mint a distinct stamp in the same transaction for each new history.
+        _ensure_column(db, "ledgers", "history_stamp", "TEXT NOT NULL DEFAULT ''")
+        db.execute("UPDATE ledgers SET history_stamp=hex(randomblob(16)) WHERE history_stamp=''")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS stamp_ledger_history
+            AFTER UPDATE OF history_revision ON ledgers BEGIN
+                UPDATE ledgers SET history_stamp=hex(randomblob(16)) WHERE id=NEW.id;
+            END""")
+        for action, affected in (("INSERT", "NEW.ledger_id"), ("DELETE", "OLD.ledger_id"),
+                                 ("UPDATE", "OLD.ledger_id, NEW.ledger_id")):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS ledger_history_{action}
+                AFTER {action} ON ledger_entries BEGIN
+                    UPDATE ledgers SET history_revision=history_revision+1 WHERE id IN ({affected});
+                END""")
         _ensure_column(db, "users", "trip_document_visibility", "TEXT NOT NULL DEFAULT 'shared' CHECK(trip_document_visibility IN ('shared','private'))")
         _ensure_column(db, "chat_attachments", "visibility", "TEXT CHECK(visibility IN ('shared','private'))")
         _ensure_column(db, "chat_attachments", "upload_id", "TEXT")
@@ -949,7 +1107,40 @@ def init_db() -> None:
         _ensure_column(db, "autopilot_runs", "summary_zh", "TEXT")
         _ensure_column(db, "autopilot_runs", "summary_en", "TEXT")
         _ensure_column(db, "autopilot_runs", "duty_key", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "trip_notification_targets", "part_tags", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "push_subscriptions", "direct_client_id", "TEXT NOT NULL DEFAULT ''")
+        # Queue ids are never reused. Keep the reference after withdrawal so the UI can
+        # distinguish a cancelled copy from a legacy delivery with no tracking.
+        _ensure_column(db, "notification_logs", "queue_id", "INTEGER")
+        _ensure_column(db, "notification_logs", "attempts", "INTEGER")
+        db.execute("CREATE INDEX IF NOT EXISTS notification_history ON notification_logs(user_id,id)")
+        db.execute("CREATE INDEX IF NOT EXISTS notification_pickup ON notification_logs(queue_id) WHERE queue_id IS NOT NULL")
+        _ensure_column(db, "push_subscriptions", "last_test_id", "INTEGER REFERENCES notification_logs(id) ON DELETE SET NULL")
+        _ensure_column(db, "direct_notification_queue", "pickup_hash", "TEXT")
+        _ensure_column(db, "direct_notification_queue", "handoff_hash", "TEXT")
+        _ensure_column(db, "direct_notification_queue", "handoff_status", "TEXT")
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS notification_handoff ON direct_notification_queue(handoff_hash) "
+                   "WHERE handoff_hash IS NOT NULL")
+        _ensure_column(db, "direct_notification_queue", "test_log_id", "INTEGER REFERENCES notification_logs(id) ON DELETE SET NULL")
+        # Token rotation replaces the original user_ingest_tokens row. Cascade its
+        # receipts without copying the token or its hash into notification data.
+        _ensure_column(db, "direct_notification_queue", "ingest_user_id",
+                       "INTEGER REFERENCES user_ingest_tokens(user_id) ON DELETE CASCADE")
+        _ensure_column(db, "direct_notification_queue", "ingest_project_id",
+                       "INTEGER REFERENCES projects(id) ON DELETE CASCADE")
+        # Rejoining a trip must not restore an old private receipt.
+        for action, condition in (("DELETE", ""), ("UPDATE", "WHEN OLD.role!=NEW.role AND NEW.role='viewer'")):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS retire_ingest_receipts_{action}
+                AFTER {action} ON project_members {condition} BEGIN
+                    DELETE FROM direct_notification_queue
+                    WHERE user_id=OLD.user_id AND ingest_project_id=OLD.project_id;
+                END""")
+        if _ensure_column(db, "direct_notification_queue", "subscription_id",
+                          "INTEGER REFERENCES push_subscriptions(id) ON DELETE CASCADE"):
+            # The legacy client ID cannot prove which subscription queued a private notification.
+            # Like a zero-TTL enqueue, age it past the inclusive pull window and leave it for normal cleanup.
+            db.execute("UPDATE direct_notification_queue SET created_at=unixepoch()-86401 "
+                       "WHERE delivered_at IS NULL AND subscription_id IS NULL AND created_at>=unixepoch()-86400")
         db.execute("CREATE INDEX IF NOT EXISTS autopilot_runs_user_duty ON autopilot_runs(user_id, duty_key)")
         _allow_unassigned_tasks(db)
         _allow_cel_avatar_style(db)
@@ -1000,6 +1191,13 @@ def init_db() -> None:
         _ensure_column(db, "projects", "share_show_backlog", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "projects", "share_show_comments", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "projects", "share_show_metrics", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(db, "trip_coop_receipts", "operation", "TEXT NOT NULL DEFAULT ''")
+        # Old receipts remain usable for exact retries. Never invent a date
+        # that would surface a historical import as a recent confirmation.
+        _ensure_column(db, "trip_import_receipts", "saved_at", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(db, "trip_import_receipts", "source_documents", "TEXT")
+        db.execute("CREATE INDEX IF NOT EXISTS trip_import_recent "
+                   "ON trip_import_receipts(project_id,user_id,saved_at)")
         _ensure_column(db, "projects", "coop_token", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "projects", "coop_enabled", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "projects", "coop_allow_write", "INTEGER NOT NULL DEFAULT 1")
@@ -1010,6 +1208,29 @@ def init_db() -> None:
         _ensure_column(db, "projects", "trip_memo_updated_by", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "projects", "trip_memo_updated_at", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(db, "projects", "companions_json", "TEXT NOT NULL DEFAULT '[]'")
+        # A remove/reinvite can reuse the same username, role, ledger row and
+        # second-resolution timestamp. Stamp the roster inside the write, even
+        # when a change originates from the other side of a linked trip book.
+        for table in ("projects", "ledgers"):
+            _ensure_column(db, table, "members_version", "TEXT NOT NULL DEFAULT ''")
+            db.execute(f"UPDATE {table} SET members_version=hex(randomblob(16)) WHERE members_version=''")
+        for action, ref in (("INSERT", "NEW"), ("DELETE", "OLD"), ("UPDATE", "NEW")):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS stamp_project_members_{action}
+                AFTER {action} ON project_members BEGIN
+                    UPDATE projects SET members_version=hex(randomblob(16)) WHERE id={ref}.project_id;
+                    UPDATE ledgers SET members_version=hex(randomblob(16)) WHERE project_id={ref}.project_id;
+                END""")
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS stamp_ledger_members_{action}
+                AFTER {action} ON ledger_participants BEGIN
+                    UPDATE ledgers SET members_version=hex(randomblob(16)) WHERE id={ref}.ledger_id;
+                    UPDATE projects SET members_version=hex(randomblob(16))
+                      WHERE id=(SELECT project_id FROM ledgers WHERE id={ref}.ledger_id);
+                END""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS stamp_trip_companions
+            AFTER UPDATE OF companions_json ON projects WHEN OLD.companions_json != NEW.companions_json BEGIN
+                UPDATE projects SET members_version=hex(randomblob(16)) WHERE id=NEW.id;
+                UPDATE ledgers SET members_version=hex(randomblob(16)) WHERE project_id=NEW.id;
+            END""")
         db.execute("""CREATE TRIGGER IF NOT EXISTS retire_trip_companion_reports
             AFTER UPDATE OF companions_json ON projects
             WHEN OLD.companions_json != NEW.companions_json AND EXISTS (
@@ -1048,6 +1269,7 @@ def init_db() -> None:
         _ensure_column(db, "life_vault", "amount", "REAL NOT NULL DEFAULT 0")
         _ensure_column(db, "life_vault", "currency", "TEXT NOT NULL DEFAULT 'CNY'")
         _ensure_column(db, "life_vault", "billing_cycle", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(db, "focus_timers", "paused_ms", "INTEGER")
         _ensure_column(db, "schedule_blocks", "external_uid", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "schedule_blocks", "subscription_id", "INTEGER REFERENCES ics_subscriptions(id) ON DELETE CASCADE")
         _ensure_column(db, "users", "last_briefing_date", "TEXT NOT NULL DEFAULT ''")
@@ -1068,6 +1290,10 @@ def init_db() -> None:
             "VALUES('cleanup_v061_prism_and_starter_duties','1',strftime('%s','now'))"
         )
         has_username = "username" in {r["name"] for r in db.execute("PRAGMA table_info(users)")}
+        if has_username and db.execute("INSERT OR IGNORE INTO system_settings(key,value,updated_at) "
+                                       "VALUES('exact_traveler_logins_v1','1',strftime('%s','now'))").rowcount:
+            from . import trip_members
+            trip_members.migrate_account_tracks(db)
         if cleaned.rowcount and has_username:
             db.execute(
                 "DELETE FROM schedule_blocks WHERE track='agent' AND kind='agent_duty' AND source='' "

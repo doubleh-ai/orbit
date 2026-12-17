@@ -40,6 +40,12 @@ body:has(.entry-booking-pickers .select-btn[aria-expanded="true"]) .select-menu 
 }
 
 .entry-links a { display: inline-flex; align-items: center; gap: 5px; }
+.entry-helper a:not(.btn) {
+  color: var(--accent);
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+.entry-copy-text { max-height: 50dvh; line-height: 1.55; font-size: 16px; }
 .entry-links a svg { flex: none; }
 .entry-links svg, .entry-destination .entry-field-row svg,
 .entry-portable-actions svg, .entry-portable-controls svg { stroke-width: 1.65; }
@@ -73,6 +79,28 @@ body:has(.entry-booking-pickers .select-btn[aria-expanded="true"]) .select-menu 
 .entry-portable-note { margin: 0; }
 .entry-portable-page { padding: clamp(12px, 3vw, 24px); background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; }
 .entry-portable-page dl { margin: 14px 0; }
+.entry-copy-flag, .entry-copy-diff strong { color: var(--amber); font-weight: 600; }
+.entry-copy-diff {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.entry-copy-diff p { margin: 0; color: var(--text2); }
+.entry-copy-change { padding-top: 8px; border-top: 1px solid var(--border); }
+.entry-copy-change dl {
+  margin: 5px 0 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.entry-copy-change dt { color: var(--text2); font-size: 12px; }
+.entry-copy-change dd { margin: 2px 0 0; font: 600 15px/1.35 var(--font); font-variant-numeric: tabular-nums; }
+.entry-copy-change dl > :last-child dd { color: var(--accent); }
+
 .entry-portable-row {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
@@ -86,11 +114,19 @@ body:has(.entry-booking-pickers .select-btn[aria-expanded="true"]) .select-menu 
 .entry-portable-row dd { margin: 0; font-size: clamp(16px, 3vw, 20px); font-weight: 600; line-height: 1.25; }
 .entry-portable-row dd:has(.entry-portable-private) .entry-portable-masked { display: none; }
 
+@media (max-width: 560px), (pointer: coarse) {
+  .entry-portable-actions .btn, .entry-portable-controls .btn { min-height: 44px; }
+}
+
 @media (max-width: 440px) {
   .entry-portable-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
 
 @media print {
+  html:has(.entry-portable), body:has(.entry-portable) {
+    background: white !important;
+    color-scheme: light;
+  }
   body:has(.entry-portable) > :not(.scrim:has(.entry-portable)) { display: none !important; }
   .scrim:has(.entry-portable), .modal:has(.entry-portable) {
     position: static !important;
@@ -112,6 +148,9 @@ body:has(.entry-booking-pickers .select-btn[aria-expanded="true"]) .select-menu 
   .entry-portable-controls, .entry-portable-note, .entry-portable-private { display: none !important; }
   .entry-portable-page { background: white; color: black; border: 0; padding: 0; }
   .entry-portable-page dl { margin: 4mm 0; }
+  .entry-portable > .entry-copy-diff { display: none; }
+  .entry-portable-page .entry-copy-diff { break-inside: avoid; border: 2px solid black; background: white; }
+  .entry-copy-diff, .entry-copy-diff * { color: black !important; }
   .entry-portable-row {
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
     padding: 1.5mm 0;

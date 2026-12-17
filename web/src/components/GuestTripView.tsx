@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { copyTripPassLink } from "./copyTripPassLink";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { useGuestRefresh } from "../useGuestRefresh";
 import { Copy, Moon, Printer, Route, Sun } from "lucide-react";
 import { api } from "../api";
 import { longDate } from "../time";
@@ -9,6 +11,7 @@ import "../styles/trip-pass.css";
 
 interface PassItem {
   title: Bi; kind: "transit" | "stay" | "activity"; date: string; time: string; location: Bi; notes: Bi;
+  transport_mode?: "rail";
   traveler_ids?: string[]; end_time?: string; end_date?: string;
   origin_timezone?: string; destination_timezone?: string; origin?: Bi; destination?: Bi; flight_number?: string;
 }
@@ -19,40 +22,16 @@ interface TripPass {
 }
 const ITEM_KIND = { transit: "kindTransit", stay: "kindStay", activity: "tripPassActivity" } as const;
 
-export async function copyTripPassLink(url: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard) {
-      await navigator.clipboard.writeText(url);
-      return true;
-    }
-  } catch {
-    // Fall through to selection-based copying on hosts without Clipboard API permission.
-  }
-  const previousFocus = document.activeElement;
-  const text = document.createElement("textarea");
-  text.value = url;
-  text.readOnly = true;
-  text.className = "trip-copy-buffer";
-  document.body.append(text);
-  try {
-    text.select();
-    return document.execCommand("copy");
-  } catch {
-    return false;
-  } finally {
-    text.remove();
-    if (previousFocus instanceof HTMLElement) previousFocus.focus();
-  }
-}
-
-function PassEvent({ item, locale, t, format }: {
+function PassEvent({ item, locale, t, format, showTravelers }: {
   item: PassItem;
+  showTravelers: boolean;
   locale: Locale;
   t: (key: string) => string;
   format: (value?: string, short?: boolean) => string;
 }) {
   const bi = (value?: Bi) => value?.[locale] || value?.[locale === "zh" ? "en" : "zh"] || "";
-  const kind = ITEM_KIND[item.kind] || "tripPassActivity";
+  const rail = item.transport_mode === "rail";
+  const kind = rail ? "tripRail" : item.flight_number ? "tripFlight" : ITEM_KIND[item.kind] || "tripPassActivity";
   const owners = item.traveler_ids?.length ? item.traveler_ids.join(" + ") : item.traveler_ids ? t("tripPassAll") : "";
   const origin = bi(item.origin);
   const destination = bi(item.destination);
@@ -69,7 +48,9 @@ function PassEvent({ item, locale, t, format }: {
   const locationParts = location.split(/[→\u279c]/).map(normalize).filter(Boolean);
   const routeText = normalize(`${origin} ${destination}`);
   const locationRepeated = hasEndpoints && locationParts.length > 0 && locationParts.every((part) => routeText.includes(part));
-  const metadata = [location && !locationRepeated ? location : "", item.flight_number].filter(Boolean);
+  const service = rail ? "" : item.flight_number;
+  const metadata = [location && !locationRepeated ? location : "",
+    service && !title.toUpperCase().includes(service.toUpperCase()) ? service : ""].filter(Boolean);
   const details = [
     item.kind === "stay" && item.time ? `${t("tripPassEarliestCheckin")} ${item.time}` : "",
     item.kind === "stay" && (item.end_date || item.end_time)
@@ -79,14 +60,14 @@ function PassEvent({ item, locale, t, format }: {
     bi(item.notes),
   ].filter(Boolean);
   const timeLabel = item.kind === "stay" ? (format(item.date) ? t("tripPassTonight") : "")
-    : hasRoute ? t("tripPassTransitShort") : item.time || "";
+    : hasRoute ? t(rail || item.flight_number ? kind : "tripPassTransitShort") : item.time || "";
 
   return (
     <article className="guest-trip-event">
       <div className="guest-trip-time"><strong>{timeLabel}</strong></div>
       <div className="guest-trip-event-main">
         <div className="guest-trip-event-top">
-          {owners && <span className="guest-trip-tag">{owners}</span>}
+          {showTravelers && owners && <span className="guest-trip-tag">{owners}</span>}
           {titleMatchesRoute ? <strong>{route}</strong> : <strong>{title}</strong>}
           {(item.kind !== "transit" || !hasRoute) && <span className="guest-trip-tag">{t(kind)}</span>}
         </div>
@@ -112,14 +93,22 @@ export function GuestTripView({ token, t, locale, theme, toggleLang, toggleTheme
   const [copyFeedback, setCopyFeedback] = useState<"tripPassCopied" | "actionFailed" | "">("");
   const [filter, setFilter] = useState("all");
   const [selectedDay, setSelectedDay] = useState("");
-  useEffect(() => {
+  const { attempt, retry } = useGuestRefresh();
+  useLayoutEffect(() => {
+    setFilter("all"); setSelectedDay("");
+  }, [token]);
+  useLayoutEffect(() => {
     let active = true;
-    setPass(null); setUnavailable(!token); setFilter("all"); setSelectedDay("");
+    setPass(null); setUnavailable(!token);
     if (token) api<TripPass>(`/api/public/trip/${encodeURIComponent(token)}`)
-      .then((data) => { if (active) setPass(data); })
+      .then((data) => {
+        if (!active) return;
+        setPass(data);
+        setFilter(current => data.travelers?.some(person => person.id === current) ? current : "all");
+      })
       .catch(() => { if (active) setUnavailable(true); });
     return () => { active = false; };
-  }, [token]);
+  }, [token, attempt]);
   useEffect(() => {
     let states: [HTMLDetailsElement, boolean][] = [];
     const before = () => { states = Array.from(document.querySelectorAll<HTMLDetailsElement>(".guest-trip-details")).map((element) => [element, element.open]); states.forEach(([element]) => { element.open = true; }); };
@@ -204,6 +193,7 @@ export function GuestTripView({ token, t, locale, theme, toggleLang, toggleTheme
             {!!travelers.length && <p className="guest-trip-legend">{t("tripPassRangeHelp")}</p>}
             <span className="muted small" aria-live="polite">{copyFeedback && t(copyFeedback)}</span>
           </> : <h1 role="status">{t(unavailable || !token ? "tripPassUnavailable" : "tripPassLoading")}</h1>}
+          {unavailable && token && <button className="btn" type="button" onClick={retry}>{t("entryRefresh")}</button>}
         </section>
         {trip && <>
           <div className="guest-trip-nav">
@@ -240,7 +230,7 @@ export function GuestTripView({ token, t, locale, theme, toggleLang, toggleTheme
             {orderedDays.map(([day, items], index) => (
               <section className="guest-trip-day" id={`pass-day-${index}`} key={day || "undated"}>
                 <h3>{format(day) ? <time dateTime={day}>{longDate(day, locale)}</time> : t("tripPassUndated")}</h3>
-                {items.map((item, itemIndex) => <PassEvent key={itemIndex} item={item} locale={locale} t={t} format={format} />)}
+                {items.map((item, itemIndex) => <PassEvent key={itemIndex} item={item} showTravelers={travelers.length > 1} locale={locale} t={t} format={format} />)}
               </section>
             ))}
           </section>

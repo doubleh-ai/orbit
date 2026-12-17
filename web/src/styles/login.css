@@ -77,25 +77,6 @@ html[data-skin="minimal"] .login-shell .ios-status-cap {
   min-width: 0;
 }
 
-.login-topbar-logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 12px;
-  display: grid;
-  place-items: center;
-  background: rgba(255, 255, 255, 0.88);
-  border: 1.5px solid rgba(47, 122, 98, 0.22);
-  color: var(--accent);
-  box-shadow: 0 4px 12px rgba(47, 122, 98, 0.1);
-  flex: none;
-}
-
-html.dark .login-topbar-logo {
-  background: rgba(28, 40, 35, 0.85);
-  border-color: rgba(138, 198, 166, 0.3);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
-}
-
 .login-topbar-word {
   font-family: var(--serif);
   font-size: 18px;
@@ -613,27 +594,17 @@ html.dark .login-form-pane input:focus {
   min-height: 45px;
   padding: 0 18px;
   border: 0;
-  border-radius: 14px;
+  border-radius: 9px;
   font-size: 14px;
   font-weight: 650;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  background: linear-gradient(180deg, #38886e 0%, #2a6c56 100%);
+  background: #2e725b;
   color: #ffffff;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    0 8px 20px rgba(47, 122, 98, 0.24);
+  box-shadow: 0 4px 9px rgba(45,112,91,.16);
   transition: transform 0.18s var(--spring), box-shadow 0.18s ease, filter 0.18s ease;
-}
-
-html.dark .login-submit {
-  background: linear-gradient(180deg, #a2dec0 0%, #7ec09e 100%);
-  color: #0e1d16;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.45),
-    0 8px 22px rgba(110, 188, 150, 0.24);
 }
 
 .login-submit:hover:not(:disabled) {
@@ -903,24 +874,6 @@ html.dark .login-submit {
   html[data-ios-standalone="true"] .login-pet-stage { height: 74px; }
   html[data-ios-standalone="true"] .login-stage-card { gap: 8px; padding: 10px 12px; }
 }
-html[data-skin="minimal"] .login-shell {
-  background: var(--bg);
-}
-html[data-skin="minimal"] .login-stage-card {
-  max-width: 440px;
-  grid-template-columns: minmax(0, 1fr);
-  padding: 28px 26px;
-  border-radius: 12px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-raised);
-}
-html[data-skin="minimal"] .login-topbar-logo {
-  border-radius: 8px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  box-shadow: none;
-}
 html[data-skin="minimal"] .login-topbar-badge {
   border-radius: 6px;
   background: var(--bg2);
@@ -991,19 +944,34 @@ html.dark .login-shell {
   --login-panel: #1c2922; --login-soft: #283d30;
   background: linear-gradient(145deg, #111a15, #19251d);
 }
+/* The login form follows the same graphite/stone palette as the workspace. */
+html[data-skin="minimal"] .login-shell {
+  --login-ink: var(--text); --login-muted: var(--text2); --login-line: var(--border);
+  --login-panel: var(--surface); --login-soft: var(--bg2);
+  background: var(--bg);
+}
+html[data-skin="minimal"] .login-topbar-word,
+html[data-skin="minimal"] .login-form-pane h1 {
+  font-family: var(--font);
+  letter-spacing: -.03em;
+}
+html[data-skin="minimal"] .login-form-pane input::placeholder { opacity: 1; }
+html[data-skin="minimal"] .login-skin-btn { border-radius: var(--r); }
 .login-topbar { width: 100%; max-width: 1120px; min-height: 78px; flex: none; padding: max(12px, var(--safe-top-ui)) max(28px, var(--safe-right)) 8px max(28px, var(--safe-left)); }
-.login-topbar-logo, html[data-skin="minimal"] .login-topbar-logo { width: 37px; height: 37px; border: 0; background: transparent; box-shadow: none; overflow: hidden; border-radius: 10px; }
-.login-topbar-logo .orbit-mark { width: 100%; height: 100%; }
+.login-topbar-logo { display: grid; place-items: center; width: 37px; height: 37px; flex: none; }
 .login-topbar-word { color: var(--login-ink); font: 700 22px/1 Georgia, serif; letter-spacing: -.04em; }
 .login-topbar-word small { display: block; margin-top: 3px; color: var(--login-muted); font: 600 8px/1 -apple-system, sans-serif; letter-spacing: .17em; }
 .login-stage-main { min-height: 0; flex: 1 0 auto; justify-content: center; padding: 12px max(24px, var(--safe-right)) max(22px, var(--safe-bottom)) max(24px, var(--safe-left)); }
-.login-stage-card, html[data-skin="minimal"] .login-stage-card {
+.login-stage-card {
   width: 100%; max-width: 760px; min-height: 390px; grid-template-columns: minmax(0, 1fr) minmax(0, 315px);
   gap: 0; padding: 0; overflow: hidden; border-radius: 22px; border: 1px solid var(--login-line);
   background: var(--login-panel); box-shadow: 0 22px 65px rgba(50,75,57,.09), 0 2px 8px rgba(50,75,57,.04); animation: none; backdrop-filter: none;
 }
 html.dark .login-stage-card { background: var(--login-panel); border-color: var(--login-line); box-shadow: 0 22px 65px rgba(0,0,0,.28); }
-html[data-skin="minimal"] .login-stage-card { max-width: 440px; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+html[data-skin="minimal"] .login-stage-card {
+  max-width: 440px; grid-template-columns: minmax(0, 1fr); min-height: 0;
+  border-radius: 12px; box-shadow: var(--shadow-raised);
+}
 .login-form-pane { padding: 38px 42px 35px; display: block; min-width: 0; color: var(--login-ink); }
 .login-card-head { margin: 0 0 26px; display: block; }
 .login-form-pane h1 { color: var(--login-ink); font: 700 30px/1.3 Georgia, "Songti SC", serif; letter-spacing: -.04em; margin: 0; }
@@ -1014,7 +982,6 @@ html[data-skin="minimal"] .login-stage-card { max-width: 440px; grid-template-co
 .login-form-pane input::placeholder { color: var(--login-muted); opacity: .75; }
 .login-password input { padding-right: 48px; }
 .login-password-toggle { color: var(--login-muted); }
-.login-submit, html.dark .login-submit { height: 44px; border-radius: 9px; color: #fff; background: #2e725b; box-shadow: 0 4px 9px rgba(45,112,91,.16); }
 .login-alt { margin-top: 16px; gap: 10px; justify-content: space-between; }
 .login-mode-link { font-size: 12px; font-weight: 600; }
 .login-demo-btn { min-height: 36px; border-radius: 8px; font-size: 12px; }
@@ -1045,7 +1012,7 @@ html.dark .login-companion-pane { background: linear-gradient(155deg,#233c2e,#25
 .login-crew-dialog .login-cast-btn[data-active="true"] { background: var(--login-soft); color: var(--accent); }
 @media (max-width: 600px) {
   .login-topbar { min-height: 62px; padding: max(10px, var(--safe-top-ui)) max(14px, var(--safe-right)) 6px max(14px, var(--safe-left)); }
-  .login-topbar-logo, html[data-skin="minimal"] .login-topbar-logo { width: 33px; height: 33px; }
+  .login-topbar-logo { width: 33px; height: 33px; }
   .login-topbar-word { font-size: 19px; }
   .login-topbar-controls { gap: 4px; }
   .login-pill-seg { padding: 2px; }

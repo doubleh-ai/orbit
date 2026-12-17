@@ -9,6 +9,7 @@ export type TzState = "work" | "evening" | "quiet";
 export interface TzSnap { tz: string; city: string; city_name?: Bi; offset: string; local_time: string; date: string; state: TzState }
 export interface Member { username: string; display_name: string; role: "owner" | "editor" | "viewer"; timezone: TzSnap }
 export interface TripTraveler {
+  guest_id?: string;
   username: string;
   display_name: string;
   role: string;
@@ -36,6 +37,7 @@ export interface ProjectUpdate {
   created_at: number;
 }
 export interface ProjectShareConfig {
+  version: string;
   enabled: boolean;
   token: string;
   has_passcode: boolean;
@@ -44,6 +46,7 @@ export interface ProjectShareConfig {
   show_metrics: boolean;
 }
 export interface Project {
+  members_version?: string;
   version?: string;
   id: number; slug: string; domain: "work" | "trip" | "life"; name: Bi; description: Bi;
   visibility: "private" | "shared"; cycle: string; timezone: string; start_date: string; end_date: string;
@@ -59,6 +62,7 @@ export interface Project {
   share?: ProjectShareConfig;
 }
 export interface Task {
+  next_block?: ScheduleSlot & { id: number };
   id: number; project_id: number | null; milestone_id?: number | null; title: Bi; status: "backlog" | "in_progress" | "review" | "done";
   priority: "P0" | "P1" | "P2"; assignee_kind: "human" | "agent" | "cowork"; assignee: string;
   appetite_blocks: number; due_date: string; artifact: Bi | null; is_milestone: boolean;
@@ -85,6 +89,9 @@ export interface TripLinkedDoc {
   file_url: string;
 }
 export interface TripItem {
+  transport_mode?: "rail";
+  entry_flight_eligible?: boolean;
+  mail_flight_code?: string;
   version?: string;
   id: number; project_id: number; day: number; end_day?: number; kind: "transit" | "stay" | "activity" | "checklist";
   start: string; end: string; origin_tz: string; dest_tz: string; day_offset: number; badge: string;
@@ -176,6 +183,8 @@ export interface RecoverableTripAttachment {
 }
 
 export interface TripHubState {
+  vault_scope?: Record<DocumentVisibility, string>;
+  vault_auto_sync?: boolean;
   recoverable_attachments?: RecoverableTripAttachment[];
   project_id: number;
   documents: TripDocument[];
@@ -186,6 +195,7 @@ export interface TripHubState {
   can_manage_coop: boolean;
 }
 export interface PublicTripCoopItem {
+  transport_mode?: "rail";
   id: number;
   location_note?: Bi;
   address?: string;
@@ -206,6 +216,7 @@ export interface PublicTripCoopItem {
 export interface TripConvergenceHint {
   day: number;
   kind: "meetup" | "split";
+  last_arrival_at?: number;
   location_code: string;
   location_name: Bi;
   wait_min: number;
@@ -232,6 +243,7 @@ export interface PublicTripCoopData {
     end_date: string;
     members: { username: string; display_name: string; role: string }[];
     travelers?: TripTraveler[];
+    roster_token?: string;
   };
   items?: PublicTripCoopItem[];
   convergences?: TripConvergenceHint[];
@@ -240,10 +252,13 @@ export interface PublicTripCoopData {
   memo?: TripMemo;
 }
 export interface Block {
+  edit_version?: string;
   is_sample?: boolean;
   id: number; date?: string; start: string; end: string; task_id?: number | null; title: Bi; track: "human" | "agent";
   kind: "focus" | "meeting" | "external_cal" | "agent_duty" | "trip"; source: string; agent: string; conflict: boolean;
+  local_conflict?: boolean;
   trip_id?: number; trip_item_id?: number; badge?: string; local_hint?: string;
+  transport_mode?: "rail";
   transit?: { departure: string; arrival: string | null };
 }
 export interface WeekTripBanner {
@@ -263,11 +278,25 @@ export interface FocusSession {
   planned_min: number; actual_min: number; status: "completed" | "cancelled";
   started_at: string; ended_at: string; created_at: string;
 }
+export interface FocusClock {
+  revision: number;
+  active: {
+    id: string; title: string; planned_min: number; block_id: number | null; task_id: number | null;
+    running: boolean; remaining_ms: number; as_of_ms: number;
+  } | null;
+  received_ms?: number;
+}
 export interface FocusSummary { today_focus_min: number; week_focus_min: number; recent_sessions: FocusSession[] }
 export interface Followup {
   id: number; title: Bi; detail: Bi; agent: string; kind: string;
+  expense?: {
+    origin: number; last_message_id: number; entry_id?: number; label: string; amount: number; currency: string;
+    headcount?: number; participant_names?: string[]; can_split: boolean; needs_members: boolean;
+    reminder?: { title: string; at: string; timezone: string };
+  };
   expense_scope?: { mode: Message["mode"]; target: string; cabin: Cabin; project_id: number | null; ledger_id: number | null };
-  status: "waiting" | "done" | "cancelled" | "failed"; check_at: number | null; version: number;
+  status: "waiting" | "paused" | "done" | "cancelled" | "failed"; check_at: number | null; version: number;
+  description?: Bi; note?: string; summary_only?: boolean; notice_id?: number;
   choices: { value: string; label: Bi }[];
   message_id?: number;
   updated_at?: number;
@@ -277,7 +306,14 @@ export interface Followup {
   ledger_id?: number;
   stale?: boolean;
 }
+export interface ScheduleSlot { date: string; start: string; end: string }
 export interface TriageItem {
+  meeting_reply?: MeetingWindow & { ref: string; username: string; title: string; note?: string; peer?: MeetingWindow };
+  reschedulable?: boolean;
+  conflict_block?: { id: number; date: string; start: string; end: string };
+  scheduled_block?: { id: number; date: string };
+  check_day?: string;
+  slot_reason?: "unchecked" | "past" | "capacity" | "occupied" | "scheduled" | "unavailable";
   is_sample?: boolean; stale?: boolean; missed?: boolean; wake_on_focus?: boolean; wake_at?: number | null; snooze_count?: number;
   task_id?: number | null; old_due?: string; new_due?: string;
   id: number; tier: "action" | "briefing" | "pulse"; agent: string; kind: string; project_id: number | null;
@@ -302,30 +338,39 @@ export interface AutopilotRun {
   title: string; title_zh?: string; title_en?: string; summary: string; summary_zh?: string; summary_en?: string;
   status: "completed" | "undone" | "skipped"; undo_payload: Record<string, unknown>; created_at: string; undone_at: string | null;
 }
-export interface Channel { id: number; provider: string; label: string; enabled: boolean; min_tier: string; respect_focus_dnd: boolean; webhook_url?: string }
-export interface ManifestStep { kind: string; title: string; title_en?: string; start?: string; end?: string; date?: string; [k: string]: unknown }
+export interface Channel { version: string; id: number; provider: string; label: string; enabled: boolean; min_tier: string; respect_focus_dnd: boolean; webhook_url?: string }
+export interface ManifestStep {
+  kind: string; title: string; title_en?: string; start?: string; end?: string; date?: string;
+  connection_warning?: { short_min: number; buffer_min: number; badge: string };
+  [k: string]: unknown;
+}
 export type ChatActionKind = "create_trip" | "create_task" | "update_task" | "move_task" | "create_trip_item" | "update_trip_item" | "delete_trip_item" | "create_trip_todo" | "update_trip_memo" | "add_trip_expense" | "add_ledger_expense" | "create_booking" | "create_block" | "move_block" | "delete_block" | "toggle_habit" | "create_vault_item" | "update_vault_item" | "create_contact" | "save_memory" | "manifest";
-export interface ChatAction { kind: ChatActionKind; title: string; steps?: ManifestStep[]; [k: string]: unknown }
+export interface ChatAction { kind: ChatActionKind; title: string; steps?: ManifestStep[]; booking_trip?: Bi; [k: string]: unknown }
 export interface ChatActionResult {
+  task_focus?: boolean;
+  shift_until?: string;
   type: ChatActionKind; status: "applied" | "queued" | "observed" | "skipped" | "undone"; id?: string | number; title?: string;
 }
 export interface VaultItem {
+  version?: string;
   id: number; kind: "document" | "subscription" | "routine"; title: Bi; expiry_date: string; cadence_days: number;
-  note: Bi; days_left: number; status: "urgent" | "warn" | "ok";
-  amount?: number; currency?: string; billing_cycle?: "once" | "monthly" | "quarterly" | "yearly"; monthly_cny?: number;
+  note: Bi; days_left: number | null; status: "urgent" | "warn" | "ok" | "invalid";
+  amount?: number; currency?: string; billing_cycle?: "once" | "monthly" | "quarterly" | "yearly"; monthly_cny?: number | null;
 }
 export interface HabitLog {
   id: string; habit_id: string; log_date: string; done: number; created_at: string;
 }
 export interface Habit {
+  version?: string;
   id: string; title: string; cadence: "daily" | "weekdays"; target_per_week: number; active: number;
   created_at: string; logs: HabitLog[]; current_streak: number; longest_streak: number;
 }
 export interface JournalEntry {
+  version?: string;
   id: string; entry_date: string; mood: "energized" | "calm" | "focused" | "tired" | "stressed";
   title: string; body: string; source: "manual" | "shutdown"; created_at: string; updated_at: string;
 }
-export interface TripExpenseItem { ledger_id: number | null; entry_id: number | null; owed_cny: Record<string, number>; id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi; can_delete: boolean; beneficiaries?: string[] }
+export interface TripExpenseItem { delete_version?: string; ledger_id: number | null; entry_id: number | null; owed_cny: Record<string, number>; id: number; project_id: number; payer: string; amount: number; currency: string; amount_cny: number; category: string; title: Bi; can_delete: boolean; beneficiaries?: string[] }
 export interface ExpenseSummary { pending_cny?: number; total_cny: number; fair_share_cny: number; paid_cny: Record<string, number>; owed_cny: Record<string, number>; balance_cny: Record<string, number>; settlements: { from_user: string; to_user: string; amount_cny: number }[]; items: TripExpenseItem[]; rates: Record<string, number> }
 export type LedgerKind = "personal" | "shared" | "trip" | "household" | "work" | "debt";
 export type LedgerSplitMode = "equal" | "shares" | "exact" | "reimburse";
@@ -398,6 +443,7 @@ export interface DebtSummary extends DebtAmounts {
   pairs: (DebtAmounts & { debtor_key: string; creditor_key: string })[];
 }
 export interface LedgerBook {
+  members_version?: string;
   id: number;
   owner_id: number;
   project_id: number | null;
@@ -406,6 +452,11 @@ export interface LedgerBook {
   base_currency: string;
   monthly_budget: number;
   month_total_base: number;
+  posted_count?: number;
+  entry_count?: number;
+  history_window?: number;
+  history_version?: string;
+  guest_preview?: { name: Bi; members: string[]; count: number };
   estimated_base?: number;
   pending_base?: number;
   budget_pct: number;
@@ -414,6 +465,7 @@ export interface LedgerBook {
   by_category: Record<string, number>;
   participants: LedgerParticipant[];
   settlements: LedgerSettlement[];
+  settlement_version?: string;
   entries: LedgerEntryItem[];
   share_enabled: boolean;
   share_allow_write: boolean;
@@ -423,6 +475,7 @@ export interface LedgerBook {
   debt_summary?: DebtSummary;
 }
 export interface LedgerDraft {
+  review?: boolean;
   title: string;
   amount: number;
   currency: string;
@@ -439,9 +492,18 @@ export interface FxRatesInfo {
   source: string;
   updated_at: number;
 }
-export interface PublicLedgerData extends LedgerBook {
-  locked?: boolean;
+// This view has no account, project, edit or history identifiers.
+export interface PublicLedgerData extends Pick<LedgerBook, "name" | "kind" | "base_currency" |
+  "total_base" | "share_allow_write" | "debt_summary"> {
+  locked: false;
+  truncated: boolean;
+  confirmed_entry_id?: number;
+  confirmed_payer_key?: string;
   fx_rates?: FxRatesInfo;
+  participants: Pick<LedgerParticipant, "member_key" | "display_name" | "is_virtual" | "net_base">[];
+  entries: (Pick<LedgerEntryItem, "id" | "title" | "entry_type" | "spent_date" | "currency" |
+    "amount" | "amount_base" | "payer_key" | "payer_name" | "beneficiaries" | "splits" |
+    "split_mode" | "allocation_pending" | "refund_of"> & { created_by_label?: string; category?: string })[];
 }
 export interface GeoBbox {
   min_lat: number; max_lat: number; min_lon: number; max_lon: number;
@@ -461,7 +523,10 @@ export interface RouteMapData {
 export interface BookingLink { id: number; token: string; title: Bi; duration_min: number; peer_tz: string; target_date: string }
 export interface IcsSub { id: number; label: string; url: string; last_synced_at: number; imported_count: number }
 export interface LedgerEntry { id: number; agent_slug: string; model: string; mode: string; prompt_tokens: number; completion_tokens: number; cost_cny: number; summary: string; created_at: number }
-export interface NotifLog { id: number; provider: string; title: string; status: string; detail: string; created_at: number }
+export interface NotifLog {
+  id: number; provider: string; title: string; status: string; detail: string; created_at: number;
+  attempts?: number | null; device_label?: string | null;
+}
 export interface TzJump { badge: string; title: Bi; start: string; end: string; origin_tz: string; origin_city: string; origin_offset: string; dest_tz: string; dest_city: string; dest_offset: string }
 export interface BookingDraft {
   date?: string;
@@ -472,6 +537,7 @@ export interface BookingDraft {
   travelers?: string[];
 }
 export interface BookingParseResponse {
+  audience_version?: string;
   draft: BookingDraft;
   drafts?: BookingDraft[];
   engine?: ChatEngineMeta;
@@ -504,6 +570,7 @@ export type ChatEngineMode = "live_gateway" | "local_planner" | "circuit_open" |
 export interface ChatEngineMeta {
   mode: ChatEngineMode; provider: string; label: Bi;
   model?: string; vision_capable?: boolean; reason?: string;
+  model_source?: "reported" | "requested";
 }
 export interface OrbitUiIntent {
   protocol: "orbit.ui_intent.v1";
@@ -519,16 +586,35 @@ export interface TripArchiveCandidate {
   attachment_id: string; project_id: number; project_name: Bi; original_name: string; doc_kind: string; item_ids?: number[];
   archived_doc?: { id: string; project_id: number; title: string; ext: string; file_url: string } | null;
 }
+type MeetingTime = { date: string; start: string; end: string };
+export interface MeetingOffer {
+  username: string; display_name: string; grant_version: string;
+  home_zone: string; peer_zone: string; search_zone: string; unavailable: string | null;
+  slots: (MeetingTime & { peer: MeetingTime; utc_start: number })[];
+  sent?: { title: string; slot_index: number };
+}
+
 export interface Message {
   id: number; mode: "router" | "direct" | "roundtable"; sender: "user" | "agent"; speaker: string;
   speaker_name: Bi; content: Bi; action: ChatAction | null; action_state: "" | "applied" | "undone";
+  schedule_retry?: { date: string; start: string; until: string; duration: number; timezone: string; version: number; scheduled: boolean };
   action_results?: ChatActionResult[];
   attachments?: ChatAttachment[];
   meta?: {
     direct_target?: string;
+    single_agent?: boolean;
+    schedule_continuation?: boolean;
+    delegation?: string;
+    google_day?: { day: string; zone: string; details: boolean };
+    meeting_offer?: MeetingOffer;
+    shared_skill_request?: "previous_memory";
+    scope_project?: number | null;
+    cabin?: Cabin;
+    ledger_id?: number;
     engine?: ChatEngineMeta;
     reply_kind?: string;
     citations?: string[];
+    flight_board?: { number: string; airport: string; direction: "departure" | "arrival"; scheduled: string; revised?: string };
     evidence?: { tool: string; label: string; document_id?: string }[];
     bullets?: string[];
     ui_intents?: OrbitUiIntent[];
@@ -543,7 +629,7 @@ export type ChatStreamPacket =
   | { type: "routed"; seat: string; seats: string[] }
   | { type: "grounded"; history_turns: number }
   | { type: "seat_thinking"; seats: string[] }
-  | { type: "workspace_read" | "web_searching"; seat: string }
+  | { type: "workspace_read" | "web_searching" | "understanding" | "checking_records"; seat: string }
   | { type: "delta"; seat: string; text: string }
   | { type: "seat_message"; seat: string; message: Message }
   | { type: "error"; status: number; detail: string }
@@ -562,6 +648,7 @@ export interface TrashSummary {
 }
 export interface TrashItem {
   id: number;
+  version: string;
   cabin: Cabin;
   entity_kind: string;
   original_id: string;
@@ -571,10 +658,9 @@ export interface TrashItem {
   purge_after: number;
   days_left: number;
 }
-export interface TrashListResponse {
-  retention_days: number;
-  total: number;
-  by_cabin: Record<Cabin, number>;
+export interface TrashListResponse extends TrashSummary {
+  versions: Record<Cabin | "all", string>;
+  retention_options: Record<number, { expires_now: number; version: string }>;
   items: TrashItem[];
 }
 export interface PublicProjectTask {
@@ -588,11 +674,7 @@ export interface PublicProjectTask {
   is_milestone: boolean;
   subtasks_total: number;
   subtasks_done: number;
-  actual_focus_min: number;
-  estimate_min: number;
-  artifact: Bi | null;
-  notes_md?: string;
-  comments?: { author_name: string; body: string; created_at: string }[];
+  comments_count?: number;
 }
 export interface PublicProjectPortalData {
   locked: boolean;
@@ -638,6 +720,7 @@ export interface Shield {
   active: boolean; days_until: number; starts_at?: string; ends_at?: string; departure_tz?: string;
 }
 export interface DelegationSettings {
+  version?: string;
   link_enabled: boolean;
   link_token: string;
   link_path: string;
@@ -647,7 +730,10 @@ export interface DelegationSettings {
   include_trips: boolean;
   allow_propose: boolean;
 }
+export type PeerScheduleTarget = { username: string; version: string; day: string; viewerDay: string };
+
 export interface DelegationGrant {
+  version?: string;
   username: string;
   display_name: string;
   timezone: TzSnap;
@@ -661,7 +747,17 @@ export interface PeerDirectoryEntry {
   display_name: string;
   timezone: TzSnap;
 }
+export interface MeetingWindow {
+  date: string; start: string; end: string; timezone: string;
+}
+export interface MeetingReceipt extends MeetingWindow {
+  ref: string; username: string; title: string; message_id: number | null;
+  peer?: MeetingWindow; can_replace?: boolean;
+  status: "reschedule" | "waiting" | "accepted" | "declined" | "changed" | "withdrawn" | "zone_changed" | "past";
+  mine?: { id: number; date: string }; moved?: boolean; removed?: boolean;
+}
 export interface DelegationState {
+  meetings?: MeetingReceipt[];
   settings: DelegationSettings;
   grants: DelegationGrant[];
   shared_with_me: DelegationGrant[];
@@ -675,6 +771,7 @@ export interface SharedScheduleBlock {
   viewer_start: string;
   viewer_end: string;
   day_delta: number;
+  end_day_delta?: number;
   kind: string;
   title: Bi;
 }
@@ -737,6 +834,7 @@ export interface FriendLinkInfo {
   path: string;
 }
 export interface PlatformFriend {
+  version?: string;
   friendship_id: number;
   contact_id: number | null;
   user_id: number;
@@ -753,6 +851,7 @@ export interface PlatformFriend {
   connected_at: number;
 }
 export interface ExternalContact {
+  version?: string;
   id: number;
   display_name: string;
   handle: string;
@@ -808,6 +907,7 @@ export interface PublicFriendLinkData {
 export interface OrbitState {
   recommendation?: { is_sample?: boolean; title: Bi; reason: Bi; minutes: number; task_id?: number; triage_id?: number; preference?: string } | null;
   followups?: Followup[];
+  briefing_version: string;
   notification_policy?: { summary_only: boolean; urgent: "all" | "travel" | "none" };
   snoozed?: (TriageItem & { wake_at: number | null })[];
   today_schedule?: Block[];
@@ -815,7 +915,9 @@ export interface OrbitState {
   user: UserInfo; today: string; schedule_date: string; version?: string; projects: Project[]; tasks: Task[]; trip_items: TripItem[];
   trip_expenses: Record<number, ExpenseSummary>; schedule: Block[]; tz_jump: TzJump | null; free_slots: Overlap[];
   focus_summary?: FocusSummary;
+  focus_timer?: FocusClock;
   booking_links: BookingLink[]; ics_subscriptions: IcsSub[]; life_vault: VaultItem[];
+  subscription_estimate?: { monthly_cny: number; annual_cny: number; has_fx: boolean; missing_rates: string[] };
   habits: Habit[]; journal_entries: JournalEntry[];
   llm_gateway: ChatEngineMeta; llm_ledger: LedgerEntry[]; notification_logs: NotifLog[];
   capacity: { planned: number; limit: number };

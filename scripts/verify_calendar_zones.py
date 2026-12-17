@@ -56,6 +56,37 @@ def itinerary(client, origin, database):
     return today
 
 
+def check_date_drag(page, view):
+    page.locator(".main-scroll:visible").first.evaluate("el => el.scrollTop = 0")
+    handle = page.locator(".schedule-date-handle:visible")
+    preview = page.locator(".schedule-date-preview")
+    handle.hover()
+    original = handle.inner_text()
+    button = handle.bounding_box()
+    page.mouse.down()
+    try:
+        expect(preview).to_be_visible()
+        start = preview.inner_text()
+        page.mouse.move(button["x"] + button["width"] / 2 + 72, button["y"] + button["height"] / 2)
+        expect(preview).not_to_have_text(start)
+        assert preview.evaluate("""el => {
+            const r = el.getBoundingClientRect();
+            const label = el.querySelector('strong').getBoundingClientRect();
+            const clip = document.querySelector('.main-scroll').getBoundingClientRect();
+            const btn = el.nextElementSibling.getBoundingClientRect();
+            return r.top >= clip.top && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth
+                && label.left >= r.left && label.right <= r.right && label.top >= r.top && label.bottom <= r.bottom
+                && (innerWidth < 640 ? r.bottom <= btn.top : r.top >= btn.top && r.bottom <= btn.bottom);
+        }"""), f"clipped date preview in {view}"
+        capture(page, f"{view}-drag")
+    finally:
+        page.mouse.up()
+    expect(preview).to_have_count(0)
+    expect(handle).not_to_have_text(original)
+    handle.click()
+    expect(handle).to_have_text(original)
+
+
 def compare(page):
     header = page.locator(".tl-head")
     expect(header).to_be_visible()
@@ -124,6 +155,12 @@ def ticket(page, code, start, end, note, local_start, local_end, *, continuation
 def verify(page, origin, today):
     page.clock.set_fixed_time(f"{today}T10:26:00Z")
     page.goto(origin + "/#schedule")
+    expect(page.locator(".tl-wrap")).to_be_visible()
+    if page.viewport_size["width"] >= 640:
+        timeline = page.locator(".tl-wrap").bounding_box()
+        perch = page.locator('.companion-perch[data-hidden="false"]').bounding_box()
+        assert timeline["x"] + timeline["width"] <= perch["x"], "companion overlaps timeline actions"
+    check_date_drag(page, "day")
     compare(page)
     clocks = page.locator(".tl .now > span")
     expect(clocks).to_have_text(["18:26", "19:26"])
@@ -146,6 +183,7 @@ def verify(page, origin, today):
         (2, "month", ".month-mobile-agenda .week-block:visible, .month-cell .month-pill:visible"),
     ):
         tabs.nth(index).click()
+        check_date_drag(page, name)
         item = page.locator(selector).filter(has_text="CA146").first
         expect(item).to_be_visible()
         expect(item).to_contain_text("20:10")
@@ -203,7 +241,7 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome", headless=True)
         try:
-            for width, height in ((390, 844), (1440, 900)):
+            for width, height in ((390, 844), (430, 860), (1120, 860), (1440, 900)):
                 with patch.dict(os.environ, clean, clear=True):
                     origin, process, directory = _start_ephemeral_orbit()
                 try:

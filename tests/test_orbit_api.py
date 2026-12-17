@@ -712,9 +712,9 @@ def test_smart_llm_proxy_routing_and_gemini_normalization(tmp_path, monkeypatch)
 @pytest.mark.parametrize(("environment", "expected"), [
     ({"DEEPSEEK_API_KEY": "deepseek-key"}, ("deepseek", "https://api.deepseek.com/v1", "deepseek-key", "deepseek-chat")),
     ({"OPENAI_API_KEY": "openai-key", "GEMINI_API_KEY": "gemini-key"},
-     ("openai-compatible", "https://api.openai.com/v1", "openai-key", "gpt-4o-mini")),
+     ("openai-compatible", "https://api.openai.com/v1", "openai-key", "gpt-6.3-astra")),
     ({"ORBIT_LLM_API_KEY": "orbit-key", "GEMINI_API_KEY": "gemini-key"},
-     ("openai-compatible", "https://api.openai.com/v1", "orbit-key", "gpt-4o-mini")),
+     ("openai-compatible", "https://api.openai.com/v1", "orbit-key", "gpt-6.3-astra")),
     ({"ORBIT_LLM_PROVIDER": "gemini", "OPENAI_API_KEY": "openai-key", "GEMINI_API_KEY": "gemini-key"},
      ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-key", "gemini-2.5-flash")),
     ({"ORBIT_LLM_BASE_URL": "https://generativelanguage.googleapis.com/v1beta", "OPENAI_API_KEY": "openai-key"},

@@ -8,11 +8,16 @@ import json
 import re
 from datetime import date
 
-from . import llm, travel, trip_hub, trip_document_links
+from . import llm, travel, trip_hub, trip_document_links, trip_status
 
 _DOCUMENT = re.compile(r"存根|凭证|网盘|附件|确认单|上传的|voucher|document|uploaded|\.pdf\b|\.png\b|\.jpe?g\b|\.webp\b", re.I)
 _FLIGHTS = re.compile(r"机票|航班|航段|航程|flight|boarding pass|airline ticket", re.I)
-_FILE_TOKEN = re.compile(r"[a-zA-Z0-9_-]+\.(?:pdf|png|jpe?g|webp)\b|\bIMG[_-][0-9]+", re.I | re.ASCII)
+_FILE_TOKEN = re.compile(
+    r"(?<![@a-z0-9_.-])(?:[a-z0-9_.-]+\.(?:pdf|png|jpe?g|webp)\b|IMG[_-][0-9]+)", re.I | re.ASCII,
+)
+_ACCOUNT = r"(?<![A-Za-z0-9_.@-])(@?[A-Za-z0-9_.-]+)"
+_TAG = re.compile(r"(?<![A-Za-z0-9_.@-])@([A-Za-z0-9_.-]+)")
+_COMMON_WORDS = {"she", "he", "i", "you", "who", "my", "her", "his", "the", "that", "was", "all"}
 _LIST = re.compile(r"哪些|哪几|列出|列一下|有几|有什么|有哪些|\blist\b|which (?:files|documents)|what (?:files|documents)", re.I)
 _ADD = re.compile(r"添加|录入|导入|加入|加到|加进|补录|补上|补齐|关联|挂到|挂上|排进|排入|记入|登记|\b(?:add|import|link|attach|schedule|record|insert)\b", re.I)
 _NO_WRITE = re.compile(
@@ -22,11 +27,10 @@ _NO_WRITE = re.compile(
     r"read[- ]only|only (?:show|read|check)|how (?:do|can) I)\b", re.I,
 )
 _UPLOADER = re.compile(
-    r"(?:(@?[A-Za-z][A-Za-z0-9_.-]*)\s*(?:上传|提供)(?:的|过))|"
-    r"(?:uploaded by\s+(@?[\w.-]+))|(?:(@?[A-Za-z][A-Za-z0-9_.-]*)\s+uploaded\b)", re.I,
+    rf"{_ACCOUNT}\s*(?:上传|提供)(?:的|过)|\buploaded\s+by\s+(@?[\w.-]+)|{_ACCOUNT}\s+uploaded\b(?!\s+by\b)", re.I,
 )
 _POSSESSIVE_DOC = re.compile(
-    r"(@?[A-Za-z][A-Za-z0-9_.-]*)\s*(?:的|['’]s\s+)(?:机票)?(?:凭证|存根|附件|files?|tickets?|vouchers?)", re.I,
+    rf"{_ACCOUNT}\s*(?:的|['’]s\s+)(?:机票)?(?:凭证|存根|附件|files?|tickets?|vouchers?)", re.I,
 )
 _FILE_LIST = re.compile(
     r"(?:列出|哪几|哪些|列一下).{0,20}(?:凭证|存根|附件)\s*[？?。.！!]?\s*$|"
@@ -60,10 +64,27 @@ def _roster(db, trip):
 
 
 def _mentions(text, label):
-    if not label:
+    if not label or label.casefold() in _COMMON_WORDS or not any(ch.isalnum() for ch in label):
         return False
-    # Short Latin display names (including “B”) can adjoin Chinese text.
-    return bool(re.search(r"(?<![a-zA-Z0-9_])" + re.escape(label) + r"(?![a-zA-Z0-9_])", text, re.I))
+    # Short names can adjoin Chinese text. Never match a fragment of another account.
+    return bool(re.search(r"(?<![a-zA-Z0-9_.@-])" + re.escape(label) + r"(?![a-zA-Z0-9_.-])", text, re.I))
+
+
+def _named_people(token, roster):
+    label = token.removeprefix("@").casefold()
+    return [row for row in roster if label == row["username"].casefold()
+            or (not token.startswith("@") and label == row["display_name"].casefold())]
+
+
+def passenger_keys(labels, roster):
+    """A printed passenger field must identify one person, never a substring or a namesake."""
+    keys = set()
+    for label in labels:
+        matches = _named_people(label.strip(), roster)
+        if len(matches) != 1:
+            return set()
+        keys.add(matches[0]["username"])
+    return keys
 
 
 def _candidates(db, uid, pid, page, text, uploader):
@@ -123,6 +144,8 @@ def _normalize_flight(raw, trip):
     departure = _flight_date(raw.get("date"), trip)
     if not badge or not departure or not _CLOCK.fullmatch(str(raw.get("start_time", ""))):
         return None
+    if trip_status.is_rail(raw):
+        return None
     origin = str(raw.get("origin_code", "")).strip().upper()
     dest = str(raw.get("dest_code", "")).strip().upper()
     if origin == dest or not all(re.fullmatch("[A-Z]{3}", code) for code in (origin, dest)):
@@ -152,6 +175,8 @@ def text_flights(text, trip):
                          re.search(r"departure|出发|起飞", line, re.I)):
                 section_day = hint
             continue
+        if travel.is_rail_transit(line, badge=codes[0][0]):
+            continue
         airports = travel._extract_ordered_airports(line)
         clocks = [f"{int(h):02d}:{m}" for h, m in _CLOCK.findall(line)]
         if len(codes) != 1 or len(airports) != 2 or not clocks:
@@ -160,7 +185,7 @@ def text_flights(text, trip):
             "kind": "flight", "badge": codes[0][0], "date": hint or section_day,
             "origin_code": airports[0][0], "dest_code": airports[1][0],
             "start_time": clocks[0], "end_time": clocks[1] if len(clocks) > 1 else "",
-            "day_offset": int(bool(re.search(r"\+1|次日|next day", line, re.I))),
+            "day_offset": travel.printed_day_offset(line),
         }, trip)
         if draft:
             flights.append({**draft, "engine": "rules-text"})
@@ -186,7 +211,7 @@ def _extract_flights(db, uid, project, doc):
         return flights
 
     agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug='roam'", (uid,)).fetchone()
-    config = llm._live_config(db, uid, agent)
+    config = llm.feature_config(db, uid, agent)
     if not config:
         return flights
     instruction = (
@@ -205,13 +230,16 @@ def _extract_flights(db, uid, project, doc):
         return flights
     content, usage = result
     llm.record_usage(db, uid, "roam", usage["model"], "booking_vision" if images else "booking_parse",
-                     usage["prompt_tokens"], usage["completion_tokens"], "Trip voucher lookup")
+                     usage["prompt_tokens"], usage["completion_tokens"], "Trip voucher lookup",
+                     requested_model=usage.get("requested_model", ""))
     rows = llm._extract_booking_list(content)
     live = [flight for row in rows[:12] if (flight := _normalize_flight(row, project))]
     return travel.distinct_booking_drafts([*live, *flights])[:12]
 
 
 def compatible_flight_route(row, draft):
+    if trip_status.is_rail(row) or trip_status.is_rail(draft):
+        return False
     existing = travel._extract_ordered_airports(row["title_zh"])
     origin, dest = draft.get("origin_code"), draft.get("dest_code")
     requested = [origin, dest] if origin and dest else [
@@ -224,10 +252,11 @@ def compatible_flight_route(row, draft):
 
 def match_existing_flights(db, project, evidence, traveler):
     """Link only a unique matching leg on the known traveler's track."""
-    traveler = travel.normalize_traveler_id(traveler)
     roster = _roster(db, project)
-    if not traveler or traveler not in {member["username"] for member in roster}:
+    selected = travel.selected_travelers([traveler], {member["username"] for member in roster})
+    if not selected:
         return {}
+    traveler = selected[0]
     matched = {}
     for raw in evidence:
         if not isinstance(raw, dict):
@@ -240,7 +269,7 @@ def match_existing_flights(db, project, evidence, traveler):
             continue
         candidates = []
         for row in db.execute(
-            "SELECT id,travelers_json,title_zh FROM trip_items WHERE project_id=? AND kind='transit' "
+            "SELECT id,travelers_json,title_zh,title_en,meta_zh,code_badge FROM trip_items WHERE project_id=? AND kind='transit' "
             "AND day_index=? AND start_time=? AND replace(upper(code_badge),' ','')=?",
             (project["id"], day[1], draft["start_time"], draft["badge"]),
         ):
@@ -257,6 +286,7 @@ def _source_match(db, uid, project_id, action):
     traveler = action.get("_source_traveler")
     roster = _roster(db, trip) if trip else []
     if (not trip or trip["viewer_role"] not in {"editor", "owner"} or action.get("trip_id") != project_id
+            or action.get("_source_members_version") != trip["members_version"]
             or action.get("type") != "create_trip_item" or action.get("kind") != "flight"
             or not traveler or traveler not in {member["username"] for member in roster}
             or action.get("travelers") != [traveler]
@@ -269,7 +299,7 @@ def _source_match(db, uid, project_id, action):
     matches = []
     conflicting_route = False
     for item in db.execute(
-        "SELECT id,travelers_json,start_time,title_zh FROM trip_items WHERE project_id=? AND kind='transit' AND day_index=? "
+        "SELECT id,travelers_json,start_time,title_zh,title_en,meta_zh,code_badge FROM trip_items WHERE project_id=? AND kind='transit' AND day_index=? "
         "AND replace(upper(code_badge),' ','')=?", (project_id, day[1], "".join(badge.groups()).upper()),
     ):
         if travel.item_applies_to_traveler(dict(item), traveler) and (
@@ -301,7 +331,7 @@ def source_duplicate_item_id(db, project_id, uid, action):
     return _source_match(db, uid, project_id, action)[1]
 
 
-def _pending_flights(db, uid, project_id, doc_id, traveler):
+def _pending_flights(db, uid, project_id, doc_id, traveler, members_version):
     rows = db.execute(
         "SELECT action_json FROM agent_messages WHERE user_id=? AND project_id=? AND sender_kind='agent' "
         "AND action_state='' AND instr(action_json,?)>0 ORDER BY id DESC LIMIT 32", (uid, project_id, doc_id),
@@ -314,7 +344,8 @@ def _pending_flights(db, uid, project_id, doc_id, traveler):
             continue
         for entry in plan.get("queued", []):
             action = entry.get("action", {})
-            if action.get("_source_document_id") == doc_id and action.get("_source_traveler") == traveler:
+            if (action.get("_source_document_id") == doc_id and action.get("_source_traveler") == traveler
+                    and action.get("_source_members_version") == members_version):
                 keys.add((action.get("badge"), action.get("date"), action.get("start_time")))
     return keys
 
@@ -324,9 +355,14 @@ def available_proposals(db, uid, project_id, actions):
     if not actions:
         return []
     first = actions[0]
-    pending = _pending_flights(db, uid, project_id, first["_source_document_id"], first["_source_traveler"])
+    pending = _pending_flights(db, uid, project_id, first["_source_document_id"], first["_source_traveler"],
+                               first["_source_members_version"])
     return [a for a in actions if (a["badge"], a["date"], a["start_time"]) not in pending
             and source_action_status(db, uid, project_id, a) in {"valid", "link"}]
+
+
+def read_only_request(text):
+    return bool(_NO_WRITE.search(text))
 
 
 def prepare_document_turn(db, user, project_id, page, text, lang, *, on_stage=None):
@@ -341,6 +377,14 @@ def prepare_document_turn(db, user, project_id, page, text, lang, *, on_stage=No
     if re.search(r"(?:怎么|如何|how (?:do|can|to)).{0,14}(上传|upload|使用网盘)|(?:能做什么|有什么功能|what can you do)", text, re.I):
         return None
 
+    # A pasted confirmation can carry its own itinerary. The word 确认单
+    # alone should not force a search of stored documents.
+    if ("确认单" in text and not in_vault and not _DOCUMENT.search(text.replace("确认单", ""))
+            and not _FILE_TOKEN.search(text) and not _LIST.search(text)
+            and len(travel._extract_ordered_airports(text)) >= 2
+            and travel.parse_bookings_local(text, require_all=True)):
+        return None
+
     if on_stage is not None:
         on_stage("workspace_read")
     en = lang == "en"
@@ -353,20 +397,33 @@ def prepare_document_turn(db, user, project_id, page, text, lang, *, on_stage=No
         return answer("当前无法访问这个行程的凭证网盘。", "This trip’s voucher vault is unavailable.")
     roster = _roster(db, trip)
     names_text = _FILE_TOKEN.sub(" ", text)
-    named = [row for row in roster if any(_mentions(names_text, row[key]) for key in ("username", "display_name"))]
+    # Resolve an @account only as an account. A display name or another
+    # traveler's selected page must never take its place.
+    tags = {token.lower() for token in _TAG.findall(names_text)}
+    if tags - {row["username"] for row in roster}:
+        return answer("这个行程里找不到指定的账号，请核对同行人。", "That account is not on this trip. Check the traveler.")
+    plain_text = _TAG.sub(" ", names_text)
+    named = [row for row in roster if row["username"] in tags]
+    for row in roster:
+        for key in ("username", "display_name"):
+            if not _mentions(plain_text, row[key]):
+                continue
+            if len(_named_people(row[key], roster)) > 1:
+                return answer("有多位同行人使用这个名字，请用 @账号 指定。", "Several travelers share this name. Specify an @account.")
+            if row not in named:
+                named.append(row)
+            break
     uploader = None
     explicit = _UPLOADER.search(names_text) or _POSSESSIVE_DOC.search(names_text)
     if not explicit and re.search(r"[他她](?:之前|刚刚|已经)?上传", names_text):
-        explicit = re.search(r"(?<![A-Za-z0-9_])(@?[A-Za-z][A-Za-z0-9_.-]*)\s*(?:不是|不跟|没有|跟我|和我)", names_text)
+        explicit = re.search(rf"{_ACCOUNT}\s*(?:不是|不跟|没有|跟我|和我)", names_text)
     if explicit:
         token = next(value for value in explicit.groups() if value)
-        label = token.lstrip("@").casefold()
-        if label not in {"she", "he", "i", "you", "who", "my", "her", "his", "the", "that", "was"}:
-            uploaders = [r for r in roster if label == r["username"].casefold()
-                         or (not token.startswith("@") and label == r["display_name"].casefold())]
+        if token.casefold() not in _COMMON_WORDS:
+            uploaders = _named_people(token, roster)
             if len(uploaders) > 1:
                 return answer("有多位同行人使用这个名字，请指定上传账号。", "Several travelers use that name. Please specify the uploader’s account.")
-            uploader = uploaders[0] if uploaders else {"username": label}
+            uploader = uploaders[0] if uploaders else {"username": token.removeprefix("@").casefold()}
             if len(named) > 1:
                 named = [row for row in named if row != uploader]
     if not uploader:
@@ -391,7 +448,7 @@ def prepare_document_turn(db, user, project_id, page, text, lang, *, on_stage=No
     if len(named) > 1:
         return answer("请分别指定凭证上传人和要添加航班的乘客。", "Please specify the uploader and the passenger separately.")
     selected = page.get("traveler")
-    if selected and selected != "all" and not any(row["username"] == selected for row in roster):
+    if selected and not any(row["username"] == selected for row in roster):
         return answer("当前选中的同行人已变更，请重新选择。", "The selected traveler has changed. Please select them again.")
     person = next(iter(named), None)
     self_person = next((r for r in roster if r["username"] == user["username"]), None)
@@ -440,7 +497,7 @@ def prepare_document_turn(db, user, project_id, page, text, lang, *, on_stage=No
                       f"I found {filename}, but could not verify the flight number, date, airports and departure time. Please check the original or provide the missing details.")
     summaries = [f"{f['badge']} · {f['date']} {f['start_time']} · {f['title_en' if en else 'title_zh']}" for f in flights]
     details = "\n".join(summaries)
-    if not _ADD.search(text) or _NO_WRITE.search(text):
+    if not _ADD.search(text) or read_only_request(text):
         return answer(f"从 {filename} 读到以下航段：\n{details}", f"Flight details from {filename}:\n{details}")
     if trip["viewer_role"] == "viewer":
         return answer(f"{filename} 的航段如下。当前账号对此行程只有查看权限。\n{details}",
@@ -450,9 +507,12 @@ def prepare_document_turn(db, user, project_id, page, text, lang, *, on_stage=No
     if not person:
         return answer(f"从 {filename} 读到了航段。请指定乘客。\n{details}", f"I found flights in {filename}. Which traveler are they for?\n{details}")
     traveler = person["username"]
+    passenger = person["display_name"]
+    if len(_named_people(passenger, roster)) > 1:
+        passenger = f"{passenger} (@{traveler})"
     actions = []
     seen = set()
-    pending = _pending_flights(db, uid, project_id, row["id"], traveler)
+    pending = _pending_flights(db, uid, project_id, row["id"], traveler, trip["members_version"])
     pending_match = False
     ambiguous = False
     for f in flights:
@@ -460,6 +520,7 @@ def prepare_document_turn(db, user, project_id, page, text, lang, *, on_stage=No
         candidate = {"type": "create_trip_item", "kind": "flight", "trip_id": project_id,
                      "title": f["title_en" if en else "title_zh"], "travelers": [traveler],
                      "_source_document_id": row["id"], "_source_traveler": traveler,
+                     "_source_members_version": trip["members_version"],
                      **{k: f[k] for k in ("badge", "date", "day_index", "start_time", "end_time", "origin_tz", "dest_tz", "day_offset")}}
         status, existing_id = _source_match(db, uid, project_id, candidate)
         if status == "link":
@@ -482,16 +543,16 @@ def prepare_document_turn(db, user, project_id, page, text, lang, *, on_stage=No
         if pending_match:
             return answer(f"{filename} 的航段已有待确认的提案，可在先前的确认卡中处理。",
                           f"The flights from {filename} already have a pending confirmation card.")
-        return answer(f"{filename} 中可确认的航段已经在 {person['display_name']} 的行程里。", f"The verified flights from {filename} are already on {person['display_name']}’s itinerary.")
+        return answer(f"{filename} 中可确认的航段已经在 {passenger} 的行程里。", f"The verified flights from {filename} are already on {passenger}’s itinerary.")
     if any(a.get("_source_existing_item_id") for a in actions):
         existing = ", ".join(a["badge"] for a in actions if a.get("_source_existing_item_id"))
         new = ", ".join(a["badge"] for a in actions if not a.get("_source_existing_item_id"))
-        zh = f"确认后将 {filename} 关联到 {person['display_name']} 的已有航段 {existing}。"
-        en_text = f"Confirm to link {filename} to the existing flights {existing} for {person['display_name']}."
+        zh = f"确认后将 {filename} 关联到 {passenger} 的已有航段 {existing}。"
+        en_text = f"Confirm to link {filename} to the existing flights {existing} for {passenger}."
         if new:
             zh += f" 同时新增航段 {new}。"
             en_text += f" The new flights {new} will also be added."
         return answer(zh, en_text, actions)
     flight_list = ", ".join(a["badge"] for a in actions)
-    return answer(f"从 {filename} 识别出 {flight_list}。确认后将添加到 {person['display_name']} 的行程。",
-                  f"I found {flight_list} in {filename}. Confirm to add the flights for {person['display_name']}.", actions)
+    return answer(f"从 {filename} 识别出 {flight_list}。确认后将添加到 {passenger} 的行程。",
+                  f"I found {flight_list} in {filename}. Confirm to add the flights for {passenger}.", actions)

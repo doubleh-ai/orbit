@@ -25,18 +25,17 @@ def app(tmp_path, monkeypatch):
     return application
 
 
-def _demo_session(app):
-    client = TestClient(app, base_url="http://localhost")
-    client.__enter__()
-    res = client.post("/api/auth/demo")
-    assert res.status_code == 200
-    csrf = res.json()["csrf"]
-    client.headers.update({"X-Orbit-CSRF": csrf})
-    return client
+@pytest.fixture
+def demo_client(app):
+    with TestClient(app, base_url="http://localhost") as client:
+        res = client.post("/api/auth/demo")
+        assert res.status_code == 200
+        client.headers.update({"X-Orbit-CSRF": res.json()["csrf"]})
+        yield client
 
 
-def test_ledger_autosync_and_bidirectional_trip_sync(app):
-    c = _demo_session(app)
+def test_ledger_autosync_and_bidirectional_trip_sync(demo_client):
+    c = demo_client
     st = c.get("/api/state").json()
     ledgers = st["ledgers"]
     assert len(ledgers) >= 2
@@ -85,8 +84,8 @@ def test_ledger_autosync_and_bidirectional_trip_sync(app):
     assert c.delete(f"/api/ledgers/{tbook['id']}/entries/{entry_id}").status_code == 200
 
 
-def test_ledger_crud_15_currencies_4_split_modes_and_settle_up(app):
-    c = _demo_session(app)
+def test_ledger_crud_15_currencies_4_split_modes_and_settle_up(demo_client):
+    c = demo_client
     # Create a custom shared book with USD base currency
     r = c.post("/api/ledgers", json={
         "name": "Ski Squad 2026",
@@ -177,8 +176,8 @@ def test_ledger_crud_15_currencies_4_split_modes_and_settle_up(app):
     assert c.delete(f"/api/ledgers/{lid}").status_code == 200
 
 
-def test_public_guest_ledger_passcode_and_write_portal(app):
-    c = _demo_session(app)
+def test_public_guest_ledger_passcode_and_write_portal(app, demo_client):
+    c = demo_client
     r = c.post("/api/ledgers", json={"name": "Weekend Cabin", "kind": "shared", "base_currency": "CNY"})
     lid = r.json()["id"]
 
@@ -235,8 +234,8 @@ def test_public_guest_ledger_passcode_and_write_portal(app):
     assert denied.status_code == 403
 
 
-def test_audio_transcribe_endpoint_and_local_ledger_parse(app, monkeypatch):
-    c = _demo_session(app)
+def test_audio_transcribe_endpoint_and_local_ledger_parse(demo_client, monkeypatch):
+    c = demo_client
     st = c.get("/api/state").json()
     lid = st["ledgers"][0]["id"]
 

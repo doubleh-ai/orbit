@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import UTC, datetime
 from types import ModuleType
 import sys
 
@@ -7,7 +7,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from server import app as orbit, config, db, seed, trip_watch
+from server import app as orbit, config, db, seed, trip_calendar, trip_changes, trip_notifications, trip_watch
 from server.security import token_hash
 
 
@@ -117,6 +117,7 @@ def test_kyoto_recalc_google_revocation_apply_undo_and_idempotence(setup, monkey
         assert uid == accounts["arya"] and type(start) is int and end > start
         return busy[0]
     google.cached_busy = cached_busy
+    google.busy_revision = lambda conn, uid: "fixture-grant" if busy[0] is not None else None
     monkeypatch.setitem(sys.modules, "server.google_link", google)
     proposed = watch(arya, base)
     assert proposed["proposal"]["after"]["end"]["at"] == stamp("2030-06-10T19:15:00+09:00")
@@ -147,6 +148,66 @@ def test_kyoto_recalc_google_revocation_apply_undo_and_idempotence(setup, monkey
         assert conn.execute("SELECT COUNT(*) FROM trip_watch_receipts").fetchone()[0] == 2
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_reindex_preserves_arrival_and_saved_plan_but_rebooking_invalidates_them(setup, legacy):
+    client, clock, base, flight, train, _, accounts, pid = setup
+    arya = client("arya")
+    path = create(arya, base, flight, train)
+    report(arya, path, watch(arya, base), "2030-06-10T17:10")
+    option(arya, path, watch(arya, base))
+    saved = arya.post(path + "/apply", json=decision(watch(arya, base)))
+    assert saved.status_code == 200
+    now = datetime.fromtimestamp(clock[0], UTC)
+    with db.get_db() as conn:
+        if legacy:
+            project = conn.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
+            a, b = [trip_changes.item_version(
+                conn.execute("SELECT * FROM trip_items WHERE id=?", (i,)).fetchone(), project
+            ) for i in (flight, train)]
+            conn.execute("UPDATE trip_watches SET report_json=json_set(report_json,'$.source_version',?), "
+                         "option_json=json_set(option_json,'$.connection_version',?)", (a, b))
+            conn.execute("UPDATE trip_watch_receipts SET result_json=json_set(result_json,"
+                         "'$.arrival_version',?,'$.connection_version',?)", (a, b))
+        trip_calendar.ensure_trip_date(conn, pid, "2030-06-09")
+        assert trip_notifications._reported_arrivals(conn, accounts["arya"], now) == {
+            flight: stamp("2030-06-10T17:10:00+09:00")
+        }
+    stable = watch(arya, base)
+    assert stable["report"]["freshness"] == "current"
+    assert stable["connection_gap_min"] == 30 and stable["applied"]["source_changed"] is False
+    assert stable["option"] is None or stable["option"]["state"] == "unneeded"
+    orbit.patch_trip_item(flight, orbit.TripItemPatch(end_time="16:10"), ctx={"user": {"id": accounts["arya"]}})
+    stale = watch(arya, base)
+    assert stale["report"]["freshness"] == "changed"
+    assert stale["applied"]["source_changed"] and stale["connection_state"] == "uncertain"
+    assert stale["connection_gap_min"] == 0
+    with db.get_db() as conn:
+        assert not trip_notifications._reported_arrivals(conn, accounts["arya"], now)
+
+
+@pytest.mark.parametrize("action", ["delete", "reassign", "cancel"])
+def test_invalidated_personal_plan_is_marked_even_if_arrival_no_longer_visible(setup, action):
+    client, _, base, flight, train, _, accounts, pid = setup
+    arya = client("arya")
+    path = create(arya, base, flight, train)
+    report(arya, path, watch(arya, base), "2030-06-10T17:10")
+    option(arya, path, watch(arya, base))
+    submitted = decision(watch(arya, base))
+    saved = arya.post(path + "/apply", json=submitted).json()
+    ctx = {"user": {"id": accounts["arya"]}}
+    if action == "delete":
+        orbit.delete_trip_item(flight, ctx=ctx)
+    elif action == "reassign":
+        orbit.patch_trip_item(flight, orbit.TripItemPatch(travelers=["ben"]), ctx=ctx)
+    else:
+        with db.get_db() as conn:
+            conn.execute("UPDATE projects SET status='Cancelled' WHERE id=?", (pid,))
+    stale = watch(arya, base)
+    assert stale["status"] == "unavailable" and stale["proposal"] is None
+    assert stale["applied"]["source_changed"] is True and stale["last_receipt"] == saved
+    assert not client("ben").get(base).json()["watches"]
+
+
 def test_two_travelers_csrf_scope_and_stale_report_and_proposal(setup):
     client, _, base, flight, train, other, _, _ = setup
     arya, ben, outsider = [client(name) for name in ("arya", "ben", "outsider")]
@@ -172,6 +233,29 @@ def test_two_travelers_csrf_scope_and_stale_report_and_proposal(setup):
         "report_kind": "estimate", "arrival_local": "2030-06-10T17:20",
     }).status_code == 409
     assert watch(ben, base)["report"] is None
+
+
+@pytest.mark.parametrize("action", ["delete", "reassign", "reschedule"])
+def test_trip_edit_withdraws_snoozed_connection_without_waiting_for_tick(setup, action):
+    client, clock, base, flight, train, _, accounts, _ = setup
+    arya = client("arya")
+    path = create(arya, base, flight, train)
+    report(arya, path, watch(arya, base), "2030-06-10T17:10")
+    clock[0] += trip_watch.CHECK_SECONDS
+    assert tick()
+    with db.get_db() as conn:
+        assert conn.execute("UPDATE triage_items SET status='snoozed',wake_at=1 WHERE kind='trip_watch'").rowcount == 1
+    ctx = {"user": {"id": accounts["arya"]}}
+    if action == "delete":
+        orbit.delete_trip_item(train, ctx=ctx)
+    elif action == "reassign":
+        orbit.patch_trip_item(flight, orbit.TripItemPatch(travelers=["ben"]), ctx=ctx)
+    else:
+        orbit.patch_trip_item(train, orbit.TripItemPatch(start_time="18:30", end_time="19:30"), ctx=ctx)
+    with db.get_db() as conn:
+        row, = conn.execute("SELECT status,wake_at FROM triage_items WHERE kind='trip_watch'")
+        assert tuple(row) == ("dismissed", None)
+        assert not conn.execute("SELECT 1 FROM notification_logs").fetchone()
 
 
 def test_tick_deduplicates_pauses_expires_and_has_no_external_queue(setup, monkeypatch):
@@ -266,3 +350,28 @@ def test_actual_arrival_is_distinct_from_stale_estimate(setup):
     result = watch(arya, base)
     assert result["report"]["freshness"] == "current" and result["report"]["kind"] == "arrived"
     assert result["connection_state"] == "missed"
+
+
+def test_same_delay_recurring_after_connection_recovered_gets_one_new_notice(setup):
+    client, clock, base, flight, train, _, accounts, _ = setup
+    arya = client("arya")
+    path = create(arya, base, flight, train)
+
+    def set_arrival(at):
+        report(arya, path, watch(arya, base), "2030-06-10T" + at)
+        clock[0] += trip_watch.CHECK_SECONDS
+        tick()
+        with db.get_db() as conn:
+            return [r[0] for r in conn.execute(
+                "SELECT status FROM triage_items WHERE kind='trip_watch' AND user_id=? ORDER BY id",
+                (accounts["arya"],),
+            )]
+
+    assert set_arrival("17:10") == ["pending"]
+    assert set_arrival("17:10") == ["pending"]
+    assert set_arrival("15:40") == ["dismissed"]
+    assert set_arrival("17:10") == ["dismissed", "pending"]
+    assert set_arrival("17:10") == ["dismissed", "pending"]
+    assert set_arrival("17:20") == ["dismissed", "dismissed", "pending"]
+    # Oscillating estimates during one uninterrupted delay keep exactly one live notice.
+    assert set_arrival("17:10") == ["dismissed", "dismissed", "pending"]

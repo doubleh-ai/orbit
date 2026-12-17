@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.types import Receive, Scope, Send
 
-from . import config, seed
+from . import config, google_link, seed
 from .db import get_db
 from .security import hash_password
 
@@ -48,7 +48,7 @@ DOMESTIC_DIRECT_HOSTS = (
 )
 _LLM_DEFAULT_PROVIDER = "openai-compatible"
 _LLM_NATIVE_GATEWAYS = {
-    _LLM_DEFAULT_PROVIDER: {"base_url": "https://api.openai.com/v1", "env_key": "OPENAI_API_KEY", "model": "gpt-4o-mini"},
+    _LLM_DEFAULT_PROVIDER: {"base_url": "https://api.openai.com/v1", "env_key": "OPENAI_API_KEY", "model": "gpt-6.3-astra"},
     "deepseek": {"base_url": "https://api.deepseek.com/v1", "env_key": "DEEPSEEK_API_KEY", "model": "deepseek-chat"},
     "gemini": {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
                "env_key": "GEMINI_API_KEY", "model": "gemini-2.5-flash"},
@@ -70,6 +70,8 @@ _DISPLAY_MODEL_PREFIX = re.compile(
 
 def normalize_model_id(value: str) -> str:
     cleaned = (value or "").strip()
+    if re.fullmatch(r"(?:gpt[- _]?)?6\.3[- _]+astra", cleaned, re.I):
+        return "gpt-6.3-astra"
     if cleaned and re.search(r"\s", cleaned) and _DISPLAY_MODEL_PREFIX.match(cleaned):
         return re.sub(r"[\s_]+", "-", cleaned).lower()
     return cleaned
@@ -213,12 +215,15 @@ def _native_gateway_provider(base_url: str) -> str | None:
     return None
 
 
+def model_override(value: str) -> str:
+    """Treat legacy routing aliases as inheritance in the editor and the gateway alike."""
+    model = normalize_model_id(value)
+    return "" if model.casefold() in _LOGICAL_SEAT_MODELS else model
+
+
 def resolve_model_for_provider(provider: str, base_url: str, configured_model: str, seat_model: str) -> str:
-    seat_norm = normalize_model_id(seat_model)
-    if seat_norm and seat_norm.casefold() not in _LOGICAL_SEAT_MODELS:
-        return seat_norm
-    model = normalize_model_id(configured_model) or seat_norm
-    if model and model.casefold() not in _LOGICAL_SEAT_MODELS:
+    model = model_override(seat_model) or model_override(configured_model)
+    if model:
         return model
     native = _native_gateway_provider(base_url) if base_url else provider.lower()
     if native == "openai":
@@ -565,19 +570,18 @@ def ops_patch_user(user_id: int, body: OpsUserPatch, principal: str = Depends(re
                 raise HTTPException(422, "cannot demote sole active owner")
         if body.is_active is not None:
             db.execute("UPDATE users SET is_active=? WHERE id=?", (int(body.is_active), user_id))
-            if not body.is_active:
-                db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
             log_ops_action(db, "user_enable" if body.is_active else "user_disable", str(user_id), actor=principal)
         if body.is_owner is not None:
             db.execute("UPDATE users SET is_owner=? WHERE id=?", (int(body.is_owner), user_id))
             log_ops_action(db, "user_role_update", str(user_id), "owner" if body.is_owner else "member", principal)
         if body.new_password is not None:
             db.execute("UPDATE users SET password_hash=? WHERE id=?", (hash_password(body.new_password), user_id))
-            db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
             log_ops_action(db, "user_password_reset", str(user_id), actor=principal)
         if body.revoke_sessions:
-            db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
             log_ops_action(db, "user_sessions_revoke", str(user_id), actor=principal)
+        if body.is_active is False or body.new_password is not None or body.revoke_sessions:
+            db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            google_link.prune_session_access(db, user_id)
     return {"ok": True}
 
 
@@ -674,6 +678,7 @@ def ops_prune_sessions(principal: str = Depends(require_ops)):
     with get_db() as db:
         cur = db.execute("DELETE FROM sessions WHERE expires_at<=?", (now,))
         deleted = cur.rowcount
+        google_link.prune_session_access(db)
         log_ops_action(db, "session_prune", "sessions", str(deleted), principal)
     return {"ok": True, "deleted": deleted}
 

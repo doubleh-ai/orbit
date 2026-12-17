@@ -5,13 +5,36 @@
 .report-controls input { min-width: 0; border-radius: var(--r-sm); padding: 8px; border: 1px solid var(--border); color: var(--text); background: var(--bg2); }
 .report-controls > .ghost { justify-self: start; padding: 0; color: var(--accent); }
 .report-controls a { text-decoration: none; }
+.report-link-actions > .btn { min-height: 36px; }
+@media (max-width: 620px) {
+  .report-controls .report-link-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .report-link-actions > .btn { white-space: normal; min-width: 0; }
+  .report-link-actions > .btn:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .report-controls .btn, .report-shares summary, .report-dialog .statement-actions .btn { min-height: 42px; }
+  .report-controls input { font-size: 16px; }
+}
+.report-shares { border-block: 1px solid var(--border); }
+.report-shares summary { cursor: pointer; color: var(--text2); padding-block: 10px; }
+.report-share-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 8px; }
+.report-share-row strong, .report-share-row small { display: block; }
+.report-share-row strong { color: var(--text); }
+.report-share-row button { flex-shrink: 0; }
+.report-share-row + .report-share-row { border-top: 1px solid var(--border); }
 .report-owner-context { display: grid; justify-items: start; gap: 6px; padding-block: 6px; }
 .report-owner-context > div { width: 100%; border-inline-start: 2px solid var(--border); padding-inline-start: 10px; }
+.report-audit-line { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.report-audit-line strong { color: var(--text); font-size: 14px; }
+.report-audit-line small { color: var(--text2); font-weight: 400; display: block; font-size: 12px; }
+.report-audit-line b { color: var(--accent); text-align: end; }
 .statement-actions { margin-block-end: 12px; }
 .statement-downloads a { text-decoration: none; }
 .statement { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; font-size: 14px; line-height: 1.5; color: var(--text); }
 .statement header { padding: 16px; background: var(--accent-bg); border-radius: 14px; }
 .statement h2 { font-size: 20px; }
+.statement-empty header p { margin-top: 8px; font-size: 14px; }
 .statement h3 { font-size: 15px; margin-bottom: 6px; }
 .statement small, .statement p, .statement footer, .statement dt { font-size: 12px; color: var(--text2); }
 .statement-hero { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin-block: 14px; }

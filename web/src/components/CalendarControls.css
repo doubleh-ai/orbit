@@ -1,5 +1,14 @@
 /* Tabs and the date slider move into CabinSectionNav's portal on phones. */
 .personal-calendar.stack-lg { gap: 12px; }
+.schedule-day-missing .btn { min-width: 72px; min-height: 44px; }
+/* Use the existing outside margin first, then make room for the actual launcher. */
+@media (min-width: 640px) {
+  #root:has(.companion-perch[data-hidden="false"]) .main:has(.personal-calendar) {
+    --calendar-gutter: calc(var(--companion-width, 110px) + 14px);
+    width: calc(100% - var(--calendar-gutter));
+    margin-right: max(var(--calendar-gutter), (100% - 1180px) / 2);
+  }
+}
 .personal-calendar .schedule-toolbar { gap: 8px; }
 .personal-calendar .schedule-navigation:empty { display: none; }
 .calendar-actions, .calendar-context, .calendar-conflict {
@@ -10,7 +19,7 @@
   gap: 6px;
 }
 .calendar-actions > .btn {
-  min-height: 34px;
+  min-height: 36px;
   padding: 6px 11px;
   gap: 6px;
 }
@@ -44,10 +53,24 @@
 }
 .calendar-options > .btn {
   min-width: 0;
+  height: auto;
   min-height: 36px;
   padding: 5px;
   white-space: normal;
   line-height: 1.35;
+}
+.calendar-options > .btn:not(:hover, :focus-visible, [aria-pressed="true"], [aria-expanded="true"]) {
+  background: var(--bg2);
+  border-color: transparent;
+  color: var(--text2);
+  box-shadow: none;
+}
+/* Six day tools or four week/month tools. Keep both rows balanced in compact panes. */
+@container main-area (min-width: 614px) and (max-width: 1039px) {
+  .calendar-options:has(> :nth-child(6)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container main-area (max-width: 613px) {
+  .calendar-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .calendar-options > .btn svg { flex: none; }
 .calendar-hours { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -91,15 +114,15 @@
 .personal-calendar :is(.tl-gutter, .now) sup { position: absolute; inset: 16px 0 auto; font: 10px/14px var(--font); text-align: center; color: var(--amber); }
 .personal-calendar .tl { grid-template-columns: var(--clock-columns) minmax(0, 1fr); }
 .personal-calendar .tl-tracks { grid-template-columns: repeat(var(--tracks), minmax(0, 1fr)); }
-@container main-area (max-width: 760px) {
+@container main-area (max-width: 680px) {
   .calendar-actions { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .calendar-actions > .btn { min-width: 0; padding-inline: 4px; gap: 4px; min-height: 36px; }
+  .calendar-actions > .btn { min-width: 0; padding-inline: 4px; gap: 4px; }
   .calendar-context { justify-content: space-between; }
 }
 @media (max-width: 639px) {
   .personal-calendar.stack-lg { gap: 9px; }
   .personal-calendar .schedule-toolbar { gap: 5px; }
-  .calendar-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .calendar-actions > .btn, .calendar-options > .btn { min-height: 42px; }
   .personal-calendar .tl-wrap { --home-width: 46px; --second-width: 56px; }
 }
 @media (max-width: 375px) {
@@ -172,3 +195,44 @@
   }
   .personal-calendar .blk .blk-title-button { min-height: 18px; }
 }
+
+.reflow-review { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.reflow-review :is(h3, p) { margin: 0; line-height: 1.55; }
+.reflow-review h3 { font-size: 14px; }
+.reflow-review section + section { border-top: 1px solid var(--border); padding-top: 14px; }
+.reflow-review .reflow-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 0;
+  text-align: start;
+  font-size: 14px;
+}
+.reflow-line + .reflow-line { border-top: 1px solid var(--border); }
+.reflow-line > strong { min-width: 0; overflow-wrap: anywhere; }
+.reflow-line .tnum { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; color: var(--text2); }
+.reflow-choice .reflow-event {
+  display: grid;
+  flex: 1 1 110px;
+  min-width: 0;
+  min-height: 44px;
+  gap: 3px;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  padding: 2px 0;
+  color: var(--text);
+  cursor: pointer;
+}
+.reflow-event strong { overflow-wrap: anywhere; }
+.reflow-event:is(:hover, :focus-visible) strong { text-decoration: underline; }
+.reflow-choice .reflow-move { min-height: 44px; color: var(--accent); background: var(--accent-bg); }
+.reflow-line .tnum strong { color: var(--accent); background: var(--accent-bg); padding: 3px 6px; border-radius: 6px; }
+.reflow-review button.reflow-line { background: transparent; color: var(--text); border: 0; border-radius: 6px; cursor: pointer; }
+.reflow-review button.reflow-line:is(:hover,:focus-visible) { background: var(--accent-bg); }
+.reflow-review button.reflow-line svg { color: var(--accent); }
+@media (max-width: 600px) { .reflow-review .btn { min-height: 44px; } }

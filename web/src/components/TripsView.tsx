@@ -1,29 +1,44 @@
+import { ALL_TRACKS, needsTravelerReview, travelerName } from "../tripTracks";
+import { AddTraveler } from "./AddTraveler";
+import { ledgerPeople } from "../ledgerPeople";
+import { useExpenseDeletion } from "./useExpenseDeletion";
+import { assistantOf } from "../assistant";
 import { EntryLink, LedgerEntryDetails } from "./LedgerEntryDetails";
-import { EntryFilters, ExpenseOptions, ExpenseStatus, matchesFilter, useExpenseOptions, type EntryFilter } from "./ExpenseWorkflow";
+import { TripExpenseForm } from "./TripExpenseForm";
+import { EntryFilters, ExpenseStatus, matchesFilter, type EntryFilter } from "./ExpenseWorkflow";
 import { requestId } from "../ledgerFields";
+import { RecentBookingImports } from "./RecentBookingImports";
+import { checkSave, forgetSave, SAVE_CHECKED } from "../saveRecovery";
+import { finishBookingSource, matchesBooking, readBooking, rememberBooking, type BookingRetry } from "../bookingRecovery";
 import { LedgerReportButton } from "./LedgerReport";
 import { ExpenseShareModal, TripExpensePeople } from "./TripExpenseSummary";
 import { TripEntryHelper } from "./TripEntryHelper";
+import { DayTransitTime, legEndpoint, relativeDate } from "./DayTransitTime";
 import { TripWatch } from "./TripWatch";
+import type { FlightNotice } from "../directPush";
 import { EntityPicker } from "./EntityPicker";
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent } from "react";
-import { AlertTriangle, Check, ChevronDown, Download, FileText, GitBranch, GitMerge, HardDrive, History, Link2, PackageCheck, Pencil, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
+import { AttachmentTile } from "./AttachmentTile";
+import { AlertTriangle, Check, ChevronDown, Download, FileText, GitBranch, GitMerge, HardDrive, History, Link2, PackageCheck, Pencil, Sparkles, TrainFront, Trash2, UserPlus, Users, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useTripPhoneDock } from "../useTripPhoneDock";
 import { keepEdit, pendingEdits, removeLocalDraft } from "../privateInbox";
 import { api, ApiError } from "../api";
-import { bookingFile, uploadTripDocument, takeBookingReview, type BookingFile } from "../bookingImport";
+import { bookingFile, discardBookingStage, stageBookingFile, takeBookingReview, type BookingFile, type BookingStage } from "../bookingImport";
 import { isTripPdf, TRIP_FILE_ACCEPT, tripVaultFileFailure } from "../tripVaultUpload";
 import { uploadFailureReason } from "../uploadUi";
-import { useAgentPage, useApp } from "../ctx";
-import { cacheTripOfflinePack, canonicalFileCacheUrl, useOfflineVaultStats } from "../offlineVault";
-import { dateIn, fmtDuration, offsetLabel, tzCity, zonedInstant, useNowTick } from "../time";
+import { isTemporaryDevice } from "../devicePrivacy";
+import { useAgentPage, useApp, useRecordTarget } from "../ctx";
+import { currentOfflineEpoch, OfflineSaveError, cacheTripOfflinePack, canonicalFileCacheUrl, useOfflineVaultStats } from "../offlineVault";
+import { dateIn, fmtDuration, formatIanaTz, wallTimeSeconds, offsetLabel, tzCity, useNowTick } from "../time";
 import { itemStubs, linkedTripItemIds, tripDocumentsByItem } from "../tripDocuments";
 import { buildExternalMapLinks, searchExternalMapLinks } from "../geo/worldLand";
 import { RouteMapCanvas, type MapStyleMode } from "./RouteMapCanvas";
 import type { BookingDraft, BookingParseResponse, ChatEngineMeta, DocumentVisibility, FlightSearchResult, RadarAlert, RadarData, RouteMapData, RouteStop, TripDocument, TripExpenseItem, TripHubState, TripItem, TripLinkedDoc, TripTraveler, UnlocatedRouteStop } from "../types";
-import { DatePill, Empty, Modal, Seg, Select, Switch, TzDot } from "../ui";
-import { useUiState } from "../uiCache";
+import { Empty, Modal, Seg, Select, Switch, TzDot } from "../ui";
+import { readUiCache, useUiState, writeUiCache } from "../uiCache";
+import { MissingScope } from "./MissingScope";
+import { useTripDraft } from "./useTripDraft";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { tripHistory, tripPhase } from "../tripPhase";
 import "../styles/trip-journey.css";
@@ -50,6 +65,7 @@ function TravelerTrackChips({
   roster: TripTraveler[];
   sharedLabel: string;
 }) {
+  const { t } = useApp();
   if (roster.length < 2 && (!assigned || assigned.length === 0)) return null;
   const list = assigned ?? [];
   if (list.length === 0) {
@@ -62,8 +78,9 @@ function TravelerTrackChips({
   return (
     <span className="trip-track-chips">
       {list.map((u) => {
-        const idx = Math.max(0, roster.findIndex((tv) => tv.username === u));
-        const name = roster.find((tv) => tv.username === u)?.display_name || u;
+        const idx = roster.findIndex((tv) => tv.username === u);
+        if (idx < 0) return <span key={u} className="trip-track-pill">{travelerName(u, t, t("tripFormerTraveler"))}</span>;
+        const name = roster[idx].display_name;
         return (
           <span key={u} className="trip-track-pill" data-track-idx={idx % 4}>
             <i className="trip-track-dot" /> {name}
@@ -80,44 +97,53 @@ function TravelerAssignPicker({
   onChange,
   label,
   everyoneLabel,
+  reselect = false,
 }: {
   value: string[];
   roster: TripTraveler[];
   onChange: (next: string[]) => void;
   label: string;
   everyoneLabel: string;
+  reselect?: boolean;
 }) {
-  if (roster.length < 2) return null;
-  const isEveryone = value.length === 0;
+  const { t } = useApp();
+  const activeKeys = reselect ? [] : value.filter(key => roster.some(tv => tv.username === key));
+  const missing = activeKeys.length !== value.length;
+  if (roster.length < 2 && !value.length && !reselect) return null;
+  const isEveryone = !reselect && value.length === 0;
   function toggleOne(uname: string) {
-    const exists = value.includes(uname);
-    const next = exists ? value.filter((x) => x !== uname) : [...value, uname];
-    if (next.length === 0 || next.length >= roster.length) {
-      onChange([]);
-    } else {
-      onChange(next);
-    }
+    const exists = activeKeys.includes(uname);
+    const next = exists ? activeKeys.filter((x) => x !== uname) : [...activeKeys, uname];
+    // An explicit list stays limited to these people even when someone joins later.
+    // Only the Everyone control can broaden the scope to future travelers.
+    if (next.length) onChange(next);
+    else if (missing) onChange(activeKeys);
   }
   return (
     <div className="field">
       <span>{label}</span>
-      <div className="chips">
+      {reselect ? <small role="alert">{t("tripReviewScope")}</small> :
+        missing && <small role="status">{t(value.some(needsTravelerReview) ? "tripReviewTravelers" : "tripTravelerChanged")}</small>}
+      <div className="chips trip-traveler-picks">
         <button
           type="button"
           className="chip pick"
           data-on={isEveryone}
+          aria-pressed={isEveryone}
           onClick={() => onChange([])}
         >
           <Users size={12} strokeWidth={1.75} /> {everyoneLabel}
         </button>
         {roster.map((tv, idx) => {
-          const active = !isEveryone && value.includes(tv.username);
+          const active = activeKeys.includes(tv.username);
           return (
             <button
               key={tv.username}
               type="button"
               className="chip pick"
               data-on={active}
+              aria-pressed={active}
+              aria-disabled={active && !missing && value.length === 1}
               onClick={() => toggleOne(tv.username)}
             >
               <i className="trip-track-dot" data-track-idx={idx % 4} /> {tv.display_name}
@@ -131,7 +157,7 @@ function TravelerAssignPicker({
 
 function calendarDay(start: string | undefined, day: number) {
   if (!start || !Number.isInteger(day) || day < 1) return "";
-  return new Date(Date.parse(start) + (day - 1) * 86400000).toISOString().slice(0, 10);
+  return relativeDate(start, day - 1);
 }
 
 function dayIndexForDate(start: string | undefined, date: string, fallback: number) {
@@ -143,55 +169,165 @@ type MapStop = RouteStop | UnlocatedRouteStop;
 
 function consistentLocalStops(map: RouteMapData, items: TripItem[]) {
   const byId = new Map(items.map((item) => [item.id, item]));
-  const locals: MapStop[] = [...map.stops.filter((s) => s.kind !== "transit"), ...(map.unlocated_stops ?? [])];
+  // Ground transfers without coordinates share the unlocated list with local
+  // stops. Verify their identity without counting them as a stay or activity.
+  const unlocated = map.unlocated_stops ?? [];
+  for (const stop of unlocated) {
+    if (stop.kind !== "transit") continue;
+    const item = byId.get(stop.id);
+    if (item?.kind !== "transit" || stop.day !== item.day || stop.title.zh !== item.title.zh ||
+        stop.title.en !== (item.title.en || item.title.zh)) return false;
+  }
+  const locals = [...map.stops, ...unlocated].filter((s) => s.kind !== "transit");
   return locals.length === items.filter((i) => i.kind === "stay" || i.kind === "activity").length && locals.every((stop) => {
     const item = byId.get(stop.id);
-    if (!item || stop.day !== item.day || stop.title.zh !== item.title.zh || stop.title.en !== item.title.en) return false;
+    if (!item || item.kind !== stop.kind || stop.day !== item.day || stop.title.zh !== item.title.zh || stop.title.en !== item.title.en) return false;
+    byId.delete(stop.id);
     if (item.address) return item.address === stop.address;
     return !stop.address || [item.meta.zh, item.meta.en].some((note) => note.includes(stop.address!));
   });
 }
 
+type LocalLeg = {
+  day: number; date: string; arrivalDate?: string; day_offset: number;
+  origin_tz: string; dest_tz: string; start: string; end: string;
+};
+
+function transitTiming(leg: LocalLeg | null) {
+  const arrivalDate = leg ? leg.arrivalDate ?? relativeDate(leg.date, leg.day_offset) : "";
+  const arrivalOffset = leg?.date && arrivalDate
+    ? (Date.parse(arrivalDate) - Date.parse(leg.date)) / 86400000 : leg?.day_offset ?? 0;
+  const departAt = leg?.date && leg.start ? wallTimeSeconds(leg.date + "T" + leg.start, leg.origin_tz) : null;
+  const arriveAt = leg && arrivalDate && leg.end ? wallTimeSeconds(arrivalDate + "T" + leg.end, leg.dest_tz) : null;
+  const elapsed = departAt !== null && arriveAt !== null ? (arriveAt - departAt) / 60 : null;
+  const transitError = arrivalOffset < -1 || arrivalOffset > 3 ? "tripArrivalRange"
+    : (leg?.date && leg.start && departAt === null) || (leg && arrivalDate && leg.end && arriveAt === null)
+      ? "tripInvalidClock" : elapsed !== null && elapsed <= 0 ? "tripArrivalEarly" : "";
+  return { arrivalDate, arrivalOffset, elapsed, transitError };
+}
+
+function useLegZones(current: string, day: string, time: string) {
+  const { state, locale } = useApp();
+  const catalog = state.timezones.catalog;
+  return useMemo(() => {
+    const zones = catalog.map(c => c.tz);
+    if (current && !zones.includes(current)) zones.push(current);
+    return zones.map(value => {
+      const local = day ? wallTimeSeconds(day + "T" + (time || "12:00"), value) : null;
+      return { value, label: formatIanaTz(value, locale, local === null ? undefined : local * 1000) };
+    });
+  }, [catalog, current, day, time, locale]);
+}
+
+function TransitTimes({ leg, tripStart, routeChanged, change }: {
+  leg: LocalLeg; tripStart?: string; routeChanged?: boolean; change: (value: LocalLeg) => void;
+}) {
+  const { t } = useApp();
+  const { arrivalDate, elapsed, transitError, arrivalOffset } = transitTiming(leg);
+  const departZones = useLegZones(leg.origin_tz, leg.date, leg.start);
+  const arriveZones = useLegZones(leg.dest_tz, arrivalDate, leg.end);
+  return <>
+    <div className="grid-2">
+      {tripStart || leg.date ? <>
+        <label className="field">{t("tripLocalDepartureDate")}
+          <input type="date" required value={leg.date} onChange={(e) => change({ ...leg, date: e.target.value,
+            arrivalDate: undefined, day_offset: arrivalOffset, day: dayIndexForDate(tripStart, e.target.value, leg.day) })} />
+        </label>
+        <label className="field">{t("tripLocalArrivalDate")}
+          <input type="date" required min={relativeDate(leg.date, -1)} max={relativeDate(leg.date, 3)} value={arrivalDate}
+            onChange={(e) => change({ ...leg, arrivalDate: e.target.value })} />
+        </label>
+      </> : <>
+        <label className="field">{t("dayIndexLabel")}
+          <input type="number" min={1} max={60} value={leg.day} onChange={(e) => change({ ...leg, day: Number(e.target.value) || 1 })} />
+        </label>
+        <label className="field">{t("tripDateOffset")}
+          <input type="number" min={-1} max={3} value={leg.day_offset} onChange={(e) => change({ ...leg, day_offset: Number(e.target.value) || 0 })} />
+        </label>
+      </>}
+    </div>
+    <div className="grid-2">
+      <label className="field">{t("tripDepartClock")}
+        <input type="time" value={leg.start} onChange={(e) => change({ ...leg, start: e.target.value })} />
+      </label>
+      <label className="field">{t("tripArriveClock")}
+        <input type="time" value={leg.end} onChange={(e) => change({ ...leg, end: e.target.value })} />
+      </label>
+    </div>
+    <div className="grid-2 trip-local-zones">
+      <div className="field"><span>{t("originTz")}</span>
+        <Select ariaLabel={t("originTz")} value={leg.origin_tz} onChange={(v) => change({ ...leg, origin_tz: v })} options={departZones} />
+      </div>
+      <div className="field"><span>{t("destTz")}</span>
+        <Select ariaLabel={t("destTz")} value={leg.dest_tz} onChange={(v) => change({ ...leg, dest_tz: v })} options={arriveZones} />
+      </div>
+    </div>
+    {routeChanged && <span className="small muted">{t("tripCheckZones")}</span>}
+    {transitError ? <div className="trip-transit-feedback notice warn small" role="alert" tabIndex={-1}>
+      <span>{t(transitError)}</span>
+      {elapsed !== null && elapsed <= 0 && arrivalOffset === 0 &&
+        <button type="button" className="btn sm trip-arrive-next" onClick={() => change({ ...leg, arrivalDate: relativeDate(leg.date, 1) })}>{t("tripArriveNext")}</button>}
+    </div> : elapsed !== null && <div className="trip-transit-feedback small tnum" role="status">
+      <strong>{t("tripElapsed", { duration: fmtDuration(elapsed) })}</strong>
+      <span className="muted">{leg.start} → {leg.end}{arrivalOffset !== 0 && ` (${arrivalOffset > 0 ? "+" : ""}${arrivalOffset}d)`}</span>
+    </div>}
+  </>;
+}
+
+type CalendarTarget = { day: string; block_id: number };
+type TransitReceipt = { id: number; version?: string; calendar?: CalendarTarget | null; dismiss: () => void };
+
+// Split only a single explicit route. Keep a free-form or multi-stop title intact.
+function railEndpoints(title: string) {
+  const stops = title.split(/→|\u279c|->|—>|—|–|\s+(?:to|-)\s+|至|到/i).map(stop => stop.trim());
+  return stops.length === 2 && stops.every(Boolean) ? stops : undefined;
+}
+
 function Transit({
-  item, date, canWrite, roster, onEdit, onDelete, onOpenStub,
+  item, date, canWrite, roster, onEdit, onDelete, onOpenStub, receipt, reminder, onWatch,
 }: {
+  reminder?: FlightNotice; onWatch: () => void;
+  receipt?: TransitReceipt;
   item: TripItem; date: string; canWrite: boolean; roster: TripTraveler[]; onEdit: () => void; onDelete: () => void; onOpenStub?: (doc: TripLinkedDoc) => void;
 }) {
-  const { b, t } = useApp();
-  const codes = `${item.title.en} ${item.title.zh}`.match(/\b[A-Z]{3}\b/g) ?? [];
-  const originCode = item.origin_code || codes[0] || "—";
-  const destCode = item.dest_code || codes[1] || "—";
-  const depart = date && item.start && item.origin_tz ? zonedInstant(date, item.start, item.origin_tz) : null;
-  const arriveDate = calendarDay(date, 1 + item.day_offset);
-  const arrive = arriveDate && item.end && item.dest_tz ? zonedInstant(arriveDate, item.end, item.dest_tz) : null;
+  const { b, t, locale, openScheduleDay, offline } = useApp();
+  const meetup = reminder?.kind === "meetup" || reminder?.kind === "landing_meetup";
+  const calendar = receipt?.calendar;
+  const rail = item.transport_mode === "rail";
+  const stations = rail ? railEndpoints(b(item.title)) : undefined;
+  const codes = rail ? [] : `${item.title.en} ${item.title.zh}`.match(/\b[A-Z]{3}\b/g) ?? [];
+  const origin = rail ? stations?.[0] : item.origin_code || codes[0] || "—";
+  const destination = rail ? stations?.[1] : item.dest_code || codes[1] || "—";
+  const depart = legEndpoint(item, false, date);
+  const arrive = legEndpoint(item, true, date);
   const metaLine = [b(item.meta), t("localTimes")].filter(Boolean).join(" · ");
   return (
-    <article className="pass card" data-trip-item-id={item.id} aria-label={b(item.title)}>
+    <article className="pass card" tabIndex={-1} data-transport={item.transport_mode} data-trip-item-id={item.id} aria-label={b(item.title)}>
       <div className="pass-main">
         <div className="pass-end">
           <small>{t("tripDeparture")}</small>
-          <strong className="tnum">{originCode}</strong>
+          {origin && <strong className="tnum">{origin}</strong>}
           <span className="tnum big">{item.start || "—"}</span>
           {date && <time className="small tnum" dateTime={date}>{date}</time>}
-          <small className="tnum">{depart !== null && offsetLabel(depart, item.origin_tz)}</small>
+          <small className="tnum">{depart.offset || depart.zone || t("tripZoneUnknown")}</small>
         </div>
         <div className="pass-mid">
-          <span className="badge tnum">{item.badge}</span>
-          <div className="route"><i /><TripIcon size={16} /><i /></div>
+          <span className="badge tnum">{item.badge || (rail ? t("tripRail") : "")}</span>
+          <div className="route"><i />{rail ? <TrainFront size={16} strokeWidth={1.65} aria-label={t("tripRail")} /> : <TripIcon size={16} />}<i /></div>
           <small className="tnum">{item.duration_min !== null ? fmtDuration(item.duration_min) : ""}</small>
         </div>
         <div className="pass-end right">
           <small>{t("tripArrival")}</small>
-          <strong className="tnum">{destCode}</strong>
-          <span className="tnum big">{item.end || "—"}{item.day_offset > 0 && <sup>+{item.day_offset}d</sup>}</span>
-          {arriveDate && <time className="small tnum" dateTime={arriveDate}>{arriveDate}</time>}
-          <small className="tnum">{arrive !== null && offsetLabel(arrive, item.dest_tz)}</small>
+          {destination && <strong className="tnum">{destination}</strong>}
+          <span className="tnum big">{item.end || "—"}{!!item.day_offset && <sup>{item.day_offset > 0 ? "+" : ""}{item.day_offset}d</sup>}</span>
+          {arrive.date && <time className="small tnum" dateTime={arrive.date}>{arrive.date}</time>}
+          <small className="tnum">{arrive.offset || arrive.zone || t("tripZoneUnknown")}</small>
         </div>
       </div>
       <footer>
         <div className="pass-foot-info">
           <div className="row-gap wrap">
-            <strong>{b(item.title)}</strong>
+            {!stations && <strong>{b(item.title)}</strong>}
             <TravelerTrackChips assigned={item.travelers} roster={roster} sharedLabel={t("tripTrackSharedBadge")} />
           </div>
           <span className="muted">{metaLine}</span>
@@ -210,6 +346,21 @@ function Transit({
           )}
         </div>
       </footer>
+      {reminder && reminder.kind !== "departure" && <div className="trip-transit-receipt">
+        {meetup && <span className="small tnum">{t("flightNoticeMeet", {
+          time: new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-GB", {
+            timeZone: item.dest_tz || "UTC", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+            hourCycle: "h23", timeZoneName: "shortOffset",
+          }).format(reminder.at * 1000),
+        })}</span>}
+        <button type="button" className="btn sm" disabled={offline} onClick={onWatch}>{t("flightNoticeWatch")}</button>
+      </div>}
+      {receipt && <div className="trip-transit-receipt">
+        <span className="row-gap small" role="status"><Check size={15} />{t("bookingUpdated")}</span>
+        {calendar && <button type="button" className="btn sm trip-change-calendar"
+          onClick={() => openScheduleDay(calendar.day, calendar.block_id)}>{t("tripSeeCalendar")}</button>}
+        <button type="button" className="icon-btn sm" onClick={receipt.dismiss} aria-label={t("close")}><X size={15} /></button>
+      </div>}
     </article>
   );
 }
@@ -246,11 +397,98 @@ function ReturnFlightModal({ tripId, lookup, onClose }: { tripId: number; lookup
   );
 }
 
-export function TripsView() {
-  const { state, t, b, locale, run, reload, go, toast } = useApp();
+// Fixed phone controls sit outside the list. Reserve their measured height so
+// native focus, scrollIntoView and touch scrolling use the same visible area.
+function useTripViewport(phone: HTMLElement | null, desktop: HTMLElement | null, section: string, tripId?: number) {
+  const stage = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const scroll = stage.current?.closest<HTMLElement>(".main-scroll");
+    const bars = phone?.closest<HTMLElement>(".orbit-bottom-bars") ?? desktop;
+    if (!scroll || !bars || !tripId) return;
+    const viewport = window.visualViewport;
+    const update = () => {
+      const field = document.activeElement;
+      const editing = field instanceof HTMLElement && scroll.contains(field) &&
+        field.matches("input:not([type=checkbox], [type=radio], [type=file]), textarea, [contenteditable=true]");
+      // Narrow desktop windows already reserve their navigation via flex layout.
+      const barTop = bars.getBoundingClientRect().top;
+      const bottom = editing && viewport ? Math.min(barTop, viewport.offsetTop + viewport.height) : barTop;
+      const inset = Math.max(0, (phone ? window.innerHeight : barTop) - bottom);
+      scroll.style.setProperty("--trip-dock-inset", Math.ceil(inset) + "px");
+      if (editing) {
+        const rect = field.getBoundingClientRect();
+        const top = Math.max(scroll.getBoundingClientRect().top, viewport?.offsetTop ?? 0);
+        if (rect.bottom > bottom - 12) scroll.scrollTop += rect.bottom - bottom + 12;
+        else if (rect.top < top + 12) scroll.scrollTop += rect.top - top - 12;
+      }
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(bars, { box: "border-box" });
+    window.addEventListener("resize", update);
+    viewport?.addEventListener("resize", update);
+    scroll.addEventListener("focusin", update);
+    scroll.addEventListener("focusout", update);
+    update();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", update);
+      viewport?.removeEventListener("resize", update);
+      scroll.removeEventListener("focusin", update);
+      scroll.removeEventListener("focusout", update);
+      scroll.style.removeProperty("--trip-dock-inset");
+    };
+  }, [phone, desktop, tripId, section]);
+  return stage;
+}
+
+function TripItemForm({ tripId, plan, children }: {
+  tripId: number;
+  plan: { kind: "checklist"; scope: "shared" | "personal" }
+    | { kind: "activity"; track: string; day: number; date: string; membersVersion?: string; label: string };
+  children?: React.ReactNode;
+}) {
+  const { drafts, t, run } = useApp();
+  const packing = plan.kind === "checklist";
+  const slot = packing ? "packing/" + plan.scope : "stop/" + (plan.date || plan.day) + "/" + plan.track;
+  const { fields, change, submit, busy } = useTripDraft<{ title: string; time: string; membersVersion?: string }>(tripId, slot);
+  const membersVersion = packing ? undefined : plan.membersVersion;
+  const changed = !!fields && fields.membersVersion !== membersVersion;
+  const { title = "", time = "" } = fields ?? {};
+  const edit = (title: string, time: string) => change(title || time ? {
+    title, time, membersVersion: fields ? fields.membersVersion : membersVersion,
+  } : undefined);
+  const label = t(packing ? "addItem" : "addStop");
+  function add() {
+    if (!title.trim() || changed) return;
+    const payload = {
+      members_version: fields?.membersVersion,
+      kind: plan.kind, title: title.trim(), day_index: packing ? 0 : plan.day, start_time: time,
+      packing_scope: packing ? plan.scope : "personal", travelers: !packing && plan.track !== ALL_TRACKS ? [plan.track] : [],
+    };
+    submit(async () => !!await run(() => drafts.creations.submit(`/api/trips/${tripId}/items`, payload)));
+  }
+  return <form className={packing ? "list-row trip-packing-add-row" : "form-row compact"}
+    onSubmit={event => { event.preventDefault(); add(); }}>
+    {children}
+    {changed && !packing && <div className="notice warn row-gap wrap" role="alert" style={{ flexBasis: "100%" }}>
+      <span className="grow" style={{ overflowWrap: "anywhere" }}>{t("tripReviewRoster")} · {plan.label}</span>
+      <button type="button" className="btn sm" disabled={busy}
+        onClick={() => change({ title, time, membersVersion })}>{t("tripConfirmRoster")}</button>
+    </div>}
+    {!packing && <input name="time" type="time" aria-label={t("start")} value={time} readOnly={busy}
+      onChange={e => edit(title, e.target.value)} />}
+    <input name="title" className={packing ? "plain" : undefined} placeholder={label} maxLength={120} aria-label={label}
+      value={title} readOnly={busy} onChange={e => edit(e.target.value, time)} />
+    <button type="submit" className="btn ghost sm" aria-label={label} disabled={busy || changed || !title.trim()}><PlusIcon size={14} /></button>
+  </form>;
+}
+
+// Only navigation survives a change of trip or permission. Editors, pending
+// dialogs and remote responses belong to a single instance of TripWorkspace.
+function useTripSelection() {
+  const { state, t, toast, pendingRecord } = useApp();
   const uid = state.user.id;
   const now = useNowTick();
-  const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
   const isClosedTrip = (p: typeof state.projects[number]) => ["completed", "archived", "cancelled", "canceled"].includes(p.status.toLowerCase());
   const localDates = new Map<string, string>();
   const todayAt = (zone: string) => {
@@ -275,45 +513,134 @@ export function TripsView() {
     return (tripGroup(a) === 3 ? dateB.localeCompare(dateA) : dateA.localeCompare(dateB)) || a.id - c.id;
   });
   const [subTab, setSubTab] = useUiState<"overview" | "vault" | "memo" | "map" | "ledger">(uid, "trips.subTab", "overview");
-  const [pid, rememberTrip] = useUiState<number | null>(uid, "trips.pid", null);
-  const [pickedTrip, setPickedTrip] = useState<number | null>(subTab === "overview" ? null : pid);
+  const currentTrip = trips.find((p) => p.id === state.travel_shield?.project_id && tripGroup(p) === 1)
+    ?? trips.find((p) => tripGroup(p) === 1) ?? trips.find((p) => tripGroup(p) !== 3);
+  const [selectedId, select] = useState(() => {
+    const saved = readUiCache<number | null>(uid, "trips.pid", null);
+    const last = trips.find(p => p.id === saved);
+    // On a fresh visit prefer an upcoming trip over an ended overview.
+    // Never replace a missing or revoked destination with a writable one.
+    return last && subTab === "overview" && tripGroup(last) === 3 && currentTrip ? currentTrip.id : saved;
+  });
+  // Mount the destination before the keyed workspace consumes the focus
+  // request. A remount after consumption would lose its pending row selector.
+  const incoming = pendingRecord?.userId === uid && pendingRecord.cabin === "trips"
+    ? trips.find(p => p.id === pendingRecord.id) : undefined;
+  const trip = incoming ?? (selectedId == null ? (currentTrip ?? trips[0]) : trips.find(p => p.id === selectedId));
+  const tripId = trip?.id;
+  useLayoutEffect(() => {
+    if (selectedId == null && tripId != null) select(tripId);
+    writeUiCache(uid, "trips.pid", selectedId ?? tripId ?? null);
+  }, [uid, selectedId, tripId]);
+
+  const [mapDay, setMapDay] = useUiState<number>(uid, "trips.mapDay", 0);
+  const [mapScope, setMapScope] = useUiState<"local" | "transit">(uid, "trips.mapScope", "local");
+  const [focusStop, setFocusStop] = useState<number | null>(null);
+  const [shareFor, setShareFor] = useState<number | null>(null);
+  const [focusItemId, setFocusItemId] = useState<number | "project" | "vault" | null>(null);
+  const [focusTodo, setFocusTodo] = useState<number | null>(null);
+  const [review, setReview] = useState<ReturnType<typeof takeBookingReview>>(null);
   const [historyFor, setHistoryFor] = useState<number | null>(null);
   const setPid = useCallback((id: number | null) => {
-    setPickedTrip(id);
-    rememberTrip(id);
+    select(id);
     setHistoryFor(null);
-  }, [rememberTrip]);
+    setFocusItemId(null);
+    setFocusTodo(null);
+    setShareFor(null);
+    setFocusStop(null);
+    setReview(null);
+  }, []);
+  useEffect(() => {
+    const receive = () => {
+      const next = takeBookingReview(uid);
+      if (!next) return;
+      if (!trips.some(p => p.id === next.tripId && p.role !== "viewer")) {
+        toast(t("tripUnavailable"));
+        return;
+      }
+      setPid(next.tripId);
+      setReview(next);
+    };
+    receive();
+    window.addEventListener("orbit:booking-review", receive);
+    return () => window.removeEventListener("orbit:booking-review", receive);
+  }, [uid, state.projects, t, toast, setPid]);
+
+  return { uid, now, isClosedTrip, todayAt, tripGroup, trips, trip, currentTrip, setPid, missing: selectedId != null && !trip,
+    subTab, setSubTab, historyFor, setHistoryFor, mapDay, setMapDay, mapScope, setMapScope, focusStop, setFocusStop,
+    shareFor, setShareFor, focusItemId, setFocusItemId, focusTodo, setFocusTodo, review, setReview };
+}
+
+// A traveler's rebooking can change a meetup without changing my ticket.
+function flightRevisions(items: TripItem[], projectId: number) {
+  return items.filter(it => it.project_id === projectId && it.kind === "transit")
+    .map(it => it.id + ":" + it.version).sort().join(",");
+}
+
+export function TripsView() {
+  const selection = useTripSelection();
+  const { uid, trip } = selection;
+  return <TripWorkspace key={`${uid}/${trip?.id}/${trip?.role}`} {...selection} />;
+}
+
+function TripWorkspace({
+  uid, now, isClosedTrip, todayAt, tripGroup, trips, trip, currentTrip, setPid, missing,
+  subTab, setSubTab, historyFor, setHistoryFor, mapDay: preferredMapDay, setMapDay, mapScope, setMapScope, focusStop, setFocusStop,
+  shareFor, setShareFor, focusItemId, setFocusItemId, focusTodo, setFocusTodo, review, setReview,
+}: ReturnType<typeof useTripSelection>) {
+  const { state, drafts: workspaceDrafts, t, b, locale, run, reload, go, toast, openDock } = useApp();
+  const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
+  const [watchHint, setWatchHint] = useState<{ id: number; version: string; reveal?: boolean; connection?: { id: number; version: string } }>();
+  const [clickedFlight, setClickedFlight] = useState<{ notice: FlightNotice; revisions: string }>();
+  const flightNotice = clickedFlight && clickedFlight.revisions === flightRevisions(state.trip_items, clickedFlight.notice.project_id)
+    ? clickedFlight.notice : undefined;
   const [creating, setCreating] = useState(false);
+  const [submittingTrip, setSubmittingTrip] = useState(false);
+  const creatingRequest = useRef(0);
+  useLayoutEffect(() => () => { creatingRequest.current++; }, []);
+  function closeCreation() {
+    creatingRequest.current++;
+    setCreating(false);
+    setSubmittingTrip(false);
+  }
   const [importing, setImporting] = useState<number | null>(null);
   const importRequest = useRef(0);
+  const parsingRequest = useRef<AbortController>();
+  const [retry, setRetry] = useState<BookingRetry | null>(null);
+  const source = useRef<BookingRetry["source"]>();
+  const audience = useRef<string>();
+  const [pendingDoc, setPendingDoc] = useState<{ id: string; after: number }>();
+  const [hubRead, setHubRead] = useState(0);
   const [upload, setUpload] = useState<BookingFile | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [importError, setImportError] = useState("");
   const inboxId = useRef<string>();
+  const finishDraft = useRef<(fileOnly: boolean, reviewText: string) => void>();
   const incomingId = useRef<string | null>(null);
   const [importVisibility, setImportVisibility] = useState<DocumentVisibility | null>(null);
   const bookingVisibility = importVisibility ?? state.user.trip_document_visibility ?? "private";
   const [rawText, setRawText] = useState("");
+  const temporary = isTemporaryDevice();
   const shotName = upload?.file.name;
-  const [shotUrl, setShotUrl] = useState("");
-  useEffect(() => {
-    if (!upload || isTripPdf(upload.file)) { setShotUrl(""); return; }
-    const url = URL.createObjectURL(upload.file);
-    setShotUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [upload]);
-  const [drafts, setDrafts] = useState<BookingDraft[]>([]);
-  const [parsedVaultDocId, setParsedVaultDocId] = useState<string>("");
+  const [retryingPhoto, setRetryingPhoto] = useState(false);
+  const photo = upload && !isTripPdf(upload.file);
+  const [drafts, setDrafts] = useState<(BookingDraft & { arrivalDate?: string })[]>([]);
+  const [stageId, setStageId] = useState("");
+  const transferring = !!upload && !stageId && (uploadProgress ?? 0) < 100;
+  const stage = useRef<BookingStage>();
+  const [fromCapture, setFromCapture] = useState(false);
   const [parseEngine, setParseEngine] = useState<ChatEngineMeta | null>(null);
   const [parsing, setParsing] = useState(false);
   const [committing, setCommitting] = useState(false);
 
-  const [radarData, setRadarData] = useState<{ id: number; data: RadarData } | null>(null);
+  const [radarData, setRadarData] = useState<{ key: string; data: RadarData } | null>(null);
   const [routeSnapshot, setRouteSnapshot] = useState<{ key: string; map: RouteMapData | null } | null>(null);
   const [routeAttempt, setRouteAttempt] = useState(0);
   const [hubSnapshot, setHub] = useState<TripHubState | null>(null);
   const [hubFailedFor, setHubFailedFor] = useState<number | null>(null);
   const hubRequest = useRef(0);
+  const activeHub = useRef(trip?.id);
+  activeHub.current = trip?.id;
   const [expenseDetail, setExpenseDetail] = useState<number | null>(null);
   const [expenseShareOpen, setExpenseShareOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
@@ -324,8 +651,6 @@ export function TripsView() {
   const sectionAnchor = useRef<HTMLDivElement>(null);
   const phoneTrackScroll = useRef<HTMLDivElement>(null);
 
-  const [mapDay, setMapDay] = useUiState<number>(uid, "trips.mapDay", 0);
-  const [mapScope, setMapScope] = useUiState<"local" | "transit">(uid, "trips.mapScope", "local");
   const [mapStyle, setMapStyle] = useState<MapStyleMode>(() => {
     try {
       const saved = localStorage.getItem("orbit.map_style");
@@ -336,25 +661,20 @@ export function TripsView() {
   const [activeLegSeq, setActiveLegSeq] = useState<number | null>(null);
   const [driverSelection, setDriverSelection] = useState<{ tripId: number; id: number; kind: string } | null>(null);
   const [focusAddressId, setFocusAddressId] = useState<number | null>(null);
-  const [expTitle, setExpTitle] = useState("");
-  const [expAmt, setExpAmt] = useState("");
-  const [expCur, setExpCur] = useState("JPY");
-  const [expCat, setExpCat] = useState("dining");
-  const [expPayer, setExpPayer] = useState("");
-  const [expBeneficiaries, setExpBeneficiaries] = useState<string[]>([]);
-  const [addingExpense, setAddingExpense] = useState(false);
-  const [expenseDate, setExpenseDate] = useState(state.today);
   const [expenseFilter, setExpenseFilter] = useState<EntryFilter>("all");
-  const pendingExpense = useRef<{ fingerprint: string; id: string } | null>(null);
   const [returnLookup, setReturnLookup] = useState<FlightLookup | null>(null);
   const [packing, setPacking] = useState(false);
   const [expenseToDelete, setExpenseToDelete] = useState<TripExpenseItem | null>(null);
-  const [deletingExpense, setDeletingExpense] = useState(false);
+  const { removing: deletingExpense, removeExpense } = useExpenseDeletion();
+  const liveExpense = expenseToDelete && state.trip_expenses[expenseToDelete.project_id]?.items.find(e => e.id === expenseToDelete.id);
+  const expenseChanged = !deletingExpense && !!expenseToDelete && (!liveExpense?.can_delete || liveExpense.delete_version !== expenseToDelete.delete_version);
   const [editingItem, setEditingItem] = useState<{
     version?: string; id: number; kind: TripItem["kind"]; day: number; date: string; end_day: number; badge: string; title: string;
     start: string; end: string; origin_tz: string; dest_tz: string; day_offset: number; meta: string;
-    travelers: string[]; address: string; initialAddress: string;
+    travelers: string[]; membersVersion?: string; address: string; initialAddress: string;
+    initialTitle?: string; initialMeta?: string; arrivalDate?: string;
   } | null>(null);
+  const [transitReceipt, setTransitReceipt] = useState<Omit<TransitReceipt, "dismiss">>();
   const [savingItem, setSavingItem] = useState(false);
   const [itemToDelete, setItemToDelete] = useState<TripItem | null>(null);
   const [deletingItem, setDeletingItem] = useState(false);
@@ -365,10 +685,8 @@ export function TripsView() {
   const [deletingTripOpen, setDeletingTripOpen] = useState(false);
   const [deletingTrip, setDeletingTrip] = useState(false);
   const [cachingTripHead, setCachingTripHead] = useState(false);
-  const [activeTrack, setActiveTrack] = useState<string>("all");
+  const [activeTrack, setActiveTrack] = useState<string>(ALL_TRACKS);
   const [companionModalOpen, setCompanionModalOpen] = useState(false);
-  const [companionName, setCompanionName] = useState("");
-  const [addingCompanion, setAddingCompanion] = useState(false);
   const [packingFilter, setPackingFilter] = useState<"all" | "shared" | "personal">("all");
   const [mergePair, setMergePair] = useState<{ srcId: number; dstId: number } | null>(null);
   const [mergeStaysShared, setMergeStaysShared] = useState(true);
@@ -376,16 +694,12 @@ export function TripsView() {
   const [newPackingScope, setNewPackingScope] = useState<"shared" | "personal">("shared");
   const offlineVault = useOfflineVaultStats();
 
-  // A deliberate visit to an old trip is valid, but don't reopen it on the next visit.
-  const currentTrip = trips.find((p) => p.id === state.travel_shield?.project_id && tripGroup(p) === 1)
-    ?? trips.find((p) => tripGroup(p) === 1) ?? trips.find((p) => tripGroup(p) !== 3);
-  const trip = trips.find((p) => p.id === pid && (p.id === pickedTrip || tripGroup(p) !== 3 || !currentTrip))
-    ?? currentTrip ?? trips[0];
+  const tripStage = useTripViewport(phoneDock, desktopDock, subTab, trip?.id);
   const hub = hubSnapshot?.project_id === trip?.id ? hubSnapshot : null;
   const tripItems = trip ? state.trip_items.filter((i) => i.project_id === trip.id) : [];
-  const routeItems = tripItems.filter((i) => !i.packing_category && i.kind !== "checklist" && (activeTrack === "all" || !i.travelers?.length || i.travelers.includes(activeTrack)));
-  const routeKey = JSON.stringify([uid, trip?.id, activeTrack, trip?.name, trip?.destination, trip?.timezone, routeItems.map((i) =>
-    [i.id, i.kind, i.day, i.end_day, i.title, i.meta, i.address, i.badge, i.start, i.end, i.origin_code, i.dest_code])]);
+  const routeItems = tripItems.filter((i) => !i.packing_category && i.kind !== "checklist" && (activeTrack === ALL_TRACKS || !i.travelers?.length || i.travelers.includes(activeTrack)));
+  const routeKey = JSON.stringify([uid, trip?.id, trip?.members_version, activeTrack, trip?.name, trip?.destination, trip?.timezone, routeItems.map((i) =>
+    [i.id, i.kind, i.day, i.end_day, i.title, i.meta, i.address, i.badge, i.start, i.end, i.origin_code, i.dest_code, i.travelers])]);
   const routeMap = routeSnapshot?.key === routeKey ? routeSnapshot.map : null;
   const driverStop: MapStop | null = routeMap && driverSelection?.tripId === trip?.id
     ? [...routeMap.stops, ...(routeMap.transit_stops ?? []), ...(routeMap.unlocated_stops ?? [])]
@@ -410,6 +724,7 @@ export function TripsView() {
     return () => { live = false; };
   }, [uid, editScope, editRevision]);
   const latestItem = tripItems.find(item => item.id === editingItem?.id);
+  const rosterChanged = !!editingItem && editingItem.membersVersion !== trip?.members_version;
   const itemConflict = !!editingItem && (!latestItem || (!!editingItem.version && editingItem.version !== latestItem.version));
   const tripConflict = !!editingTrip && (!!editingTrip.version && editingTrip.version !== trip?.version);
   async function clearEdit(edit: Unsynced) {
@@ -417,11 +732,12 @@ export function TripsView() {
     setEditRevision(n => n + 1);
   }
   async function patch(path: string, body: object, edit: Unsynced) {
+    let result;
     try {
-      await api(path, "PATCH", { ...body, base_version: edit.version });
+      result = await api<{ version?: string; calendar_target?: CalendarTarget | null }>(path, "PATCH", { ...body, base_version: edit.version });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        toast(t("tripVersionConflict"));
+        toast(t(err.message === "project members changed" ? "tripReviewScope" : "tripVersionConflict"));
         await reload();
       } else if (err instanceof TypeError || !navigator.onLine || (err instanceof ApiError && !err.status)) {
         try {
@@ -434,20 +750,23 @@ export function TripsView() {
     }
     await clearEdit(edit);
     await reload();
-    return true;
+    return result;
   }
   const canWrite = trip ? trip.role !== "viewer" : false;
-  const roster: TripTraveler[] = trip
+  const rawRoster: TripTraveler[] = trip
     ? (trip.travelers && trip.travelers.length > 0
       ? trip.travelers
       : trip.members.map((m) => ({ username: m.username.toLowerCase(), display_name: m.display_name, role: m.role })))
     : [];
+  const expensePeople = ledgerPeople(state.ledgers?.find(l => l.project_id === trip?.id)?.participants ?? [], t, rawRoster);
+  const tripPeople = ledgerPeople([], t, rawRoster, "tripTrackNameOnly");
+  const roster = rawRoster.map(person => ({ ...person, display_name: tripPeople.label(person.username) }));
   const myUsername = state.user.username.toLowerCase();
-  const expenseOptions = useExpenseOptions(roster.length > 1);
   const shield = trip && !isClosedTrip(trip) && state.travel_shield?.project_id === trip.id ? state.travel_shield : null;
   const journey = trip && tripPhase(trip, items, myUsername, state.timezones.home.tz, now, shield);
   const showRadar = subTab === "overview" && (journey?.phase !== "ended" || radarOverride === trip?.id);
-  const radar = radarData?.id === trip?.id ? radarData?.data : null;
+  const radarKey = JSON.stringify([uid, trip?.id, state.today]);
+  const radar = showRadar && radarData?.key === radarKey ? radarData.data : null;
   const [radarFailed, setRadarFailed] = useState(false);
   useEffect(() => {
     const scroll = phoneTrackScroll.current;
@@ -469,7 +788,7 @@ export function TripsView() {
     window.addEventListener("resize", scheduleReveal);
     scheduleReveal();
     return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener("resize", scheduleReveal); };
-  }, [phoneDock, desktopDock, activeTrack, roster.length]);
+  }, [phoneDock, desktopDock, activeTrack, roster.length, subTab]);
   const previewBelongsToTrip = previewDoc && (hub
     ? hub.documents.some((doc) => doc.id === previewDoc.id)
     : hubFailedFor !== trip?.id && items.some((item) => itemStubs(item).some((doc) => doc.id === previewDoc.id)));
@@ -480,22 +799,6 @@ export function TripsView() {
     document_id: previewBelongsToTrip ? previewDoc.id : undefined,
   });
 
-  useEffect(() => {
-    setPreviewDoc(null);
-    setManageOpen(false);
-    setSharingPanel(null);
-    setExpenseShareOpen(false);
-    setExpenseDetail(null);
-    expenseOptions.reset();
-    setExpenseDate(state.today);
-    setExpenseFilter("all");
-    pendingExpense.current = null;
-    setRadarOverride(null);
-    setExpPayer("");
-    setExpBeneficiaries([]);
-    setExpTitle("");
-    setExpAmt("");
-  }, [uid, trip?.id]);
   useEffect(() => {
     const focusAddress = (event: Event) => {
       const id = (event as CustomEvent<number>).detail;
@@ -509,51 +812,169 @@ export function TripsView() {
     const item = state.trip_items.find((it) => it.id === focusAddressId && (it.kind === "stay" || it.kind === "activity"));
     if (!item) return;
     setPid(item.project_id);
-    setActiveTrack((track) => !item.travelers?.length || item.travelers.includes(track) ? track : "all");
+    setActiveTrack((track) => !item.travelers?.length || item.travelers.includes(track) ? track : ALL_TRACKS);
     setMapDay(item.day);
     setMapScope("local");
     setActiveLegSeq(null);
     setDriverSelection(null);
     setSubTab("map");
+    setFocusStop(item.id);
     setFocusAddressId(null);
   }, [focusAddressId, state.trip_items, setPid, setMapDay, setMapScope, setSubTab]);
   useEffect(() => {
-    if (activeTrack !== "all" && !roster.some((tv) => tv.username === activeTrack)) {
-      setActiveTrack("all");
+    if (focusStop === null) return;
+    if (subTab === "map" && routeSnapshot?.key !== routeKey) return;
+    const stage = tripStage.current;
+    const target = stage?.querySelector<HTMLElement>(`[data-route-item-id="${focusStop}"]`);
+    if (target && !stage?.closest(".is-agent-controlling")) {
+      target.scrollIntoView({ block: "center", inline: "nearest" });
+      target.focus({ preventScroll: true });
     }
-  }, [trip?.id, roster.length, activeTrack]);
+    setFocusStop(null);
+  }, [focusStop, subTab, routeKey, routeSnapshot, tripStage]);
+  useEffect(() => {
+    if (activeTrack !== ALL_TRACKS && !roster.some((tv) => tv.username === activeTrack)) {
+      setActiveTrack(ALL_TRACKS);
+    }
+  }, [trip?.id, trip?.members_version, roster.length, activeTrack]);
 
-  const [focusItemId, setFocusItemId] = useState<number | null>(null);
+  const openTrip = useCallback((id: number, itemId?: number, share = false) => {
+    if (!trips.some(p => p.id === id) || (itemId !== undefined &&
+        !state.trip_items.some(item => item.project_id === id && item.id === itemId))) return null;
+    setPid(id);
+    setShareFor(share ? id : null);
+    setSubTab("overview");
+    setActiveTrack(ALL_TRACKS);
+    setPackingFilter("all");
+    setFocusItemId(share ? null : itemId ?? "project");
+  }, [state.projects, state.trip_items, setPid, setSubTab]);
   useEffect(() => {
     const focusTrip = () => {
       try {
         const id = Number(sessionStorage.getItem("orbit.focus_trip_id"));
         if (!id) return;
         const target = Number(sessionStorage.getItem("orbit.focus_trip_item_id"));
+        const share = sessionStorage.getItem("orbit.open_trip_share") === uid + ":" + id;
+        sessionStorage.removeItem("orbit.open_trip_share");
         sessionStorage.removeItem("orbit.focus_trip_id");
         sessionStorage.removeItem("orbit.focus_trip_item_id");
-        if (!trips.some((p) => p.id === id)) return;
-        setPid(id);
-        setSubTab("overview");
-        if (state.trip_items.some((item) => item.id === target && item.project_id === id)) {
-          setActiveTrack("all");
-          setPackingFilter("all");
-          setFocusItemId(target);
-        }
+        if (openTrip(id, target || undefined, share) === null) toast(t("searchRecordMissing"));
       } catch { /* storage may be disabled */ }
     };
     focusTrip();
     window.addEventListener("orbit:focus-trip", focusTrip);
     return () => window.removeEventListener("orbit:focus-trip", focusTrip);
-  }, [state.projects, state.trip_items, setPid, setSubTab]);
+  }, [uid, openTrip, t, toast]);
+  useRecordTarget("trips", target => {
+    if (target.entryId != null || target.expenseId != null) {
+      if (!trips.some(p => p.id === target.id)) return null;
+      setPid(target.id);
+      setSubTab("ledger");
+      setExpenseFilter("all");
+      setExpenseDetail(null);
+      setFocusItemId(null);
+      return target.entryId != null ? `[data-trip-entry="${target.entryId}"]` : `[data-trip-expense="${target.expenseId}"]`;
+    }
+    if (target.bookingRetry) {
+      if (!canWrite || trip?.id !== target.id || importing) return null;
+      setPid(target.id);
+      resetImportModal();
+      setImporting(target.id);
+      setRawText(target.bookingRetry.note ?? "");
+      setRetry(target.bookingRetry);
+      setImportError("bookingRetrySaved");
+      return;
+    }
+    if (target.vault) {
+      if (target.documentId) locateOriginal(target.documentId);
+      if (!trips.some(p => p.id === target.id)) return null;
+      setPid(target.id);
+      setSubTab("vault");
+      setFocusItemId("vault");
+      setActiveTrack(ALL_TRACKS);
+      return;
+    }
+    if (target.todoId == null) {
+      if (target.flight && !state.trip_items.some(i => i.id === target.itemId &&
+          i.project_id === target.id && i.version === target.flight?.version)) return null;
+      setClickedFlight(target.flight && {
+        notice: target.flight, revisions: flightRevisions(state.trip_items, target.id),
+      });
+      const missing = openTrip(target.id, target.itemId);
+      if (missing !== null && target.reviewedConnection) setFocusItemId(null);
+      setWatchHint(missing !== null && target.itemId && target.reviewedArrivalVersion
+        ? { id: target.itemId, version: target.reviewedArrivalVersion, connection: target.reviewedConnection } : undefined);
+      return missing;
+    }
+    if (!trips.some(p => p.id === target.id)) return null;
+    setPid(target.id);
+    setSubTab("memo");
+    setFocusTodo(target.todoId);
+  });
+  const [itemAnchor, setItemAnchor] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const stage = tripStage.current;
+    const scroll = stage?.closest<HTMLElement>(".main-scroll");
+    if (!itemAnchor || !stage || !scroll) return;
+    // The radar and other summaries can load above an already focused ticket.
+    // Keep that ticket visible only until the user takes over navigation.
+    const listeners = new AbortController();
+    const release = () => {
+      observer.disconnect();
+      listeners.abort();
+      setItemAnchor(null);
+    };
+    const observer = new ResizeObserver(() => {
+      if (document.activeElement !== itemAnchor || !stage.contains(itemAnchor)) return release();
+      const bounds = scroll.getBoundingClientRect();
+      const rect = itemAnchor.getBoundingClientRect();
+      if (rect.top < bounds.top || rect.bottom > bounds.bottom) {
+        itemAnchor.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      }
+    });
+    observer.observe(stage);
+    observer.observe(scroll);
+    const options = { capture: true, passive: true, signal: listeners.signal };
+    itemAnchor.addEventListener("blur", release, options);
+    for (const event of ["pointerdown", "wheel", "touchmove", "keydown"]) {
+      window.addEventListener(event, release, options);
+    }
+    return () => { observer.disconnect(); listeners.abort(); };
+  }, [itemAnchor, tripStage]);
   useEffect(() => {
-    if (!focusItemId || !trip || subTab !== "overview") return;
-    const target = document.querySelector(`[data-trip-item-id="${focusItemId}"]`);
+    if (!focusItemId || !trip) return;
+    if (focusItemId === "vault") {
+      if (subTab === "vault") {
+        const bar = tripStage.current?.querySelector<HTMLElement>(".trip-storage-bar");
+        if (bar) {
+          bar.tabIndex = -1;
+          bar.focus({ preventScroll: true });
+          bar.scrollIntoView({ block: "center" });
+        }
+      }
+      setFocusItemId(null);
+      return;
+    }
+    if (subTab !== "overview") return;
+    if (focusItemId === "project") {
+      tripStage.current?.closest(".main-scroll")?.scrollTo({ top: 0, behavior: "instant" });
+      tripStage.current?.querySelector<HTMLElement>(".trip-head")?.focus({ preventScroll: true });
+      setFocusItemId(null);
+      return;
+    }
+    const target = tripStage.current?.querySelector<HTMLElement>(`[data-trip-item-id="${focusItemId}"]`);
     if (!target?.getClientRects().length && historyFor !== trip.id) {
       setHistoryFor(trip.id);
       return;
     }
-    target?.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (target?.getClientRects().length) {
+      target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+      setItemAnchor(target);
+      target.classList.add("agent-focus-pulse");
+      window.setTimeout(() => target.classList.remove("agent-focus-pulse"), 1450);
+    } else toast(t("searchRecordMissing"));
     setFocusItemId(null);
   }, [focusItemId, subTab, trip?.id, historyFor]);
   useEffect(() => {
@@ -567,7 +988,7 @@ export function TripsView() {
       const target = Number(reminder);
       if (Number.isSafeInteger(target) && trips.some((entry) => entry.id === target)) {
         setPid(target);
-        setActiveTrack("all");
+        setActiveTrack(ALL_TRACKS);
         setSubTab("overview");
       }
     };
@@ -577,7 +998,11 @@ export function TripsView() {
   }, [uid, state.projects]);
 
   const canShare = trip?.role === "owner";
-  const agentBy = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
+  useEffect(() => {
+    if (!shareFor || shareFor !== trip?.id) return;
+    if (canShare) setSharingPanel("choose");
+    setShareFor(null);
+  }, [shareFor, trip?.id, canShare]);
 
   useEffect(() => {
     const onBack = (e: Event) => {
@@ -595,7 +1020,9 @@ export function TripsView() {
   }, [returnLookup, sharingPanel, subTab]);
 
   const refreshHub = useCallback(async () => {
-    if (!trip) return;
+    // Transfers can complete in a different trip. Never replace that trip's
+    // live view or invalidate its newer request with a background callback.
+    if (!trip || activeHub.current !== trip.id) return;
     const request = ++hubRequest.current;
     try {
       const nextHub = await api<TripHubState>(`/api/trips/${trip.id}/hub`);
@@ -607,6 +1034,8 @@ export function TripsView() {
       if (request !== hubRequest.current) return;
       setHub(null);
       setHubFailedFor(trip.id);
+    } finally {
+      if (request === hubRequest.current) setHubRead(request);
     }
   }, [uid, trip?.id]);
 
@@ -616,25 +1045,51 @@ export function TripsView() {
   }, [refreshHub, state.revision]);
 
   useEffect(() => {
+    if (!pendingDoc) return;
+    if (subTab === "vault" && hubRead < pendingDoc.after) return;
+    const doc = hub?.documents.find(d => d.id === pendingDoc.id);
+    if (subTab === "vault" && doc) setPreviewDoc(doc);
+    else if (subTab === "vault") toast(t("searchRecordMissing"));
+    setPendingDoc(undefined);
+  }, [pendingDoc, hubRead, hub, subTab, t, toast]);
+
+  function locateOriginal(id: string) {
+    // Another device can commit after this tab read the vault. Only a hub
+    // response started after selection can determine if this original exists.
+    setPendingDoc({ id, after: hubRequest.current + 1 });
+    void refreshHub();
+  }
+
+  useEffect(() => {
     const onHubEvt = () => { void refreshHub(); };
     window.addEventListener("orbit:trip-hub-refresh", onHubEvt);
     return () => window.removeEventListener("orbit:trip-hub-refresh", onHubEvt);
   }, [refreshHub]);
 
   useEffect(() => {
-    setRadarData(null);
     setRadarFailed(false);
-    if (!trip || !showRadar) return;
+    if (!trip || !showRadar) {
+      setRadarData(null);
+      return;
+    }
+    // Keep the same day's radar in place during a background refresh. Removing
+    // it briefly can move the form below it by a full screen mid-selection.
     let alive = true;
-    api<RadarData>(`/api/trips/${trip.id}/radar`).then((next) => { if (alive) setRadarData({ id: trip.id, data: next }); }).catch(() => { if (alive) setRadarFailed(true); });
+    api<RadarData>(`/api/trips/${trip.id}/radar`).then((next) => {
+      if (alive) setRadarData({ key: radarKey, data: next });
+    }).catch(() => {
+      if (!alive) return;
+      setRadarData(null);
+      setRadarFailed(true);
+    });
     return () => { alive = false; };
-  }, [trip?.id, state.today, uid, state.revision, showRadar]);
+  }, [trip?.id, radarKey, state.revision, showRadar]);
 
   useEffect(() => {
     if (!trip) return;
     let alive = true;
     const qs = new URLSearchParams({ location_schema: "2" });
-    if (activeTrack !== "all") qs.set("traveler", activeTrack);
+    if (activeTrack !== ALL_TRACKS) qs.set("traveler", activeTrack);
     api<RouteMapData>(`/api/trips/${trip.id}/route-map?${qs}`).then((next) => {
       if (alive) setRouteSnapshot({ key: routeKey, map: consistentLocalStops(next, routeItems) ? next : null });
     }).catch(() => { if (alive) setRouteSnapshot({ key: routeKey, map: null }); });
@@ -647,23 +1102,63 @@ export function TripsView() {
       name: String(d.get("name")).trim(), domain: "trip", timezone: String(d.get("timezone")), destination: String(d.get("destination")).trim(),
       start_date: String(d.get("start") ?? ""), end_date: String(d.get("end") ?? ""),
     };
-    if (!body.name) return;
-    const made = await run(() => api<{ id: number }>("/api/projects", "POST", body));
-    if (made) setPid(made.id);
-    setCreating(false);
+    if (!body.name || submittingTrip) return;
+    const request = ++creatingRequest.current;
+    setSubmittingTrip(true);
+    const made = await run(() => workspaceDrafts.creations.submit("/api/projects", body));
+    if (request !== creatingRequest.current) return;
+    setSubmittingTrip(false);
+    if (made) { setPid(made.id); setCreating(false); }
+  }
+
+  function releaseStage() {
+    discardBookingStage(stage.current);
+    stage.current = undefined;
+  }
+
+  function restartReview(status: number) {
+    releaseStage();
+    setStageId("");
+    setDrafts([]);
+    setParseEngine(null);
+    if (upload) {
+      setUpload(bookingFile(upload.file));
+      setImportVisibility("private");
+    }
+    setImportError(status === 412 ? "tripStageChanged" : "tripStageExpired");
+    if (status === 412) void reload();
+  }
+
+  function stopPreview() {
+    importRequest.current++;
+    parsingRequest.current?.abort();
+    parsingRequest.current = undefined;
+  }
+
+  function pausePreview() {
+    stopPreview();
+    setParsing(false);
+    setUploadProgress(null);
+    setImportError("uploadReviewPaused");
   }
 
   function clearImportFile() {
-    importRequest.current++;
+    releaseStage();
+    setFromCapture(false);
+    setRetry(null);
+    source.current = undefined;
+    audience.current = undefined;
+    stopPreview();
     setUploadProgress(null);
     setImportError("");
     incomingId.current = null;
     inboxId.current = undefined;
+    finishDraft.current = undefined;
     setUpload(null);
     setParsing(false);
     setImportVisibility(null);
     setDrafts([]);
-    setParsedVaultDocId("");
+    setStageId("");
     setParseEngine(null);
   }
 
@@ -674,49 +1169,42 @@ export function TripsView() {
   }
 
   useEffect(() => {
-    const receive = () => {
-      const review = takeBookingReview(uid);
-      if (!review) return;
-      clearImportFile();
-      setPid(review.tripId);
-      setActiveTrack("all");
-      setRawText(review.text);
-      setUpload(review.upload);
-      setImportVisibility(review.visibility);
-      setImporting(review.tripId);
-      incomingId.current = review.upload.id;
-      inboxId.current = review.draftId;
-    };
-    receive();
-    window.addEventListener("orbit:booking-review", receive);
-    return () => { window.removeEventListener("orbit:booking-review", receive); };
-  }, [uid]);
+    if (!review) return;
+    setReview(null);
+    if (review.tripId !== trip?.id || !canWrite) return;
+    if (review.upload && isTemporaryDevice()) { toast(t("uploadTemporary")); return; }
+    clearImportFile();
+    if (review.onConfirmed) setActiveTrack(ALL_TRACKS);
+    setRawText(review.text);
+    setUpload(review.upload);
+    setFromCapture(!!review.onConfirmed);
+    setImportVisibility(review.visibility ?? "private");
+    setImporting(review.tripId);
+    incomingId.current = review.upload?.id ?? "paste";
+    inboxId.current = review.draftId;
+    finishDraft.current = review.onConfirmed;
+    source.current = review.source;
+  }, [review, trip?.id, canWrite, setReview]);
   useEffect(() => {
-    if (!importing || !trip) return;
-    if (trip.id !== importing || !canWrite) {
+    if (!importing) return;
+    if (trip?.id !== importing || !canWrite) {
       if (!incomingId.current || !canWrite) resetImportModal();
       return;
     }
-    if (upload && incomingId.current === upload.id) {
+    if (incomingId.current === (upload?.id ?? "paste")) {
       incomingId.current = null;
       void runParse();
     }
   }, [importing, trip?.id, canWrite, upload]);
-  useEffect(() => () => { importRequest.current++; }, [uid, trip?.id]);
+  useLayoutEffect(() => () => { stopPreview(); releaseStage(); }, [uid, trip?.id]);
 
-  function tzOptions(currentTz?: string) {
-    const base = state.timezones.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz}` }));
-    if (currentTz && !base.some((o) => o.value === currentTz)) {
-      base.push({ value: currentTz, label: currentTz });
-    }
-    return base;
-  }
-
-  function updateDraft(idx: number, patch: Partial<BookingDraft>) {
+  function updateDraft(idx: number, patch: Partial<(typeof drafts)[number]>) {
+    setImportError("");
     setDrafts((prev) => prev.map((d, i) => (i === idx ? { ...d, ...patch } : d)));
   }
 
   function removeDraft(idx: number) {
+    setImportError("");
     setDrafts((prev) => prev.filter((_, i) => i !== idx));
   }
 
@@ -724,27 +1212,36 @@ export function TripsView() {
     if (!trip || !canWrite || trip.id !== importing || parsing || committing) return;
     const textVal = (sampleText ?? rawText).trim();
     if (!textVal && !upload) return;
+    if (upload && isTemporaryDevice()) { setImportError("uploadTemporary"); return; }
     const request = ++importRequest.current;
+    const controller = new AbortController();
+    parsingRequest.current = controller;
+    setRetryingPhoto(!!importError);
     setParsing(true);
     setImportError("");
     setDrafts([]);
     setParseEngine(null);
     try {
-      let docId = parsedVaultDocId;
-      if (upload && !docId) {
-        const saved = await uploadTripDocument(upload, uid, trip.id, bookingVisibility, (n) => {
-          if (request === importRequest.current) setUploadProgress(n);
+      let id = stageId;
+      if (upload && !id) {
+        const saved = await stageBookingFile(upload, uid, trip.id, bookingVisibility, (n) => {
+          if (request !== importRequest.current) return;
+          setUploadProgress(n);
+          if (n > 0) setRetryingPhoto(false);
+        }, controller.signal, () => {
+          if (request === importRequest.current) setRetryingPhoto(true);
         });
-        if (request !== importRequest.current) return;
-        docId = saved.id;
-        setParsedVaultDocId(docId);
+        if (request !== importRequest.current) { discardBookingStage(saved); return; }
+        stage.current = saved;
+        id = saved.id;
+        setStageId(id);
         setUploadProgress(null);
-        void refreshHub();
       }
       const res = await api<BookingParseResponse>(`/api/trips/${trip.id}/ingest/parse`, "POST", {
-        text: textVal, vault_doc_id: docId,
-      });
+        text: textVal, ...(id ? { stage_id: id } : {}),
+      }, undefined, controller.signal);
       if (request !== importRequest.current) return;
+      audience.current = res.audience_version;
       const rawList = Array.isArray(res.drafts) && res.drafts.length > 0 ? res.drafts : (res.draft ? [res.draft] : []);
       const list = rawList.map((d) => ({
         ...d,
@@ -752,73 +1249,174 @@ export function TripsView() {
         end_day: d.kind === "stay" ? (d.end_day || 0) : 0,
         travelers: d.travelers ?? (
           d.kind === "transit"
-            ? (activeTrack !== "all" ? [activeTrack] : (roster.length >= 2 ? [myUsername] : []))
+            ? (activeTrack !== ALL_TRACKS ? [activeTrack] : (roster.length >= 2 ? [myUsername] : []))
             : []
         ),
       }));
       setDrafts(list);
       setParseEngine(res.engine ?? null);
-      if (!list.length) setImportError("engineImageHint");
+      if (!list.length) setImportError(upload ? "tripStageNoItems" : "tripNoBookingFound");
     } catch (error) {
-      if (request === importRequest.current) setImportError(uploadFailureReason(error));
+      if (request !== importRequest.current) return;
+      if (error instanceof ApiError && [410, 412].includes(error.status)) restartReview(error.status);
+      else setImportError(uploadFailureReason(error));
     } finally {
       if (request === importRequest.current) {
+        parsingRequest.current = undefined;
         setParsing(false);
         setUploadProgress(null);
       }
     }
   }
 
-  async function commitDrafts() {
-    if (!trip || drafts.length === 0 || parsing || committing || trip.id !== importing) return;
+  function importBatch(timezone: string, fileOnly: boolean) {
+    const items = (fileOnly ? [] : drafts).map((d, idx) => {
+      const bookingLeg = draftLegs[idx];
+      return {
+        kind: d.kind,
+        day_index: Math.max(1, Math.min(60, d.day_index || 1)),
+        date: d.date || undefined,
+        end_day: d.kind === "stay" ? Math.max(0, Math.min(60, d.end_day || 0)) : 0,
+        badge: d.badge,
+        title_zh: d.title_zh, title_en: d.title_en || d.title_zh,
+        start_time: d.start_time, end_time: d.end_time,
+        origin_tz: bookingLeg?.origin_tz || "",
+        dest_tz: bookingLeg?.dest_tz || d.dest_tz || timezone,
+        day_offset: transitTiming(bookingLeg).arrivalOffset,
+        meta_zh: d.meta_zh, meta_en: d.meta_en || d.meta_zh,
+        address: d.kind !== "transit" ? d.address?.trim() || undefined : undefined,
+        travelers: d.travelers ?? [],
+      };
+    });
+    return { items, request_id: requestId(), audience_version: audience.current, ...(stageId ? { stage_id: stageId } : {}) };
+  }
+
+  async function commitDrafts(fileOnly = false) {
+    if (!trip || !canWrite || parsing || committing || trip.id !== importing) return;
+    if (!retry && (fileOnly ? !stageId : invalidDraft || !drafts.length || (upload && !stageId))) return;
+    const submission: BookingRetry = retry ?? {
+      batch: importBatch(trip.timezone, fileOnly), source: source.current, inboxId: inboxId.current,
+      filename: shotName, visibility: upload ? bookingVisibility : undefined,
+      note: fileOnly ? rawText : undefined,
+    };
+    const { batch } = submission;
+    const request = importRequest.current;
+    const known = new Set(tripItems.map(i => i.id));
+    const epoch = currentOfflineEpoch();
+    const active = () => request === importRequest.current && epoch === currentOfflineEpoch();
     setCommitting(true);
+    setImportError("");
+    const originalStage = stage.current;
     try {
-      const count = drafts.length;
-      const known = new Set(tripItems.map(i => i.id));
-      let reused = 0;
-      const ok = await run(async () => {
-        for (const d of drafts) {
-          const result = await api<{ id: number }>(`/api/trips/${trip.id}/ingest/commit`, "POST", {
-            kind: d.kind,
-            day_index: Math.max(1, Math.min(60, d.day_index || 1)),
-            date: d.date || undefined,
-            end_day: d.kind === "stay" ? Math.max(0, Math.min(60, d.end_day || 0)) : 0,
-            badge: d.badge,
-            title_zh: d.title_zh, title_en: d.title_en || d.title_zh,
-            start_time: d.start_time, end_time: d.end_time,
-            origin_tz: d.kind === "transit" ? d.origin_tz : "",
-            dest_tz: d.dest_tz || trip.timezone,
-            day_offset: d.kind === "transit" ? Math.max(0, Math.min(3, d.day_offset || 0)) : 0,
-            meta_zh: d.meta_zh, meta_en: d.meta_en || d.meta_zh,
-            address: d.kind !== "transit" ? d.address?.trim() || undefined : undefined,
-            vault_doc_id: parsedVaultDocId,
-            travelers: d.travelers ?? [],
-          });
-          if (known.has(result.id)) reused++;
-          known.add(result.id);
-          setDrafts(current => current.slice(1));
+      if (!retry) {
+        const saved = await rememberBooking(trip.id, submission, upload?.file);
+        if (!active()) {
+          if (saved && !saved.retry) forgetSave(saved.id);
+          return;
         }
-        return true;
-      });
-      if (ok) {
-        if (inboxId.current) await removeLocalDraft(uid, inboxId.current).catch(() => undefined);
-        toast(reused === count ? t("tripLegReused") : count > 1 ? t("bookingsAddedCount", { n: count - reused }) : t("bookingAdded"));
-        resetImportModal();
+        if (saved?.prior) {
+          // A second tab or a re-parsed copy must not replace the first approved batch.
+          const previous = await readBooking(saved.prior);
+          if (!active()) return;
+          if (previous) {
+            if (stage.current?.id === previous.batch.stage_id) stage.current = undefined;
+            else releaseStage();
+            finishDraft.current = undefined;
+            setRetry(previous);
+          } else {
+            resetImportModal();
+            window.dispatchEvent(new Event(SAVE_CHECKED));
+          }
+          setImportError("bookingPrevious");
+          return;
+        }
       }
+      // Unmounting a workspace while awaiting a receipt must not discard the
+      // staged bytes. Expiry still applies if this request never arrives.
+      stage.current = undefined;
+      let ids: number[];
+      try {
+        const data = await api<{ ids: number[]; document_id?: string }>(
+          `/api/trips/${trip.id}/ingest/commit-batch`, "POST", batch);
+        if (!Array.isArray(data?.ids) || data.ids.length !== batch.items.length ||
+            !data.ids.every(id => Number.isSafeInteger(id) && id > 0) ||
+            !!batch.stage_id !== !!data.document_id) throw new Error("Missing booking receipt");
+        ids = data.ids;
+      } catch (error) {
+        if (!active()) return;
+        const status = error instanceof ApiError ? error.status : 0;
+        const rejected = status >= 400 && status < 500 && ![408, 425, 429].includes(status);
+        if (!retry && rejected) {
+          forgetSave(batch.request_id);
+          stage.current = originalStage;
+          if (status === 410 || status === 412) restartReview(status);
+          else setImportError(status === 403 ? "readOnly" : status === 409 ? "tripImportConflict" : "tripImportRejected");
+          if ([401, 403, 409].includes(status)) void reload();
+          return;
+        }
+        // Reconcile a lost response with a read only. Never resubmit on reconnect.
+        const receipt = await checkSave({ id: batch.request_id, trip: trip.id });
+        if (!active()) return;
+        if (receipt.status === "saved" && receipt.kind === "booking" && matchesBooking(receipt, trip.id, submission)) {
+          ids = receipt.ids;
+        } else {
+          setRetry(submission);
+          if (receipt.status === "unknown" && (status === 410 || status === 412)) {
+            // This preview can no longer be submitted. Keep the source draft.
+            forgetSave(batch.request_id);
+            setImportError("bookingRetryStale");
+          } else if (receipt.status === "removed") setImportError("bookingRemoved");
+          else if (receipt.status === "unavailable" && status === 403) setImportError("bookingUnavailable");
+          else if (status === 429) setImportError("tripImportBusy");
+          else if (rejected) setImportError("tripImportCheckFirst");
+          if ([401, 403, 409, 412].includes(status)) void reload();
+          return;
+        }
+      }
+      if (!active()) return;
+      const savedFileOnly = !batch.items.length;
+      if (finishDraft.current) {
+        finishDraft.current(savedFileOnly, rawText);
+        if (submission.inboxId) await removeLocalDraft(uid, submission.inboxId).catch(() => undefined);
+      } else await finishBookingSource(uid, submission);
+      if (!active()) return;
+      forgetSave(batch.request_id);
+      const added = [...new Set(ids)].filter(id => !known.has(id)).length;
+      if (savedFileOnly && rawText.trim() && !submission.source) clearImportFile();
+      else resetImportModal();
+      if (savedFileOnly) selectSection("vault");
+      toast(savedFileOnly ? t("pwaTripImageArchived") : !added ? t("tripLegReused") : ids.length > 1 ? t("bookingsAddedCount", { n: added }) : t("bookingAdded"), { dismissOnAction: true });
+      await reload();
     } finally {
       setCommitting(false);
     }
   }
 
+  function closeBookingReview() {
+    if (committing) return;
+    if (retry) {
+      // The original request could still complete. Only an unused stage expires.
+      stage.current = undefined;
+      if (!retry.batch.items.length) selectSection("vault");
+      window.dispatchEvent(new Event(SAVE_CHECKED));
+      void reload();
+    }
+    resetImportModal();
+  }
+
   function onFile(file: File | undefined) {
     if (!file || parsing || committing) return;
+    if (isTemporaryDevice()) { toast(t("uploadTemporary")); return; }
+    if (fromCapture || upload || drafts.length) { toast(t("tripReviewOriginal"), { dismissOnAction: true }); return; }
     const invalid = tripVaultFileFailure(file);
     if (invalid) { toast(t(invalid.reason)); return; }
     clearImportFile();
+    setImportVisibility("private");
     setUpload(bookingFile(file));
   }
 
   function onPasteBooking(e: ClipboardEvent<HTMLTextAreaElement>) {
+    if (e.clipboardData.files.length > 1) { e.preventDefault(); toast(t("inputOneFile"), { dismissOnAction: true }); return; }
     const items = e.clipboardData?.items;
     if (!items) return;
     for (const item of Array.from(items)) {
@@ -845,14 +1443,10 @@ export function TripsView() {
   }
 
   async function deleteExpense() {
-    if (!expenseToDelete) return;
-    setDeletingExpense(true);
-    try {
-      const result = await run(() => api(`/api/trips/${expenseToDelete.project_id}/expenses/${expenseToDelete.id}`, "DELETE"));
-      if (result) setExpenseToDelete(null);
-    } finally {
-      setDeletingExpense(false);
-    }
+    if (!expenseToDelete || expenseChanged || deletingExpense) return;
+    const { project_id, id, delete_version } = expenseToDelete;
+    await removeExpense(`/api/trips/${project_id}/expenses/${id}`, delete_version);
+    setExpenseToDelete(null);
   }
 
   function startEditItem(item: TripItem) {
@@ -863,7 +1457,7 @@ export function TripsView() {
       date: item.date,
       end_day: item.end_day || 0,
       badge: item.badge || "",
-      title: b(item.title),
+      title: b(item.title), initialTitle: b(item.title).trim(), initialMeta: b(item.meta).trim(),
       start: item.start || "",
       end: item.end || "",
       origin_tz: item.origin_tz || state.timezones.home.tz,
@@ -872,12 +1466,35 @@ export function TripsView() {
       meta: b(item.meta),
       address: item.address || "",
       initialAddress: item.address || "",
-      travelers: item.travelers ?? [],
+      travelers: item.travelers ?? [], membersVersion: trip?.members_version,
     });
   }
 
+  const leg = editingItem?.kind === "transit" ? editingItem : null;
+  const editingRail = leg && latestItem?.transport_mode === "rail";
+  const { transitError, arrivalOffset } = transitTiming(leg);
+  const draftLegs = drafts.map(d => d.kind === "transit" ? {
+    date: d.date || "", arrivalDate: d.arrivalDate, day: d.day_index, day_offset: d.day_offset ?? 0,
+    origin_tz: d.origin_tz || state.timezones.home.tz, dest_tz: d.dest_tz || trip?.timezone || state.timezones.home.tz,
+    start: d.start_time, end: d.end_time,
+  } : null);
+  const invalidCheckout = (i: number) => drafts[i]?.kind === "stay" && !!drafts[i].end_day && drafts[i].end_day! <= drafts[i].day_index;
+  const invalidDraftIndex = draftLegs.findIndex((value, index) => invalidCheckout(index) || value && (
+    (!!trip?.start_date && !value.date) || value.arrivalDate === "" || !!transitTiming(value).transitError
+  ));
+
+  const invalidDraft = invalidDraftIndex >= 0;
+  function locateDraftIssue() {
+    const card = document.querySelectorAll<HTMLElement>(".draft-list .draft-box")[invalidDraftIndex];
+    const problem = card?.querySelector<HTMLElement>(".trip-transit-feedback[role=alert], input[aria-invalid=true], input:invalid");
+    const focus = problem?.querySelector<HTMLElement>("button") ?? problem;
+    if (!problem || !focus) return;
+    problem.scrollIntoView({ block: "center", inline: "nearest" });
+    focus.focus({ preventScroll: true });
+  }
+
   async function saveEditItem() {
-    if (itemConflict || !editingItem || !editingItem.title.trim()) return;
+    if (itemConflict || rosterChanged || transitError || !editingItem || !editingItem.title.trim()) return;
     setSavingItem(true);
     try {
       const payload: Record<string, unknown> = {
@@ -885,23 +1502,31 @@ export function TripsView() {
         date: editingItem.kind === "transit" ? editingItem.date || undefined : undefined,
         end_day: editingItem.kind === "stay" ? Math.max(0, Math.min(60, editingItem.end_day || 0)) : 0,
         badge: editingItem.badge.trim(),
-        title: editingItem.title.trim(),
+        title: editingItem.title.trim() === editingItem.initialTitle ? undefined : editingItem.title.trim(),
         start_time: editingItem.start.trim(),
         end_time: editingItem.end.trim(),
-        meta: editingItem.meta.trim(),
-        travelers: editingItem.travelers,
+        meta: editingItem.meta.trim() === editingItem.initialMeta ? undefined : editingItem.meta.trim(),
+        members_version: editingItem.membersVersion,
+        // Preserve an unconfirmed historical assignment on unrelated edits.
+        travelers: JSON.stringify(editingItem.travelers) === JSON.stringify(latestItem?.travelers ?? [])
+          ? undefined : editingItem.travelers,
       };
       if (editingItem.kind === "transit") {
         payload.origin_tz = editingItem.origin_tz;
         payload.dest_tz = editingItem.dest_tz;
-        payload.day_offset = Math.max(0, Math.min(3, editingItem.day_offset || 0));
+        payload.day_offset = arrivalOffset;
       }
       const addressChanged = editingItem.address.trim() !== editingItem.initialAddress;
       if (addressChanged) payload.address = editingItem.address.trim();
       const ok = await patch(`/api/trips/items/${editingItem.id}`, payload, editingItem);
       if (ok) {
         setEditingItem(null);
-        toast(addressChanged && editingItem.address.trim()
+        if (editingItem.kind === "transit") {
+          setTransitReceipt({ id: editingItem.id, version: ok.version, calendar: ok.calendar_target });
+          if (editingItem.travelers.length && !editingItem.travelers.includes(activeTrack)) setActiveTrack(ALL_TRACKS);
+          setSubTab("overview");
+          setFocusItemId(editingItem.id);
+        } else toast(addressChanged && editingItem.address.trim()
           ? t("mapAddressSaved", { address: editingItem.address.trim() }) : t("bookingUpdated"));
       }
     } finally {
@@ -909,54 +1534,36 @@ export function TripsView() {
     }
   }
 
-  async function addCompanionTrack(nameRaw: string, handleRaw = "", isPlatformFriend = false) {
-    if (!trip || !nameRaw.trim() || addingCompanion) return;
-    setAddingCompanion(true);
-    try {
-      if (isPlatformFriend && trip.role === "owner") {
-        const uname = handleRaw.replace(/^@/, "").trim().toLowerCase();
-        const ok = await run(() => api(`/api/projects/${trip.id}/members`, "POST", { username: uname, role: "editor" }));
-        if (ok) {
-          setCompanionModalOpen(false);
-          setCompanionName("");
-          setActiveTrack(uname);
-          toast(t("tripCompanionAddedToast", { name: nameRaw.trim() }));
-        }
-        return;
-      }
-      const cleaned = nameRaw.trim();
-      const res = await run(() => api<{ companion: TripTraveler }>(`/api/trips/${trip.id}/companions`, "POST", {
-        display_name: cleaned.replace(/^@/, ""),
-        handle: handleRaw || (cleaned.startsWith("@") ? cleaned : ""),
-      }));
-      if (res?.companion) {
-        setCompanionModalOpen(false);
-        setCompanionName("");
-        setActiveTrack(res.companion.username);
-        toast(t("tripCompanionAddedToast", { name: res.companion.display_name }));
-      }
-    } finally {
-      setAddingCompanion(false);
+  const currentDelete = tripItems.find(row => row.id === itemToDelete?.id);
+  const deleteChanged = !canWrite || !currentDelete || itemToDelete?.version !== currentDelete.version;
+
+  async function removeItem(item: TripItem) {
+    if (!item.version || !canWrite || item.project_id !== trip?.id) {
+      toast(t("tripDeleteChanged"));
+      await reload();
+      return;
     }
+    const result = await run(async () => {
+      try {
+        return await api<{ trash_id: number }>(`/api/trips/items/${item.id}?base_version=${item.version}`, "DELETE");
+      } catch (error) {
+        if (error instanceof ApiError && [403, 404, 409].includes(error.status)) return "changed" as const;
+        throw error;
+      }
+    });
+    if (result === "changed") toast(t("tripDeleteChanged"));
+    else if (result) toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: result.trash_id });
+    return result;
   }
 
   async function confirmDeleteItem() {
-    if (!itemToDelete) return;
+    if (!itemToDelete || deletingItem || deleteChanged) return;
     setDeletingItem(true);
     try {
-      const ok = await run(() => api(`/api/trips/items/${itemToDelete.id}`, "DELETE"));
-      if (ok) {
-        setItemToDelete(null);
-        toast(t("bookingDeleted"));
-      }
+      if (await removeItem(itemToDelete)) setItemToDelete(null);
     } finally {
       setDeletingItem(false);
     }
-  }
-
-  async function deleteChecklistItem(id: number) {
-    const ok = await run(() => api(`/api/trips/items/${id}`, "DELETE"));
-    if (ok) toast(t("bookingDeleted"));
   }
 
   async function saveEditTrip() {
@@ -986,7 +1593,6 @@ export function TripsView() {
       const ok = await run(() => api<{ ok: boolean; trash_id?: number }>(`/api/projects/${trip.id}`, "DELETE"));
       if (ok) {
         setDeletingTripOpen(false);
-        setPid(null);
         toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: ok.trash_id });
       }
     } finally {
@@ -995,13 +1601,13 @@ export function TripsView() {
   }
 
   const modal = creating && (
-    <Modal title={t("newTrip")} closeLabel={t("close")} onClose={() => setCreating(false)}>
+    <Modal title={t("newTrip")} closeLabel={t("close")} onClose={closeCreation}>
       <form className="stack" onSubmit={(e) => { e.preventDefault(); void create(e.currentTarget); }}>
         <input name="name" placeholder={t("tripName")} required maxLength={60} autoFocus />
         <input name="destination" placeholder={t("destination")} maxLength={60} />
         <div className="field"><span>{t("destTz")}</span><Select name="timezone" ariaLabel={t("destTz")} defaultValue="Asia/Tokyo" options={state.timezones.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz} · ${c.offset}` }))} /></div>
         <div className="grid-2"><label className="field">{t("start")}<input name="start" type="date" /></label><label className="field">{t("end")}<input name="end" type="date" /></label></div>
-        <div className="row-gap end"><button type="button" className="btn" onClick={() => setCreating(false)}>{t("cancel")}</button><button className="btn primary">{t("create")}</button></div>
+        <div className="row-gap end"><button type="button" className="btn" onClick={closeCreation}>{t("cancel")}</button><button className="btn primary" disabled={submittingTrip}>{t(submittingTrip ? "workSaving" : "create")}</button></div>
       </form>
     </Modal>
   );
@@ -1011,12 +1617,45 @@ export function TripsView() {
     : (parseEngine ? b(parseEngine.label) : "");
 
   const importModal = trip && canWrite && importing === trip.id && (
-    <Modal title={t("importBooking")} closeLabel={t("close")} onClose={() => { if (!committing) resetImportModal(); }}>
-      <div className="stack">
+    <Modal title={t(retry ? "bookingReviewTitle" : "importBooking")} closeLabel={t("close")} onClose={closeBookingReview}>
+      {retry ? (
+        <div className="stack">
+          <strong className="trip-import-destination">{t("pwaTargetTrip")} · {b(trip.name)}</strong>
+          {retry.filename && <div className="trip-import-destination">
+            <strong>{retry.filename}</strong>
+            <p className="small muted">{t(retry.visibility === "shared" ? "bookingRetryShared" : "bookingRetryPrivate")}</p>
+          </div>}
+          <p className="notice warn small" role="alert">{t(importError || "tripImportUnconfirmed")}</p>
+          <div className="draft-list">
+            {retry.batch.items.map((item, idx) => (
+              <div className="trip-import-destination" key={idx}>
+                <strong>{item.badge} {locale === "en" ? item.title_en : item.title_zh}</strong>
+                {item.kind === "stay" ? <div className="small muted tnum">
+                  <div>{t("bookingCheckIn")} · {item.date || t("bookingDay", { n: item.day_index })} {item.start_time}</div>
+                  <div>{t("bookingCheckOut")} · {item.end_day && item.end_day > item.day_index
+                    ? relativeDate(item.date ?? "", item.end_day - item.day_index) || t("bookingDay", { n: item.end_day })
+                    : t("bookingNoDate")} {item.end_time}</div>
+                </div> : <div className="small muted tnum">
+                  {item.date || t("bookingDay", { n: item.day_index })} · {item.start_time}
+                  {item.end_time && "–" + item.end_time}{!!item.day_offset && ` (${item.day_offset > 0 ? "+" : ""}${item.day_offset}d)`}
+                </div>}
+              </div>
+            ))}
+          </div>
+          <div className="row-gap wrap end">
+            <button type="button" className="btn" disabled={committing} onClick={closeBookingReview}>{t("tripCheckItinerary")}</button>
+            {!["bookingRetryStale", "bookingRemoved", "bookingUnavailable"].includes(importError) &&
+            <button type="button" className="btn primary" disabled={committing} onClick={() => void commitDrafts()}>
+              {committing ? t("committingBooking") : t("tripRetryCommit")}
+            </button>}
+          </div>
+        </div>
+      ) : (
+      <fieldset className="stack trip-import-form" disabled={committing}>
         <strong className="trip-import-destination">{t("pwaTargetTrip")} · {b(trip.name)}</strong>
-        <p className="muted small">{trip.visibility === "shared" ? [t("tripTargetPeople"), ...trip.members.map(m => m.display_name || m.username), t("tripPrivateFileHint")].join(" · ") : t("tripOnlyPrivate")}</p>
-        <p className="muted small">{t("tripImportHint")}</p>
-        {!upload && !parsing && !drafts.length && <div className="chips">
+        <p className="muted small">{trip.visibility === "shared" ? [t("tripTargetPeople"), ...trip.members.map(m => tripPeople.label(m.username, m.display_name)), t("tripPrivateFileHint")].join(" · ") : t("tripOnlyPrivate")}</p>
+        {!fromCapture && !stageId && <p className="muted small">{t(temporary ? "uploadTemporary" : "tripImportHint")}</p>}
+        {!fromCapture && !upload && !parsing && !drafts.length && <div className="chips">
           <button type="button" className="chip pick" onClick={() => {
             const s = "返程预订确认：NH959 大阪关西 KIX 14:10 → 上海浦东 PVG 16:00 经济舱 23A 行李 23kg";
             setRawText(s);
@@ -1035,20 +1674,28 @@ export function TripsView() {
           value={rawText}
           onChange={(e) => { setRawText(e.target.value); setDrafts([]); setImportError(""); }}
           onPaste={onPasteBooking}
-          placeholder={t("pasteOrder")}
+          placeholder={t(temporary ? "tripPasteTextOnly" : "pasteOrder")}
         />
-        {upload && (
+        {upload && photo && <ul className="attachment-strip">
+          <AttachmentTile file={upload.file} importing
+            state={parsing ? (transferring ? retryingPhoto ? "retrying" : "uploading" : "processing")
+              : importError === "uploadReviewPaused" ? "paused" : importError && !drafts.length ? "failed" : stageId ? "done" : "ready"}
+            progress={uploadProgress ?? 0}
+            label={[shotName, parsing ? transferring ? t("tripUploadLabel", { n: uploadProgress ?? 0 }) : t("parsingBooking")
+              : importError ? t(importError) : ""].filter(Boolean).join(" · ")}
+            action={parsing ? t(transferring ? "uploadPause" : "uploadPauseWait")
+              : importError && !drafts.length ? t(importError === "uploadReviewPaused" ? "uploadResume" : "tripRetry") : undefined}
+            onAction={parsing ? pausePreview : () => void runParse()} disabled={committing}
+            removeLabel={fromCapture ? undefined : t("clearShot")} onRemove={clearImportFile} />
+        </ul>}
+        {upload && !photo && (
           <div className="import-shot-bar">
-            {isTripPdf(upload.file) || !shotUrl ? (
-              <span className="chat-pdf-ic"><FileText size={18} strokeWidth={1.75} /></span>
-            ) : (
-              <img src={shotUrl} alt={shotName || t("uploadShot")} className="import-shot-thumb" />
-            )}
+            <span className="chat-pdf-ic"><FileText size={18} strokeWidth={1.75} /></span>
             <div className="import-shot-meta">
               <strong>{shotName || t("uploadShot")}</strong>
               <span className="muted small">{Math.max(1, Math.round(upload.file.size / 1024))} KB</span>
             </div>
-            <button
+            {!fromCapture && <button
               type="button"
               className="icon-btn sm"
               onClick={clearImportFile} disabled={parsing || committing}
@@ -1056,27 +1703,39 @@ export function TripsView() {
               title={t("clearShot")}
             >
               <X size={14} strokeWidth={1.7} />
-            </button>
+            </button>}
           </div>
         )}
         {upload && (
           <TripVisibilityChoice label={t("tripFileVisibility")} value={bookingVisibility}
-            disabled={parsing || committing || !!parsedVaultDocId} onChange={(value) => {
+            disabled={parsing || committing || !!stageId} onChange={(value) => {
               setImportVisibility(value);
               setUpload(bookingFile(upload.file));
             }} />
         )}
-        <div className="row-gap wrap">
-          <label className="btn sm upload-btn">
+        {!drafts.length && <div className="row-gap wrap trip-upload-actions">
+          {!temporary && !fromCapture && !upload && !parsing && <label className="btn sm upload-btn">
             <PaperclipIcon size={14} /> {t("importPdfOrImage")}
             <input type="file" accept={TRIP_FILE_ACCEPT} disabled={parsing || committing} onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ""; }} />
-          </label>
-          <div className="grow" />
-          <button type="button" className="btn primary sm" disabled={committing || parsing || (!rawText.trim() && !upload)} onClick={() => void runParse()}>
-            {parsing ? (uploadProgress !== null && uploadProgress < 100 ? t("tripUploadLabel", { n: uploadProgress }) : t("parsingBooking")) : importError ? t("tripRetry") : t(upload && !parsedVaultDocId ? "tripSaveAndParseFile" : "parseBtn")}
-          </button>
-        </div>
-        {importError && <p role="alert" className="notice warn small">{t(importError)} {parsedVaultDocId && t("tripSavedFile")}</p>}
+          </label>}
+          {parsing ? photo ? null : <>
+            <span className="muted small">{transferring ? t("tripUploadLabel", { n: uploadProgress ?? 0 }) : t("parsingBooking")}</span>
+            <button type="button" className="btn sm" onClick={pausePreview}>{t(transferring ? "uploadPause" : "uploadPauseWait")}</button>
+          </> : <button type="button" className="btn primary sm" disabled={committing || (!rawText.trim() && !upload)} onClick={() => void runParse()}>
+            {importError === "uploadReviewPaused" ? t("uploadResume") : importError ? t("tripRetry") : t(upload && !stageId ? "tripSaveAndParseFile" : "parseBtn")}
+          </button>}
+        </div>}
+        {importError && <p role="alert" className="notice warn small">{t(importError)}</p>}
+        {!rawText.trim() && !upload && !fromCapture && !drafts.length && !parsing &&
+          <RecentBookingImports tripId={trip.id} onOpen={(itemId, documentId) => {
+            resetImportModal();
+            if (itemId && openTrip(trip.id, itemId) === null) toast(t("searchRecordMissing"));
+            else if (documentId) { selectSection("vault"); locateOriginal(documentId); }
+          }} />}
+        {stageId && !parsing && <div className="row-gap wrap trip-stage-actions">
+          <span className="small muted grow">{t(bookingVisibility === "shared" ? "tripStageShared" : "tripStagePrivate")}</span>
+          <button type="button" className="btn sm" disabled={committing} onClick={() => void commitDrafts(true)}>{t("tripFileOnly")}</button>
+        </div>}
         {drafts.length > 0 && (
           <div className="stack">
             {parseEngine?.mode === "live_gateway" ? (
@@ -1089,7 +1748,7 @@ export function TripsView() {
                 <AlertTriangle size={14} strokeWidth={1.8} />
                 <span>
                   {upload
-                    ? t("engineFallbackImageWarn", { reason: parseReasonText })
+                    ? t("engineFallbackImageWarn")
                     : t("engineFallbackParsed", { reason: parseReasonText })}
                 </span>
               </div>
@@ -1097,6 +1756,9 @@ export function TripsView() {
               <p className="notice warn small">{t("engineImageHint")}</p>
             ) : null}
 
+            {invalidDraft && <button type="button" className="btn sm trip-draft-warning" onClick={locateDraftIssue}>
+              <AlertTriangle size={14} />{t("tripCheckDraftTime", { n: invalidDraftIndex + 1 })}
+            </button>}
             <div className="draft-list">
               {drafts.map((item, idx) => (
                 <div key={idx} className="draft-box stack">
@@ -1123,7 +1785,7 @@ export function TripsView() {
                         const nextKind = v as BookingDraft["kind"];
                         updateDraft(idx, {
                           kind: nextKind,
-                          travelers: nextKind === "transit" && activeTrack !== "all" ? [activeTrack] : (nextKind === "stay" ? [] : item.travelers),
+                          travelers: nextKind === "transit" && activeTrack !== ALL_TRACKS ? [activeTrack] : (nextKind === "stay" ? [] : item.travelers),
                         });
                       }} options={[
                         { value: "transit", label: t("kindTransit") },
@@ -1131,7 +1793,7 @@ export function TripsView() {
                         { value: "activity", label: t("kindActivity") },
                       ]} />
                     </div>
-                    <label className="field">{t("bookingCode")}
+                    <label className="field">{t(item.kind === "transit" ? "bookingServiceCode" : "bookingRef")}
                       <input value={item.badge} onChange={(e) => updateDraft(idx, { badge: e.target.value })} />
                     </label>
                   </div>
@@ -1148,47 +1810,44 @@ export function TripsView() {
                   {item.kind !== "transit" && <label className="field">{t("mapAddress")}
                     <input value={item.address || ""} maxLength={400} onChange={(e) => updateDraft(idx, { address: e.target.value })} />
                   </label>}
+                  {draftLegs[idx] ? <div className="trip-transit-edit stack">
+                    <TransitTimes leg={draftLegs[idx]} tripStart={trip.start_date} change={value => updateDraft(idx, {
+                      date: value.date, day_index: value.day, arrivalDate: value.arrivalDate, day_offset: value.day_offset,
+                      origin_tz: value.origin_tz, dest_tz: value.dest_tz, start_time: value.start, end_time: value.end,
+                    })} />
+                  </div> : <>
                   <div className="grid-2">
-                    <label className="field">{t("start")}<input type="time" value={item.start_time} onChange={(e) => updateDraft(idx, { start_time: e.target.value })} /></label>
-                    <label className="field">{t("end")}<input type="time" value={item.end_time} onChange={(e) => updateDraft(idx, { end_time: e.target.value })} /></label>
+                    <label className="field">{t(item.kind === "stay" ? "bookingCheckIn" : "start")}<input type="time" value={item.start_time} onChange={(e) => updateDraft(idx, { start_time: e.target.value })} /></label>
+                    <label className="field">{t(item.kind === "stay" ? "bookingCheckOut" : "end")}<input type="time" value={item.end_time} onChange={(e) => updateDraft(idx, { end_time: e.target.value })} /></label>
                   </div>
-                  {item.kind === "transit" && (
-                    <div className="grid-2">
-                      <div className="field"><span>{t("originTz")}</span>
-                        <Select ariaLabel={t("originTz")} value={item.origin_tz || "Asia/Shanghai"} onChange={(v) => updateDraft(idx, { origin_tz: v })} options={tzOptions(item.origin_tz)} />
-                      </div>
-                      <div className="field"><span>{t("destTz")}</span>
-                        <Select ariaLabel={t("destTz")} value={item.dest_tz || trip.timezone} onChange={(v) => updateDraft(idx, { dest_tz: v })} options={tzOptions(item.dest_tz || trip.timezone)} />
-                      </div>
-                    </div>
-                  )}
                   <div className="grid-2">
-                    {item.kind === "transit" && (trip.start_date || item.date) ? (
-                      <label className="field">{t("tripLocalDepartureDate")}<input type="date" required value={item.date || ""} onChange={(e) => updateDraft(idx, { date: e.target.value, day_index: dayIndexForDate(trip.start_date, e.target.value, item.day_index) })} /></label>
-                    ) : (
                       <label className="field">{t("dayIndexLabel")}<input type="number" min={1} max={60} value={item.day_index} onChange={(e) => {
                         const day = Number(e.target.value) || 1;
                         updateDraft(idx, { day_index: day, date: calendarDay(trip.start_date, day) });
                       }} /></label>
-                    )}
-                    {item.kind === "transit" ? (
-                      <label className="field">{t("dayOffsetLabel")}<input type="number" min={0} max={3} value={item.day_offset} onChange={(e) => updateDraft(idx, { day_offset: Math.max(0, Math.min(3, Number(e.target.value) || 0)) })} /></label>
-                    ) : item.kind === "stay" ? (
-                      <label className="field">{t("tripStayCheckoutDayLabel")}<input type="number" min={0} max={60} value={item.end_day ?? 0} onChange={(e) => updateDraft(idx, { end_day: Math.max(0, Math.min(60, Number(e.target.value) || 0)) })} /></label>
+                    {item.kind === "stay" ? (
+                      <label className="field">{t("tripStayCheckoutDayLabel")}<input type="number" min={1} max={60} placeholder={t("bookingNoDate")} aria-invalid={invalidCheckout(idx)} value={item.end_day || ""} onChange={(e) => updateDraft(idx, { end_day: Math.max(0, Math.min(60, Number(e.target.value) || 0)) })} /></label>
                     ) : (
-                      <label className="field">{t("bookingMeta")}<input value={locale === "en" ? item.meta_en : item.meta_zh} onChange={(e) => updateDraft(idx, { meta_zh: e.target.value, meta_en: e.target.value })} /></label>
+                      <label className="field">{t("bookingNotes")}<input value={locale === "en" ? item.meta_en : item.meta_zh} onChange={(e) => updateDraft(idx, { meta_zh: e.target.value, meta_en: e.target.value })} /></label>
                     )}
                   </div>
+                  </>}
+                  {item.kind === "stay" && (invalidCheckout(idx)
+                    ? <p className="notice warn small" role="alert">{t("bookingStayOrder")}</p>
+                    : item.date && <div className="small muted tnum">
+                      {t("bookingCheckIn")} {item.date} · {t("bookingCheckOut")} {item.end_day
+                        ? relativeDate(item.date, item.end_day - item.day_index) : t("bookingNoDate")}
+                    </div>)}
                   {(item.kind === "transit" || item.kind === "stay") && (
-                    <label className="field">{t("bookingMeta")}<input value={locale === "en" ? item.meta_en : item.meta_zh} onChange={(e) => updateDraft(idx, { meta_zh: e.target.value, meta_en: e.target.value })} /></label>
+                    <label className="field">{t("bookingNotes")}<input value={locale === "en" ? item.meta_en : item.meta_zh} onChange={(e) => updateDraft(idx, { meta_zh: e.target.value, meta_en: e.target.value })} /></label>
                   )}
                 </div>
               ))}
             </div>
 
             <div className="row-gap end">
-              <button type="button" className="btn" onClick={() => { setDrafts([]); setParseEngine(null); }}>{t("cancel")}</button>
-              <button type="button" className="btn primary" disabled={committing || drafts.some((draft) => draft.kind === "transit" && !!trip.start_date && !draft.date)} onClick={() => void commitDrafts()}>
+              <button type="button" className="btn" onClick={closeBookingReview}>{t("cancel")}</button>
+              <button type="button" className="btn primary" disabled={committing || invalidDraft} onClick={() => void commitDrafts()}>
                 {committing
                   ? t("committingBooking")
                   : (drafts.length > 1 ? t("commitBookingsCount", { n: drafts.length }) : t("commitBooking"))}
@@ -1196,14 +1855,28 @@ export function TripsView() {
             </div>
           </div>
         )}
-      </div>
+      </fieldset>
+      )}
     </Modal>
   );
 
-  if (!trip) return <div className="stack-lg"><Empty>{t("noTrips")}</Empty><div className="row-gap wrap"><button type="button" className="btn primary" onClick={() => setCreating(true)}><PlusIcon size={16} /> {t("newTrip")}</button></div>{modal}</div>;
+  const picker = <EntityPicker label={t("navTrips")} activeId={trip?.id} onPick={setPid} maxVisible={6}
+    beforeMore={<button type="button" className="btn sm" onClick={() => setCreating(true)}><PlusIcon size={14} /> {t("newTrip")}</button>}
+    items={trips.map((entry) => ({
+      id: entry.id,
+      name: b(entry.name),
+      date: entry.start_date || (entry.created_at ? new Date(entry.created_at * 1000).toLocaleDateString("sv-SE") : ""),
+      dateIsCreated: !entry.start_date && !!entry.created_at,
+      detail: b(entry.destination),
+      group: [t("tripGroupUpcoming"), t("tripGroupInProgress"), t("tripGroupUndated"), t("tripGroupEnded")][tripGroup(entry)],
+      groupCollapsed: !missing && tripGroup(entry) === 3,
+    }))} />;
+
+  if (missing) return <MissingScope kind="trips">{picker}{modal}</MissingScope>;
+  if (!trip || !journey) return <div className="stack-lg"><Empty>{t("noTrips")}</Empty><div className="row-gap wrap"><button type="button" className="btn primary" onClick={() => setCreating(true)}><PlusIcon size={16} /> {t("newTrip")}</button></div>{modal}</div>;
 
   const matchesTrack = (it: { travelers?: string[] }, track = activeTrack) =>
-    track === "all" || !it.travelers || it.travelers.length === 0 || it.travelers.includes(track);
+    track === ALL_TRACKS || !it.travelers || it.travelers.length === 0 || it.travelers.includes(track);
 
   const nonChecklistAll = items.filter((i) => i.kind !== "checklist");
   const visibleItems = items.filter((i) => i.kind === "checklist" || matchesTrack(i));
@@ -1223,21 +1896,30 @@ export function TripsView() {
     }
   }
   const days = Array.from(daySet).sort((a, c) => a - c);
+  const mapDay = daySet.has(preferredMapDay) ? preferredMapDay : 0;
   const dayDate = (n: number) => calendarDay(trip.start_date, n);
   const groupEnded = tripGroup(trip) === 3;
   const tripZone = trip.timezone || state.timezones.home.tz;
   const tripToday = todayAt(tripZone);
   const { past, remainingDays } = tripHistory(visibleItems, tripZone, now, groupEnded);
-  const hasHistory = groupEnded || past.size > 0 || days.some((day) => !remainingDays.has(day));
+  // A red-eye can land on an otherwise empty day. Keep that day in the
+  // timeline until the last traveler lands, without adding an empty map day.
+  const meetings = (radar?.convergences ?? []).filter(cv => cv.day > 0 &&
+    (activeTrack === ALL_TRACKS || cv.travelers.includes(activeTrack)));
+  const timelineDays = Array.from(new Set([...days, ...meetings.map(cv => cv.day)])).sort((a, b) => a - b);
+  for (const cv of meetings) {
+    if (!groupEnded && cv.last_arrival_at && cv.last_arrival_at * 1000 > now) remainingDays.add(cv.day);
+  }
+  const hasHistory = groupEnded || past.size > 0 || timelineDays.some((day) => !remainingDays.has(day));
   const expanded = hasHistory && historyFor === trip.id;
   const inOverview = (item: TripItem) => expanded || !past.has(item.id);
-  const shownDays = expanded ? days : days.filter((day) => remainingDays.has(day));
+  const shownDays = expanded ? timelineDays : timelineDays.filter((day) => remainingDays.has(day));
   const shownTransit = transit.filter(inOverview);
   const shownStays = stays.filter(inOverview);
   const firstDepartures = new Map<string, string>();
   const flightDocuments = new Set(hub?.documents.filter((doc) => doc.doc_kind === "flight").flatMap(linkedTripItemIds));
   for (const segment of transit) {
-    if (!segment.date || !segment.travelers?.length) continue;
+    if (segment.transport_mode === "rail" || !segment.date || !segment.travelers?.length) continue;
     const hasFlightNumber = /^(?:[A-Z][A-Z0-9]|[0-9][A-Z])\s*\d{1,4}[A-Z]?$/i.test(segment.badge.trim());
     if (!flightDocuments.has(segment.id) && !hasFlightNumber && !/航班|机票|\bflight\b/i.test(segment.title.zh + " " + segment.title.en)) continue;
     for (const traveler of segment.travelers) {
@@ -1249,35 +1931,26 @@ export function TripsView() {
   const cachedCnt = hub?.documents.filter((doc) => offlineVault.urls.has(canonicalFileCacheUrl(doc.file_url))).length ?? 0;
   const nextDoc = journey.next && itemStubs(journey.next)[0];
   const nextItem = journey.next;
+  const nextDeparture = nextItem?.kind === "transit" ? legEndpoint(nextItem, false) : null;
   const personalDates = journey.start !== trip.start_date || journey.end !== trip.end_date;
   const ended = journey.phase === "ended";
   const onRoad = journey.traveling;
   const showTracks = (roster.length >= 2 || canWrite) && ["overview", "vault", "map"].includes(subTab);
 
-  async function addItem(form: HTMLFormElement, kind: "activity" | "checklist", day: number) {
-    const d = new FormData(form);
-    const title = String(d.get("title") ?? "").trim();
-    if (!title) return;
-    const effectiveScope = packingFilter === "personal" ? "personal" : (packingFilter === "shared" ? "shared" : newPackingScope);
-    await run(() => api(`/api/trips/${trip.id}/items`, "POST", {
-      kind,
-      title,
-      day_index: day,
-      start_time: String(d.get("time") ?? ""),
-      packing_scope: kind === "checklist" ? effectiveScope : "personal",
-      travelers: kind === "activity" && activeTrack !== "all" ? [activeTrack] : [],
-    }));
-    form.reset();
-  }
-
   function pickTrack(track: string) {
     setHistoryFor(null);
+    if (track !== activeTrack) {
+      setActiveLegSeq(null);
+      if (mapDay && !nonChecklistAll.some(item => item.day === mapDay && matchesTrack(item, track))) setMapDay(0);
+    }
     setActiveTrack(track);
   }
   function selectSection(section: typeof subTab) {
     setSubTab(section);
     if (phoneDock || desktopDock) requestAnimationFrame(() => {
-      sectionAnchor.current?.nextElementSibling?.scrollIntoView({ block: "start", behavior: "instant" });
+      if (tripStage.current?.dataset.subtab !== section) return;
+      if (section === "overview") tripStage.current.closest(".main-scroll")?.scrollTo({ top: 0, behavior: "instant" });
+      else sectionAnchor.current?.nextElementSibling?.scrollIntoView({ block: "start", behavior: "instant" });
     });
   }
   const inlineNav = !phoneDock && !desktopDock;
@@ -1290,9 +1963,9 @@ export function TripsView() {
             <button
               type="button"
               className="trip-track-tab"
-              data-on={activeTrack === "all"}
-              aria-pressed={activeTrack === "all"}
-              onClick={() => pickTrack("all")}
+              data-on={activeTrack === ALL_TRACKS}
+              aria-pressed={activeTrack === ALL_TRACKS}
+              onClick={() => pickTrack(ALL_TRACKS)}
             >
               <span>{t("tripTrackAll")}</span>
               <span className="trip-track-cnt tnum">{nonChecklistAll.length}</span>
@@ -1308,6 +1981,7 @@ export function TripsView() {
                   type="button"
                   className="trip-track-tab"
                   data-track-idx={idx % 4}
+                  data-qualified={tripPeople.needsReview(tv.username)}
                   title={label}
                   data-on={activeTrack === tv.username}
                   aria-pressed={activeTrack === tv.username}
@@ -1329,7 +2003,7 @@ export function TripsView() {
           </button>
         )}
       </div>
-      {activeTrack !== "all" && (
+      {activeTrack !== ALL_TRACKS && (
         <div className="trip-track-note">
           {t("tripTrackFilteringBanner", { name: roster.find((x) => x.username === activeTrack)?.display_name || activeTrack })}
         </div>
@@ -1340,16 +2014,18 @@ export function TripsView() {
     <div className="trip-phone-tracks" role="group" aria-label={t("tripTrackBarLabel")}>
       <div className="trip-phone-track-scroll" ref={phoneTrackScroll}>
         <span className="trip-desktop-track-label"><Users size={14} aria-hidden="true" /> {t("tripTrackBarLabel")}</span>
-        <button type="button" className="trip-phone-track" aria-pressed={activeTrack === "all"}
-          onClick={() => pickTrack("all")}>
+        <button type="button" className="trip-phone-track" aria-pressed={activeTrack === ALL_TRACKS}
+          onClick={() => pickTrack(ALL_TRACKS)}>
           <Users size={14} aria-hidden="true" /><span>{t("tripTrackAll")}</span><small>{nonChecklistAll.length}</small>
         </button>
         {roster.map((tv) => {
           const label = tv.username === myUsername ? t("tripTrackOnlyMe", { name: tv.display_name }) : t("tripTrackOnlyOne", { name: tv.display_name });
           const cnt = nonChecklistAll.filter((it) => matchesTrack(it, tv.username)).length;
-          return <button key={tv.username} type="button" className="trip-phone-track" aria-label={`${label} · ${cnt}`}
+          const ambiguous = tripPeople.needsReview(tv.username);
+          const shortName = ambiguous && !tv.is_external ? "@" + tv.username : tv.display_name;
+          return <button key={tv.username} type="button" className="trip-phone-track" data-qualified={ambiguous} aria-label={`${label} · ${cnt}`}
             title={label} aria-pressed={activeTrack === tv.username} onClick={() => pickTrack(tv.username)}>
-            <span>{tv.username === myUsername ? `${t("tripTrackMeShort")} · ${tv.display_name}` : tv.display_name}</span><small>{cnt}</small>
+            <span>{tv.username === myUsername ? `${t("tripTrackMeShort")} · ${shortName}` : shortName}</span><small>{cnt}</small>
           </button>;
         })}
       </div>
@@ -1371,21 +2047,20 @@ export function TripsView() {
       ]}
     />
   );
+  const dockTabs = <>
+    {sectionTabs}
+    {showTracks && roster.length < 2 && canWrite && (
+      <button type="button" className="trip-phone-add" aria-label={t("tripTrackAddCompanionBtn")}
+        title={t("tripTrackAddCompanionBtn")} onClick={() => setCompanionModalOpen(true)}>
+        <UserPlus size={17} aria-hidden="true" />
+      </button>
+    )}
+  </>;
 
   return (
-    <div className="stack-lg trips-stage" data-subtab={subTab}>
+    <div className="stack-lg trips-stage" data-subtab={subTab} ref={tripStage}>
       <section className="toolbar wrap trip-toolbar" data-compact={trips.length <= 2 && trips.every((entry) => entry.id === trip.id || tripGroup(entry) !== 3)}>
-        <EntityPicker label={t("navTrips")} activeId={trip.id} onPick={setPid} maxVisible={6}
-          beforeMore={<button type="button" className="btn sm" onClick={() => setCreating(true)}><PlusIcon size={14} /> {t("newTrip")}</button>}
-          items={trips.map((entry) => ({
-            id: entry.id,
-            name: b(entry.name),
-            date: entry.start_date || (entry.created_at ? new Date(entry.created_at * 1000).toLocaleDateString("sv-SE") : ""),
-            dateIsCreated: !entry.start_date && !!entry.created_at,
-            detail: b(entry.destination),
-            group: [t("tripGroupUpcoming"), t("tripGroupInProgress"), t("tripGroupUndated"), t("tripGroupEnded")][tripGroup(entry)],
-            groupCollapsed: tripGroup(entry) === 3,
-          }))} />
+        {picker}
       </section>
 
       <TripUploadSummary visibleTrip={subTab === "vault" ? trip.id : null} />
@@ -1396,7 +2071,7 @@ export function TripsView() {
           <button type="button" className="btn ghost sm" onClick={() => void clearEdit(edit)}>{t("privateInboxRemove")}</button>
         </div>
       ))}
-      <section className="card pad trip-head trip-journey" data-phase={journey.phase}>
+      <section className="card pad trip-head trip-journey" tabIndex={-1} data-phase={journey.phase}>
         <div className="grow">
           <div className="trip-journey-title">
             <h2>{b(trip.name)}</h2>
@@ -1410,7 +2085,7 @@ export function TripsView() {
             <span className="badge pin">{t("pinned")} {trip.timezone} · {offsetLabel(Date.now(), trip.timezone)}</span>
             {shield?.active && <span className="badge shield"><ShieldIcon size={13} /> {t("shieldOn")}</span>}
             {trip.visibility === "shared" && <span className="badge">{t("sharedLive")}</span>}
-            {!!hub?.documents.length && <span className="small muted">{t("offlineTripVaultStatus", { cached: cachedCnt, total: hub.documents.length })}</span>}
+            {subTab !== "vault" && !temporary && !!hub?.documents.length && <span className="small muted">{t("offlineTripVaultStatus", { cached: cachedCnt, total: hub.documents.length })}</span>}
           </div>
         </div>
         <div className={inlineNav ? "trip-inline-tools" : "trip-docked-tools"}>
@@ -1425,10 +2100,13 @@ export function TripsView() {
         {inlineNav && <div className="trip-section-nav" ref={sectionAnchor}>{sectionTabs}</div>}
         {subTab === "overview" && journey.phase !== "planning" && <div className="trip-journey-now">
           {nextItem && <button type="button" className="trip-next-stop" onClick={() => {
-            if (!matchesTrack(nextItem)) setActiveTrack("all");
+            if (!matchesTrack(nextItem)) setActiveTrack(ALL_TRACKS);
             requestAnimationFrame(() => document.querySelector('[data-trip-item-id="' + nextItem.id + '"]')?.scrollIntoView({ block: "center" }));
           }}>
-            <span className="small">{t("tripNextStop")} · {nextItem.date} {nextItem.start} {nextItem.origin_tz || nextItem.dest_tz || trip.timezone}</span>
+            <span className="small">{t("tripNextStop")} · {nextDeparture
+              ? [t("tripDeparture"), nextDeparture.code, nextDeparture.date, nextDeparture.clock,
+                nextDeparture.offset || nextDeparture.zone || t("tripZoneUnknown")].filter(Boolean).join(" ")
+              : [nextItem.date, nextItem.start, nextItem.origin_tz || nextItem.dest_tz || tripZone].filter(Boolean).join(" ")}</span>
             <strong>{b(nextItem.title)} ↗</strong>
           </button>}
           <div className="trip-journey-actions">
@@ -1439,7 +2117,7 @@ export function TripsView() {
               setMapScope(nextItem?.kind === "transit" ? "transit" : "local");
               setMapDay(nextItem?.day || 0);
               setActiveLegSeq(null);
-              setActiveTrack("all");
+              setActiveTrack(ALL_TRACKS);
               selectSection("map");
             }}><MapPinIcon size={14} /> {t("tripTabMapShort")}</button>}
             {journey.phase === "upcoming" && <button type="button" className="btn sm" onClick={() => selectSection("memo")}>{t("tripTabMemo")}</button>}
@@ -1461,22 +2139,22 @@ export function TripsView() {
           <div className="members">
           {trip.members.map((m) => (
             <span key={m.username} className="member"><Monogram name={m.display_name} size={30} />
-              <span className="member-meta"><strong>{m.display_name}</strong><small className="tnum"><TzDot state={m.timezone.state} /> {tzCity(m.timezone, locale)} {m.timezone.local_time}</small></span></span>
+              <span className="member-meta"><strong>{tripPeople.label(m.username, m.display_name)}</strong><small className="tnum"><TzDot state={m.timezone.state} /> {tzCity(m.timezone, locale)} {m.timezone.local_time}</small></span></span>
           ))}
           {(trip.companions ?? []).map((c) => (
             <span key={`comp-${c.username}`} className="member">
               <Monogram name={c.display_name} size={30} />
               <span className="member-meta">
-                <strong>{c.display_name}</strong>
+                <strong>{tripPeople.label(c.username, c.display_name)}</strong>
                 <small className="muted">{t("connBadgeExternal")}</small>
               </span>
             </span>
           ))}
         </div>
-          {roster.length > 1 && (
+          {roster.length > 1 && transit.some(item => item.transport_mode !== "rail") && (
             <div className="trip-departure-summary">
               <span>{t("tripFirstDeparture")}</span>
-              {roster.filter((member) => activeTrack === "all" || activeTrack === member.username).map((member) => (
+              {roster.filter((member) => activeTrack === ALL_TRACKS || activeTrack === member.username).map((member) => (
                 <span key={member.username}>{member.display_name} · {firstDepartures.has(member.username)
                   ? <time className="tnum" dateTime={firstDepartures.get(member.username)}>{firstDepartures.get(member.username)}</time>
                   : t("tripNoAssignedDeparture")}</span>
@@ -1492,7 +2170,7 @@ export function TripsView() {
             <a className="btn" href={`/api/trips/${trip.id}/itinerary.ics`} download>
               <Download size={13} strokeWidth={1.65} aria-hidden="true" /> {t("exportTripIcs")}
             </a>
-            {(() => {
+            {!temporary && (() => {
               const hubDocs = hub?.documents ?? [];
               const allReady = hubDocs.length > 0 && cachedCnt === hubDocs.length;
               return (
@@ -1505,8 +2183,8 @@ export function TripsView() {
                     try {
                       const res = await cacheTripOfflinePack(trip.id, (p) => api(p));
                       toast(t("offlineTripPackSavedToast", { n: res.cachedDocs }));
-                    } catch {
-                      toast(t("actionFailed"));
+                    } catch (error) {
+                      toast(t(error instanceof OfflineSaveError ? error.key : "actionFailed"));
                     } finally {
                       setCachingTripHead(false);
                     }
@@ -1578,22 +2256,16 @@ export function TripsView() {
       })()}
 
       {desktopDock && createPortal(
-        <div className="trip-desktop-nav" data-tracks-visible={showTracks}>
-          <div className="trip-track-expand">{roster.length >= 2 ? trackStrip : canWrite && <button type="button" className="trip-desktop-solo-add" onClick={() => setCompanionModalOpen(true)}>
-            <UserPlus size={16} aria-hidden="true" /> {t("tripTrackAddCompanionBtn")}
-          </button>}</div>
-          <div className="trip-desktop-sections">{sectionTabs}</div>
+        <div className="trip-desktop-nav" data-tracks-visible={showTracks && roster.length >= 2}>
+          <div className="trip-track-expand">{showTracks && roster.length >= 2 && trackStrip}</div>
+          <div className="trip-desktop-sections">{dockTabs}</div>
         </div>, desktopDock)}
 
       {!inlineNav && <div ref={sectionAnchor} className="trip-section-nav">
         {phoneDock ? createPortal(
           <div className="trip-phone-nav">
-            {showTracks && (roster.length >= 2 ? trackStrip : <div className="trip-phone-tracks">
-              <button type="button" className="trip-desktop-solo-add" onClick={() => setCompanionModalOpen(true)}>
-                <UserPlus size={16} aria-hidden="true" /> {t("tripTrackAddCompanionBtn")}
-              </button>
-            </div>)}
-            <div className="trip-phone-sections">{sectionTabs}</div>
+            {showTracks && roster.length >= 2 && trackStrip}
+            <div className="trip-phone-sections">{dockTabs}</div>
           </div>, phoneDock) : null}
       </div>}
 
@@ -1604,7 +2276,7 @@ export function TripsView() {
           trip={trip}
           hub={hub}
           items={items}
-          transitTraveler={activeTrack === "all" ? undefined : activeTrack}
+          transitTraveler={activeTrack === ALL_TRACKS ? undefined : activeTrack}
           canWrite={canWrite}
           retentionDays={retentionDays}
           t={t}
@@ -1619,7 +2291,7 @@ export function TripsView() {
       {subTab === "memo" && <TripEntryHelper key={`entry:${trip.id}`} trip={trip} items={tripItems} travelers={roster} />}
 
       {subTab === "memo" && (
-        <TripTodosMemoPanel key={`todos:${trip.id}`}
+        <TripTodosMemoPanel key={`todos:${trip.id}`} focusTodo={focusTodo} clearFocus={setFocusTodo}
           tripId={trip.id}
           hub={hub}
           canWrite={canWrite}
@@ -1642,10 +2314,11 @@ export function TripsView() {
         const useTransit = routeMap.mode === "transit" || (hasDual && (mapScope === "transit" || (!dayHasLocal && dayHasTransit)));
         const activeStops = useTransit && routeMap.transit_stops ? routeMap.transit_stops : routeMap.stops;
         const activeLegs = useTransit && routeMap.transit_legs ? routeMap.transit_legs : routeMap.legs;
-        const activeKm = useTransit && routeMap.transit_km !== undefined ? routeMap.transit_km : routeMap.total_km;
         const activeBbox = (useTransit && routeMap.transit_bbox) ? routeMap.transit_bbox : routeMap.bbox;
         const visibleStops = activeStops.filter((st) => mapDay === 0 || st.day === mapDay);
         const visibleLegs = activeLegs.filter((lg) => mapDay === 0 || lg.day === mapDay);
+        const activeKm = mapDay ? Math.round(visibleLegs.reduce((km, leg) => km + leg.distance_km, 0) * 10) / 10
+          : useTransit && routeMap.transit_km !== undefined ? routeMap.transit_km : routeMap.total_km;
         const listStops: { stop: RouteStop; days: number[] }[] = [];
         if (useTransit && mapDay === 0) {
           const byCode = new Map<string, { stop: RouteStop; days: number[] }>();
@@ -1673,31 +2346,29 @@ export function TripsView() {
         <section className="card pad stack">
           <div className="row-gap wrap">
             <div className="grow">
-              <h3>{t(useTransit ? "mapScopeTransit" : "mapScopeLocal")}</h3>
-              <small className="muted tnum">
-                {t("totalDist", { km: activeKm })}
-                {visibleLegs.length > 0 ? ` · ${t("mapLegFocusHint")}` : ""}
-              </small>
+              {hasDual ? <div className="chips map-scope" role="group" aria-label={t("tripTabMap")}>
+                <button type="button" className="chip pick" aria-pressed={!useTransit} data-on={!useTransit} onClick={() => { setMapScope("local"); setActiveLegSeq(null); }}>{t("mapScopeLocal")}</button>
+                <button type="button" className="chip pick" aria-pressed={useTransit} data-on={useTransit} onClick={() => { setMapScope("transit"); setActiveLegSeq(null); }}>{t("mapScopeTransit")}</button>
+              </div> : <h3>{t(useTransit ? "mapScopeTransit" : "mapScopeLocal")}</h3>}
+              {visibleLegs.length > 0 ? <small className="muted tnum">
+                {t("totalDist", { km: activeKm })} · {t("mapLegFocusHint")}
+              </small> : listStops.length > 0 && <small className="muted tnum">
+                {t("mapLocatedCount", { n: listStops.length })}
+              </small>}
             </div>
             <div className="map-filter-groups">
               <div className="chips">
-                <button type="button" className="chip pick" data-on={mapStyle === "real"} onClick={() => pickMapStyle("real")}>{t("mapStyleReal")}</button>
-                <button type="button" className="chip pick" data-on={mapStyle === "amap"} onClick={() => pickMapStyle("amap")}>{t("mapStyleAmap")}</button>
-                <button type="button" className="chip pick" data-on={mapStyle === "vector"} onClick={() => pickMapStyle("vector")}>{t("mapStyleVector")}</button>
-                {hasDual && (
-                  <>
-                    <button type="button" className="chip pick" data-on={!useTransit} onClick={() => { setMapScope("local"); setActiveLegSeq(null); }}>{t("mapScopeLocal")}</button>
-                    <button type="button" className="chip pick" data-on={useTransit} onClick={() => { setMapScope("transit"); setActiveLegSeq(null); }}>{t("mapScopeTransit")}</button>
-                  </>
-                )}
+                <button type="button" className="chip pick" aria-pressed={mapStyle === "real"} data-on={mapStyle === "real"} onClick={() => pickMapStyle("real")}>{t("mapStyleReal")}</button>
+                <button type="button" className="chip pick" aria-pressed={mapStyle === "amap"} data-on={mapStyle === "amap"} onClick={() => pickMapStyle("amap")}>{t("mapStyleAmap")}</button>
+                <button type="button" className="chip pick" aria-pressed={mapStyle === "vector"} data-on={mapStyle === "vector"} onClick={() => pickMapStyle("vector")}>{t("mapStyleVector")}</button>
               </div>
               <div className="chips">
-                <button type="button" className="chip pick" data-on={mapDay === 0} onClick={() => { setMapDay(0); setActiveLegSeq(null); }}>{t("allDays")}</button>
-                {days.map((d) => <button type="button" key={d} className="chip pick" data-on={mapDay === d} onClick={() => { setMapDay(d); setActiveLegSeq(null); }}>{t("dayN", { n: d })}</button>)}
+                <button type="button" className="chip pick" aria-pressed={mapDay === 0} data-on={mapDay === 0} onClick={() => { setMapDay(0); setActiveLegSeq(null); }}>{t("allDays")}</button>
+                {days.map((d) => <button type="button" key={d} className="chip pick" aria-pressed={mapDay === d} data-on={mapDay === d} onClick={() => { setMapDay(d); setActiveLegSeq(null); }}>{t("dayN", { n: d })}</button>)}
               </div>
             </div>
           </div>
-          {!useTransit && routeMap.warnings.map((w, idx) => (
+          {!useTransit && routeMap.warnings.filter(w => !mapDay || w.day === mapDay).map((w, idx) => (
             <div key={idx} className="notice warn small"><strong>{b(w.title)}</strong> · {b(w.detail)}</div>
           ))}
           {roster.length >= 2 && useTransit && (
@@ -1739,9 +2410,8 @@ export function TripsView() {
                     type="button"
                     className="transit-leg-chip"
                     data-on={focused}
+                    aria-pressed={focused}
                     onClick={() => setActiveLegSeq(focused ? null : seq)}
-                    onMouseEnter={() => setActiveLegSeq(seq)}
-                    onMouseLeave={() => setActiveLegSeq((cur) => (cur === seq ? null : cur))}
                   >
                     <span className="leg-seq-pill tnum">{seq}</span>
                     <span className="badge tnum">D{lg.day}{lg.badge ? ` · ${lg.badge}` : ""}</span>
@@ -1759,7 +2429,7 @@ export function TripsView() {
               const ext = located ? buildExternalMapLinks(st) : searchExternalMapLinks(address || b(st.title));
               const item = st.kind !== "transit" ? items.find((i) => i.id === st.id) : null;
               return (
-                <div key={`${st.kind}-${st.id}`} className="list-row vault-row" data-route-stop-id={st.id} data-route-item-id={item?.id} data-located={located}>
+                <div key={`${st.kind}-${st.id}`} className="list-row vault-row" tabIndex={-1} data-route-stop-id={st.id} data-route-item-id={item?.id} data-located={located}>
                   <span className="badge tnum">D{stopDays.join("/")} · {st.kind === "transit" && st.badge ? st.badge : `#${idx + 1}`}</span>
                   <div className="grow">
                     <strong>{b(st.title)}</strong>
@@ -1786,15 +2456,11 @@ export function TripsView() {
 
       {subTab === "ledger" && (() => {
         const expSum = state.trip_expenses[trip.id];
-        const payerOptions = roster.length
-          ? roster.map((m) => ({ value: m.username, label: m.display_name }))
-          : [{ value: state.user.username, label: state.user.display_name }];
-        const payer = payerOptions.some((option) => option.value === expPayer) ? expPayer : state.user.username;
         const linked = state.ledgers?.find((l) => l.project_id === trip.id);
         const byId = new Map(linked?.entries.map(entry => [entry.id, entry]));
         const estimates = linked?.entries.filter(e => e.stage === "estimate" && matchesFilter(e, expenseFilter)) ?? [];
         const actual = (expSum?.items ?? []).filter(ex => matchesFilter(byId.get(ex.entry_id ?? -1), expenseFilter));
-        const summary = expSum && <TripExpensePeople summary={expSum} roster={roster} t={t} />;
+        const summary = expSum && <TripExpensePeople summary={expSum} label={expensePeople.label} t={t} />;
         return (
           <div className="stack-lg trip-expense-view">
             <div className="trip-expense-toolbar">
@@ -1809,84 +2475,8 @@ export function TripsView() {
             {linked && expenseDetail !== null && <LedgerEntryDetails book={linked} entryId={expenseDetail} onClose={() => setExpenseDetail(null)} />}
             {expenseShareOpen && canShare && <ExpenseShareModal key={trip.id} tripId={trip.id} tripName={b(trip.name)} t={t} onClose={() => setExpenseShareOpen(false)} />}
             {ended && summary}
-            {canWrite && (
-              <section className="card pad stack">
-                {linked && <ExpenseOptions options={expenseOptions} disabled={addingExpense} />}
-                <form className="expense-form" onSubmit={async (e) => {
-                  e.preventDefault();
-                  const amt = Number(expAmt);
-                  const title = expenseOptions.title(expTitle);
-                  if (addingExpense || !title || !Number.isFinite(amt) || amt <= 0) return;
-                  setAddingExpense(true);
-                  try {
-                    const body = { amount: amt, currency: expCur, category: expCat, title, beneficiaries:
-                      expenseOptions.deferred ? [] : expBeneficiaries.length ? expBeneficiaries : roster.map(m => m.username) };
-                    if (linked) {
-                      const entry = { ...body, payer_key: payer, spent_date: expenseDate, ...expenseOptions.payload };
-                      const fingerprint = JSON.stringify([linked.id, entry]);
-                      if (pendingExpense.current?.fingerprint !== fingerprint) pendingExpense.current = { fingerprint, id: requestId() };
-                      await api(`/api/ledgers/${linked.id}/entries`, "POST", { ...entry, request_id: pendingExpense.current.id });
-                      if (pendingExpense.current?.fingerprint !== fingerprint) return;
-                      pendingExpense.current = null;
-                    } else {
-                      await api(`/api/trips/${trip.id}/expenses`, "POST", { ...body, payer });
-                    }
-                    setExpTitle(""); setExpAmt(""); setExpBeneficiaries([]);
-                    expenseOptions.reset();
-                    setExpenseFilter("all");
-                    toast(t(expenseOptions.estimate ? "expenseEstimateSaved" : "ledgerSavedToast"), { dismissOnAction: true });
-                    await reload().catch(() => toast(t("entryReloadFailed")));
-                  } catch (error) {
-                    toast(t(error instanceof ApiError && error.status === 422 ? "entryInvalid" : "ledgerEntryUnconfirmed"));
-                  } finally {
-                    setAddingExpense(false);
-                  }
-                }}>
-                  <input value={expTitle} onChange={(e) => setExpTitle(e.target.value)} placeholder={t("expenseTitlePh")} aria-label={t("expenseTitlePh")} maxLength={100} required={expenseOptions.stage === "posted"} disabled={addingExpense} />
-                  <input type="number" inputMode="decimal" step="0.01" min="0.01" max="10000000" value={expAmt} onChange={(e) => setExpAmt(e.target.value)} placeholder="12000" aria-label={t("expenseAmount")} required disabled={addingExpense} />
-                  <Select ariaLabel={t("expenseCurrency")} value={expCur} onChange={setExpCur} disabled={addingExpense} options={["JPY", "CNY", "USD", "EUR", "GBP", "HKD", "SGD"].map((c) => ({ value: c, label: c }))} />
-                  <Select ariaLabel={t("expenseCategory")} value={expCat} onChange={setExpCat} disabled={addingExpense} options={[
-                    { value: "dining", label: t("expCat_dining") },
-                    { value: "transit", label: t("expCat_transit") },
-                    { value: "stay", label: t("expCat_stay") },
-                    { value: "tickets", label: t("expCat_tickets") },
-                    { value: "shopping", label: t("expCat_shopping") },
-                    { value: "other", label: t("expCat_other") },
-                  ]} />
-                  <Select ariaLabel={t("expensePayer")} value={payer} onChange={setExpPayer} disabled={addingExpense} options={payerOptions} />
-                  <button className="btn primary" disabled={addingExpense || !expenseOptions.title(expTitle) || Number(expAmt) <= 0}>{expenseOptions.action("addExpense")}</button>
-                </form>
-                {linked && <div className="row-gap">
-                  <DatePill value={expenseDate} onChange={setExpenseDate} ariaLabel={t("ledgerSpentDate")} placeholder={t("datePick")} locale={locale} />
-                </div>}
-                {roster.length > 1 && !expenseOptions.deferred && (
-                  <details className="trip-expense-advanced">
-                    <summary>{t("tripPayerSplit")} · {expBeneficiaries.length
-                      ? roster.filter((m) => expBeneficiaries.includes(m.username)).map((m) => m.display_name).join(", ")
-                      : t("expenseSplitAll")}</summary>
-                    <div className="chips">
-                      {roster.map((m) => {
-                        const active = expBeneficiaries.includes(m.username);
-                        return (
-                          <button
-                            key={m.username}
-                            type="button"
-                            className="chip pick"
-                            data-on={active}
-                            onClick={() => setExpBeneficiaries((cur) => active ? cur.filter((x) => x !== m.username) : [...cur, m.username])}
-                          >
-                            {m.display_name}
-                          </button>
-                        );
-                      })}
-                      {expBeneficiaries.length > 0 && (
-                        <button type="button" className="btn ghost sm" onClick={() => setExpBeneficiaries([])}>{t("expenseSplitAll")}</button>
-                      )}
-                    </div>
-                  </details>
-                )}
-              </section>
-            )}
+            {canWrite && <TripExpenseForm key={`${uid}:${trip.id}`} tripId={trip.id}
+              linked={linked} roster={rawRoster} onSaved={() => setExpenseFilter("all")} />}
             {!ended && summary}
             <section className="card list">
               <div className="list-row trip-ledger-heading">
@@ -1896,8 +2486,8 @@ export function TripsView() {
               {linked && <EntryFilters book={linked} value={expenseFilter} onChange={setExpenseFilter} />}
               {!actual.length && !estimates.length && <Empty>{t("noExpenses")}</Empty>}
               {estimates.map(entry => (
-                <div key={"estimate-" + entry.id} className="list-row trip-expense-row">
-                  <span className="badge">{entry.payer_name}</span>
+                <div key={"estimate-" + entry.id} data-trip-entry={entry.id} className="list-row trip-expense-row">
+                  <span className="badge">{expensePeople.label(entry.payer_key, entry.payer_name)}</span>
                   <div className="grow"><EntryLink title={b(entry.title)} onOpen={() => setExpenseDetail(entry.id)} />
                     <ExpenseStatus entry={entry} /></div>
                   <span className="tnum small muted">{entry.spent_date}</span>
@@ -1905,8 +2495,8 @@ export function TripsView() {
                 </div>
               ))}
               {actual.map((ex) => (
-                <div key={ex.id} className="list-row trip-expense-row">
-                  <span className="badge">{ex.payer}</span>
+                <div key={ex.id} data-trip-entry={ex.entry_id} data-trip-expense={ex.id} className="list-row trip-expense-row">
+                  <span className="badge">{expensePeople.label(ex.payer)}</span>
                   <div className="grow">{ex.entry_id && linked && linked.id === ex.ledger_id
                     ? <EntryLink title={b(ex.title)} onOpen={() => setExpenseDetail(ex.entry_id)} />
                     : <strong>{b(ex.title)}</strong>}
@@ -1914,7 +2504,7 @@ export function TripsView() {
                   <span className="tnum small muted">{ex.amount.toLocaleString()} {ex.currency}</span>
                   <strong className="tnum">¥{ex.amount_cny.toFixed(2)}</strong>
                   {canWrite && ex.can_delete && (
-                    <button type="button" className="icon-btn" onClick={() => setExpenseToDelete(ex)} aria-label={t("deleteExpense")} title={t("deleteExpense")}>
+                    <button type="button" className="icon-btn" disabled={deletingExpense} onClick={() => setExpenseToDelete(ex)} aria-label={t("deleteExpense")} title={t("deleteExpense")}>
                       <Trash2 size={15} strokeWidth={1.65} />
                     </button>
                   )}
@@ -1945,15 +2535,15 @@ export function TripsView() {
             </div>
           </div>
           {(() => {
-            const visibleAlerts = radar.alerts.filter((al) => activeTrack === "all" || !al.travelers?.length || al.travelers.includes(activeTrack));
+            const visibleAlerts = radar.alerts.filter((al) => activeTrack === ALL_TRACKS || !al.travelers?.length || al.travelers.includes(activeTrack));
             if (visibleAlerts.length === 0) return null;
             return (
               <div className="radar-alerts">
                 {visibleAlerts.map((al, aIdx) => {
-                  const ag = agentBy[al.agent];
+                  const ag = assistantOf(state.agents);
                   return (
                     <div key={`${al.kind}-${aIdx}`} className="radar-alert" data-sev={al.severity}>
-                      {ag && <MascotAvatar url={ag.avatar_url} name={ag.name} size={28} ring={false} />}
+                      {ag && <MascotAvatar url={ag.avatar_url} animal={ag.animal_id} name={ag.name} size={28} ring={false} />}
                       <div className="grow">
                         <strong>{b(al.title)}</strong>
                         <p className="small muted">{b(al.detail)}</p>
@@ -1972,7 +2562,8 @@ export function TripsView() {
         </section>
       )}
 
-      {subTab === "overview" && <TripWatch key={`watch:${uid}:${trip.id}`} trip={trip} items={tripItems} />}
+      {subTab === "overview" && <TripWatch key={`watch:${uid}:${trip.id}`} trip={trip} items={tripItems}
+        hint={watchHint} onHintConsumed={setWatchHint} />}
 
       {subTab === "overview" && hasHistory && (
         <button type="button" className="card trip-history" aria-expanded={expanded} aria-controls="trip-overview"
@@ -1989,10 +2580,13 @@ export function TripsView() {
       <div id="trip-overview" className="grid-2 trip-grid" hidden={groupEnded && !expanded}
         data-current={!groupEnded && hasHistory && shownDays.length > 0}>
         <section className="stack">
-          <div className="sec-hd"><h3>{t("flightsStays")}</h3></div>
+          <div className="sec-hd"><h3>{t(transit.some(item => item.transport_mode === "rail") ? "transportStays" : "flightsStays")}</h3></div>
           {shownTransit.map((i) => (
             <Transit
               key={i.id}
+              reminder={flightNotice?.item_id === i.id && flightNotice.version === i.version ? flightNotice : undefined}
+              onWatch={() => i.version && setWatchHint({ id: i.id, version: i.version, reveal: true })}
+              receipt={transitReceipt?.id === i.id && transitReceipt.version === i.version ? { ...transitReceipt, dismiss: () => setTransitReceipt(undefined) } : undefined}
               item={i}
               date={i.date || dayDate(i.day)}
               canWrite={canWrite}
@@ -2088,7 +2682,7 @@ export function TripsView() {
                       <button
                         type="button"
                         className="icon-btn sm trip-del-btn"
-                        onClick={() => void deleteChecklistItem(c.id)}
+                        onClick={() => void removeItem(c)}
                         aria-label={t("deleteBooking")}
                         title={t("deleteBooking")}
                       >
@@ -2128,7 +2722,7 @@ export function TripsView() {
                             <button
                               type="button"
                               className="icon-btn sm trip-del-btn"
-                              onClick={() => void deleteChecklistItem(c.id)}
+                              onClick={() => void removeItem(c)}
                               aria-label={t("deleteBooking")}
                               title={t("deleteBooking")}
                             >
@@ -2143,27 +2737,24 @@ export function TripsView() {
               </>
             )}
             {canWrite && (
-              <form className="list-row trip-packing-add-row" onSubmit={(e) => { e.preventDefault(); void addItem(e.currentTarget, "checklist", 0); }}>
+              <TripItemForm tripId={trip.id} plan={{ kind: "checklist", scope: packingFilter === "all" ? newPackingScope : packingFilter }}>
                 {roster.length >= 2 && packingFilter === "all" && (
                   <span className="trip-packing-scope-toggle" role="group" aria-label={t("checklist")}>
                     <button type="button" data-on={newPackingScope === "shared"} onClick={() => setNewPackingScope("shared")}>{t("packingAddAsShared")}</button>
                     <button type="button" data-on={newPackingScope === "personal"} onClick={() => setNewPackingScope("personal")}>{t("packingAddAsPersonal")}</button>
                   </span>
                 )}
-                <input name="title" className="plain" placeholder={t("addItem")} maxLength={120} aria-label={t("addItem")} />
-                <button className="btn ghost sm"><PlusIcon size={14} /></button>
-              </form>
+              </TripItemForm>
             )}
           </div>
         </section>
 
         <section className="stack">
-          <div className="sec-hd"><h3>{t("itinerary")}</h3><span className="muted">{t("destLocal", { tz: trip.timezone.split("/").pop() ?? "" })}</span></div>
+          <div className="sec-hd"><h3>{t("itinerary")}</h3><span className="muted">{shownTransit.length
+            ? t("tripDayLocalClocks") : t("destLocal", { tz: tripZone.split("/").pop() ?? "" })}</span></div>
           {shownDays.length === 0 && <Empty>{t(days.length ? "tripStopsPast" : "noStops")}</Empty>}
           {shownDays.map((n) => {
-            const dayConvergences = (radar?.convergences ?? []).filter(
-              (cv) => cv.day === n && (activeTrack === "all" || cv.travelers.includes(activeTrack)),
-            );
+            const dayConvergences = meetings.filter(cv => cv.day === n);
             const tonightStays = shownStays.filter((s) => n >= s.day && n < Math.max(s.end_day || 0, s.day + 1));
             const checkoutStays = shownStays.filter((s) => (s.end_day || 0) > s.day && s.end_day === n);
             return (
@@ -2203,14 +2794,14 @@ export function TripsView() {
               ))}
               <ol>
                 {visibleItems.filter((i) => i.day === n && i.kind !== "checklist" && inOverview(i)).map((i) => {
-                  const whenLabel = i.start && i.end && i.kind === "transit" ? `${i.start}–${i.end}` : (i.start || "—");
                   const note = i.location_note?.[locale] ?? b(i.meta);
                   return (
-                  <li key={i.id} data-trip-item-id={i.id} data-kind={i.kind}>
-                    <span className={`tnum when${whenLabel.includes("–") ? " when-range" : ""}`}>{whenLabel}</span>
+                  <li key={i.id} data-trip-item-id={i.id} data-kind={i.kind} data-transport={i.transport_mode}>
+                    {i.kind === "transit" ? <DayTransitTime item={i} t={t} /> : <span className="tnum when">{i.start || "—"}</span>}
                     <span className="day-row-main">
                       <span className="day-row-head">
-                        {i.badge && <span className="badge tnum">{i.badge}</span>}
+                        {i.transport_mode === "rail" ? <span className="badge tnum"><TrainFront size={13} strokeWidth={1.65} aria-label={t("tripRail")} />{i.badge || t("tripRail")}</span>
+                          : i.badge && <span className="badge tnum">{i.badge}</span>}
                         <TravelerTrackChips assigned={i.travelers} roster={roster} sharedLabel={t("tripTrackSharedBadge")} />
                         <strong>{b(i.title)}</strong>
                       </span>
@@ -2234,17 +2825,16 @@ export function TripsView() {
                 })}
               </ol>
               {canWrite && (
-                <form className="form-row compact" onSubmit={(e) => { e.preventDefault(); void addItem(e.currentTarget, "activity", n); }}>
-                  <input name="time" type="time" aria-label={t("start")} />
-                  <input name="title" placeholder={t("addStop")} maxLength={120} aria-label={t("addStop")} />
-                  <button className="btn ghost sm"><PlusIcon size={14} /></button>
-                </form>
+                <TripItemForm tripId={trip.id} plan={{
+                  kind: "activity", track: activeTrack, day: n, date: dayDate(n), membersVersion: trip.members_version,
+                  label: activeTrack === ALL_TRACKS ? t("tripTrackSharedBadge") : tripPeople.label(activeTrack),
+                }} />
               )}
             </div>
             );
           })}
-          <p className="muted small">{t("homeHint", { city: home })}</p>
-          {canWrite && days.length === 0 && <button type="button" className="btn" onClick={() => toast(t("askRoamHint"))}>{t("askRoam")}</button>}
+          {visibleItems.some(item => item.home_hint && inOverview(item)) && <p className="muted small">{t("homeHint", { city: home })}</p>}
+          {canWrite && days.length === 0 && <button type="button" className="btn" onClick={() => openDock("router")}>{t("askRoam")}</button>}
         </section>
       </div>
       )}
@@ -2280,11 +2870,10 @@ export function TripsView() {
       {returnLookup && <ReturnFlightModal tripId={trip.id} lookup={returnLookup} onClose={() => setReturnLookup(null)} />}
       {canShare && sharingPanel === "pass" && <TripPassShareModal key={trip.id} tripId={trip.id} onClose={() => setSharingPanel(null)} />}
       {canShare && sharingPanel === "collaboration" && (
-        <TripCoopShareModal
+        <TripCoopShareModal key={trip.id}
           trip={trip}
           coop={hub?.coop ?? null}
           t={t}
-          locale={locale}
           toast={toast}
           onClose={() => setSharingPanel(null)}
           onCoopChange={(next) => setHub((prev) => (prev ? { ...prev, coop: next } : prev))}
@@ -2295,101 +2884,101 @@ export function TripsView() {
       {expenseToDelete?.project_id === trip.id && (
         <Modal title={t("deleteExpense")} closeLabel={t("close")} onClose={() => { if (!deletingExpense) setExpenseToDelete(null); }}>
           <p className="trip-expense-confirm">{t("confirmDeleteExpense", { title: b(expenseToDelete.title) })}</p>
+          <p className="trip-expense-confirm tnum">{expensePeople.label(expenseToDelete.payer)} · {expenseToDelete.currency} {expenseToDelete.amount.toLocaleString(locale)}</p>
+          {expenseChanged && <p className="notice warn" role="alert">{t("expenseDeleteChanged")}</p>}
           <div className="row-gap wrap end">
-            <button type="button" className="btn" onClick={() => setExpenseToDelete(null)} disabled={deletingExpense}>{t("cancel")}</button>
-            <button type="button" className="btn trip-danger" disabled={deletingExpense} onClick={() => void deleteExpense()}>
+            <button type="button" className="btn" onClick={() => setExpenseToDelete(null)} disabled={deletingExpense}>{t(expenseChanged ? "close" : "cancel")}</button>
+            {!expenseChanged && <button type="button" className="btn trip-danger" disabled={deletingExpense} onClick={() => void deleteExpense()}>
               <Trash2 size={14} strokeWidth={1.65} /> {t("deleteExpense")}
-            </button>
+            </button>}
           </div>
         </Modal>
       )}
       {editingItem && (
         <Modal title={t("editBooking")} closeLabel={t("close")} onClose={() => { if (!savingItem) setEditingItem(null); }}>
-          <form className="stack" onSubmit={(e) => { e.preventDefault(); void saveEditItem(); }}>
-            {editingItem.kind === "transit" && <p className="small muted">{t("tripRecheck")}</p>}
-            {itemConflict && <div className="notice warn stack" role="alert">
-              <strong>{t("tripVersionConflict")}</strong>
-              {latestItem && <>
-                <p>{[latestItem.badge, b(latestItem.title), latestItem.date, latestItem.start, latestItem.end, latestItem.origin_tz, latestItem.dest_tz, latestItem.address, b(latestItem.meta), latestItem.travelers?.join("、")].filter(Boolean).join(" · ")}</p>
-                <div className="row-gap wrap">
-                  <button type="button" className="btn sm" onClick={() => startEditItem(latestItem)}>{t("tripCompareUseNew")}</button>
-                  <button type="button" className="btn sm" onClick={() => setEditingItem({ ...editingItem, version: latestItem.version, initialAddress: latestItem.address || "" })}>{t("tripCompareKeepMine")}</button>
-                </div>
-              </>}
-            </div>}
-            <div className="grid-2">
-              <label className="field">{t("bookingCode")}
-                <input value={editingItem.badge} maxLength={24} onChange={(e) => setEditingItem({ ...editingItem, badge: e.target.value })} />
-              </label>
-              {editingItem.kind === "transit" && (trip.start_date || editingItem.date) ? (
-                <label className="field">{t("tripLocalDepartureDate")}
-                  <input type="date" required value={editingItem.date} onChange={(e) => setEditingItem({ ...editingItem, date: e.target.value, day: dayIndexForDate(trip.start_date, e.target.value, editingItem.day) })} />
+          <form className={leg ? "stack trip-item-edit trip-transit-edit" : "stack trip-item-edit"} onSubmit={(e) => { e.preventDefault(); void saveEditItem(); }}>
+            <div className="stack trip-edit-fields">
+              {editingItem.kind === "transit" && <p className="small muted">{t("tripRecheck")}</p>}
+              {itemConflict && <div className="notice warn stack" role="alert">
+                <strong>{t("tripVersionConflict")}</strong>
+                {latestItem && <>
+                  <p>{[latestItem.badge, b(latestItem.title), latestItem.date, latestItem.start, latestItem.end, latestItem.origin_tz, latestItem.dest_tz, latestItem.address, b(latestItem.meta), latestItem.travelers?.map(key => travelerName(key, t)).join("、")].filter(Boolean).join(" · ")}</p>
+                  <div className="row-gap wrap">
+                    <button type="button" className="btn sm" onClick={() => startEditItem(latestItem)}>{t("tripCompareUseNew")}</button>
+                    <button type="button" className="btn sm" onClick={() => setEditingItem({ ...editingItem, version: latestItem.version, initialAddress: latestItem.address || "" })}>{t("tripCompareKeepMine")}</button>
+                  </div>
+                </>}
+              </div>}
+              <div className={leg ? "trip-route-fields" : "grid-2"}>
+                <label className="field">{t(leg ? (editingRail ? "bookingTrainCode" : "bookingCode") : "bookingRef")}
+                  <input value={editingItem.badge} maxLength={24} onChange={(e) => setEditingItem({ ...editingItem, badge: e.target.value })} />
                 </label>
-              ) : (
-                <label className="field">{t("dayIndexLabel")}
-                  <input type="number" min={1} max={60} value={editingItem.day} onChange={(e) => setEditingItem({ ...editingItem, day: Number(e.target.value) || 1 })} />
+                {leg ? <label className="field">{t("bookingTitle")}
+                  {editingRail ? <textarea className="area trip-rail-route" rows={2} required maxLength={120}
+                    value={leg.title} onChange={e => setEditingItem({ ...leg, title: e.target.value.replace(/[\r\n]+/g, " ") })}
+                    onKeyDown={e => {
+                      if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      e.preventDefault();
+                      e.currentTarget.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+                    }} />
+                    : <input value={leg.title} required maxLength={120} onChange={(e) => setEditingItem({ ...leg, title: e.target.value })} />}
+                </label> : (
+                  <label className="field">{t("dayIndexLabel")}
+                    <input type="number" min={1} max={60} value={editingItem.day} onChange={(e) => setEditingItem({ ...editingItem, day: Number(e.target.value) || 1 })} />
+                  </label>
+                )}
+              </div>
+              <TravelerAssignPicker
+                value={editingItem.travelers}
+                reselect={rosterChanged}
+                roster={roster}
+                onChange={(next) => setEditingItem({ ...editingItem, travelers: next, membersVersion: trip.members_version })}
+                label={t("tripTrackAssignLabel")}
+                everyoneLabel={t("tripTrackEveryoneOpt")}
+              />
+              {editingItem.kind === "stay" && (
+                <label className="field">{t("tripStayCheckoutDayLabel")}
+                  <input type="number" min={0} max={60} value={editingItem.end_day} onChange={(e) => setEditingItem({ ...editingItem, end_day: Math.max(0, Math.min(60, Number(e.target.value) || 0)) })} />
                 </label>
               )}
-            </div>
-            <TravelerAssignPicker
-              value={editingItem.travelers}
-              roster={roster}
-              onChange={(next) => setEditingItem({ ...editingItem, travelers: next })}
-              label={t("tripTrackAssignLabel")}
-              everyoneLabel={t("tripTrackEveryoneOpt")}
-            />
-            {editingItem.kind === "stay" && (
-              <label className="field">{t("tripStayCheckoutDayLabel")}
-                <input type="number" min={0} max={60} value={editingItem.end_day} onChange={(e) => setEditingItem({ ...editingItem, end_day: Math.max(0, Math.min(60, Number(e.target.value) || 0)) })} />
-              </label>
-            )}
-            <label className="field">{t("bookingTitle")}
-              <input value={editingItem.title} required maxLength={120} onChange={(e) => setEditingItem({ ...editingItem, title: e.target.value })} />
-            </label>
-            {(editingItem.kind === "stay" || editingItem.kind === "activity") && <label className="field">{t("mapAddress")}
-              <input value={editingItem.address} maxLength={400} onChange={(e) => setEditingItem({ ...editingItem, address: e.target.value })} />
-            </label>}
-            <div className="grid-2">
-              <label className="field">{t("start")}
-                <input type="time" value={editingItem.start} onChange={(e) => setEditingItem({ ...editingItem, start: e.target.value })} />
-              </label>
-              <label className="field">{t("end")}
-                <input type="time" value={editingItem.end} onChange={(e) => setEditingItem({ ...editingItem, end: e.target.value })} />
-              </label>
-            </div>
-            {editingItem.kind === "transit" && (
-              <>
+              {!leg && <label className="field">{t("bookingTitle")}
+                <input value={editingItem.title} required maxLength={120} onChange={(e) => setEditingItem({ ...editingItem, title: e.target.value })} />
+              </label>}
+              {(editingItem.kind === "stay" || editingItem.kind === "activity") && <label className="field">{t("mapAddress")}
+                <input value={editingItem.address} maxLength={400} onChange={(e) => setEditingItem({ ...editingItem, address: e.target.value })} />
+              </label>}
+              {leg ? <TransitTimes leg={leg} tripStart={trip.start_date} routeChanged={leg.title.trim() !== leg.initialTitle}
+                change={(value) => setEditingItem({ ...leg, ...value })} /> : (
                 <div className="grid-2">
-                  <div className="field"><span>{t("originTz")}</span>
-                    <Select ariaLabel={t("originTz")} value={editingItem.origin_tz} onChange={(v) => setEditingItem({ ...editingItem, origin_tz: v })} options={state.timezones.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz}` }))} />
-                  </div>
-                  <div className="field"><span>{t("destTz")}</span>
-                    <Select ariaLabel={t("destTz")} value={editingItem.dest_tz} onChange={(v) => setEditingItem({ ...editingItem, dest_tz: v })} options={state.timezones.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.tz}` }))} />
-                  </div>
+                  <label className="field">{t("start")}
+                    <input type="time" value={editingItem.start} onChange={(e) => setEditingItem({ ...editingItem, start: e.target.value })} />
+                  </label>
+                  <label className="field">{t("end")}
+                    <input type="time" value={editingItem.end} onChange={(e) => setEditingItem({ ...editingItem, end: e.target.value })} />
+                  </label>
                 </div>
-                <label className="field">{t("dayOffsetLabel")}
-                  <input type="number" min={0} max={3} value={editingItem.day_offset} onChange={(e) => setEditingItem({ ...editingItem, day_offset: Number(e.target.value) || 0 })} />
-                </label>
-              </>
-            )}
-            <label className="field">{t("bookingMeta")}
-              <input value={editingItem.meta} maxLength={160} onChange={(e) => setEditingItem({ ...editingItem, meta: e.target.value })} />
-            </label>
+              )}
+              <label className="field">{t(leg ? (editingRail ? "bookingTrainMeta" : "bookingMeta") : "bookingNotes")}
+                <input value={editingItem.meta} maxLength={160} onChange={(e) => setEditingItem({ ...editingItem, meta: e.target.value })} />
+              </label>
+            </div>
             <div className="row-gap wrap end">
               <button type="button" className="btn" onClick={() => setEditingItem(null)} disabled={savingItem}>{t("cancel")}</button>
-              <button type="submit" className="btn primary" disabled={itemConflict || savingItem || !editingItem.title.trim()}>{t("saveChanges")}</button>
+              <button type="submit" className="btn primary" disabled={itemConflict || rosterChanged || !!transitError || leg?.arrivalDate === "" || savingItem || !editingItem.title.trim()}>{t("saveChanges")}</button>
             </div>
           </form>
         </Modal>
       )}
       {itemToDelete && (
         <Modal title={t("deleteBooking")} closeLabel={t("close")} onClose={() => { if (!deletingItem) setItemToDelete(null); }}>
-          <p className="trip-expense-confirm">
-            {t("confirmDeleteBooking", { title: itemToDelete.badge ? `${itemToDelete.badge} · ${b(itemToDelete.title)}` : b(itemToDelete.title) })}
-          </p>
+          {deleteChanged ? <p role="alert" className="notice warn">{t("tripDeleteChanged")}</p> : (
+            <p className="trip-expense-confirm">
+              {t("confirmDeleteBooking", { title: [itemToDelete.date, itemToDelete.start, itemToDelete.badge, b(itemToDelete.title)].filter(Boolean).join(" · ") })}
+            </p>
+          )}
           <div className="row-gap wrap end">
             <button type="button" className="btn" onClick={() => setItemToDelete(null)} disabled={deletingItem}>{t("cancel")}</button>
-            <button type="button" className="btn trip-danger" disabled={deletingItem} onClick={() => void confirmDeleteItem()}>
+            <button type="button" className="btn trip-danger" disabled={deletingItem || deleteChanged} onClick={() => void confirmDeleteItem()}>
               <Trash2 size={14} strokeWidth={1.65} /> {t("deleteBooking")}
             </button>
           </div>
@@ -2437,86 +3026,9 @@ export function TripsView() {
           </div>
         </Modal>
       )}
-      {companionModalOpen && (
-        <Modal title={t("tripCompanionModalTitle")} closeLabel={t("close")} onClose={() => { if (!addingCompanion) setCompanionModalOpen(false); }}>
-          <div className="stack">
-            <p className="muted small">{t("tripCompanionModalHint")}</p>
-            <form
-              className="row-gap wrap"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void addCompanionTrack(companionName);
-              }}
-            >
-              <input
-                className="grow"
-                value={companionName}
-                onChange={(e) => setCompanionName(e.target.value)}
-                placeholder={t("tripCompanionNamePh")}
-                aria-label={t("tripCompanionNameLabel")}
-                maxLength={48}
-                autoFocus
-                required
-              />
-              <button type="submit" className="btn primary" disabled={addingCompanion || !companionName.trim()}>
-                <UserPlus size={14} strokeWidth={1.75} /> {t("tripCompanionAddSubmit")}
-              </button>
-            </form>
-            {(() => {
-              const rosterSet = new Set(roster.map((r) => r.username));
-              const availFriends = (state.connections?.friends ?? []).filter((f) => !rosterSet.has(f.username.toLowerCase()));
-              const availExt = (state.connections?.external_contacts ?? []).filter(
-                (c) => !rosterSet.has((c.handle || c.display_name).replace(/^@/, "").toLowerCase()),
-              );
-              if (!availFriends.length && !availExt.length) return null;
-              return (
-                <div className="conn-quick-picker">
-                  {availFriends.length > 0 && (
-                    <>
-                      <span className="conn-quick-picker-lbl">{t("tripCompanionQuickFriends")}</span>
-                      <div className="conn-quick-chips">
-                        {availFriends.map((f) => (
-                          <button
-                            key={f.friendship_id}
-                            type="button"
-                            className="conn-quick-chip"
-                            disabled={addingCompanion}
-                            onClick={() => void addCompanionTrack(f.alias || f.display_name, `@${f.username}`, trip.role === "owner")}
-                          >
-                            <PlusIcon size={12} />
-                            <span>{f.alias || f.display_name}</span>
-                            <small>@{f.username}</small>
-                          </button>
-                        ))}
-                      </div>
-                    </>
-                  )}
-                  {availExt.length > 0 && (
-                    <>
-                      <span className="conn-quick-picker-lbl">{t("tripCompanionQuickExternal")}</span>
-                      <div className="conn-quick-chips">
-                        {availExt.map((c) => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            className="conn-quick-chip is-external"
-                            disabled={addingCompanion}
-                            onClick={() => void addCompanionTrack(c.display_name, c.handle || "", false)}
-                          >
-                            <PlusIcon size={12} />
-                            <span>{c.display_name}</span>
-                            {c.handle && <small>{c.handle}</small>}
-                          </button>
-                        ))}
-                      </div>
-                    </>
-                  )}
-                </div>
-              );
-            })()}
-          </div>
-        </Modal>
-      )}
+      {companionModalOpen && canWrite && <AddTraveler key={trip.id} trip={trip}
+        close={() => setCompanionModalOpen(false)}
+        added={key => { setCompanionModalOpen(false); setActiveTrack(key); }} />}
       {mergePair && (() => {
         const src = trips.find((p) => p.id === mergePair.srcId);
         const dst = trips.find((p) => p.id === mergePair.dstId);

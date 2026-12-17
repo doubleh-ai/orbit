@@ -1,0 +1,19 @@
+.calendar-check {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  color: var(--text2);
+  font-size: 13px;
+  line-height: 1.55;
+  background: var(--accent-bg);
+  border-radius: var(--r-sm);
+}
+.calendar-check > span { flex: 1 1 150px; overflow-wrap: anywhere; }
+.calendar-check > button.btn { min-height: 36px; color: var(--accent); }
+.calendar-check > [role="alert"] { flex-basis: 100%; color: var(--danger); }
+@media (max-width: 520px) {
+  .calendar-check > button.btn { min-height: 44px; }
+}

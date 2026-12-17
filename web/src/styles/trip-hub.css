@@ -334,6 +334,12 @@
 .driver-addr, [data-route-stop-id] > .grow {
   overflow-wrap: anywhere;
 }
+@media (max-width: 600px), (pointer: coarse) {
+  .trip-doc-foot .btn, .trip-storage-actions .btn {
+    min-height: 44px;
+  }
+}
+
 .trip-doc-foot {
   display: flex;
   flex-wrap: wrap;
@@ -693,6 +699,14 @@
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s, color 0.15s;
 }
+.trip-track-tab, .trip-traveler-picks .chip.pick, .trip-track-pill[data-track-idx] {
+  max-width: 100%;
+  min-width: 0;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.trip-track-tab { min-height: 31px; }
 .trip-track-tab:hover {
   border-color: var(--border2);
   color: var(--text);
@@ -913,6 +927,8 @@
   .day ol li > .trip-stub-buttons { grid-column: 1 / -1; }
   .day ol li > .hint { min-width: 0; overflow-wrap: anywhere; }
   .day ol li > .day-row-main { gap: 5px; padding-bottom: 4px; }
+  .guest-coop-screen .day-row-head > svg { flex-shrink: 0; margin-top: 4px; align-self: flex-start; }
+  .guest-coop-screen .day-row-head > strong { order: 0; flex: 1 1 120px; }
   .day-row-head > strong { order: -1; flex-basis: 100%; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
   .day-row-sub { font-size: 13px; line-height: 1.5; color: var(--text2); overflow-wrap: anywhere; }
   .day ol li .day-item-acts .icon-btn { min-width: 34px; min-height: 34px; }
@@ -1043,6 +1059,10 @@
 }
 .trip-phone-track { position: relative; padding: 0 11px; font-size: 12px; white-space: nowrap; }
 .trip-phone-track span { max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
+.trip-phone-track[data-qualified="true"] span {
+  max-width: min(19em, 61vw); white-space: normal; overflow-wrap: anywhere;
+  text-overflow: clip; line-height: 1.2;
+}
 .trip-phone-track small { color: var(--text3); font-size: 10px; }
 .trip-phone-track[aria-pressed="true"] { color: var(--accent); font-weight: 650; }
 .trip-phone-track[aria-pressed="true"]::after {
@@ -1092,13 +1112,29 @@ html.dark:root .trip-phone-nav .seg button.is-on {
 .trip-phone-nav .seg-label { display: none; }
 .trip-phone-nav .seg-ind { display: none; }
 .trip-phone-nav .seg-label-short { display: inline; }
-body:has(.trip-phone-nav) .trips-stage { padding-bottom: 54px; }
-body:has(.trip-phone-nav .trip-phone-tracks) .trips-stage { padding-bottom: 87px; }
-body:has(.trip-phone-nav) :is(.companion-perch, .toast) { margin-bottom: 54px; }
-body:has(.trip-phone-nav .trip-phone-tracks) :is(.companion-perch, .toast) { margin-bottom: 87px; }
+/* Use the real scrollport for tab jumps and focus, not trailing blank rows. */
+body:has(.trip-phone-nav, .trip-desktop-nav) .main-scroll:has(.trips-stage) {
+  margin-block-end: var(--trip-dock-inset, 0px);
+  scroll-padding-block: 10px;
+}
+body:has(.trip-phone-nav, .trip-desktop-nav) .main:has(.trips-stage) { padding-bottom: 18px; }
+body:has(.trip-phone-nav) .toast { margin-bottom: 54px; }
+body:has(.trip-phone-nav .trip-phone-tracks) .toast { margin-bottom: 87px; }
 .trip-phone-nav :is(.trip-phone-track, .trip-phone-add) { min-height: 38px; }
 @media (min-width: 640px) {
-  .orbit-bottom-bars:has(.trip-phone-nav) { padding-bottom: var(--safe-bottom); }
+  /* On landscape handsets the main nav moves to the rail. Keep the assistant
+     beside the trip tabs instead of covering the map controls. */
+  .orbit-bottom-bars:has(.trip-phone-nav) { padding: 0 calc(var(--safe-right) + 52px) var(--safe-bottom) 0; }
+  .trip-phone-nav .trip-phone-sections { min-height: 44px; padding-inline-end: 6px; }
+  #root:has(.trip-phone-nav) .companion-perch {
+    z-index: 51;
+    bottom: var(--safe-bottom);
+    right: calc(var(--safe-right) + 4px);
+  }
+  #root:has(.trip-phone-nav) .perch-stage { --perch-figure-size: 40px; }
+  #root:has(.trip-phone-nav) .perch-minimal-btn { width: 44px; height: 44px; padding: 0; justify-content: center; }
+  #root:has(.trip-phone-nav) :is(.perch-card, .perch-minimal-lbl, .perch-minimal-agent) { display: none; }
+  #root:has(.trip-phone-nav) .trip-collapsed-unread { display: grid; }
 }
 
 /* A compact floating surface keeps the trip controls together outside the scroller. */
@@ -1111,7 +1147,7 @@ body:has(.trip-phone-nav .trip-phone-tracks) :is(.companion-perch, .toast) { mar
   min-height: var(--trip-footer-height, 0px);
 }
 body:has(.companion-perch[data-hidden="false"]) #trip-desktop-dock-slot:not(:empty) {
-  --trip-footer-space: calc(var(--trip-perch-width, 72px) + 32px);
+  --trip-footer-space: calc(var(--companion-width, 72px) + 32px);
   --trip-footer-height: calc(var(--trip-perch-height, 72px) + 24px);
 }
 .trip-desktop-nav {
@@ -1125,7 +1161,7 @@ body:has(.companion-perch[data-hidden="false"]) #trip-desktop-dock-slot:not(:emp
   box-shadow: 0 6px 22px rgba(31, 46, 37, .09), 0 1px 3px rgba(31, 46, 37, .05);
 }
 html.dark .trip-desktop-nav { box-shadow: 0 8px 26px rgba(0, 0, 0, .28); }
-.trip-desktop-sections { padding: 0 3px; }
+.trip-desktop-sections { display: flex; align-items: stretch; padding: 0 3px; }
 .trip-desktop-sections .seg {
   display: flex; width: max-content; max-width: 100%; overflow-x: auto;
   gap: 2px; border: 0; background: transparent; padding: 1px 0;
@@ -1154,8 +1190,8 @@ html.dark:root .trip-desktop-sections .seg button.is-on {
 .trip-desktop-nav .trip-phone-add { min-height: 34px; border-inline-start: 0; color: var(--text2); padding: 0 9px; border-radius: 7px; }
 .trip-desktop-nav .trip-phone-add:hover { background: var(--bg2); color: var(--accent); }
 .trip-desktop-nav .trip-desktop-add-label { display: inline; white-space: nowrap; font-size: 12px; }
-.trip-desktop-solo-add { min-height: 39px; display: inline-flex; align-items: center; gap: 7px;
-  padding: 0 14px; color: var(--text2); border: 0; background: transparent; }
+.trip-desktop-sections .seg { flex: 1; }
+.trip-desktop-sections > .trip-phone-add { border-inline-start: 1px solid var(--border); }
 .trip-desktop-nav .trip-phone-track-scroll { flex: 0 1 auto; }
 
 #root[data-trip-footer-layout="compact"] .companion-perch .perch-card,
@@ -1198,6 +1234,31 @@ html.dark:root .trip-desktop-sections .seg button.is-on {
   body:has(.trip-desktop-nav) .companion-perch.is-minimal {
     bottom: calc(156px + var(--safe-bottom));
   }
+}
+
+/* A phone in landscape has space for the two groups side by side. */
+@media (min-width: 640px) and (max-height: 500px) {
+  .trip-phone-nav, .trip-desktop-nav[data-tracks-visible="true"] {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+  }
+  .trip-phone-nav .trip-phone-tracks,
+  .trip-desktop-nav[data-tracks-visible="true"] .trip-track-expand {
+    flex: 1;
+    min-width: 0;
+    border-bottom: 0;
+    border-inline-end: 1px solid var(--border);
+  }
+  .trip-phone-sections, .trip-desktop-sections {
+    flex: 1 0 300px;
+    min-width: 0;
+    padding-inline-end: max(6px, var(--safe-right));
+  }
+  .trip-desktop-sections .seg { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .trip-desktop-sections .seg button { min-width: 0; padding-inline: 2px; font-size: 12px; }
+  .trip-desktop-sections .seg-label { display: none; }
+  .trip-desktop-sections .seg-label-short { display: inline; }
 }
 
 /* Preview: group trip actions by purpose and give them equal emphasis. */
@@ -1296,7 +1357,6 @@ html.dark:root .trip-desktop-sections .seg button.is-on {
 .ledger-book-toolbar .entity-switcher-items { flex: 0 1 auto; }
 .entity-switcher-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .work-context-main, .work-context-left, .work-telemetry-inline { max-width: 100%; min-width: 0; }
-.work-context-left { flex-basis: 0; }
 @container main-area (min-width: 760px) {
   .schedule-tools { display: flex; justify-content: flex-start; gap: 7px; }
   .schedule-tools > button, .schedule-tools[data-compact="true"] > button { width: auto; flex: none; }
@@ -1371,7 +1431,19 @@ html.dark:root .trip-desktop-sections .seg button.is-on {
 .entry-helper-head p { margin:4px 0 0; }
 .entry-helper-head .btn { flex: none; }
 @media (max-width: 639px) {
-  body:has(.entry-helper-content) #root .toast { bottom:auto; top:calc(52px + var(--safe-top, 0px)); margin-bottom:0; width:max-content; }
+  /* Keep the focused receipt and the stacked trip navigation readable. */
+  body:has(.entry-helper-content, .trip-expense-view) #root .toast {
+    bottom: auto;
+    top: calc(52px + var(--safe-top-ui));
+    margin-bottom: 0;
+    width: max-content;
+  }
+  body:has(.trip-expense-view) #root .toast:not(:has(button)) {
+    left: auto;
+    right: calc(14px + var(--safe-right));
+    transform: none;
+    animation-name: rise;
+  }
 }
 .entry-helper-content { display:grid; gap:12px; min-width:0; max-width:720px; }
 .entry-helper-content h4,.entry-helper-content p { margin:4px 0 0; }

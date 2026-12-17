@@ -21,23 +21,24 @@ import {
   Wallet,
 } from "lucide-react";
 import { ApiError, api } from "../api";
-import { useAgentPage, useApp } from "../ctx";
+import { CreationError } from "../creation";
+import { useAgentPage, useApp, useRecordTarget } from "../ctx";
 import { tzCity } from "../time";
 import type {
   ConnectionCircle,
   ExternalContact,
   PlatformFriend,
-  TripCoopSettings,
   TzSnap,
 } from "../types";
 import { Empty, Modal, Seg, Select, Switch, TzDot, useCountUp } from "../ui";
-import { readUiCache, useUiState } from "../uiCache";
+import { ContactAccess } from "./ContactAccess";
+import { useUiState } from "../uiCache";
 import { Monogram } from "./MascotAvatar";
 import "../styles/connections.css";
 
 const CIRCLES: ConnectionCircle[] = ["inner", "friend", "travel", "work", "external"];
 
-type UnifiedPerson =
+export type UnifiedPerson =
   | {
       uidKey: string;
       kind: "friend";
@@ -89,7 +90,7 @@ function initialsOf(name: string): string {
 }
 
 export function ConnectionsView() {
-  const { state, locale, t, b, reload, go, setSecondary, toast } = useApp();
+  const { state, drafts, locale, t, reload, go, setSecondary, toast } = useApp();
   const uid = state.user.id;
   const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
   const conn = state.connections ?? {
@@ -132,12 +133,24 @@ export function ConnectionsView() {
   const [formDate, setFormDate] = useState("");
   const [formPref, setFormPref] = useState("");
   const [formNotes, setFormNotes] = useState("");
-  const [busySave, setBusySave] = useState(false);
+  const [saving, setSaving] = useState<typeof contactModal>(null);
+  const busySave = !!contactModal && contactModal === saving;
+  const [deleting, setDeleting] = useState(false);
+  const [deleteFor, setDeleteFor] = useState<ExternalContact | null>(null);
+  const latestExternal = (c: ExternalContact) => conn.external_contacts.find(item => item.id === c.id);
+  const changed = (c: ExternalContact) => !c.version || latestExternal(c)?.version !== c.version;
+  const editedExternal = contactModal?.mode === "edit_external" ? contactModal.contact : null;
+  const editedFriend = contactModal?.mode === "edit_friend" ? contactModal.friend : null;
+  const currentExternal = editedExternal && latestExternal(editedExternal);
+  const currentFriend = editedFriend && conn.friends.find(f => f.friendship_id === editedFriend.friendship_id);
+  const staleEdit = editedExternal ? changed(editedExternal)
+    : editedFriend ? !editedFriend.version || currentFriend?.version !== editedFriend.version : false;
 
   // Bind existing @username modal for an external contact
   const [bindModalContact, setBindModalContact] = useState<ExternalContact | null>(null);
   const [bindUsername, setBindUsername] = useState("");
   const [busyBind, setBusyBind] = useState(false);
+  const staleBind = bindModalContact && changed(bindModalContact);
 
   const people = useMemo<UnifiedPerson[]>(() => {
     const out: UnifiedPerson[] = [];
@@ -191,6 +204,18 @@ export function ConnectionsView() {
     });
   }, [people, kindFilter, circleFilter, query, locale]);
 
+  useRecordTarget("connections", target => {
+    const key = (target.kind === "friend" ? "f-" : "c-") + target.id;
+    const person = people.find(row => row.uidKey === key);
+    if (!person) return null;
+    setViewMode("directory");
+    if (kindFilter !== (person.kind === "friend" ? "friends" : "external")) setKindFilter("all");
+    if (circleFilter !== person.circle) setCircleFilter("all");
+    setQuery("");
+    setSelectedOrbitKey(key);
+    return `[data-person-key="${key}"]`;
+  });
+
   const totalCountShown = Math.round(useCountUp(people.length));
   const friendsCountShown = Math.round(useCountUp(conn.friends.length));
   const externalCountShown = Math.round(useCountUp(conn.external_contacts.length));
@@ -212,9 +237,35 @@ export function ConnectionsView() {
     [t],
   );
 
-  const fullFriendUrl = conn.friend_link.path
-    ? `${window.location.origin}${conn.friend_link.path}`
-    : `${window.location.origin}/`;
+  const [access, setAccess] = useState<{ key: string; dest: "ledger" | "trips" } | null>(null);
+  const [remove, setRemove] = useState<(PlatformFriend & { calendarVersion: string }) | null>(null);
+  const [revoke, setRevoke] = useState(true);
+  const [removing, setRemoving] = useState(false);
+  const calendarVersion = (username: string) => state.delegation?.grants.find(g => g.username === username)?.version ?? "new";
+  const hasGrant = remove && remove.calendarVersion !== "new";
+  const grant = remove && state.delegation?.grants.find(g => g.username === remove.username);
+  const calendarChanged = remove && remove.calendarVersion !== calendarVersion(remove.username);
+  const stillShared = remove ? [
+    ...state.projects.flatMap(p => {
+      const member = p.members.find(m => m.username === remove.username);
+      if (!member || p.role !== "owner") return [];
+      return [{ id: "p" + p.id, label: p.name[locale], role: member.role,
+        cabin: t(p.domain === "trip" ? "navTrips" : p.domain === "life" ? "navLife" : "navWork") }];
+    }),
+    ...(state.ledgers ?? []).flatMap(book => {
+      const member = book.participants.find(m => !m.historical && !m.is_virtual && m.user_id === remove.user_id);
+      if (book.project_id || !book.is_owner || !member) return [];
+      return [{ id: "l" + book.id, label: book.name[locale], role: member.role, cabin: t("navLedger") }];
+    }),
+  ] : [];
+  const staleRemove = remove && (calendarChanged
+    || !conn.friends.some(f => f.friendship_id === remove.friendship_id && f.user_id === remove.user_id));
+  const [linkAction, setLinkAction] = useState<"off" | "rotate" | null>(null);
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [inviteFor, setInviteFor] = useState<ExternalContact | null>(null);
+  const staleInvite = inviteFor && (changed(inviteFor) || !conn.friend_link.enabled);
+  const [signup, setSignup] = useState(false);
+  const [manualLink, setManualLink] = useState("");
 
   function openCreateExternal(seedHandle = "") {
     const cleanSeed = seedHandle.replace(/^@/, "").trim();
@@ -261,47 +312,60 @@ export function ConnectionsView() {
       await navigator.clipboard.writeText(url);
       toast(msg);
     } catch {
-      toast(url);
+      setManualLink(url);
     }
   }
 
-  async function handleToggleFriendLink(enabled: boolean) {
+  async function changeLink(mode: "on" | "off" | "rotate") {
+    if (linkBusy) return;
+    setLinkBusy(true);
     try {
-      await api("/api/connections/friend-link", "PATCH", { enabled });
+      await api("/api/connections/friend-link", "PATCH", mode === "rotate" ? { rotate_token: true } : { enabled: mode === "on" });
+      setLinkAction(null);
       await reload();
+      if (mode === "rotate") toast(t("connLinkRotatedToast"));
     } catch {
       toast(t("actionFailed"));
+    } finally {
+      setLinkBusy(false);
     }
   }
 
-  async function handleRotateFriendLink() {
-    try {
-      await api("/api/connections/friend-link", "PATCH", { rotate_token: true });
-      await reload();
-      toast(t("connLinkRotatedToast"));
-    } catch {
-      toast(t("actionFailed"));
-    }
+  function reviewInvite(contact: ExternalContact) {
+    if (!conn.friend_link.enabled) return toast(t("connLinkDisabled"));
+    setSignup(false);
+    setInviteFor(contact);
   }
 
-  async function handleCopyInviteBundle(bindToken = "", labelName = "") {
+  async function handleCopyInviteBundle(contact?: ExternalContact, code = false) {
+    if (linkBusy || !conn.friend_link.enabled || (contact && changed(contact))) return;
+    setLinkBusy(true);
     try {
-      const res = await api<{ invite_code: string; share_path: string }>(
-        "/api/connections/friend-link/invite-bundle",
-        "POST",
-        { bind_token: bindToken, label: labelName ? `Invite ${labelName}` : "Connections invite" },
+      const res = await api<{ path: string; signup_code: string }>(
+        "/api/connections/friend-link/invite-bundle", "POST",
+        { contact_id: contact?.id, expected_version: contact?.version, include_signup_code: code },
       );
-      const url = `${window.location.origin}${res.share_path}`;
-      await copyText(url, t("connLinkBundleCopied", { code: res.invite_code }));
-    } catch {
-      toast(t("actionFailed"));
+      const url = new URL(res.path, window.location.origin);
+      if (url.origin !== window.location.origin || !url.searchParams.get("friend")
+        || (contact && !url.searchParams.get("bind")) || (code && !res.signup_code)) throw new Error();
+      setInviteFor(null);
+      await copyText(url.href, code ? t("connLinkWithCodeDone") : contact
+        ? t("connBindLinkCopiedToast", { name: contact.display_name }) : t("connLinkCopiedToast"));
+    } catch (err) {
+      if (err instanceof ApiError && [404, 409].includes(err.status)) {
+        setInviteFor(null);
+        await reload();
+        toast(t(err.message === "friend link disabled" ? "connLinkDisabled" : "connReviewMissing"));
+      } else toast(t("actionFailed"));
+    } finally {
+      setLinkBusy(false);
     }
   }
 
   async function handleSendFriendReq(e: React.FormEvent) {
     e.preventDefault();
     const clean = reqUsername.trim().replace(/^@/, "").trim();
-    if (!clean) return;
+    if (!clean || busyReq) return;
     setBusyReq(true);
     setNotFoundUser("");
     try {
@@ -330,10 +394,10 @@ export function ConnectionsView() {
   }
 
   async function handleSaveNotFoundAsExternal() {
-    if (!notFoundUser) return;
+    if (!notFoundUser || busyReq) return;
     setBusyReq(true);
     try {
-      const created = await api<ExternalContact>("/api/connections/contacts", "POST", {
+      const created = await drafts.creations.submit("/api/connections/contacts", {
         display_name: notFoundUser,
         handle: `@${notFoundUser}`,
         circle: reqCircle,
@@ -344,16 +408,11 @@ export function ConnectionsView() {
       setAddFriendOpen(false);
       setReqUsername("");
       setReqNote("");
-      const savedHandle = notFoundUser;
       setNotFoundUser("");
-      if (conn.can_issue_signup_invite) {
-        await handleCopyInviteBundle(created.bind_token, savedHandle);
-      } else {
-        const link = `${window.location.origin}${conn.friend_link.path}&bind=${encodeURIComponent(created.bind_token)}`;
-        await copyText(link, t("connBindLinkCopiedToast", { name: savedHandle }));
-      }
-    } catch {
-      toast(t("actionFailed"));
+      toast(t("connContactSavedToast"), { dismissOnAction: true });
+      if (conn.friend_link.enabled && "contact" in created) reviewInvite(created.contact as ExternalContact);
+    } catch (err) {
+      toast(t(err instanceof CreationError ? err.key : "actionFailed"));
     } finally {
       setBusyReq(false);
     }
@@ -364,92 +423,96 @@ export function ConnectionsView() {
       await api(`/api/connections/requests/${reqId}/decide`, "POST", { action });
       await reload();
       toast(action === "accept" ? t("connAcceptedToast") : t("connDeclinedToast"));
-    } catch {
-      toast(t("actionFailed"));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        await reload();
+        toast(t("connReviewMissing"));
+      } else toast(t("actionFailed"));
     }
   }
 
   async function handleSaveContactModal(e: React.FormEvent) {
     e.preventDefault();
-    if (!contactModal) return;
-    setBusySave(true);
+    if (!contactModal || saving || staleEdit) return;
+    setSaving(contactModal);
     try {
-      if (contactModal.mode === "create") {
-        if (!formName.trim()) return;
-        await api("/api/connections/contacts", "POST", {
-          display_name: formName.trim(),
-          handle: formHandle.trim(),
-          circle: formCircle,
-          role_title: formRole.trim(),
-          timezone: formTz,
-          contact_hint: formHint.trim(),
-          important_date: formDate.trim(),
-          preferences: formPref.trim(),
-          notes: formNotes.trim(),
-        });
-      } else if (contactModal.mode === "edit_external") {
-        await api(`/api/connections/contacts/${contactModal.contact.id}`, "PATCH", {
-          display_name: formName.trim(),
-          handle: formHandle.trim(),
-          circle: formCircle,
-          role_title: formRole.trim(),
-          timezone: formTz,
-          contact_hint: formHint.trim(),
-          important_date: formDate.trim(),
-          preferences: formPref.trim(),
-          notes: formNotes.trim(),
+      const profile = {
+        circle: formCircle, role_title: formRole.trim(), contact_hint: formHint.trim(),
+        important_date: formDate.trim(), preferences: formPref.trim(), notes: formNotes.trim(),
+      };
+      if (contactModal.mode === "edit_friend") {
+        await api(`/api/connections/friends/${contactModal.friend.user_id}/meta`, "PATCH", {
+          ...profile, alias: formName.trim(), expected_version: contactModal.friend.version,
         });
       } else {
-        await api(`/api/connections/friends/${contactModal.friend.user_id}/meta`, "PATCH", {
-          alias: formName.trim(),
-          circle: formCircle,
-          role_title: formRole.trim(),
-          contact_hint: formHint.trim(),
-          important_date: formDate.trim(),
-          preferences: formPref.trim(),
-          notes: formNotes.trim(),
-        });
+        if (!formName.trim()) return;
+        const fields = { ...profile, display_name: formName.trim(), handle: formHandle.trim(), timezone: formTz };
+        const path = "/api/connections/contacts";
+        if (contactModal.mode === "create") await drafts.creations.submit(path, fields);
+        else await api(`${path}/${contactModal.contact.id}`, "PATCH", { ...fields, expected_version: contactModal.contact.version });
       }
       await reload();
-      setContactModal(null);
+      setContactModal(current => current === contactModal ? null : current);
       toast(t("connContactSavedToast"));
-    } catch {
-      toast(t("actionFailed"));
+    } catch (err) {
+      if (err instanceof ApiError && [404, 409].includes(err.status)) {
+        await reload();
+        toast(t("connReviewMissing"));
+      } else toast(t(err instanceof CreationError ? err.key : "actionFailed"));
     } finally {
-      setBusySave(false);
+      setSaving(null);
     }
   }
 
   async function handleDeleteExternal(c: ExternalContact) {
+    if (deleting || changed(c)) return;
+    setDeleting(true);
     try {
-      const res = await api<{ ok: boolean; trash_id?: number }>(`/api/connections/contacts/${c.id}`, "DELETE");
+      const res = await api<{ trash_id?: number }>(`/api/connections/contacts/${c.id}?expected_version=${c.version}`, "DELETE");
+      setDeleteFor(null);
       await reload();
       toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: res.trash_id });
-    } catch {
-      toast(t("actionFailed"));
+    } catch (err) {
+      if (err instanceof ApiError && [404, 409].includes(err.status)) {
+        await reload();
+        toast(t("connReviewMissing"));
+      } else toast(t("actionFailed"));
+    } finally {
+      setDeleting(false);
     }
   }
 
   async function handleRemoveFriend(f: PlatformFriend) {
+    if (removing || staleRemove || !remove) return;
+    setRemoving(true);
     try {
-      await api(`/api/connections/friends/${f.friendship_id}`, "DELETE");
+      const query = new URLSearchParams({ expected_calendar: String(Boolean(hasGrant)),
+        expected_calendar_version: remove.calendarVersion, revoke_calendar: String(Boolean(hasGrant && revoke)) });
+      await api(`/api/connections/friends/${f.friendship_id}?${query}`, "DELETE");
+      setRemove(null);
       await reload();
-      toast(t("connFriendRemovedToast"));
-    } catch {
-      toast(t("actionFailed"));
+      toast(t("connFriendRemovedToast"), { dismissOnAction: true });
+    } catch (err) {
+      if (err instanceof ApiError && [404, 409].includes(err.status)) {
+        setRemove(null);
+        await reload();
+        toast(t(err.message === "delegation_changed" ? "connCalendarChanged" : "connReviewMissing"));
+      } else toast(t("actionFailed"));
+    } finally {
+      setRemoving(false);
     }
   }
 
   async function handleBindExistingUser(e: React.FormEvent) {
     e.preventDefault();
-    if (!bindModalContact || !bindUsername.trim()) return;
+    if (!bindModalContact || !bindUsername.trim() || busyBind || staleBind) return;
     const clean = bindUsername.trim().replace(/^@/, "").trim();
     setBusyBind(true);
     try {
       const res = await api<{ status: string; username: string }>(
         `/api/connections/contacts/${bindModalContact.id}/bind`,
         "POST",
-        { username: clean },
+        { username: clean, expected_version: bindModalContact.version },
       );
       await reload();
       setBindModalContact(null);
@@ -457,7 +520,12 @@ export function ConnectionsView() {
       if (res.status === "merged") toast(t("connBindMergedToast", { user: res.username }));
       else toast(t("connReqSentToast", { user: res.username }));
     } catch (err) {
-      toast(err instanceof ApiError && err.status === 404 ? t("userNotFound") : t("actionFailed"));
+      if (err instanceof ApiError && [404, 409].includes(err.status) && err.message !== "user_not_found") {
+        await reload();
+        toast(t("connReviewMissing"));
+      } else toast(t(err instanceof ApiError && err.status === 404 ? "userNotFound"
+        : err instanceof ApiError && err.message === "contact pending for another account" ? "connPendingBinding"
+        : err instanceof ApiError && err.status === 422 ? "connAlreadyProfile" : "actionFailed"));
     } finally {
       setBusyBind(false);
     }
@@ -469,79 +537,6 @@ export function ConnectionsView() {
     go("schedule");
   }
 
-  async function handleAddToLedger(p: UnifiedPerson) {
-    const books = state.ledgers ?? [];
-    const cachedId = readUiCache<number | null>(uid, "ledger.activeId", null);
-    const target = books.find((bk) => bk.id === cachedId) ?? books[0];
-    if (!target) {
-      toast(t("connNoEditableLedger"));
-      go("ledger");
-      return;
-    }
-    try {
-      await api(`/api/ledgers/${target.id}/participants`, "POST", {
-        username: p.kind === "friend" ? p.friend.username : "",
-        display_name: p.rawName,
-        role: "editor",
-      });
-      await reload();
-      toast(t("connAddedToLedgerToast", { name: p.rawName, ledger: b(target.name) }));
-      try { sessionStorage.setItem("orbit.focus_ledger_id", String(target.id)); } catch { /* ignore */ }
-      go("ledger");
-    } catch {
-      toast(t("actionFailed"));
-    }
-  }
-
-  async function handleAddToTrip(p: UnifiedPerson) {
-    const editableTrips = state.projects.filter((pr) => pr.domain === "trip" && pr.role !== "viewer");
-    const cachedPid = readUiCache<number | null>(uid, "trips.pid", null);
-    const trip = editableTrips.find((pr) => pr.id === cachedPid) ?? editableTrips[0];
-    if (!trip) {
-      toast(t("connNoEditableTrip"));
-      go("trips");
-      return;
-    }
-    try {
-      if (p.kind === "friend") {
-        const already = trip.members.some((m) => m.username === p.friend.username);
-        if (!already) {
-          await api(`/api/projects/${trip.id}/members`, "POST", {
-            username: p.friend.username,
-            role: "editor",
-          });
-          await reload();
-        }
-        toast(t("connAddedToTripToast", { user: p.friend.username, trip: b(trip.name) }));
-        try { sessionStorage.setItem("orbit.focus_trip_id", String(trip.id)); } catch { /* ignore */ }
-        go("trips");
-      } else {
-        const res = await api<{ coop: TripCoopSettings }>(`/api/trips/${trip.id}/coop`, "PATCH", { enabled: true });
-        const url = `${window.location.origin}${res.coop.share_path}`;
-        await copyText(url, t("connExternalTripLinkCopied", { name: p.rawName, trip: b(trip.name) }));
-        try { sessionStorage.setItem("orbit.focus_trip_id", String(trip.id)); } catch { /* ignore */ }
-        go("trips");
-      }
-    } catch {
-      toast(t("actionFailed"));
-    }
-  }
-
-  async function handleCopyBindInvite(c: ExternalContact) {
-    if (!conn.friend_link.enabled) {
-      await api("/api/connections/friend-link", "PATCH", { enabled: true });
-      await reload();
-    }
-    if (conn.can_issue_signup_invite) {
-      await handleCopyInviteBundle(c.bind_token, c.display_name);
-    } else {
-      const basePath = conn.friend_link.path || "/?friend=";
-      const url = `${window.location.origin}${basePath}&bind=${encodeURIComponent(c.bind_token)}`;
-      await copyText(url, t("connBindLinkCopiedToast", { name: c.display_name }));
-    }
-  }
-
-  // Compute Concentric Orbit Map node coordinates (keeping 12 o'clock sector -142..-38 deg clear for ring titles)
   const orbitNodes = useMemo(() => {
     const cx = 320;
     const cy = 232;
@@ -584,6 +579,7 @@ export function ConnectionsView() {
         key={p.uidKey}
         className="card conn-person-card"
         data-kind={p.kind}
+        data-person-key={p.uidKey}
         data-contact-id={p.kind === "external" ? String(p.contact.id) : undefined}
       >
         <div className="conn-person-hd">
@@ -646,11 +642,11 @@ export function ConnectionsView() {
 
         <div className="conn-card-acts">
           <div className="conn-primary-acts">
-            <button type="button" className="btn sm" onClick={() => void handleAddToTrip(p)}>
+            <button type="button" className="btn sm" onClick={() => setAccess({ key: p.uidKey, dest: "trips" })}>
               <Plane size={13} strokeWidth={1.75} />
               <span>{t("connActAddToTrip")}</span>
             </button>
-            <button type="button" className="btn sm" onClick={() => void handleAddToLedger(p)}>
+            <button type="button" className="btn sm" onClick={() => setAccess({ key: p.uidKey, dest: "ledger" })}>
               <Wallet size={13} strokeWidth={1.75} />
               <span>{t("connActAddToLedger")}</span>
             </button>
@@ -660,7 +656,7 @@ export function ConnectionsView() {
             </button>
             {p.kind === "external" && (
               <>
-                <button type="button" className="btn sm ghost" onClick={() => void handleCopyBindInvite(p.contact)}>
+                <button type="button" className="btn sm ghost" onClick={() => reviewInvite(p.contact)}>
                   <Link2 size={13} strokeWidth={1.75} />
                   <span>{t("connActInviteBind")}</span>
                 </button>
@@ -694,7 +690,7 @@ export function ConnectionsView() {
                 className="icon-btn sm"
                 aria-label={t("delete")}
                 title={t("delete")}
-                onClick={() => void handleDeleteExternal(p.contact)}
+                onClick={() => setDeleteFor(p.contact)}
               >
                 <Trash2 size={14} strokeWidth={1.75} />
               </button>
@@ -704,7 +700,7 @@ export function ConnectionsView() {
                 className="icon-btn sm"
                 aria-label={t("connActRemoveFriend")}
                 title={t("connActRemoveFriend")}
-                onClick={() => void handleRemoveFriend(p.friend)}
+                onClick={() => { setRemove({ ...p.friend, calendarVersion: calendarVersion(p.friend.username) }); setRevoke(true); }}
               >
                 <UserX size={14} strokeWidth={1.75} />
               </button>
@@ -767,7 +763,8 @@ export function ConnectionsView() {
               <strong>{t("connLinkCardTitle")}</strong>
               <Switch
                 checked={conn.friend_link.enabled}
-                onChange={(next) => void handleToggleFriendLink(next)}
+                disabled={linkBusy}
+                onChange={(next) => next ? void changeLink("on") : setLinkAction("off")}
                 label={t("connLinkCardTitle")}
               />
             </div>
@@ -776,11 +773,10 @@ export function ConnectionsView() {
         </div>
         {conn.friend_link.enabled && (
           <div className="conn-link-controls">
-            <span className="conn-url-pill" title={fullFriendUrl}>{fullFriendUrl}</span>
             <button
               type="button"
               className="btn sm"
-              onClick={() => void copyText(fullFriendUrl, t("connLinkCopiedToast"))}
+              disabled={linkBusy} onClick={() => void handleCopyInviteBundle()}
             >
               <Copy size={13} strokeWidth={1.75} />
               <span>{t("connLinkCopyBtn")}</span>
@@ -789,7 +785,7 @@ export function ConnectionsView() {
               <button
                 type="button"
                 className="btn sm primary"
-                onClick={() => void handleCopyInviteBundle("", "")}
+                disabled={linkBusy} onClick={() => void handleCopyInviteBundle(undefined, true)}
               >
                 <Ticket size={13} strokeWidth={1.75} />
                 <span>{t("connLinkBundleBtn")}</span>
@@ -798,7 +794,7 @@ export function ConnectionsView() {
             <button
               type="button"
               className="btn sm ghost"
-              onClick={() => void handleRotateFriendLink()}
+              disabled={linkBusy} onClick={() => setLinkAction("rotate")}
               title={t("connLinkRotateBtn")}
             >
               <RefreshCw size={13} strokeWidth={1.75} />
@@ -1077,18 +1073,97 @@ export function ConnectionsView() {
         </section>
       )}
 
+      {access && <ContactAccess person={people.find(p => p.uidKey === access.key)}
+        destination={access.dest} close={() => setAccess(null)} />}
+
+      {deleteFor && <Modal title={t("connDeleteProfile")} closeLabel={t("close")} onClose={() => !deleting && setDeleteFor(null)}>
+        <div className="stack conn-review">
+          <strong>{deleteFor.display_name} {deleteFor.handle}</strong>
+          <p role="status">{t(changed(deleteFor) ? "connReviewMissing" : "connDeleteProfileHint", { n: retentionDays })}</p>
+          <div className="row-gap end">
+            <button className="btn" disabled={deleting} onClick={() => setDeleteFor(null)}>{t("cancel")}</button>
+            <button className="btn danger" disabled={deleting || changed(deleteFor)}
+              onClick={() => void handleDeleteExternal(deleteFor)}>{t("delete")}</button>
+          </div>
+        </div>
+      </Modal>}
+
+      {remove && <Modal title={t("connActRemoveFriend")} closeLabel={t("close")} onClose={() => !removing && setRemove(null)}>
+        <div className="stack conn-review">
+          <strong>{remove.display_name !== remove.username && remove.display_name + " "}@{remove.username}</strong>
+          <p role="status">{t(calendarChanged ? "connCalendarChanged" : staleRemove ? "connReviewMissing" : "connReviewRemove")}</p>
+          {!staleRemove && stillShared.length > 0 && <div className="access-roster">
+            <strong className="small">{t("connStillShared")}</strong>
+            {stillShared.map(item => <div key={item.id} className="access-person access-person-row">
+              <span><b>{item.label}</b><small>{item.cabin} · #{item.id.slice(1)}</small></span>
+              <small>{t(`role_${item.role}`)}</small>
+            </div>)}
+          </div>}
+          {hasGrant && !staleRemove && <label className="row-gap">
+            <input type="checkbox" disabled={removing} checked={revoke} onChange={e => setRevoke(e.target.checked)} />
+            <span>{t("connRemoveGrant")}
+              {grant && <small className="muted grant-terms">{[
+                grant.allow_view_schedule && t(grant.schedule_detail_tier === "full" ? "delegationTierFull" : "delegationTierBusy"),
+                grant.allow_view_schedule && grant.include_trips && t("delegationPeerTripsShort"),
+                grant.allow_propose && t("delegationPeerProposeShort"),
+              ].filter(Boolean).join(" · ")}</small>}
+            </span>
+          </label>}
+          <div className="row-gap end">
+            <button className="btn" disabled={removing} onClick={() => setRemove(null)}>{t("cancel")}</button>
+            <button className="btn danger" disabled={removing || !!staleRemove} onClick={() => void handleRemoveFriend(remove)}>{t("connActRemoveFriend")}</button>
+          </div>
+        </div>
+      </Modal>}
+
+      {linkAction && <Modal title={t(linkAction === "off" ? "connLinkOff" : "connLinkRotateBtn")}
+        closeLabel={t("close")} onClose={() => !linkBusy && setLinkAction(null)}>
+        <div className="stack">
+          <p>{t("connLinkInvalidates")}</p>
+          <div className="row-gap end">
+            <button className="btn" disabled={linkBusy} onClick={() => setLinkAction(null)}>{t("cancel")}</button>
+            <button className="btn danger" disabled={linkBusy} onClick={() => void changeLink(linkAction)}>
+              {t(linkAction === "off" ? "connLinkOff" : "connLinkRotateBtn")}
+            </button>
+          </div>
+        </div>
+      </Modal>}
+
+      {inviteFor && <Modal title={t("connActInviteBind")} closeLabel={t("close")} onClose={() => !linkBusy && setInviteFor(null)}>
+        <div className="stack conn-review">
+          <strong>{inviteFor.display_name} {inviteFor.handle}</strong>
+          <p role="status">{t(staleInvite ? "connReviewMissing" : "connBindInviteHint")}</p>
+          {conn.can_issue_signup_invite && <label className="row-gap">
+            <input type="checkbox" disabled={linkBusy} checked={signup} onChange={e => setSignup(e.target.checked)} />
+            {t("connBindInviteCode")}
+          </label>}
+          <div className="row-gap end">
+            <button className="btn" disabled={linkBusy} onClick={() => setInviteFor(null)}>{t("cancel")}</button>
+            <button className="btn primary" disabled={linkBusy || !!staleInvite} onClick={() => void handleCopyInviteBundle(inviteFor, signup)}>
+              {t("connAttachCopy")}
+            </button>
+          </div>
+        </div>
+      </Modal>}
+
+      {manualLink && <Modal title={t("connLinkCopyBtn")} closeLabel={t("close")} onClose={() => setManualLink("")}>
+        <label className="field"><span>{t("connReviewCopy")}</span>
+          <input value={manualLink} autoFocus readOnly onFocus={e => e.currentTarget.select()} />
+        </label>
+      </Modal>}
+
       {addFriendOpen && (
         <Modal
           title={t("connAddFriendModalTitle")}
           closeLabel={t("close")}
-          onClose={() => setAddFriendOpen(false)}
+          onClose={() => !busyReq && setAddFriendOpen(false)}
         >
           <form className="stack" onSubmit={(e) => void handleSendFriendReq(e)}>
             <p className="muted small">{t("connAddFriendHint")}</p>
             <label className="field">
               <span>{t("connUsernameLabel")}</span>
               <input
-                value={reqUsername}
+                value={reqUsername} readOnly={busyReq}
                 onChange={(e) => {
                   setReqUsername(e.target.value);
                   if (notFoundUser) setNotFoundUser("");
@@ -1102,7 +1177,7 @@ export function ConnectionsView() {
               <span>{t("connCircleLabel")}</span>
               <Select
                 ariaLabel={t("connCircleLabel")}
-                value={reqCircle}
+                value={reqCircle} disabled={busyReq}
                 onChange={(v) => setReqCircle(v as ConnectionCircle)}
                 options={circleOptions}
               />
@@ -1110,7 +1185,7 @@ export function ConnectionsView() {
             <label className="field">
               <span>{t("connReqNoteLabel")}</span>
               <input
-                value={reqNote}
+                value={reqNote} readOnly={busyReq}
                 onChange={(e) => setReqNote(e.target.value)}
                 placeholder={t("connReqNotePh")}
                 maxLength={200}
@@ -1133,7 +1208,7 @@ export function ConnectionsView() {
             )}
 
             <div className="row-gap end">
-              <button type="button" className="btn" onClick={() => setAddFriendOpen(false)}>{t("cancel")}</button>
+              <button type="button" className="btn" disabled={busyReq} onClick={() => setAddFriendOpen(false)}>{t("cancel")}</button>
               <button type="submit" className="btn primary" disabled={busyReq || !reqUsername.trim()}>
                 {t("connSendReqBtn")}
               </button>
@@ -1159,7 +1234,7 @@ export function ConnectionsView() {
               <label className="field">
                 <span>{contactModal.mode === "edit_friend" ? t("connAliasLabel") : t("connNameLabel")}</span>
                 <input
-                  value={formName}
+                  value={formName} readOnly={busySave}
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder={contactModal.mode === "edit_friend" ? contactModal.friend.display_name : t("connNamePh")}
                   required={contactModal.mode !== "edit_friend"}
@@ -1171,7 +1246,7 @@ export function ConnectionsView() {
                 <label className="field">
                   <span>{t("connHandleLabel")}</span>
                   <input
-                    value={formHandle}
+                    value={formHandle} readOnly={busySave}
                     onChange={(e) => setFormHandle(e.target.value)}
                     placeholder={t("connHandlePh")}
                     maxLength={48}
@@ -1190,7 +1265,7 @@ export function ConnectionsView() {
                 <span>{t("connCircleLabel")}</span>
                 <Select
                   ariaLabel={t("connCircleLabel")}
-                  value={formCircle}
+                  value={formCircle} disabled={busySave}
                   onChange={(v) => setFormCircle(v as ConnectionCircle)}
                   options={circleOptions}
                 />
@@ -1198,7 +1273,7 @@ export function ConnectionsView() {
               <label className="field">
                 <span>{t("connRoleLabel")}</span>
                 <input
-                  value={formRole}
+                  value={formRole} readOnly={busySave}
                   onChange={(e) => setFormRole(e.target.value)}
                   placeholder={t("connRolePh")}
                   maxLength={80}
@@ -1211,7 +1286,7 @@ export function ConnectionsView() {
                 <span>{t("connTzLabel")}</span>
                 <Select
                   ariaLabel={t("connTzLabel")}
-                  value={formTz}
+                  value={formTz} disabled={busySave}
                   onChange={setFormTz}
                   options={tzOptions}
                 />
@@ -1222,7 +1297,7 @@ export function ConnectionsView() {
               <label className="field">
                 <span>{t("connHintLabel")}</span>
                 <input
-                  value={formHint}
+                  value={formHint} readOnly={busySave}
                   onChange={(e) => setFormHint(e.target.value)}
                   placeholder={t("connHintPh")}
                   maxLength={120}
@@ -1231,7 +1306,7 @@ export function ConnectionsView() {
               <label className="field">
                 <span>{t("connDateLabel")}</span>
                 <input
-                  value={formDate}
+                  value={formDate} readOnly={busySave}
                   onChange={(e) => setFormDate(e.target.value)}
                   placeholder={t("connDatePh")}
                   maxLength={20}
@@ -1242,7 +1317,7 @@ export function ConnectionsView() {
             <label className="field">
               <span>{t("connPrefLabel")}</span>
               <input
-                value={formPref}
+                value={formPref} readOnly={busySave}
                 onChange={(e) => setFormPref(e.target.value)}
                 placeholder={t("connPrefPh")}
                 maxLength={240}
@@ -1253,19 +1328,30 @@ export function ConnectionsView() {
               <span>{t("connNotesLabel")}</span>
               <textarea
                 rows={3}
-                value={formNotes}
+                value={formNotes} readOnly={busySave}
                 onChange={(e) => setFormNotes(e.target.value)}
                 placeholder={t("connNotesPh")}
                 maxLength={1000}
               />
             </label>
 
+            {editedExternal && !staleEdit && (editedExternal.display_name !== formName.trim() ||
+              (editedExternal.handle || "") !== formHandle.trim()) && <p role="status" className="notice warn">{t("connIdentityChanged")}</p>}
+            {staleEdit && !busySave && <div className="conn-fallback-box" role="status">
+              {currentExternal || currentFriend ? <>
+                <p>{t("connEditConflict")}</p>
+                <button className="btn sm" type="button" onClick={() => {
+                  if (currentExternal) openEditExternal(currentExternal);
+                  else if (currentFriend) openEditFriend(currentFriend);
+                }}>{t("connLoadLatest")}</button>
+              </> : <p>{t("connReviewMissing")}</p>}
+            </div>}
             <div className="row-gap end">
               <button type="button" className="btn" onClick={() => setContactModal(null)}>{t("cancel")}</button>
               <button
                 type="submit"
                 className="btn primary"
-                disabled={busySave || (contactModal.mode !== "edit_friend" && !formName.trim())}
+                disabled={!!saving || staleEdit || (contactModal.mode !== "edit_friend" && !formName.trim())}
               >
                 {t("save")}
               </button>
@@ -1278,14 +1364,15 @@ export function ConnectionsView() {
         <Modal
           title={t("connBindModalTitle")}
           closeLabel={t("close")}
-          onClose={() => setBindModalContact(null)}
+          onClose={() => !busyBind && setBindModalContact(null)}
         >
           <form className="stack" onSubmit={(e) => void handleBindExistingUser(e)}>
+            {staleBind && <p role="status">{t("connReviewMissing")}</p>}
             <p className="muted small">{t("connBindModalHint", { name: bindModalContact.display_name })}</p>
             <label className="field">
               <span>{t("connUsernameLabel")}</span>
               <input
-                value={bindUsername}
+                value={bindUsername} readOnly={busyBind}
                 onChange={(e) => setBindUsername(e.target.value)}
                 placeholder={t("connUsernamePh")}
                 required
@@ -1293,8 +1380,8 @@ export function ConnectionsView() {
               />
             </label>
             <div className="row-gap end">
-              <button type="button" className="btn" onClick={() => setBindModalContact(null)}>{t("cancel")}</button>
-              <button type="submit" className="btn primary" disabled={busyBind || !bindUsername.trim()}>
+              <button type="button" className="btn" disabled={busyBind} onClick={() => setBindModalContact(null)}>{t("cancel")}</button>
+              <button type="submit" className="btn primary" disabled={busyBind || !!staleBind || !bindUsername.trim()}>
                 {t("connBindSubmitBtn")}
               </button>
             </div>

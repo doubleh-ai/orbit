@@ -1,28 +1,30 @@
 import type { ReactNode } from "react";
 import { Settings } from "lucide-react";
+import { useSkin } from "../skin";
 
 const Svg = ({ children, size = 20 }: { children: ReactNode; size?: number }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {children}
   </svg>
 );
-/** Duotone nav icon: soft currentColor fill layer (opacity driven by CSS `.ic-fill`) under a 1.6 stroke. */
+/** Navigation icons share one optical size and acquire a fill when selected. */
 const NavSvg = ({ children, size = 20 }: { children: ReactNode; size?: number }) => (
-  <svg className="nav-ic" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg className="nav-ic" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {children}
   </svg>
 );
 type P = { size?: number };
 
-export const OrbitMark = ({ size = 26 }: P) => (
-  <img className="orbit-mark" src="/icons/icon-192.png" width={size} height={size} alt="" aria-hidden="true" />
-);
+export function OrbitMark({ size = 26 }: P) {
+  const src = useSkin() === "minimal" ? "/icons/dusk.svg?v=center" : "/favicon.svg?v=center";
+  return <img className="orbit-mark" src={src} width={size} height={size} alt="" aria-hidden="true" />;
+}
 export const SettingsIcon = ({ size }: P) => <Settings size={size} strokeWidth={1.65} aria-hidden="true" />;
 export const TriageIcon = ({ size }: P) => (
   <NavSvg size={size}>
-    <path className="ic-fill" d="M4 13h4.5l1 2.5h5l1-2.5H20v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" />
-    <path d="M4 13l2.2-7.2A2 2 0 018.1 4.4h7.8a2 2 0 011.9 1.4L20 13" />
-    <path d="M4 13v5a2 2 0 002 2h12a2 2 0 002-2v-5h-4.5l-1 2.5h-5L8.5 13z" />
+    <rect className="ic-fill" x="3.25" y="3.25" width="17.5" height="17.5" rx="5" />
+    <rect x="3.25" y="3.25" width="17.5" height="17.5" rx="5" />
+    <path d="m7.8 12.2 2.8 2.8 5.9-6.1" />
   </NavSvg>
 );
 export const ScheduleIcon = ({ size }: P) => (
@@ -43,17 +45,16 @@ export const WorkIcon = ({ size }: P) => (
 );
 export const TripIcon = ({ size }: P) => (
   <NavSvg size={size}>
-    <path className="ic-fill" d="M3 12.2l17.5-7.4-8.8 9.2z" />
-    <path d="M3 12.2l17.5-7.4-4.8 14.4-4-5.2z" />
-    <path d="M11.7 14l-.5 4" />
+    <path className="ic-fill" d="M3 10.6 20.6 3 13 20.6l-2.8-7.3z" />
+    <path d="M3.4 10.3 19.8 3c.9-.4 1.5.3 1.1 1.1l-7.3 16.5c-.3.8-1.4.8-1.7 0l-2.2-6.4a1.5 1.5 0 0 0-.9-.9L3.4 12c-.8-.3-.8-1.4 0-1.7Z" />
+    <path d="m9.5 13.6 5.7-5.4" />
   </NavSvg>
 );
 export const LedgerIcon = ({ size }: P) => (
   <NavSvg size={size}>
-    <path className="ic-fill" d="M4 7.2A2.2 2.2 0 0 1 6.2 5h11.6A2.2 2.2 0 0 1 20 7.2v2.3H4z" />
-    <rect x="4" y="5" width="16" height="14" rx="2.2" />
-    <path d="M4 9.5h16" />
-    <circle cx="15.8" cy="14.2" r="1.3" />
+    <rect className="ic-fill" x="3" y="5" width="18" height="14" rx="4" />
+    <rect x="3" y="5" width="18" height="14" rx="4" />
+    <path d="M3.5 10h17M7 15h4" />
   </NavSvg>
 );
 export const LifeIcon = ({ size }: P) => (
@@ -65,12 +66,9 @@ export const LifeIcon = ({ size }: P) => (
 );
 export const ConnectionsIcon = ({ size }: P) => (
   <NavSvg size={size}>
-    <circle className="ic-fill" cx="9" cy="10" r="3.2" />
-    <circle cx="9" cy="10" r="3.2" />
-    <circle cx="17.2" cy="8.2" r="2.3" />
-    <path d="M3.5 18.8c.6-2.9 2.7-4.6 5.5-4.6s4.9 1.7 5.5 4.6" />
-    <path d="M15.2 13.2c2.3-.3 4.3.9 5.2 3.6" />
-    <path d="M4.2 6.2a9.5 9.5 0 0 1 14.2-.5" strokeDasharray="2 2.2" />
+    <circle className="ic-fill" cx="9" cy="8" r="3.75" />
+    <circle cx="9" cy="8" r="3.75" />
+    <path d="M2.5 19.2c0-2.9 2.9-5 6.5-5s6.5 2.1 6.5 5M16 4.8a3.3 3.3 0 0 1 0 6.4M17.5 14.5c2.5.7 4 2.3 4 4.7" />
   </NavSvg>
 );
 export const AgentsIcon = ({ size }: P) => (

@@ -1,5 +1,8 @@
 .trips-stage .trip-toolbar .entity-switcher { align-items: flex-start; flex: 1 1 100%; }
 .trips-stage .trip-toolbar .entity-switcher-tools { flex: none; justify-content: flex-end; }
+@media (min-width: 681px) {
+  .trips-stage .trip-toolbar .entity-pill:only-child { max-width: min(100%, 360px); }
+}
 .trip-head.trip-journey { gap: 12px 18px; align-items: flex-start; min-width: 0; }
 .trip-journey > .grow, .trip-journey-title h2, .trip-manage strong, .trip-next-stop { min-width: 0; overflow-wrap: anywhere; }
 .trip-journey-title, .trip-journey-actions, .trip-journey-now { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -21,6 +24,46 @@
 .trip-history > strong, .trip-history > svg:last-child, .trip-history:hover { color: var(--accent); }
 .trip-history > strong { font-size: 13px; }
 .trip-history[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+.trip-route-fields .trip-rail-route {
+  field-sizing: content;
+  min-height: 44px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  resize: none;
+}
+/* Keep the two clocks level when only one station wraps. */
+.pass[data-transport="rail"] .pass-main {
+  grid-template-columns: minmax(0, 1fr) minmax(68px, 22%) minmax(0, 1fr);
+  row-gap: 3px;
+}
+.pass[data-transport="rail"] .pass-end strong {
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.pass[data-transport="rail"] .pass-end,
+.pass[data-transport="rail"] .pass-mid {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+@supports (grid-template-rows: subgrid) {
+  .pass[data-transport="rail"] .pass-end {
+    grid-row: 1 / span 5;
+    grid-template-rows: subgrid;
+    align-self: stretch;
+  }
+  .pass[data-transport="rail"] .pass-mid { grid-row: 1 / span 5; }
+}
+[data-transport="rail"] .badge {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-transport="rail"] .day-row-head > strong,
+.pass[data-transport="rail"] .pass-foot-info { overflow-wrap: anywhere; }
 .trip-day-today { margin-inline-start: 8px; font-size: 12px; color: var(--accent); }
 .trip-grid .day header { justify-content: flex-start; gap: 12px; flex-wrap: wrap; }
 .trip-grid .day header > small { color: var(--text2); }
@@ -68,14 +111,37 @@
 @media (max-width: 385px) {
   .trip-journey .trip-journey-actions > .btn svg { display: none; }
 }
+.trip-stage-actions > .grow { flex: 1 1 175px; min-width: 0; overflow-wrap: anywhere; }
+.trip-stage-actions > .btn { margin-inline-start: auto; }
+.trip-import-form .import-shot-meta strong { overflow-wrap: anywhere; white-space: normal; }
+.trip-import-form { margin: 0; border: 0; padding: 0; min-inline-size: 0; }
 .trip-import-destination { overflow-wrap: anywhere; }
+.trip-import-form .trip-upload-actions > button { margin-inline-start: auto; }
+.trip-upload-actions + .trip-upload-actions { margin-top: 8px; }
+.trip-upload-actions > .grow { overflow-wrap: anywhere; }
+.trip-upload-actions > progress { min-width: 0; flex: 1 1 90px; accent-color: var(--accent); }
+.trip-upload-actions > .btn { min-height: 34px; }
+@media (max-width: 680px) {
+  .row-gap.wrap.trip-upload-actions > .grow { flex-basis: 100%; min-width: 0; }
+  .trip-upload-actions > .btn, .trip-stage-actions > .btn { min-height: 44px; }
+}
 .trip-expense-totals { display: grid; gap: 4px; overflow-wrap: anywhere; }
 .trip-expense-totals > strong { color: var(--accent); font-size: 20px; }
 .trip-expense-advanced summary { overflow-wrap: anywhere; }
 .trip-expense-advanced .chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-@media (max-width: 480px) {
-  .trip-expense-toolbar > strong { flex-basis: 100%; }
-  .trip-expense-toolbar > .btn { flex: 1 1 auto; justify-content: center; }
+@media (max-width: 640px) {
+  .trip-expense-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .trip-expense-toolbar:lang(en) { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+  .trip-expense-toolbar > strong, .trip-expense-toolbar > .btn:last-child:nth-child(even) { grid-column: 1 / -1; }
+  .trip-expense-toolbar > .btn {
+    min-width: 0;
+    min-height: 38px;
+    height: auto;
+    padding: 7px 6px;
+    justify-content: center;
+    white-space: normal;
+    line-height: 1.3;
+  }
 }
 
 .trips-stage .trip-toolbar[data-compact="true"] .entity-more { display: none; }
@@ -107,6 +173,10 @@
 }
 .trip-journey .trip-section-nav { width: 100%; min-width: 0; }
 .guest-traveler-strip { min-width: 0; }
+.guest-traveler-strip[data-review="true"] .trip-track-pills { flex-wrap: wrap; margin-top: 6px; }
+:is(.trip-inline-tools, .guest-traveler-strip) .trip-track-tab[data-qualified="true"] > span:first-of-type {
+  white-space: normal; overflow-wrap: anywhere; max-width: 22em;
+}
 @container main-area (max-width: 960px) {
   .trip-inline-tools .trip-track-label { display: none; }
   .trip-inline-tools .trip-track-bar-main { gap: 8px; }
@@ -115,6 +185,9 @@
 @container main-area (max-width: 740px) {
   .trip-inline-tools .trip-track-bar-main { overflow-x: auto; justify-content: flex-start; scrollbar-width: none; }
   .trip-inline-tools .trip-track-pills { flex: none; }
+  .app[data-dock="split"] .trip-inline-tools { flex-wrap: wrap; }
+  .app[data-dock="split"] .trip-inline-tools .trip-track-bar { flex-basis: 100%; }
+  .app[data-dock="split"] .trip-inline-tools .trip-track-pills { flex: 1 1 auto; }
 }
 @media (max-width: 680px) {
   .trip-inline-tools { flex-direction: column-reverse; align-items: stretch; gap: 6px; }
@@ -123,14 +196,9 @@
 
 /* Keep the global bottom-right anchor. Reserve only the space the actual
    figure needs, including when the trip navigation lives above the list. */
-@media (min-width: 1081px) {
-  #root:has(.trips-stage) .companion-perch:not(.is-minimal) {
-    flex-direction: column-reverse; align-items: center; gap: 2px;
-  }
-  #root:has(.trips-stage) .perch-card { max-width: 124px; margin: 0; padding: 6px 9px; border-radius: 12px; }
-  #root:has(.trips-stage) .perch-tag { display: none; }
-  #root:has(.trips-stage) .perch-whisper { overflow-wrap: anywhere; }
-  #root:has(.companion-perch[data-hidden="false"]) .main-scroll:has(.trips-stage) {
-    padding-right: max(0px, calc(var(--trip-perch-width, 110px) + 10px - max(0px, (100% - 1180px) / 2)));
+@media screen and (min-width: 640px) {
+  /* Landscape phones already give Navi its own slot beside the bottom tabs. */
+  #root:has(.companion-perch[data-hidden="false"]):not(:has(.trip-phone-nav)) .main-scroll:has(.trips-stage) {
+    padding-right: max(0px, calc(var(--companion-width, 110px) + 10px - max(0px, (100% - 1180px) / 2)));
   }
 }

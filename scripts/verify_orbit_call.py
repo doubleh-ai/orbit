@@ -3,6 +3,7 @@
 import argparse
 import json
 import mimetypes
+import os
 import re
 import subprocess
 from itertools import product
@@ -20,13 +21,16 @@ VIEWPORTS = ((1440, 900), (1120, 860), (430, 860), (390, 844))
 ENTRY = r"""
 import { createRoot } from "react-dom/client";
 import { AppContext } from "/@fs@ROOT@/src/ctx.ts";
+import { setCsrf } from "/@fs@ROOT@/src/api.ts";
 import { OrbitCall } from "/@fs@ROOT@/src/components/OrbitCall.tsx";
 import "/@fs@ROOT@/src/styles/prism-design.css";
 
+setCsrf("isolated-call-session");
 const keys = {
 @STRINGS@
 };
 const locale = new URLSearchParams(location.search).get("locale");
+window.interruptedLabel = keys.voiceCallInterrupted?.[locale];
 const out = document.querySelector("#handoff");
 const ctx = {
   locale, dockMode: "router", cabin: "trips",
@@ -50,14 +54,18 @@ MOCKS = """
 window.handoffs = [];
 window.submits = 0;
 const mocks = window.callMocks = {
-  requests: [], tracks: [], peers: [], recognitionStarts: 0, recognitionAborts: 0,
+  requests: [], tracks: [], peers: [], micRequests: 0, recognitionStarts: 0, recognitionAborts: 0,
   speakCount: 0, quiet: false, recognizer: null, hidden: false, rejectMic: false,
 };
 Object.defineProperty(document, "hidden", { configurable: true, get: () => mocks.hidden });
 Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
   value: async () => {
+    mocks.micRequests++;
     if (mocks.rejectMic) throw new DOMException("fixture denied", "NotAllowedError");
-    const track = { enabled: true, stopped: false, stop() { this.stopped = true; } };
+    const track = {
+      kind: "audio", enabled: true, muted: false, readyState: "live", stopped: false,
+      stop() { this.readyState = "ended"; this.stopped = true; },
+    };
     mocks.tracks.push(track);
     return { getTracks: () => [track], getAudioTracks: () => [track] };
   },
@@ -132,26 +140,55 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     errors = []
     provider_calls = []
     leases = {}
-    settings = {"realtime": True, "seconds": 600, "turns": 3, "output_tokens_per_reply": 160}
+    interrupt_end = set()
+    end_attempts = []
+    settings = {"realtime": True, "seconds": 600, "turns": 3, "output_tokens_per_reply": 160,
+                "starts_remaining": 3, "retry_after_seconds": 0}
+    config_reads = 0
+    offers = []
+    limit_offer = False
+    fail_last_offer = False
+    delayed_offer = None
+    delay_handshake = False
     page.on("pageerror", lambda error: errors.append(str(error)))
 
     def route_request(route):
+        nonlocal config_reads, delayed_offer
         url = route.request.url
         if not url.startswith(origin + "/"):
             errors.append("unexpected outbound request: " + url)
             return route.abort()
         path = urlsplit(url).path
         if path == "/api/orbit-call/config":
+            assert route.request.method == "GET"
+            config_reads += 1
             return route.fulfill(json=settings)
         if path == "/api/orbit-call":
+            assert route.request.method == "POST"
             operation = route.request.post_data_json["operation_id"]
-            assert operation not in leases
+            assert operation not in leases and operation not in offers
+            offers.append(operation)
+            if limit_offer:
+                return route.fulfill(json={"status": "limited", "starts_remaining": 0, "retry_after_seconds": 60})
+            if delay_handshake:
+                settings.update(starts_remaining=0, retry_after_seconds=60)
+                leases[operation] = "starting"
+                delayed_offer = route
+                return
+            if fail_last_offer:
+                settings.update(starts_remaining=0, retry_after_seconds=60)
+                leases[operation] = "failed"
+                return route.fulfill(json={"status": "failed"})
             leases[operation] = "active"
             provider_calls.append(operation)
             return route.fulfill(json={"status": "active", "sdp": "v=0", "remaining_seconds": 599})
         if path.startswith("/api/orbit-call/"):
             operation = path.split("/")[3]
             if path.endswith("/end"):
+                end_attempts.append(operation)
+                if operation in interrupt_end:
+                    interrupt_end.remove(operation)
+                    return route.abort("internetdisconnected")
                 leases[operation] = "ended"
             return route.fulfill(json={"status": leases.get(operation, "missing")})
         if path.startswith("/api/"):
@@ -200,9 +237,13 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     assert_capture("none")
     expect(handoff).to_be_disabled()
     expect(panel).to_contain_text("OpenAI")
+    expect(panel.locator(".orbit-call-status")).to_contain_text(
+        "每通最长 10:00 · 最多回复 3 次" if locale == "zh" else "Up to 10:00 and 3 replies per call")
     expect(panel).to_contain_text("Airport and Kyoto travel" if locale == "en" else "机场与京都行程")
     start.click()
     expect(button("Mute", "静音")).to_be_visible()
+    expect(panel.locator(".orbit-call-status")).to_contain_text(
+        "本次还可回复 3 次" if locale == "zh" else "Replies left this call · 3")
     assert_capture("enabled")
     expect_within()
     assert len(provider_calls) == 1
@@ -222,6 +263,18 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     emit("response.created", response={"id": "old", "status": "in_progress"})
     emit("output_audio_buffer.started", response_id="old")
     expect(button("Stop playback", "停止播放")).to_be_visible()
+    # Microphone controls must not hide the interrupt button while the
+    # speaker still plays a remote reply.
+    for first, second in [
+        (("Mute", "静音"), ("Unmute", "取消静音")),
+        (("Push-to-talk mode", "按住说话模式"),) * 2,
+    ]:
+        button(*first).click()
+        assert not page.evaluate("callMocks.tracks.at(-1).enabled")
+        button(*second).click()
+        assert_capture("enabled")
+        assert not page.evaluate("document.querySelector('.orbit-call audio').muted")
+        expect(button("Stop playback", "停止播放")).to_be_visible()
     emit("response.output_audio_transcript.delta", item_id="reply", response_id="old", delta="1500")
     emit("input_audio_buffer.speech_started", item_id="correction")
     expect(button("Stop playback", "停止播放")).to_be_hidden()
@@ -232,12 +285,22 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     emit("response.output_audio_transcript.done", item_id="reply", response_id="old", transcript="STALE RESPONSE")
     emit("conversation.item.input_audio_transcription.completed", item_id="correction", transcript=change)
     expect(panel).to_contain_text("1,500 → 1,300 JPY")
-    expect(panel).to_contain_text("Notification request cancelled" if locale == "en" else "消息发送请求已撤销")
+    expect(panel).to_contain_text("Removed the request to send a message from the draft" if locale == "en" else "已从草稿移除发消息的要求")
     expect(panel.locator(".orbit-call-captions")).not_to_contain_text("STALE RESPONSE")
     expect(field).to_have_value(re.compile("1300"))
     assert "companion" not in field.input_value() and "同行" not in field.input_value()
     emit("response.done", response={"id": "old", "status": "cancelled"})
     assert page.evaluate("callMocks.peers[0].sent.filter(event => event.type === 'response.create').length") == 2
+
+    emit("response.created", response={"id": "second", "status": "in_progress"})
+    emit("output_audio_buffer.started", response_id="second")
+    button("Mute", "静音").click()
+    button("Unmute", "取消静音").click()
+    button("Stop playback", "停止播放").click()
+    expect(button("Stop playback", "停止播放")).to_be_hidden()
+    assert page.evaluate("document.querySelector('.orbit-call audio').muted")
+    assert page.evaluate("""callMocks.peers[0].sent.filter(e => e.type === 'response.cancel' && e.response_id === 'second').length === 1
+                         && callMocks.peers[0].sent.filter(e => e.type === 'output_audio_buffer.clear').length === 2""")
 
     page.evaluate("callMocks.peers[0].disconnect()")
     expect(start).to_be_visible()
@@ -267,7 +330,11 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     emit("conversation.item.input_audio_transcription.completed", item_id="manual", transcript=manual)
     expect(field).to_have_value(re.compile(re.escape(manual)))
     assert not page.evaluate("callMocks.tracks.at(-1).enabled")
+    emit("response.created", response={"id": "background", "status": "in_progress"})
+    emit("output_audio_buffer.started", response_id="background")
+    expect(button("Stop playback", "停止播放")).to_be_visible()
     page.evaluate("callMocks.hidden = true; document.dispatchEvent(new Event('visibilitychange'))")
+    expect(button("Stop playback", "停止播放")).to_be_hidden()
     assert_capture("stopped")
     expect(start).to_be_visible()
     page.evaluate("callMocks.hidden = false; document.dispatchEvent(new Event('visibilitychange'))")
@@ -324,6 +391,50 @@ def run_page(browser, origin, assets, width, height, locale, theme):
         page.keyboard.press("Escape")
         expect(panel).to_be_hidden()
 
+    if locale == "zh" and theme == "light" and width in (1440, 390):
+        for initial, revision, expected in (
+            ("车费80元，发给小王", "不用发了，改成75元", ["75元"]),
+            ("车费80元，跟同行说我到了", "别发消息", ["80元"]),
+            ("车费1500日元，告诉同行我到了，给妈妈发个微信", "改成1300日元，别发消息", None),
+            ("Log the fare at 80 CNY, tell Alex I arrived, ping Dave on Slack", "Don't send the message", None),
+            ("车费1500日元，告诉同行和酒店", "别发消息给酒店", None),
+            ("车费80元", "改成七十八块五", ["78.5元"]),
+            ("车费80元", "改成10公里", None),
+            ("车费80元", "改成三百五十，提醒我买票", None),
+            ("车费1500日元，明早8点提醒我联系酒店，先放待记。", "改成9点，别发消息给酒店。",
+             ["1500日元", "明早9点提醒我联系酒店"]),
+            ("车费1500日元，两人分，先待记，明早8点提醒我联系酒店。", "改成3个人分。",
+             ["1500日元", "3个人分", "明早8点提醒我联系酒店"]),
+            ("车费1500日元，明早8点提醒我联系酒店，先记在草稿。", "改成1300日元。",
+             ["1300日元", "明早8点提醒我联系酒店"]),
+            ("车费80元，发消息给同行，先放待记，明早7点提醒我联系酒店。", "实际是76元。别发消息，只保留自己的提醒。",
+             ["76元", "明早7点提醒我联系酒店"]),
+            ("车费760泰铢待记，明早8点提醒我联系酒店。", "改成九点半，车费两个人分。",
+             ["760泰铢", "明早九点半提醒我联系酒店", "两个人分"]),
+            ("车费1500日元，明早8点提醒我联系酒店。", "改成9。", None),
+            ("车费1500日元，明早8点提醒我联系酒店。", "改成1300泰铢。", None),
+        ):
+            launch.click()
+            browser_start.click()
+            button("Mute", "静音").wait_for()
+            for transcript in (initial, revision):
+                page.evaluate("callMocks.recognizer.speech()")
+                page.evaluate("(input) => callMocks.recognizer.text(input, true)", transcript)
+            button("End call", "结束通话").click()
+            if expected:
+                expect(handoff).to_be_enabled()
+                value = field.input_value()
+                assert all(fragment in value for fragment in expected) and "发消息" not in value, value
+                assert "小王" not in value and "跟同行说" not in value, value
+                if "76元" in expected:
+                    expect(panel).to_contain_text("80 → 76 CNY")
+            else:
+                expect(handoff).to_be_disabled()
+                expect(field).to_have_value(initial)
+                expect(panel.locator(".orbit-call-review")).to_contain_text(revision)
+            page.keyboard.press("Escape")
+            expect(panel).to_be_hidden()
+
     launch.click()
     page.evaluate("callMocks.quiet = true")
     browser_start.click()
@@ -333,6 +444,363 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     handoff.click()
     assert page.evaluate("handoffs") == [corrected, fallback]
     assert page.evaluate("submits") == 0 and len(provider_calls) == 2
+    # A final browser result stays provisional until this particular input
+    # is released. A different key and an unrelated touch must not release it.
+    page.evaluate("callMocks.quiet=false")
+    launch.click()
+    browser_start.click()
+    button("Push-to-talk mode", "按住说话模式").click()
+    hold.focus()
+    page.keyboard.down("Space")
+    page.keyboard.down("Space")
+    page.evaluate("callMocks.recognizer.speech();callMocks.recognizer.text('DROPPED',true)")
+    page.keyboard.press("Enter")
+    panel.locator('[aria-pressed=true]').last.dispatch_event("pointercancel", {"pointerId": 89})
+    expect(field).to_have_value("")
+    panel.locator(".orbit-call-editor textarea").focus()
+    page.keyboard.up("Space")
+    expect(field).to_have_value("")
+    expect(panel.locator(".orbit-call-captions")).not_to_contain_text("DROPPED")
+    hold.focus()
+    page.keyboard.down("Space")
+    page.evaluate("callMocks.recognizer.speech();callMocks.recognizer.text('keep this',true)")
+    page.keyboard.up("Space")
+    expect(field).to_have_value("keep this")
+    expect(handoff).to_be_enabled()
+    button("Read draft with system speech", "用系统语音读草稿").click()
+    expect(button("Stop playback", "停止播放")).to_be_visible()
+    button("Push-to-talk mode", "按住说话模式").click()
+    expect(button("Stop playback", "停止播放")).to_have_count(0)
+    page.keyboard.press("Escape")
+    # A normal release without a final transcript must not discard the
+    # correction or enable an older draft. Intentional cancellation above does.
+    launch.click()
+    browser_start.click()
+    button("Push-to-talk mode", "按住说话模式").click()
+    field.fill(sample)
+    hold.focus()
+    page.keyboard.down("Space")
+    page.evaluate("callMocks.recognizer.speech()")
+    page.evaluate("text => callMocks.recognizer.text(text,false)", change)
+    page.keyboard.up("Space")
+    expect(panel.locator(".orbit-call-captions")).to_contain_text(change)
+    expect(panel.locator(".orbit-call-review")).to_be_visible()
+    expect(field).to_have_value(sample)
+    expect(handoff).to_be_disabled()
+    field.fill("checked")
+    expect(handoff).to_be_enabled()
+    page.keyboard.press("Escape")
+    # A normal hold can end with no speech_started or transcript at all.
+    # In that case pending[] is empty, but the attempted correction still
+    # needs attention. A deliberate cancellation must not lock the old draft.
+    keep = button("Keep original draft", "保留原稿")
+    for mode in ("cancel", "silent", "nomatch", "commit-empty", "short", "later", "empty"):
+        settings["realtime"] = mode in ("commit-empty", "short")
+        launch.click()
+        (start if settings["realtime"] else browser_start).click()
+        button("Push-to-talk mode", "按住说话模式").click()
+        if mode != "empty":
+            field.fill(sample)
+        hold.focus()
+        page.keyboard.down("Space")
+        expect(handoff).to_be_disabled()
+        if mode == "empty":
+            page.keyboard.up("Space")
+            expect(panel.locator(".orbit-call-status")).to_contain_text(
+                "Couldn’t transcribe this turn" if locale == "en" else "这句话没听清")
+            expect(keep).to_have_count(0)
+            page.keyboard.down("Space")
+            page.evaluate("text => callMocks.recognizer.text(text,true)", sample)
+        elif mode == "cancel":
+            field.focus()  # Blur explicitly cancels this hold.
+        elif mode == "nomatch":
+            page.evaluate("callMocks.recognizer.onnomatch(); callMocks.recognizer.onend()")
+        elif mode == "commit-empty":
+            page.wait_for_function("callMocks.tracks.at(-1).enabled")
+            page.wait_for_timeout(180)
+        page.keyboard.up("Space")
+        if mode == "commit-empty":
+            page.wait_for_function("callMocks.peers.at(-1).sent.some(e => e.type === 'input_audio_buffer.commit')")
+            emit("error", error={"code": "input_audio_buffer_commit_empty"})
+            assert not page.evaluate("callMocks.peers.at(-1).sent.some(e => e.type === 'response.create')")
+        expect(field).to_have_value(sample)
+        if mode in ("cancel", "empty"):
+            expect(panel.locator(".orbit-call-review")).to_have_count(0)
+            expect(handoff).to_be_enabled()
+        else:
+            expect(panel.locator(".orbit-call-review")).to_be_visible()
+            expect(handoff).to_be_disabled()
+            expect(keep).to_be_enabled()
+            expect_within()
+            if mode == "silent" and (out := os.getenv("ORBIT_ACCEPTANCE_DIR")):
+                page.screenshot(path=Path(out) / f"missing-{width}-{locale}-{theme}.png", animations="disabled")
+            if mode == "short":
+                assert not page.evaluate("callMocks.peers.at(-1).sent.some(e => e.type === 'input_audio_buffer.commit')")
+            if mode in ("silent", "commit-empty"):
+                keep.click()
+                expect(field).to_have_value(sample)
+            else:
+                if mode == "later":
+                    page.keyboard.down("Space")
+                    page.evaluate("text => callMocks.recognizer.text(text,true)", change)
+                    page.keyboard.up("Space")
+                    expect(handoff).to_be_disabled()
+                    expect(keep).to_have_count(0)
+                    expect(panel.locator(".orbit-call-captions")).to_contain_text(change)
+                field.fill("Fare 1300 JPY" if locale == "en" else "车费1300日元")
+            expect(keep).to_have_count(0)
+            expect(handoff).to_be_enabled()
+        page.keyboard.press("Escape")
+        expect(panel).to_be_hidden()
+    assert page.evaluate("handoffs") == [corrected, fallback] and page.evaluate("submits") == 0
+    # If the earlier turn stalls, do not drop the second confirmed utterance
+    # on disconnect, or silently hand off the incomplete pair to the composer.
+    settings["realtime"] = True
+    launch.click()
+    start.click()
+    button("Mute", "静音").wait_for()
+    emit("input_audio_buffer.speech_started", item_id="gap")
+    emit("input_audio_buffer.speech_started", item_id="second")
+    emit("conversation.item.input_audio_transcription.completed", item_id="second", transcript="keep second")
+    expect(handoff).to_be_disabled()
+    page.evaluate("callMocks.peers.at(-1).disconnect()")
+    expect(field).to_have_value("keep second")
+    expect(handoff).to_be_disabled()
+    field.fill("checked second")
+    expect(handoff).to_be_enabled()
+    page.keyboard.press("Escape")
+    # Arrival order must not decide which expense a correction edits.
+    def begin():
+        launch.click()
+        start.click()
+        button("Mute", "静音").wait_for()
+
+    cost, correction = "车费1500日元", "改成1300日元"
+    for fail in (True, False):
+        begin()
+        field.fill(cost)
+        emit("input_audio_buffer.speech_started", item_id="first")
+        emit("input_audio_buffer.speech_started", item_id="second")
+        emit("conversation.item.input_audio_transcription.completed", item_id="second", transcript=correction)
+        if fail:
+            emit("conversation.item.input_audio_transcription.failed", item_id="first")
+        else:
+            emit("conversation.item.input_audio_transcription.completed", item_id="first", transcript="另记一笔晚餐")
+        gap = "这句话没听清" if locale == "zh" else "Couldn’t transcribe this turn"
+        expect(panel.locator(".orbit-call-caption p")).to_have_text([gap if fail else "另记一笔晚餐", correction])
+        expect(field).to_have_value(cost if fail else cost + "\n另记一笔晚餐")
+        expect(handoff).to_be_disabled()
+        page.keyboard.press("Escape")
+
+    begin()
+    field.fill(cost)
+    emit("input_audio_buffer.speech_started", item_id="late")
+    field.fill("记一笔早餐700日元")
+    emit("conversation.item.input_audio_transcription.completed", item_id="late", transcript=correction)
+    expect(field).to_have_value("记一笔早餐700日元")
+    expect(handoff).to_be_disabled()
+    expect(panel.locator(".orbit-call-review")).to_be_visible()
+    captions = panel.locator(".orbit-call-captions")
+    for j in range(8):
+        emit("input_audio_buffer.speech_started", item_id=str(j))
+        emit("conversation.item.input_audio_transcription.completed", item_id=str(j), transcript=f"记录第 {j} 个旅行行程")
+    expect(captions).to_contain_text("记录第 7 个旅行行程")
+    assert captions.evaluate("el => el.scrollTop > 0 && el.scrollHeight - el.scrollTop - el.clientHeight <= 1")
+    captions.evaluate("el => {el.scrollTop = 0; el.dispatchEvent(new Event('scroll'))}")
+    emit("input_audio_buffer.speech_started", item_id="reading")
+    emit("conversation.item.input_audio_transcription.completed", item_id="reading", transcript="继续")
+    expect(captions).to_contain_text("继续")
+    assert captions.evaluate("el => el.scrollTop") == 0
+    button("End call", "结束通话").click()
+    field.fill("午餐700日元，早餐300日元")
+    panel.locator(".orbit-call-editor input").fill(correction)
+    panel.locator(".orbit-call-editor input + button").click()
+    expect(field).to_have_value("午餐700日元，早餐300日元")
+    expect(panel.locator(".orbit-call-review")).to_contain_text(correction)
+    expect(handoff).to_be_disabled()
+    page.keyboard.press("Escape")
+    # Closing the panel offline must not lose the original hangup. Network
+    # restoration must neither capture again nor retry under a new identity.
+    for expired in (False, True):
+        begin()
+        operation = provider_calls[-1]
+        interrupt_end.add(operation)
+        before = page.evaluate("[callMocks.tracks.length, callMocks.peers.length, callMocks.recognitionStarts]")
+        with page.expect_event("requestfailed", predicate=lambda req: req.url.endswith(f"/{operation}/end")):
+            page.evaluate("window.dispatchEvent(new Event('offline'))")
+        assert_capture("stopped")
+        expect(panel.locator(".orbit-call-status")).not_to_contain_text("剩余时间" if locale == "zh" else "Time left")
+        assert page.evaluate("callMocks.peers.at(-1).closed")
+        page.keyboard.press("Escape")
+        expect(panel).to_be_hidden()
+        assert end_attempts.count(operation) == 1 and leases[operation] == "active"
+        if expired:
+            page.evaluate("window.dispatchEvent(new CustomEvent('orbit:session-invalidated', {detail:{expired:true}}))")
+        else:
+            with page.expect_response(lambda resp: resp.url.endswith(f"/{operation}/end")):
+                page.evaluate("for(let i=0;i<3;i++) window.dispatchEvent(new Event('online'))")
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        # Round-trip through the same intercepted origin to flush pending work.
+        page.evaluate("fetch('/api/orbit-call/config').then(r=>r.json())")
+        assert end_attempts.count(operation) == (1 if expired else 2)
+        assert leases[operation] == ("active" if expired else "ended")
+        assert provider_calls[-1] == operation
+        assert page.evaluate("[callMocks.tracks.length, callMocks.peers.length, callMocks.recognitionStarts]") == before
+
+    if width in (1440, 390):
+        def capture_counts():
+            return (*page.evaluate("[callMocks.micRequests, callMocks.recognitionStarts]"), len(offers), len(provider_calls))
+
+        def screenshot(name):
+            if out := os.getenv("ORBIT_ACCEPTANCE_DIR"):
+                page.screenshot(path=Path(out) / f"call-{name}-{width}-{locale}-{theme}.png", animations="disabled")
+
+        def dismiss():
+            page.keyboard.press("Escape")
+            expect(panel).to_be_hidden()
+
+        draft = "明早提醒我买车票" if locale == "zh" else "Remind me to buy tickets tomorrow morning."
+        interrupted = page.evaluate("window.interruptedLabel")
+        assert interrupted, "missing voiceCallInterrupted translation"
+
+        # The microphone can disappear while the page remains visible.
+        begin()
+        field.fill(draft)
+        operation = provider_calls[-1]
+        before = capture_counts()
+        with page.expect_response(lambda resp: resp.url.endswith(f"/{operation}/end")):
+            page.evaluate("""() => {
+                const track = callMocks.tracks.at(-1);
+                track.muted = true;
+                track.onmute(new Event('mute'));
+            }""")
+        expect(panel.locator(".orbit-call-status")).to_contain_text(interrupted)
+        assert_capture("stopped")
+        assert page.evaluate("callMocks.peers.at(-1).closed")
+        assert end_attempts.count(operation) == 1 and leases[operation] == "ended"
+        expect(field).to_have_value(draft)
+        expect(start).to_be_enabled()
+        expect_within()
+        screenshot("interrupted")
+        page.wait_for_timeout(450)
+        assert capture_counts() == before
+        dismiss()
+
+        # A system abort is followed by end. Neither the auto-restart timer
+        # nor releasing a held key may reopen capture or commit a partial turn.
+        settings["realtime"] = False
+        for manual in (False, True):
+            launch.click()
+            browser_start.click()
+            button("Mute", "静音").wait_for()
+            field.fill(draft)
+            if manual:
+                button("Push-to-talk mode", "按住说话模式").click()
+                hold.focus()
+                page.keyboard.down("Space")
+                page.evaluate("callMocks.recognizer.speech(); callMocks.recognizer.text('UNRELEASED', true)")
+            before = capture_counts()
+            page.evaluate("""() => {
+                const current = callMocks.recognizer;
+                const end = current.onend;
+                current.onerror({error:'aborted'});
+                end.call(current);
+            }""")
+            if manual:
+                page.keyboard.up("Space")
+            page.wait_for_timeout(450)  # Longer than the 300 ms browser restart delay.
+            assert capture_counts() == before
+            expect(panel.locator(".orbit-call-status")).to_contain_text(interrupted)
+            expect(field).to_have_value(draft)
+            expect(browser_start).to_be_enabled()
+            dismiss()
+
+        # A fresh quota check may restore the button, but never start a call.
+        cooldown = panel.get_by_test_id("call-cooldown")
+        settings.update(realtime=True, starts_remaining=0, retry_after_seconds=3)
+        before = capture_counts()
+        reads = config_reads
+        launch.click()
+        expect(cooldown).to_be_visible()
+        expect(start).to_be_hidden()
+        expect(panel).not_to_contain_text("OpenAI")
+        expect(cooldown).to_contain_text("0:03")
+        assert config_reads == reads + 1 and capture_counts() == before
+        settings.update(starts_remaining=1, retry_after_seconds=0)
+        expect(cooldown).to_contain_text(re.compile(r"0:0[12]"), timeout=2600)
+        expect(start).to_be_hidden()
+        assert config_reads == reads + 1 and capture_counts() == before
+        expect(start).to_be_enabled(timeout=5000)
+        expect(cooldown).to_be_hidden()
+        assert config_reads == reads + 2 and capture_counts() == before
+
+        # A different tab consumed the last slot between refresh and click.
+        field.fill(draft)
+        settings.update(starts_remaining=0, retry_after_seconds=60)
+        start.click()
+        expect(cooldown).to_contain_text(re.compile(r"1:00|0:59"))
+        expect(start).to_be_hidden()
+        expect(browser_start).to_be_enabled()
+        expect(field).to_have_value(draft)
+        assert config_reads == reads + 3 and capture_counts() == before
+        expect_within()
+        screenshot("cooldown")
+        dismiss()
+
+        # A race after the preflight GET can still reject the final offer.
+        # This POST must drop the track and use the server's new cooldown.
+        settings.update(starts_remaining=1, retry_after_seconds=0)
+        launch.click()
+        expect(start).to_be_enabled()
+        field.fill(draft)
+        limit_offer = True
+        reads = config_reads
+        start.click()
+        expect(cooldown).to_contain_text(re.compile(r"1:00|0:59"))
+        expect(start).to_be_hidden()
+        expect(field).to_have_value(draft)
+        assert_capture("stopped")
+        assert page.evaluate("callMocks.peers.at(-1).closed")
+        mic, speech, posted, providers = before
+        assert config_reads == reads + 1 and capture_counts() == (mic + 1, speech, posted + 1, providers)
+        assert offers[-1] not in end_attempts
+        dismiss()
+
+        # A failed final attempt still counts. Refresh the window and leave
+        # the editor intact without dialling again.
+        limit_offer = False
+        fail_last_offer = True
+        launch.click()
+        expect(start).to_be_enabled()
+        field.fill(draft)
+        reads = config_reads
+        start.click()
+        expect(cooldown).to_contain_text(re.compile(r"1:00|0:59"))
+        expect(start).to_be_hidden()
+        expect(field).to_have_value(draft)
+        assert_capture("stopped")
+        assert config_reads == reads + 2 and capture_counts() == (mic + 2, speech, posted + 2, providers)
+        dismiss()
+
+        # Hanging up before the answer arrives can also spend the last start.
+        settings.update(starts_remaining=1, retry_after_seconds=0)
+        fail_last_offer = False
+        delay_handshake = True
+        launch.click()
+        expect(start).to_be_enabled()
+        field.fill(draft)
+        with page.expect_request(lambda r: r.url.endswith("/api/orbit-call")):
+            start.click()
+        button("End call", "结束通话").click()
+        expect(cooldown).to_be_visible()
+        assert delayed_offer and leases[offers[-1]] == "ended"
+        delayed_offer.fulfill(json={"status": "failed"})
+        expect(start).to_be_hidden()
+        assert_capture("stopped")
+        expect(field).to_have_value(draft)
+        dismiss()
+
+    assert page.evaluate("handoffs") == [corrected, fallback] and page.evaluate("submits") == 0
     assert not errors, errors
     context.close()
 
@@ -342,6 +810,8 @@ def main():
     parser.add_argument("--keys", type=Path, help="Optional dictionary fragment for isolated UI work")
     parser.add_argument("--chromium", type=Path, help="Use an installed Chromium executable")
     options = parser.parse_args()
+    if out := os.getenv("ORBIT_ACCEPTANCE_DIR"):
+        Path(out).mkdir(parents=True, exist_ok=True)
     strings = options.keys.read_text() if options.keys else "\n".join(
         line for line in (ROOT / "src/i18n/dictionary.ts").read_text().splitlines()
         if line.strip().startswith("voiceCall")

@@ -11,10 +11,18 @@ function notify() {
   for (const fn of listeners) fn();
 }
 
+function onAppearanceStorage(event: StorageEvent) {
+  // A sibling tab can switch a device pin without any account update.
+  // Re-read the effective skin without writing this tab's account settings.
+  if (event.key === null || [SKIN_KEY, SKIN_PIN_KEY, TONE_KEY].includes(event.key)) notify();
+}
+
 function subscribe(fn: () => void) {
+  if (!listeners.size) window.addEventListener("storage", onAppearanceStorage);
   listeners.add(fn);
   return () => {
     listeners.delete(fn);
+    if (!listeners.size) window.removeEventListener("storage", onAppearanceStorage);
   };
 }
 

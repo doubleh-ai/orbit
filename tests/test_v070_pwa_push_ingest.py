@@ -28,6 +28,8 @@ def test_pwa_manifest_and_png_icons():
         ("web/public/icons/icon-512.png", 512, 512),
         ("web/public/icons/icon-maskable-512.png", 512, 512),
     ]
+    expected.append(("web/public/icons/icon-32.png", 32, 32))
+    expected += [(rel.replace("icons/", "icons/dusk-"), w, h) for rel, w, h in expected]
     for rel, ew, eh in expected:
         raw = (ROOT / rel).read_bytes()
         assert raw.startswith(b"\x89PNG\r\n\x1a\n")
@@ -152,7 +154,7 @@ def test_pwa_push_subscription_lifecycle_and_ssrf_guard(owner, monkeypatch):
         pushed.append({"url": req.full_url, "len": len(req.data or b""), "enc": req.headers.get("Content-encoding")})
         return _OkResp()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("server.notification_http.post", fake_urlopen)
     test_res = owner.post("/api/pwa/push/test", {})
     assert test_res.status_code == 200
     assert test_res.json()["sent"] == 1
@@ -162,7 +164,7 @@ def test_pwa_push_subscription_lifecycle_and_ssrf_guard(owner, monkeypatch):
     def gone_urlopen(req, timeout=4.0):
         raise urllib.error.HTTPError(req.full_url, 410, "Gone", {}, None)
 
-    monkeypatch.setattr("urllib.request.urlopen", gone_urlopen)
+    monkeypatch.setattr("server.notification_http.post", gone_urlopen)
     r_gone = owner.post("/api/pwa/push/test", {})
     assert r_gone.status_code == 200 and r_gone.json()["sent"] == 0
     assert owner.get("/api/pwa/status").json()["subscriptions"] == []
@@ -216,7 +218,7 @@ def test_oppo_direct_push_and_fcm_unreachable_fallback(owner, monkeypatch):
     def timeout_urlopen(req, timeout=4.0):
         raise TimeoutError("FCM unreachable")
 
-    monkeypatch.setattr("urllib.request.urlopen", timeout_urlopen)
+    monkeypatch.setattr("server.notification_http.post", timeout_urlopen)
     r_test2 = owner.post("/api/pwa/push/test", {})
     assert r_test2.status_code == 200 and r_test2.json()["sent"] == 1
     pulled2 = owner.get("/api/pwa/push/pull?client_id=dp_oppo_find_n3_001").json()
@@ -252,6 +254,21 @@ def test_oppo_direct_push_and_fcm_unreachable_fallback(owner, monkeypatch):
     m_cookie = owner.c.get("/manifest.webmanifest")
     owner.c.cookies.delete("orbit_ui_bg")
     assert m_cookie.json()["theme_color"] == "#faf8f5"
+
+
+def test_install_icons_match_requesting_tab_across_device_and_account_changes(owner):
+    owner.c.cookies.set("orbit_ui_bg", "#131917")
+    for bg in ("131917", "faf8f3", "101114", "131312", "fafafa", "faf8f5"):
+        data = owner.get("/manifest.webmanifest", params={"bg": bg}).raise_for_status().json()
+        prefix = "/icons/icon-" if bg in ("131917", "faf8f3") else "/icons/dusk-icon-"
+        assert data["theme_color"] == data["background_color"] == "#" + bg
+        for group in [data, *data["shortcuts"]]:
+            for icon in group["icons"]:
+                assert icon["src"].startswith(prefix)
+                assert (ROOT / "web/public" / icon["src"].split("?")[0].lstrip("/")).is_file()
+    invalid = owner.get("/manifest.webmanifest?bg=bad").json()
+    assert invalid["background_color"] == "#131917"
+    owner.c.cookies.delete("orbit_ui_bg")
 
 
 def test_pwa_quick_ingest_bearer_token_and_auto_routing(app, owner, monkeypatch):
