@@ -14,7 +14,7 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 
 from verify_history_sync import register
-from verify_orbit_call import MOCKS
+from verify_orbit_call import MOCKS, choose_call_draft
 from verify_workspace_sync import ROOT, server
 
 
@@ -145,6 +145,7 @@ def exercise(browser, origin, profile, case, folder, report):
         def open_call():
             expect(launcher).to_be_enabled()
             press(launcher)
+            choose_call_draft(panel, press)
             expect(panel).to_be_visible()
             expect(start).to_be_visible()
             layout()

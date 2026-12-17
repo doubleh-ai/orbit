@@ -6,6 +6,7 @@ import { expectedSettings } from "../preferenceSync";
 import { useApp } from "../ctx";
 import type { Followup, TriageItem } from "../types";
 import { ExpenseActions, ExpenseSummary } from "./ExpenseReceipt";
+import { useChatDecision } from "./useChatDecision";
 import { Modal, Select, Switch } from "../ui";
 import { TODAY_BUDGETS } from "../todayFocus";
 import { formatIanaTz, wallTimeField, wallTimeSeconds } from "../time";
@@ -59,15 +60,36 @@ export function DecisionSheet({ item, edit, close, decide }: {
   </Modal>;
 }
 
+function PlanActions({ row, id }: { row: Followup; id: number }) {
+  const { t, offline, go, openDock } = useApp();
+  const { decide, deciding, discarding, checkFor } = useChatDecision();
+  const check = checkFor(id);
+  const notice = check?.notice;
+  const uncertain = notice === "planCheckFailed";
+  return <>
+    <button className="btn sm" type="button" onClick={() => {
+      if (row.cabin && row.cabin !== "triage") go(row.cabin);
+      openDock(row.mode ?? "router", row.target || undefined, id);
+    }}>{t("followReview")}</button>
+    {uncertain ? <button type="button" className="btn sm" disabled={deciding !== null || offline}
+      onClick={() => void decide(id)}>{t("planCheckAgain")}</button>
+      : row.can_discard && !check?.latest?.action_state && notice !== "planUnavailable" &&
+        <button type="button" className="btn sm ghost plan-discard" disabled={deciding !== null || offline}
+          onClick={() => void decide(id, "discard")}>{t(discarding && deciding === id ? "planDiscarding" : "planDiscard")}</button>}
+    {(uncertain || notice === "planDiscardFailed" || notice === "planUnavailable") &&
+      <p role="alert" className="today-missed">{t(notice)}</p>}
+  </>;
+}
+
 function FollowRow({ row }: { row: Followup }) {
-  const { state, t, b, locale, go, openDock, openRecord } = useApp();
+  const { state, t, b, locale, openRecord } = useApp();
   const tz = state.user.home_timezone;
   const active = row.status === "waiting" || row.status === "failed";
   const agent = assistantOf(state.agents);
   const deferred = row.notice_id ? state.snoozed?.find(item => item.id === row.notice_id) : undefined;
   const stamp = row.check_at ?? deferred?.wake_at;
   const check = stamp && !deferred?.wake_on_focus ? new Date(stamp * 1000) : null;
-  return <article className="today-follow card">
+  return <article className="today-follow card" data-plan-id={row.kind === "plan" ? row.message_id : undefined}>
     <div className="today-decision-head">
       <span>{agent?.name ?? row.agent}</span>
       {row.kind === "plan" && !!row.updated_at && <time dateTime={new Date(row.updated_at * 1000).toISOString()}>
@@ -90,11 +112,7 @@ function FollowRow({ row }: { row: Followup }) {
       {check.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", {timeZone: tz, dateStyle:"medium",timeStyle:"short"})}
     </time> · <span className="today-time-group" title={tz}>{formatIanaTz(tz, locale, check.getTime())}</span></small>}
     <div className="today-follow-actions">
-      {row.kind === "plan" && row.message_id && <button className="btn sm" type="button"
-        onClick={() => {
-          if (row.cabin && row.cabin !== "triage") go(row.cabin);
-          openDock(row.mode ?? "router", row.target || undefined, row.message_id);
-        }}>{t("followReview")}</button>}
+      {row.kind === "plan" && !!row.message_id && <PlanActions row={row} id={row.message_id} />}
       {row.status === "done" && row.ledger_id && <button type="button" className="btn sm" onClick={() => {
         openRecord({ cabin: "ledger", id: row.ledger_id!, entryId: row.expense?.entry_id });
       }}>{t(row.expense?.entry_id ? "expenseOpenEntry" : "followBook")}</button>}

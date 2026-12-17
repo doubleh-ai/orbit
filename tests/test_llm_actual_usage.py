@@ -85,7 +85,50 @@ def test_returned_model_and_estimate_survive_receipt_reload(owner, monkeypatch, 
     assert (engine["model"], engine["model_source"], engine["price_source"]) == (expected, source, rate)
     assert engine["reason"] == ""
     assert _costs(owner) == [("gpt-mini", 0.006), (expected, cost)]
-    assert owner.get("/api/state").json()["messages"][-1]["meta"]["engine"] == engine
+    state = owner.get("/api/state").json()
+    assert state["messages"][-1]["meta"]["engine"] == engine
+    chat, intent = state["llm_ledger"][:2]
+    assert (chat["model"], chat["requested_model"], chat["model_source"]) == (expected, requested, source)
+    assert (intent["model"], intent["requested_model"], intent["model_source"]) == ("gpt-mini", requested, "reported")
+    assert not chat["model_route"] and not intent["model_route"]
+
+
+@pytest.mark.parametrize("alias", ["astra 6.3", "6.3 Astra", "GPT-6.3 Astra", ASTRA])
+def test_personal_astra_overrides_saved_sol_until_returning_to_inherit(owner, monkeypatch, alias):
+    sol = "gpt-6.2-sol"
+    calls = _transport(monkeypatch, _response(ASTRA, INTENT), _response(ASTRA), model="deployment-default")
+    uid = owner.get("/api/me").json()["user"]["id"]
+    with db.get_db() as conn:
+        ops.set_setting(conn, "llm_model", sol)
+        conn.execute("INSERT INTO llm_ledger(user_id, agent_slug, model, created_at) VALUES(?, 'navi', ?, 1)", (uid, sol))
+
+    def settings():
+        state = owner.get("/api/state").raise_for_status().json()
+        return state["llm_gateway"], next(a for a in state["agents"] if a["slug"] == "navi")
+
+    gateway, before = settings()
+    assert (gateway["model_origin"], before["primary_model"], before["effective_model"]) == ("ops", "", sol)
+    _settings(owner, fallback_model="backup", monthly_budget_cny=17.50)
+    _settings(owner, primary_model=alias)
+    gateway, after = settings()
+    assert gateway["model"] == sol
+    assert (after["primary_model"], after["effective_model"]) == (ASTRA, ASTRA)
+    assert (after["fallback_model"], after["monthly_budget_cny"]) == ("backup", 17.50)
+    _send(owner)
+    assert [r["model"] for r in calls] == [ASTRA, ASTRA]
+    chat, intent, old = owner.get("/api/state").json()["llm_ledger"][:3]
+    assert [entry["model"] for entry in (chat, intent, old)] == [ASTRA, ASTRA, sol]
+    assert [entry["model_source"] for entry in (chat, intent, old)] == ["reported", "reported", ""]
+    assert old["requested_model"] == ""
+    _settings(owner, primary_model="")
+    assert settings()[1]["effective_model"] == sol
+    with db.get_db() as conn:
+        ops.set_setting(conn, "llm_model", "")
+    gateway, agent = settings()
+    assert (gateway["model_origin"], agent["effective_model"]) == ("environment", "deployment-default")
+    monkeypatch.delenv("ORBIT_LLM_MODEL")
+    gateway, agent = settings()
+    assert (gateway["model_origin"], agent["effective_model"]) == ("default", ASTRA)
 
 
 @pytest.mark.parametrize("scope", ["global", "agent"])
@@ -149,8 +192,24 @@ def test_successful_backup_persists_reason_without_charging_failed_attempts(owne
     engine = result["engine"]
     assert (engine["mode"], engine["reason"]) == ("live_gateway", "fallback_model")
     assert (engine["requested_model"], engine["model"]) == ("custom-backup", "alias/backup")
+    chat, intent = owner.get("/api/state").json()["llm_ledger"][:2]
+    assert (chat["requested_model"], chat["model_route"], intent["model_route"]) == ("custom-backup", "fallback", "")
     assert owner.get("/api/state").json()["messages"][-1]["meta"]["engine"] == engine
     assert _costs(owner) == [(ASTRA, 0.3456), ("alias/backup", 0.005)]
+
+
+def test_vision_route_is_distinct_from_the_selected_chat_model(owner, monkeypatch):
+    from test_wave4_chat_multimodal import _upload
+    calls = _transport(monkeypatch, _response("image-latest"))
+    with db.get_db() as conn:
+        ops.set_setting(conn, "llm_vision_model", "custom-vision")
+    attachment = _upload(owner).raise_for_status().json()
+    _send(owner, message="Describe the image.", attachment_ids=[attachment["id"]])
+    assert [call["model"] for call in calls] == ["custom-vision"]
+    state = owner.get("/api/state").json()
+    assert state["llm_gateway"]["model"] == ASTRA
+    row = state["llm_ledger"][0]
+    assert (row["model_route"], row["requested_model"], row["model"]) == ("vision", "custom-vision", "image-latest")
 
 
 @pytest.mark.parametrize("web", [False, True])

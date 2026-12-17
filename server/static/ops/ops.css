@@ -158,6 +158,35 @@ input:focus { outline: 2px solid color-mix(in srgb, var(--accent) 30%, transpare
 .notice.warn { background: var(--warn-bg); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
 .toast { position: fixed; right: 20px; bottom: 20px; z-index: 50; padding: 10px 14px; border-radius: var(--r-sm); background: var(--text); color: var(--surface); font-size: 12.5px; font-weight: 550; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2); }
 
+#overviewPanel:not([hidden]) { display: contents; }
+#integrationsPanel [hidden], #integrationsPanel[hidden] { display: none; }
+#integrationsPanel { overflow-wrap: anywhere; }
+#integrationsPanel .sec-hd { align-items: center; }
+#integrationInfo[data-warn] { color: var(--warn); }
+.service fieldset { margin: 0; padding: 14px 0 0; min-width: 0; border: 0; border-top: 1px solid var(--border); }
+.service fieldset:disabled input { opacity: 1; color: var(--text2); cursor: not-allowed; }
+.service h3 { text-transform: none; letter-spacing: normal; }
+.service input::placeholder { color: var(--text3); opacity: 1; }
+.service-toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text2); cursor: pointer; }
+.service-toggle input { margin: 0; width: 17px; height: 17px; flex: none; accent-color: var(--accent); }
+.service-check { display: grid; gap: 8px; font-size: 12.5px; padding: 12px; background: var(--bg2); border-radius: var(--r-sm); }
+.service-check [data-ok="true"] { color: var(--ok); }
+.service-check [data-ok="false"], .service [data-error] { color: var(--danger); }
+.service-check .row-gap { gap: 4px 12px; }
+.check-item { display: inline-flex; align-items: center; gap: 4px; }
+.check-item svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.service-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; }
+
+@media (max-width: 560px) {
+  .ops-nav.seg { width: 100%; }
+  .ops-nav.seg button { flex: 1; height: 38px; }
+  .service { padding: 14px; }
+  .service .service-limits { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; }
+  .service input:not([type="checkbox"]) { height: 42px; font-size: 16px; }
+  .service .btn, #refreshServices, .service-toggle { min-height: 42px; }
+  .service-actions .btn { flex: 1; }
+}
+
 @media (max-width: 680px) {
   #snapshotTitle { flex-basis: 100%; }
   .ops-ledger:not([hidden]), .ops-ledger tbody { display: block; }

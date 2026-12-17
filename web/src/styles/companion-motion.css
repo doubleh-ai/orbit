@@ -1,17 +1,5 @@
-.companion-motion,
-.companion-motion > :is(img, video),
-.motion-avatar > img {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-.companion-motion { position: relative; }
-.companion-motion > :is(img, video) { position: absolute; inset: 0; object-fit: contain; }
-.companion-motion video { opacity: 0; }
-.companion-motion video[data-current] { opacity: 1; }
-.companion-motion:has(video[data-current]) img { visibility: hidden; }
 /* Shared framing for chat, the animal picker, the crew, and inline role badges. */
-.companion-portrait, .companion-legacy, .companion-unavailable {
+.companion-portrait, .companion-unavailable {
   display: grid;
   place-items: center;
   width: 100%;
@@ -20,10 +8,8 @@
   min-height: 0;
   line-height: 0;
 }
-.companion-legacy > dh-companion { --dh-size: 100% !important; width: 100%; height: 100%; }
 .companion-unavailable { color: var(--accent); pointer-events: none; }
 .companion-unavailable > svg { width: 52%; height: 52%; }
-.companion-motion:has(video[data-current]) .companion-unavailable { visibility: hidden; }
 .mascot-host[data-shape="medallion"], .companion-portrait {
   background: var(--accent-soft);
   border-radius: 50%;
@@ -35,7 +21,7 @@
   content: ""; position: absolute; inset: 0; border: 1px solid var(--border2);
   border-radius: inherit; pointer-events: none;
 }
-.companion-legacy > img, .motion-avatar > img, .story-avatar > img,
+.story-avatar > img,
 .companion-portrait[data-animal] > img {
   display: block; width: 100%; height: 100%; object-fit: contain; background: transparent;
   border-radius: 0; pointer-events: none;
@@ -43,27 +29,8 @@
 .animals .animal { min-width: 0; aspect-ratio: 1; display: grid; place-items: center; }
 .animals .animal:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* Measured transparent margins differ between the square cutouts, portraits
-   and video posters. Never apply a poster's crop to its fallback. */
-.companion-portrait[data-edition="classic"] > img { transform: scale(1.08); }
-.companion-portrait[data-edition="classic"][data-animal="westie"] > img { transform: translate(-8%, -2%); }
-.companion-portrait[data-edition="classic"][data-animal="schnauzer"] > img[data-fallback="false"] { transform: translate(-7%, -6%); }
-.companion-portrait[data-edition="classic"][data-animal="devon"] > img[data-fallback="false"] { transform: translate(2%, -6%); }
-.companion-portrait[data-edition="classic"][data-animal="cheetahcub"] > img[data-fallback="false"] { transform: translate(1%, -4%); }
-.companion-portrait[data-edition="classic"][data-animal="aby"] > img[data-fallback="false"] { transform: translate(9%, -4%); }
-.companion-portrait[data-edition="classic"][data-animal="bluegold"] > img[data-fallback="false"] { transform: translate(6%, -5%); }
-.mascot-host[data-shape="medallion"][data-animal="westie"] img[src$="/standing.png"] { transform: translate(-.5%, 3%) scale(1.22); }
-.mascot-host[data-shape="medallion"][data-animal="schnauzer"] img[src$="-medallion.webp"] { transform: translateX(-2.4%) scale(1.12); }
-.mascot-host[data-shape="medallion"][data-animal="aby"] img[src$="-medallion.webp"] { transform: translateX(11%) scale(1.15); }
-.mascot-host[data-shape="medallion"][data-animal="bluegold"] img[src$="-medallion.webp"] { transform: translateX(3%); }
-.mascot-host[data-shape="medallion"][data-animal="cheetahcub"] img[src$="-medallion.webp"] { transform: translateX(1.5%); }
-.mascot-host[data-shape="medallion"][data-animal="devon"] img[src$="-medallion.webp"] { transform: translateX(1%); }
-
 .companion-closeup { display: flex; justify-content: center; }
 .companion-closeup .mascot-host { max-width: 100%; aspect-ratio: 1; }
-.companion-closeup .motion-avatar[data-animal="devon"] { aspect-ratio: 64 / 47; }
-.companion-closeup .motion-avatar[data-animal="schnauzer"] { aspect-ratio: 16 / 13; }
-.companion-closeup .mascot-host[data-motion-frame="4:3"] { aspect-ratio: 4 / 3; }
 
 /* The still and its animation share the same square and optical centre. */
 .story-avatar { aspect-ratio: 1; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
@@ -73,18 +40,6 @@
 .seat[data-edition="story"] .animal:hover { transform: none; }
 .seat[data-edition="story"] .animal:not([data-on="true"]):hover { border-color: var(--border2); }
 .story-avatar[data-shape="medallion"] > img { width: 92%; height: 92%; }
-.companion-edition {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 20px;
-  flex-wrap: wrap;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 14px;
-}
-.companion-edition strong { font-size: 14px; }
-.companion-edition p { margin: 4px 0 0; }
-.companion-edition .seg { flex: none; }
 .seat-portrait {
   position: relative;
   display: grid;
@@ -111,10 +66,6 @@
 .seat-portrait:hover > span:last-child, .seat-portrait:focus-visible > span:last-child {
   color: var(--accent);
   border-color: var(--accent);
-}
-@media (max-width: 639px) {
-  .companion-edition .seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
-  .companion-edition .seg button { min-height: 34px; }
 }
 
 /* A single illustration plate, with the same framing at phone and desktop sizes. */

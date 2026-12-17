@@ -84,8 +84,9 @@ function trackCallViewport(panel: HTMLDialogElement) {
   };
 }
 
-export function OrbitCall({ onText, disabled, priorLength = 0, launchIn, onLaunch }: {
+export function OrbitCall({ onText, onTalk, disabled, priorLength = 0, launchIn, onLaunch }: {
   onText: (text: string) => void;
+  onTalk?: () => void;
   disabled?: boolean;
   priorLength?: number;
   launchIn?: HTMLElement | null;
@@ -122,6 +123,7 @@ export function OrbitCall({ onText, disabled, priorLength = 0, launchIn, onLaunc
   const deadline = useRef(0);
   const audioRead = useRef(0);
 
+  const [choosing, setChoosing] = useState(false);
   const [config, setConfig] = useState<CallConfig>(textConfig);
   const [retryIn, setRetryIn] = useState(0);
   const hourlyLimit = config.realtime && config.starts_remaining === 0;
@@ -321,6 +323,7 @@ export function OrbitCall({ onText, disabled, priorLength = 0, launchIn, onLaunc
   function show() {
     if (!dialog.current || dialog.current.open || disabled) return;
     cancelDictation();
+    setChoosing(Boolean(onTalk && !offline && supportsBrowserSpeech()));
     locked.current = false;
     // Bind the answer visible when the panel opened, including text-only
     // fallback. Later updates must not redirect "share the one above".
@@ -601,6 +604,7 @@ export function OrbitCall({ onText, disabled, priorLength = 0, launchIn, onLaunc
       : live && !inputReady && turns > 0 ? "voiceCallPreparing"
       : live && push && !holding ? review?.reason === "unheard" ? "voiceCallGap" : "voiceCallPushReady"
       : phase === "hourly" && config.starts_remaining !== undefined ? "voiceCallReady" : phaseLabels[phase];
+  const offerTalk = choosing && !!onTalk && !targetChanged && !offline;
   const launcher = <button type="button" className="orbit-call-launch" disabled={disabled}
     onClick={() => { if (launchIn) onLaunch?.(); show(); }}
     aria-haspopup="dialog" aria-label={t("voiceCallTitle")} title={t("voiceCallTitle")}>
@@ -612,7 +616,21 @@ export function OrbitCall({ onText, disabled, priorLength = 0, launchIn, onLaunc
     {typeof document !== "undefined" && createPortal(
       <dialog ref={dialog} className="orbit-call" aria-labelledby={id + "-title"}
         onCancel={(event) => { event.preventDefault(); close(); }}>
-        <div className="orbit-call-inner">
+        {offerTalk ? <div className="voice-intro">
+          <button type="button" className="orbit-call-icon" onClick={close} aria-label={t("voiceCallClose")}><X {...icon} /></button>
+          <span className="voice-emblem"><AudioLines size={32} strokeWidth={1.65} aria-hidden="true" /></span>
+          <h2 id={id + "-title"}>{t("voiceCallTitle")}</h2>
+          {destinationName && <strong>{destinationName}</strong>}
+          <p>{t("talkIntro")}</p>
+          <button type="button" className="orbit-call-button primary voice-begin" disabled={disabled}
+            onClick={() => { close(); onTalk(); }}>
+            <Mic {...icon} />{t("talkBegin")}
+          </button>
+          <button type="button" className="orbit-call-button voice-draft" onClick={() => setChoosing(false)}>
+            {t(canOfferCall ? "talkOther" : "talkDraft")}
+          </button>
+          <small>{t("talkPrivacy")}</small>
+        </div> : <div className="orbit-call-inner">
           <header className="orbit-call-top">
             <div>
               <h2 id={id + "-title"}>{t("voiceCallTitle")}</h2>
@@ -793,7 +811,7 @@ export function OrbitCall({ onText, disabled, priorLength = 0, launchIn, onLaunc
             </div>
           </section>
           <audio ref={audio} autoPlay hidden />
-        </div>
+        </div>}
       </dialog>, document.body,
     )}
   </>;

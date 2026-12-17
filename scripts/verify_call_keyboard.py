@@ -7,6 +7,7 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 
 from verify_keyboard_recovery import viewport
+from verify_orbit_call import choose_call_draft
 from verify_workspace_sync import ROOT, server
 
 
@@ -32,9 +33,10 @@ def verify(ctx, origin, width, height, lang, fallback=False):
     page.on("pageerror", lambda err: errors.append(str(err)))
     page.goto(origin + "/#triage")
     page.locator(".perch-stage").first.click()
+    dialog = page.locator(".orbit-call[open]")
     start = page.locator(".orbit-call-launch").first
     start.click()
-    dialog = page.locator(".orbit-call[open]")
+    choose_call_draft(dialog)
     field = dialog.locator(".orbit-call-editor textarea")
     correction = dialog.locator(".orbit-call-editor input")
     handoff = dialog.locator(".orbit-call-editor .primary")
@@ -107,7 +109,15 @@ def verify(ctx, origin, width, height, lang, fallback=False):
         assert dialog.bounding_box()["height"] > space
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
+    # A browser without speech recognition reopens the editor directly.
+    page.evaluate("""() => {
+        for (const key of ["SpeechRecognition", "webkitSpeechRecognition"]) {
+            Object.defineProperty(window, key, {value: undefined, configurable: true});
+        }
+    }""")
     start.click()
+    expect(dialog.locator(".voice-intro")).to_have_count(0)
+    choose_call_draft(dialog)
     expect(field).to_have_value("")
     if height > 500:
         assert dialog.bounding_box()["height"] > space

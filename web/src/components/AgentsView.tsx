@@ -7,16 +7,15 @@ import { QuietHours } from "./QuietHours";
 import { assistantOf } from "../assistant";
 import { useAgentPage, useApp, useRecordTarget, type GoogleTarget } from "../ctx";
 import { GoogleConnections } from "./GoogleConnections";
+import { GOOGLE_CONNECTIONS_OPEN } from "../googleAvailability";
 import { TripVisibilityPreference } from "./TripFileVisibility";
 import { tzCity } from "../time";
-import type { Agent, Channel } from "../types";
+import type { Agent, Channel, LedgerEntry } from "../types";
 import { livePushStatus } from "../directPush";
 import { Modal, Seg, Select, Switch } from "../ui";
 import { useUiState } from "../uiCache";
-import { setCompanionEdition, useCompanionEdition } from "../companionEdition";
-import { getCompanionMotion } from "./CompanionMotion";
 import { CompanionThumbnail, MascotAvatar } from "./MascotAvatar";
-import { ChevronDownIcon, CopyIcon } from "./Icons";
+import { CopyIcon } from "./Icons";
 import { MemoryDuty } from "./MemoryDuty";
 import { PwaCenterCard } from "./PwaCenterCard";
 import { useActionBus } from "./OrbitActionBus";
@@ -42,7 +41,7 @@ function useSettingsPatch() {
 function navigateSettings(event: KeyboardEvent<HTMLDivElement>) {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
   const button = event.target as HTMLElement;
-  const group = button.closest(".seg, .seat-drawer .animals");
+  const group = button.closest(".seg");
   if (!group || !button.matches("button")) return;
   const items = Array.from(group.querySelectorAll<HTMLButtonElement>("button:enabled"));
   const index = items.indexOf(button as HTMLButtonElement);
@@ -128,31 +127,25 @@ function IllustratedPicker({ agent, onClose }: { agent: Agent; onClose: () => vo
 }
 
 function AssistantProfile({ agent }: { agent: Agent }) {
-  const [expanded, setExpanded] = useState(false);
   const { state, t, b, skin, offline } = useApp();
   const saveSettings = useSettingsPatch();
   const [save, setSave] = useState<"saving" | "failed" | null>(null);
   const busy = save === "saving";
-  async function patch(body: { animal_id?: string; autonomy_gear?: string }) {
-    if (busy || offline || body.animal_id === agent.animal_id || body.autonomy_gear === agent.gear) return;
+  async function changeGear(gear: string) {
+    if (busy || offline || gear === agent.gear) return;
     setSave("saving");
-    const ok = await saveSettings(`/api/agents/${agent.id}`, body);
+    const ok = await saveSettings(`/api/agents/${agent.id}`, { autonomy_gear: gear });
     setSave(ok ? null : "failed");
   }
   const [closeup, setCloseup] = useState(false);
   const curAnimal = state.mascots.animals.find((a) => a.id === agent.animal_id);
   const minimal = skin === "minimal";
-  const edition = useCompanionEdition();
-  const motion = getCompanionMotion(agent.animal_id);
-  const closeupLabel = edition === "story" ? t("storyCloseup", { name: curAnimal ? b(curAnimal.name) : agent.name })
-    : motion && t(motion.closeupLabel);
+  const closeupLabel = t("storyCloseup", { name: curAnimal ? b(curAnimal.name) : agent.name });
   const portrait = (
     <MascotAvatar
       url={agent.avatar_url}
       animal={agent.animal_id}
-      artStyle="cel"
       variant="full"
-      pose="sit"
       motionMode="still"
       shape="medallion"
       name={agent.name}
@@ -161,9 +154,9 @@ function AssistantProfile({ agent }: { agent: Agent }) {
     />
   );
   return (
-    <article className="card seat" data-assistant={agent.slug} data-edition={minimal ? undefined : edition}>
+    <article className="card seat" data-assistant={agent.slug} data-edition={minimal ? undefined : "story"}>
       <header>
-        {closeupLabel && !minimal ? (
+        {!minimal ? (
           <button type="button" className="seat-portrait" aria-label={closeupLabel} title={closeupLabel}
             aria-haspopup="dialog" onClick={() => setCloseup(true)}>
             {portrait}
@@ -177,61 +170,23 @@ function AssistantProfile({ agent }: { agent: Agent }) {
           </div>
           {!minimal && <div className="seat-appearance">
             {curAnimal && <span>{b(curAnimal.name)}</span>}
-            {edition === "story" ? (
-              <button type="button" className="seat-toggle" aria-haspopup="dialog" onClick={() => setCloseup(true)}>
-                {t("browseIllustrations")}<ArrowUpRight size={14} aria-hidden="true" />
-              </button>
-            ) : (
-              <button type="button" className="seat-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-                {expanded ? t("collapseMascot") : t("customizeMascot")}
-                <span className="select-chev"><ChevronDownIcon size={14} /></span>
-              </button>
-            )}
+            <button type="button" className="seat-toggle" aria-haspopup="dialog" onClick={() => setCloseup(true)}>
+              {t("browseIllustrations")}<ArrowUpRight size={14} aria-hidden="true" />
+            </button>
           </div>}
         </div>
         <p className="seat-about">{t("assistantAbout")}</p>
       </header>
-      {!minimal && edition === "classic" && expanded && (
-        <div className="seat-drawer stack">
-          <div className="field">{t("pickAnimal")}
-            <div className="animals" role="listbox" aria-label={t("pickAnimal")}>
-              {state.mascots.animals.map((a) => (
-                <button type="button" key={a.id} role="option" aria-selected={agent.animal_id === a.id} title={b(a.name)} className="animal" data-on={agent.animal_id === a.id}
-                  disabled={busy || offline} onClick={() => patch({ animal_id: a.id })}>
-                  <CompanionThumbnail animal={a.id} alt={b(a.name)} width={40} height={40} loading="lazy" />
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
       <section className="assistant-setting assistant-permissions" aria-label={t("gear")}>
         <strong>{t("gear")}</strong>
         <fieldset disabled={busy || offline} aria-busy={busy}>
-          <Seg value={agent.gear} label={t("gear")} onChange={(g) => patch({ autonomy_gear: g })}
+          <Seg value={agent.gear} label={t("gear")} onChange={changeGear}
             options={(["shadow", "copilot", "autopilot"] as const).map((g) => ({ id: g, label: t(`gear_${g}`) }))} />
         </fieldset>
         <p className="small muted" aria-live="polite">{t(`gearHint_${agent.gear}`)}</p>
       </section>
       {save === "failed" && <p className="settings-error" role="alert">{t("accountPrefUnknown")}</p>}
-      {!minimal && (
-        <section className="assistant-setting companion-edition" data-edition={edition} aria-label={t("companionEdition")}>
-          <strong>{t("companionEdition")}</strong>
-          <Seg label={t("companionEdition")} value={edition} onChange={setCompanionEdition} options={[
-            { id: "story", label: t("companionStory") }, { id: "classic", label: t("companionClassic") },
-          ]} />
-          <p className="small muted">{t(edition === "story" ? "companionStoryHint" : "companionClassicHint")}</p>
-        </section>
-      )}
-      {closeup && !minimal && edition === "story" && <IllustratedPicker agent={agent} onClose={() => setCloseup(false)} />}
-      {closeup && !minimal && edition === "classic" && closeupLabel && (
-        <Modal title={closeupLabel} closeLabel={t("close")} onClose={() => setCloseup(false)}>
-          <div className="companion-closeup">
-            <MascotAvatar animal={agent.animal_id} name={curAnimal ? b(curAnimal.name) : agent.name} variant="full"
-              shape="floating" size={edition === "classic" && agent.animal_id === "westie" ? 240 : 320} ring={false} motionMode="closeup" />
-          </div>
-        </Modal>
-      )}
+      {closeup && !minimal && <IllustratedPicker agent={agent} onClose={() => setCloseup(false)} />}
     </article>
   );
 }
@@ -256,6 +211,18 @@ export function AgentsView() {
       window.removeEventListener("orbit:focus-memory", openMemory);
       window.removeEventListener("orbit:focus-assistant", openAssistant);
     };
+  }, [setTab]);
+
+  useEffect(() => {
+    // A bookmarked link may change only the hash while Settings is mounted.
+    if (GOOGLE_CONNECTIONS_OPEN) return;
+    const consumeLink = () => {
+      if (!window.location.hash.startsWith("#agents?google=")) return;
+      setTab("time");
+      history.replaceState(history.state, "", "#agents");
+    };
+    window.addEventListener("hashchange", consumeLink);
+    return () => window.removeEventListener("hashchange", consumeLink);
   }, [setTab]);
 
   useEffect(() => {
@@ -289,6 +256,9 @@ export function AgentsView() {
   useEffect(() => { if (!icsUrl) setShowFeed(false); }, [icsUrl]);
   const totalToday = state.agents.reduce((acc, a) => acc + a.today_cost_cny, 0);
   const effectiveModel = assistant?.effective_model || assistant?.primary_model || state.llm_gateway.model;
+  const origin = assistant?.primary_model ? t("modelPersonal")
+    : state.llm_gateway.model_origin === "ops" ? t("modelOps")
+    : state.llm_gateway.model_origin === "environment" ? t("modelEnv") : t("modelDefault");
   const copy = async () => {
     if (!icsUrl) return;
     try {
@@ -339,8 +309,11 @@ export function AgentsView() {
             <div className="assistant-finops">
               <div>
                 <span className="muted small">{t("assistantActiveModel")}</span>
-                <strong className="tnum">{effectiveModel || b(state.llm_gateway.label)}</strong>
-                <small className="muted">{b(state.llm_gateway.label)} · {state.llm_gateway.provider}</small>
+                <strong className="tnum">{modelName(effectiveModel) || b(state.llm_gateway.label)}</strong>
+                <small className="muted">
+                  {state.llm_gateway.mode === "local_planner" ? b(state.llm_gateway.label)
+                    : [b(state.llm_gateway.label), origin, state.llm_gateway.provider].join(" · ")}
+                </small>
               </div>
               <div>
                 <span className="muted small">{t("finopsTotalToday")}</span>
@@ -359,7 +332,7 @@ export function AgentsView() {
                 <div className="list">
                   {state.llm_ledger.slice(0, 6).map((r) => (
                     <div key={r.id} className="list-row assistant-cost-row">
-                      <span className="small tnum muted">{r.model}</span>
+                      <ModelReceipt row={r} />
                       <span className="grow small">{r.summary}</span>
                       <span className="small tnum">¥{r.cost_cny.toFixed(4)}</span>
                     </div>
@@ -659,29 +632,61 @@ function NotificationSettings({ draft, setDraft }: {
   );
 }
 
+const ASTRA = "gpt-6.3-astra";
+function modelName(id = "") {
+  return id === ASTRA ? "GPT-6.3 Astra" : id;
+}
+
+function ModelReceipt({ row }: { row: LedgerEntry }) {
+  const { t } = useApp();
+  const route = row.model_route === "fallback" ? t("modelFallback")
+    : row.model_route === "vision" ? t("modelVision") : "";
+  const note = row.model_source === "requested" ? t("modelAwaitReport")
+    : row.requested_model && row.requested_model !== row.model ? t("modelRequestId", { model: row.requested_model }) : "";
+  return <span className="small tnum muted" title={row.model_source === "reported" ? t("modelReported") : undefined}>
+    {row.model}
+    {(route || note) && <small className="model-receipt-note">{[route, note].filter(Boolean).join(" · ")}</small>}
+  </span>;
+}
+
 function SeatRouteModal({ agent, onClose }: { agent: Agent; onClose: () => void }) {
-  const { t, run, toast } = useApp();
-  const [primaryModel, setPrimaryModel] = useState(agent.primary_model || "");
+  const { state, t, run, toast } = useApp();
+  const gateway = state.llm_gateway;
+  const [choice, setChoice] = useState(!agent.primary_model ? "inherit" : agent.primary_model === ASTRA ? "astra" : "custom");
+  const [customModel, setCustomModel] = useState(agent.primary_model === ASTRA ? "" : agent.primary_model);
+  const primaryModel = choice === "inherit" ? "" : choice === "astra" ? ASTRA : customModel.trim();
   const [fallbackModel, setFallbackModel] = useState(agent.fallback_model || "");
   const [budget, setBudget] = useState(String(agent.monthly_budget_cny ?? 10));
+  const changes = {
+    ...(primaryModel !== agent.primary_model && { primary_model: primaryModel }),
+    ...(fallbackModel.trim() !== agent.fallback_model && { fallback_model: fallbackModel.trim() }),
+    ...(Number(budget) !== agent.monthly_budget_cny && { monthly_budget_cny: Number(budget) }),
+  };
+  const invalid = !Object.keys(changes).length || (choice === "custom" && !primaryModel);
 
   async function save(e: FormEvent) {
     e.preventDefault();
-    const ok = await run(() => api(`/api/agents/${agent.id}`, "PATCH", {
-      primary_model: primaryModel.trim(),
-      fallback_model: fallbackModel.trim(),
-      monthly_budget_cny: Math.max(0, Number(budget) || 0),
-    }));
+    if (invalid) return;
+    const ok = await run(() => api(`/api/agents/${agent.id}`, "PATCH", changes));
     if (ok) { toast(t("settingsSaved"), { dismissOnAction: true }); onClose(); }
   }
 
   return (
     <Modal title={`${agent.name} · ${t("seatEditRoute")}`} closeLabel={t("close")} onClose={onClose}>
       <form className="stack" onSubmit={(e) => void save(e)}>
-        <label className="field">
+        <div className="field">
           <span>{t("seatPrimaryModel")}</span>
-          <input value={primaryModel} onChange={(e) => setPrimaryModel(e.target.value)} placeholder={t("seatModelPh")} maxLength={80} />
-        </label>
+          <Select ariaLabel={t("seatPrimaryModel")} value={choice} onChange={setChoice} wrapLabels options={[
+            { value: "inherit", label: [t("modelFollow"), modelName(gateway.model)].filter(Boolean).join(" · ") },
+            { value: "astra", label: modelName(ASTRA) },
+            { value: "custom", label: t("modelCustom") },
+          ]} />
+          {gateway.mode === "local_planner" && <small className="muted">{t("modelOfflineHint")}</small>}
+        </div>
+        {choice === "custom" && <label className="field">
+          <span>{t("modelIdLabel")}</span>
+          <input value={customModel} onChange={(e) => setCustomModel(e.target.value)} maxLength={80} required />
+        </label>}
         <label className="field">
           <span>{t("seatFallbackModel")}</span>
           <input value={fallbackModel} onChange={(e) => setFallbackModel(e.target.value)} placeholder={t("seatModelPh")} maxLength={80} />
@@ -692,7 +697,7 @@ function SeatRouteModal({ agent, onClose }: { agent: Agent; onClose: () => void 
         </label>
         <div className="row-gap end">
           <button type="button" className="btn" onClick={onClose}>{t("cancel")}</button>
-          <button className="btn primary">{t("workSave")}</button>
+          <button className="btn primary" disabled={invalid}>{t("workSave")}</button>
         </div>
       </form>
     </Modal>

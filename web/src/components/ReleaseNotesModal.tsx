@@ -1791,15 +1791,15 @@ function ReleaseVisualStage({ visual, locale }: { visual: ReleaseVisualId; local
       return (
         <div className="rn-cast-stage" aria-hidden="true">
           <div className="rn-cast-item">
-            <MascotAvatar animal="devon" artStyle="cel" variant="full" pose="sit" shape="floating" name="Navi" size={76} ring={false} />
+            <MascotAvatar animal="devon" variant="full" shape="floating" name="Navi" size={76} ring={false} />
             <span>Navi</span>
           </div>
           <div className="rn-cast-item">
-            <MascotAvatar animal="bengal" artStyle="cel" variant="full" pose="work" shape="floating" name="Roam" size={76} ring={false} />
+            <MascotAvatar animal="bengal" variant="full" shape="floating" name="Roam" size={76} ring={false} />
             <span>Roam</span>
           </div>
           <div className="rn-cast-item">
-            <MascotAvatar animal="iggy" artStyle="cel" variant="full" pose="sit" shape="floating" name="Iggy" size={76} ring={false} />
+            <MascotAvatar animal="iggy" variant="full" shape="floating" name="Iggy" size={76} ring={false} />
             <span>Iggy</span>
           </div>
         </div>

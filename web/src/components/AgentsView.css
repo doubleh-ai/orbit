@@ -43,7 +43,6 @@
   font-size: 13px;
   line-height: 1.6;
 }
-.assistant-profile .seat-drawer { border: 0; padding: 0; }
 .assistant-profile .assistant-setting {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 46%;

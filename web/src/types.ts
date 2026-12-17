@@ -299,6 +299,7 @@ export interface Followup {
   description?: Bi; note?: string; summary_only?: boolean; notice_id?: number;
   choices: { value: string; label: Bi }[];
   message_id?: number;
+  can_discard?: boolean;
   updated_at?: number;
   cabin?: Cabin;
   mode?: Message["mode"];
@@ -522,7 +523,11 @@ export interface RouteMapData {
 }
 export interface BookingLink { id: number; token: string; title: Bi; duration_min: number; peer_tz: string; target_date: string }
 export interface IcsSub { id: number; label: string; url: string; last_synced_at: number; imported_count: number }
-export interface LedgerEntry { id: number; agent_slug: string; model: string; mode: string; prompt_tokens: number; completion_tokens: number; cost_cny: number; summary: string; created_at: number }
+export interface LedgerEntry {
+  id: number; agent_slug: string; model: string; mode: string; prompt_tokens: number; completion_tokens: number;
+  cost_cny: number; summary: string; created_at: number;
+  requested_model?: string; model_source?: "" | "reported" | "requested"; model_route?: "" | "vision" | "fallback";
+}
 export interface NotifLog {
   id: number; provider: string; title: string; status: string; detail: string; created_at: number;
   attempts?: number | null; device_label?: string | null;
@@ -569,6 +574,7 @@ export interface ChatAttachment {
 export type ChatEngineMode = "live_gateway" | "local_planner" | "circuit_open" | "gateway_error";
 export interface ChatEngineMeta {
   mode: ChatEngineMode; provider: string; label: Bi;
+  model_origin?: "ops" | "environment" | "default";
   model?: string; vision_capable?: boolean; reason?: string;
   model_source?: "reported" | "requested";
 }
@@ -596,7 +602,9 @@ export interface MeetingOffer {
 
 export interface Message {
   id: number; mode: "router" | "direct" | "roundtable"; sender: "user" | "agent"; speaker: string;
-  speaker_name: Bi; content: Bi; action: ChatAction | null; action_state: "" | "applied" | "undone";
+  speaker_name: Bi; content: Bi; action: ChatAction | null; action_state: "" | "applied" | "undone" | "dismissed";
+  can_discard?: boolean;
+  user_message_id?: number;
   schedule_retry?: { date: string; start: string; until: string; duration: number; timezone: string; version: number; scheduled: boolean };
   action_results?: ChatActionResult[];
   attachments?: ChatAttachment[];

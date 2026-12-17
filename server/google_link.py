@@ -3,7 +3,6 @@ import base64
 import hashlib
 import hmac
 import json
-import os
 import secrets
 import time
 from contextvars import ContextVar
@@ -18,7 +17,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import config
+from . import config, integration_settings
 from .db import get_db
 
 # Only the current authenticated request can use a session-only snapshot.
@@ -131,7 +130,7 @@ def expire(db, uid=None):
 
 
 def env(key):
-    return os.getenv("ORBIT_GOOGLE_" + key, "").strip()
+    return integration_settings.value("ORBIT_GOOGLE_" + key)
 
 
 def callback_issues():
@@ -187,8 +186,12 @@ def picker_issues():
     return issues
 
 
+def enabled():
+    return integration_settings.value("ORBIT_GOOGLE_ENABLED", "1") == "1"
+
+
 def ready():
-    return not callback_issues() and not token_key_issues()
+    return enabled() and not callback_issues() and not token_key_issues()
 
 
 def seal(value, demo):
@@ -391,6 +394,8 @@ def session_active(db, ctx):
 
 
 def checked(db, ctx, kind, generation=None):
+    if not enabled():
+        raise HTTPException(503, "google_unconfigured")
     row = db.execute("SELECT * FROM google_grants WHERE uid=? AND kind=?",
                      (ctx["user"]["id"], kind)).fetchone()
     if (not row or row["paused"] or (row["until"] and row["until"] <= now())
@@ -409,6 +414,8 @@ class GoogleUnavailable(HTTPException):
 
 
 def request(method, url, *, limit=2_000_000, empty_object_on_204=False, **kwargs):
+    if not enabled() and url != REVOKE:
+        raise HTTPException(503, "google_unconfigured")
     # Only internal constants and percent-encoded resource names reach this helper.
     try:
         with httpx.stream(method, url, timeout=12, follow_redirects=False, **kwargs) as resp:
@@ -619,7 +626,7 @@ def status(ctx):
                            "until": row["until"], "session": bool(row["session_hash"]),
                            "revision": digest(row["generation"])[:24]})
     return {"configured": ready() and not config.demo_enabled(), "demo": config.demo_enabled(),
-            "email": email, "grants": grants, "picker": not picker_issues(), "access_revision": revision}
+            "email": email, "grants": grants, "picker": enabled() and not picker_issues(), "access_revision": revision}
 
 
 def install(app, auth):
@@ -747,6 +754,8 @@ def install(app, auth):
                 raise HTTPException(403, "google_identity")
             with get_db() as db:
                 db.execute("BEGIN IMMEDIATE")
+                if not ready():
+                    raise HTTPException(503, "google_unconfigured")
                 if row["expires"] <= now():
                     raise HTTPException(403, "google_state")
                 if (not session_active(db, ctx) or (row["until"] and row["until"] <= now())

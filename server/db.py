@@ -300,6 +300,9 @@ CREATE TABLE IF NOT EXISTS llm_ledger (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   agent_slug TEXT NOT NULL,
   model TEXT NOT NULL,
+  requested_model TEXT NOT NULL DEFAULT '',
+  model_source TEXT NOT NULL DEFAULT '',
+  model_route TEXT NOT NULL DEFAULT '',
   mode TEXT NOT NULL DEFAULT 'router',
   prompt_tokens INTEGER NOT NULL DEFAULT 0,
   completion_tokens INTEGER NOT NULL DEFAULT 0,
@@ -1061,6 +1064,9 @@ def init_db() -> None:
         _ensure_column(db, "agent_messages", "applied_refs_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(db, "agent_messages", "attachments_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(db, "agent_messages", "meta_json", "TEXT NOT NULL DEFAULT '{}'")
+        # Existing rows only have a display name. Never infer upstream confirmation from it.
+        for column in ("requested_model", "model_source", "model_route"):
+            _ensure_column(db, "llm_ledger", column, "TEXT NOT NULL DEFAULT ''")
         _ensure_column(db, "triage_items", "wake_at", "INTEGER")
         _care_schema(db)
         db.execute("CREATE INDEX IF NOT EXISTS triage_user_kind ON triage_items(user_id,kind,status)")

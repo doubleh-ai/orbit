@@ -77,7 +77,10 @@ def verify(context, origin, width):
     page.wait_for_selector(".trips-stage")
     page.locator(".perch-stage").first.click()
     composer.fill("我到京都了，机场快线 1200 日元，提醒我一小时后联系 Lin，别发到群里。")
-    page.locator(".dock-send-circle").click()
+    # Composer state can clear before the request finishes on phones.
+    with page.expect_response("**/api/chat/stream") as reply:
+        page.locator(".dock-send-circle").click()
+    assert reply.value.ok
     expect(page.locator(".dock-stop-btn")).to_be_hidden()
     expect(composer).to_have_value("")
     page.goto(origin + "/#triage")
@@ -107,7 +110,7 @@ def verify(context, origin, width):
     if width < 500:
         page.route("**/api/state*", omit_window)
     page.reload()
-    page.locator(".today-follow").filter(has_text="等你核对聊天提案").first.locator("button").click()
+    page.locator(f'.today-follow[data-plan-id="{proposal["id"]}"]').get_by_role("button", name="查看原请求").click()
     expect(page.locator(f'[data-message-id="{proposal["id"]}"] .orbit-plan-card[data-state=pending]')).to_be_visible()
     page.unroute("**/api/state*")
     print(width, "reopened original chat proposal OK", flush=True)

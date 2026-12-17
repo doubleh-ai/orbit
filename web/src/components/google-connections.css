@@ -11,6 +11,9 @@
 }
 .orbit-google :is(.og-nav button,.og-mail) { font-size: 13px; line-height: 1.45; }
 .orbit-google .og-summary { padding: 0; width: 100%; }
+.orbit-google .og-summary:disabled { color: var(--text2); cursor: default; opacity: 1; }
+.orbit-google .og-summary:disabled :is(svg,small) { color: inherit; }
+.orbit-google:has(.og-summary:disabled) { background: var(--bg2); box-shadow: none; }
 .orbit-google .og-summary span { flex: 1; }
 .orbit-google svg { flex: none; color: var(--accent); }
 .orbit-google small { display: block; color: var(--text2); }

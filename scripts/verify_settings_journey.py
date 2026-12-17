@@ -66,6 +66,9 @@ def verify(page, base, lang):
     expect(gear.nth(1)).to_have_attribute("aria-selected", "true")
     visible_controls(gear)
     capture(page, label, "assistant")
+    expect(page.locator(".companion-edition,.seat-drawer")).to_have_count(0)
+    expect(page.locator(".assistant-profile .assistant-setting")).to_have_count(1)
+    expect(page.locator(".seat-portrait")).to_have_count(1 if zh else 0)
     agent_path = f"/api/agents/{agent()['id']}"
     gear.nth(1).press("ArrowLeft")
     expect(gear.first).to_be_focused()
@@ -96,23 +99,18 @@ def verify(page, base, lang):
         apply.click()
         expect(picker).to_be_hidden()
         assert agent()["animal_id"] == chosen
-        edition = page.locator(".companion-edition .seg button")
-        edition.first.press("ArrowRight")
-        expect(edition.last).to_be_focused()
-        expect(edition.first).to_have_attribute("aria-selected", "true")
-        edition.last.press("Enter")
-        page.locator(".seat-toggle").click()
-        animals = page.locator(".seat-drawer .animal")
-        selected = page.locator('.seat-drawer .animal[aria-selected="true"]')
-        selected.press("ArrowLeft")
-        target = page.locator(".seat-drawer .animal:focus")
-        assert target.locator("[data-animal]").get_attribute("data-animal") == initial
+        # Arrow navigation is preview-only. A separate apply is required.
+        page.locator(".seat-portrait").press("Enter")
+        expect(current).to_be_focused()
+        current.press("ArrowLeft")
+        expect(current).to_be_focused()
+        expect(current.locator("[data-animal]")).to_have_attribute("data-animal", initial)
         assert agent()["animal_id"] == chosen
-        target.press("Space")
-        expect(selected.locator("[data-animal]")).to_have_attribute("data-animal", initial)
-        assert agent()["animal_id"] == initial and animals.count() > 1
-        inspect("classic", page.locator(".assistant-profile"))
-        edition.first.click()
+        apply.press("Space")
+        expect(picker).to_be_hidden()
+        expect(page.locator(".seat-portrait .story-avatar")).to_have_attribute("data-animal", initial)
+        assert agent()["animal_id"] == initial and agent()["gear"] == "shadow"
+        inspect("illustration", page.locator(".assistant-profile"))
     tabs.first.press("ArrowRight")
     expect(tabs.nth(1)).to_have_attribute("aria-selected", "true")
     channels = page.locator(".channels-card")

@@ -1,23 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Briefcase, Eye, EyeOff, Sparkles, X } from "lucide-react";
 import { api, ApiError, setCsrf } from "../api";
-import { useCompanionEdition } from "../companionEdition";
 import { isTemporaryDevice, setTemporaryDevice } from "../devicePrivacy";
 import { CURRENT_VERSION } from "../releaseVersion";
 import type { Locale, Skin, Theme, UserInfo } from "../types";
-import type { CompanionPose } from "../vendor/dh-companion/types";
 import { CompanionThumbnail, MascotAvatar } from "./MascotAvatar";
 import { ReleaseNotesModal } from "./DeferredReleases";
 import { OrbitMark } from "./Icons";
 import "../styles/login.css";
 
 const PORTRAITS = ["devon", "bluegold", "cheetahcub", "bengal", "iggy", "aby"];
-
-const POSES: { id: Exclude<CompanionPose, "auto">; key: string }[] = [
-  { id: "sit", key: "poseSit" },
-  { id: "work", key: "poseWork" },
-  { id: "rest", key: "poseRest" },
-];
 
 interface Props {
   t: (key: string, vars?: Record<string, string | number>) => string;
@@ -43,7 +35,6 @@ export function LoginView({ t, locale, theme, skin, toggleLang, toggleTheme, tog
   const [buildRev, setBuildRev] = useState("");
   const [releasesOpen, setReleasesOpen] = useState(false);
   const [heroIdx, setHeroIdx] = useState(0);
-  const [pose, setPose] = useState<Exclude<CompanionPose, "auto">>("sit");
   const [celebrating, setCelebrating] = useState(false);
   const celebrateTimer = useRef<number>(0);
   const pwdRef = useRef<HTMLInputElement | null>(null);
@@ -148,9 +139,7 @@ export function LoginView({ t, locale, theme, skin, toggleLang, toggleTheme, tog
     }
   }
 
-  const edition = useCompanionEdition();
   const hero = PORTRAITS[heroIdx];
-  const heroStatus = celebrating ? "celebrate" : pose === "work" ? "working" : pose === "rest" ? "resting" : "idle";
 
   return (
     <div className="login-shell" data-skin={skin}>
@@ -333,10 +322,10 @@ export function LoginView({ t, locale, theme, skin, toggleLang, toggleTheme, tog
           </section>
           {skin !== "minimal" && <aside className="login-companion-pane">
             <span className="login-companion-ring" aria-hidden="true" />
-            <button type="button" className="login-greeting-pet" data-edition={edition} data-celebrate={celebrating} onClick={triggerPet} aria-label={`Navi · ${t("posePet")}`}>
-              <MascotAvatar animal="devon" artStyle="cel" variant="full" pose="sit" shape="floating" motionMode="daily"
+            <button type="button" className="login-greeting-pet" data-edition="story" data-celebrate={celebrating} onClick={triggerPet} aria-label={`Navi · ${t("posePet")}`}>
+              <MascotAvatar animal="devon" variant="full" shape="floating" motionMode="daily"
                 status={celebrating ? "celebrate" : "idle"} ring={false} size={190} name="Navi" />
-              {edition === "story" && celebrating && <Sparkles aria-hidden="true" className="login-pet-spark" size={20} />}
+              {celebrating && <Sparkles aria-hidden="true" className="login-pet-spark" size={20} />}
             </button>
             <p className="login-companion-greeting">{t("loginHelloNavi")}</p>
             <button type="button" className="login-meet-crew" onClick={() => crewDialogRef.current?.showModal()} aria-haspopup="dialog">
@@ -361,18 +350,13 @@ export function LoginView({ t, locale, theme, skin, toggleLang, toggleTheme, tog
           <button type="button" className="login-crew-close" aria-label={t("close")} onClick={() => crewDialogRef.current?.close()}><X size={17} /></button>
         </div>
         <div className="login-crew-display">
-          <button type="button" className="login-crew-pet" data-edition={edition} data-celebrate={celebrating} onClick={triggerPet} aria-label={`${t(`loginAnimal_${hero}`)} · ${t("posePet")}`}>
-            <MascotAvatar key={hero} animal={hero} artStyle="cel" variant="full" pose={pose} shape="floating" engine="rig"
-              status={heroStatus} ring={false} size={160} name="Navi" />
-            {edition === "story" && celebrating && <Sparkles aria-hidden="true" className="login-pet-spark" size={20} />}
+          <button type="button" className="login-crew-pet" data-edition="story" data-celebrate={celebrating} onClick={triggerPet} aria-label={`${t(`loginAnimal_${hero}`)} · ${t("posePet")}`}>
+            <MascotAvatar key={hero} animal={hero} variant="full" shape="floating"
+              status={celebrating ? "celebrate" : "idle"} ring={false} size={160} name="Navi" />
+            {celebrating && <Sparkles aria-hidden="true" className="login-pet-spark" size={20} />}
           </button>
           <div className="login-crew-identity"><strong>Navi</strong><span>{t(`loginAnimal_${hero}`)}</span></div>
         </div>
-        {edition === "classic" && <div className="login-pose-bar" role="group" aria-label={t("crewPetHint")}>
-          {POSES.map((p) => <button key={p.id} type="button" className={pose === p.id ? "login-pose-btn is-on" : "login-pose-btn"}
-            aria-pressed={pose === p.id} onClick={() => setPose(p.id)}>{t(p.key)}</button>)}
-          <button type="button" className="login-pose-btn is-pet" onClick={triggerPet}><Sparkles size={13} aria-hidden="true" /> {t("posePet")}</button>
-        </div>}
         <div className="login-cast" role="group" aria-label={t("crewStandby")}>
           {PORTRAITS.map((animal, idx) => <button key={animal} type="button" aria-pressed={heroIdx === idx} className="login-cast-btn"
             data-active={heroIdx === idx} title={t(`loginAnimal_${animal}`)} onClick={() => setHeroIdx(idx)}>

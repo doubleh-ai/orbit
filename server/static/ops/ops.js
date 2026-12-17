@@ -3,6 +3,62 @@
     zh: {
       loading: "正在载入…",
       systemSummary: "系统概览",
+      integrations: "外部服务",
+      servicesInfo: "密钥只可替换，留空保留。先保存变更，再检查服务器连通性。",
+      servicesDemo: "演示环境只读，无法输入凭据或发起检查。",
+      servicesLocked: "当前只读。请在服务端设置独立的 ORBIT_INTEGRATIONS_KEY，并使用运维凭据登录。",
+      servicesFailed: "暂时无法读取外部服务配置，请检查运维权限并刷新。",
+      servicesDiscard: "有未保存的更改，确定放弃吗？",
+      serviceConfigured: "配置齐全",
+      serviceMissing: "配置未齐",
+      googleConfigured: "OAuth 已配置",
+      googleMissing: "OAuth 未配齐",
+      serviceEnabled: "已启用",
+      serviceDisabled: "未启用",
+      serviceSet: "已设置，留空保留",
+      serviceUnset: "未设置",
+      googleVerify: "仅检查服务器能否连接 Google。请在工作台授权后，分别验证日历、表格和邮件。",
+      googleWebClient: "Web 客户端",
+      importClient: "导入客户端 JSON",
+      importedClient: "已填入 Web 客户端，请核对回调地址后保存。",
+      invalidClient: "请使用 Google Cloud 下载的 Web 客户端 JSON。",
+      redirectUri: "Orbit 回调地址",
+      invalidCallback: "请填写已在 Google 登记的 Orbit 回调地址，路径为 /api/google/callback。",
+      tokenReady: "已设置 Google 令牌加密密钥。",
+      generateToken: "保存时首次生成 Google 令牌加密密钥",
+      googlePicker: "Google 文件选择器",
+      pickerKey: "Picker 专用 API 密钥",
+      pickerApp: "项目编号（App ID）",
+      googleEnable: "启用 Google 接入",
+      voiceTitle: "OpenAI 在线语音",
+      voiceVerify: "仅检查实时语音和转写模型的访问权限，不发起通话。请在工作台试通话，核对收音与播放。",
+      voiceSeconds: "每次通话秒数（30–600）",
+      voiceTurns: "每次对话轮数（1–24）",
+      voiceEnable: "启用在线语音",
+      probeService: "检查连接",
+      googleSave: "保存 Google",
+      voiceSave: "保存语音",
+      serviceSaving: "保存中…",
+      serviceChecking: "检查中…",
+      serviceUnchecked: "尚未检查连接",
+      servicePassed: "连接正常",
+      serviceFailed: "连接检查未通过",
+      serviceToken: "令牌",
+      serviceIdentity: "身份",
+      serviceCalendar: "日历",
+      serviceDrive: "云端硬盘",
+      serviceGmail: "邮件",
+      serviceSheets: "表格",
+      serviceModel: "实时语音",
+      serviceTranscription: "转写",
+      integrationUpdate: "更新外部服务配置",
+      integrationCheck: "检查外部服务连接",
+      integrationInvalid: "配置有误，请核对凭据、回调地址和启用条件。",
+      integrationLocked: "配置已锁定，请刷新状态并核对运维权限。",
+      integrationInUse: "当前配置仍在使用中，请先处理已有连接。",
+      integrationNotReady: "请先补全并保存配置。",
+      integrationBusy: "另一次操作正在进行，请稍后重试。",
+      integrationUnavailable: "操作失败，请刷新确认服务状态。",
       maxUses: "最多使用次数",
       expiryDays: "有效天数",
       inviteUsed: "已用完",
@@ -116,6 +172,62 @@
     en: {
       loading: "Loading…",
       systemSummary: "System summary",
+      integrations: "External services",
+      servicesInfo: "Leave credentials blank to keep them. Save changes before checking server connectivity.",
+      servicesDemo: "Read-only demo. Credential entry and service checks are disabled.",
+      servicesLocked: "Read only. Configure a separate ORBIT_INTEGRATIONS_KEY on the server and sign in with Ops credentials.",
+      servicesFailed: "Cannot load external services. Check Ops access and refresh.",
+      servicesDiscard: "Discard unsaved changes?",
+      serviceConfigured: "Configured",
+      serviceMissing: "Incomplete",
+      googleConfigured: "OAuth configured",
+      googleMissing: "OAuth incomplete",
+      serviceEnabled: "Enabled",
+      serviceDisabled: "Off",
+      serviceSet: "Set · leave blank to keep",
+      serviceUnset: "Not set",
+      googleVerify: "Checks server connectivity only. Authorize Google in the workspace and verify Calendar, Sheets and Gmail there.",
+      googleWebClient: "Web client",
+      importClient: "Import client JSON",
+      importedClient: "Web client loaded. Review the callback URL before saving.",
+      invalidClient: "Use the web client JSON downloaded from Google Cloud.",
+      redirectUri: "Orbit callback URL",
+      invalidCallback: "Use the registered Orbit callback URL ending in /api/google/callback.",
+      tokenReady: "Google token encryption key is set.",
+      generateToken: "Generate the initial Google token encryption key on save",
+      googlePicker: "Google Picker",
+      pickerKey: "Picker API key",
+      pickerApp: "Project number (App ID)",
+      googleEnable: "Enable Google integration",
+      voiceTitle: "OpenAI voice",
+      voiceVerify: "Checks access to the realtime and transcription models without starting a call. Test the microphone and playback in the workspace.",
+      voiceSeconds: "Seconds per call (30–600)",
+      voiceTurns: "Turns per call (1–24)",
+      voiceEnable: "Enable voice",
+      probeService: "Check connection",
+      googleSave: "Save Google",
+      voiceSave: "Save voice",
+      serviceSaving: "Saving…",
+      serviceChecking: "Checking…",
+      serviceUnchecked: "Connection not checked",
+      servicePassed: "Connected",
+      serviceFailed: "Check failed",
+      serviceToken: "Token",
+      serviceIdentity: "Identity",
+      serviceCalendar: "Calendar",
+      serviceDrive: "Drive",
+      serviceGmail: "Gmail",
+      serviceSheets: "Sheets",
+      serviceModel: "Realtime voice",
+      serviceTranscription: "Transcription",
+      integrationUpdate: "Update external service",
+      integrationCheck: "Check external service",
+      integrationInvalid: "Check credentials, callback and required settings.",
+      integrationLocked: "Configuration locked. Refresh and check Ops access.",
+      integrationInUse: "Configuration in use. Review existing connections first.",
+      integrationNotReady: "Complete and save the configuration first.",
+      integrationBusy: "An operation is in progress. Try again shortly.",
+      integrationUnavailable: "Operation failed. Refresh to confirm the service state.",
       maxUses: "Maximum uses",
       expiryDays: "Days until expiry",
       inviteUsed: "Used up",
@@ -229,6 +341,8 @@
   };
 
   const auditActions = {
+    integration_update: "integrationUpdate",
+    integration_check: "integrationCheck",
     llm_config_update: "opsAuditLlmConfig",
     llm_test: "opsAuditLlmTest",
     registration_mode_update: "opsAuditRegistration",
@@ -312,6 +426,7 @@
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       credentials: "same-origin",
+      ...(path.startsWith("./integrations") ? { cache: "no-store", redirect: "error" } : {}),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
@@ -395,6 +510,7 @@
   }
 
   function auditDetail(entry) {
+    if (entry.action === "integration_check") return t(entry.detail === "ok" ? "servicePassed" : "serviceFailed");
     if (entry.action === "registration_mode_update") return modeLabel(entry.detail);
     if (entry.action === "snapshot_create" && entry.detail) return fmtBytes(Number(entry.detail));
     const key = auditDetails[entry.detail];
@@ -413,11 +529,16 @@
       const badge = el("span", "badge", key ? t(key) : entry.action);
       badge.title = entry.action;
       action.append(badge);
+      let target = entry.target || "—";
+      if (entry.action === "integration_update" || entry.action === "integration_check") {
+        if (target === "voice") target = t("voiceTitle");
+        if (target === "google") target = "Google Workspace";
+      }
       row.append(
         ledgerCell("opsEntryTime", fmtDateTime(entry.created_at), "tnum"),
         action,
         ledgerCell("opsAuditActor", entry.actor || "—"),
-        ledgerCell("opsAuditTarget", entry.target || "—", "tnum"),
+        ledgerCell("opsAuditTarget", target, "tnum"),
         ledgerCell("opsAuditDetail", auditDetail(entry), "muted"),
       );
       return row;
@@ -450,6 +571,7 @@
 
   function render() {
     applyI18n();
+    renderServices();
     renderSnapshots();
     renderAudit();
     if (!state) return;
@@ -648,8 +770,320 @@
     render();
   }
 
+  const serviceChecks = {
+    google: ["token", "identity", "calendar", "drive", "gmail", "sheets"],
+    voice: ["model", "transcription"],
+  };
+  const serviceNames = Object.keys(serviceChecks);
+  const serviceErrors = {
+    integration_invalid: "integrationInvalid",
+    integration_locked: "integrationLocked",
+    integration_in_use: "integrationInUse",
+    integration_not_ready: "integrationNotReady",
+    integration_busy: "integrationBusy",
+  };
+  let services = null;
+  let serviceBusy = "";
+  let servicePage = 0;
+
+  const editable = () => services?.editable === true && services.demo === false;
+  const credentialFields = (name) => $(name + "Fields").querySelectorAll("[data-key]");
+
+  function serviceMessage(name, key, error = false) {
+    const message = $(name + "Message");
+    message.hidden = !key;
+    message.dataset.i18n = key || "";
+    message.textContent = key ? t(key) : "";
+    message.toggleAttribute("data-error", error);
+  }
+
+  function resetService(name) {
+    const saved = services?.[name];
+    $(name + "Enabled").checked = saved?.enabled === true;
+    credentialFields(name).forEach((input) => { input.value = ""; });
+    if (name === "google") {
+      $("googleJson").value = "";
+      $("redirectUri").value = saved?.redirect_uri || "";
+      $("generateTokenKey").checked = false;
+    } else {
+      $("voiceSeconds").value = saved?.seconds ?? "";
+      $("voiceTurns").value = saved?.turns ?? "";
+    }
+    serviceMessage(name);
+  }
+
+  // Credentials only live in masked input fields until this service is submitted.
+  function changes(name) {
+    const saved = services[name];
+    const patch = {};
+    const enabled = $(name + "Enabled").checked;
+    if (enabled !== saved.enabled) patch.enabled = enabled;
+    credentialFields(name).forEach((input) => {
+      if (input.value.trim()) patch[input.dataset.key] = input.value.trim();
+    });
+    if (name === "google") {
+      const uri = $("redirectUri").value.trim();
+      if (uri && uri !== saved.redirect_uri) patch.redirect_uri = uri;
+      if (!saved.token_key_set && $("generateTokenKey").checked) patch.generate_token_key = true;
+    } else {
+      const seconds = $("voiceSeconds").valueAsNumber;
+      const turns = $("voiceTurns").valueAsNumber;
+      if (seconds !== saved.seconds) patch.seconds = seconds;
+      if (turns !== saved.turns) patch.turns = turns;
+    }
+    return patch;
+  }
+
+  const dirty = (name) => editable() && Object.keys(changes(name)).length > 0;
+
+  function serviceButtons(name) {
+    const locked = !editable() || !!serviceBusy;
+    const modified = dirty(name);
+    $(name + "Fields").disabled = locked;
+    $(name + "Save").disabled = locked || !modified;
+    $(name + "Probe").disabled = locked || modified;
+  }
+
+  function renderCheck(name) {
+    const check = services.checks?.[name];
+    const panel = $(name + "Check");
+    if (!check) {
+      panel.textContent = t("serviceUnchecked");
+      return;
+    }
+    const heading = el("div", "sec-hd");
+    const result = el("strong", null, t(check.ok ? "servicePassed" : "serviceFailed"));
+    result.dataset.ok = String(check.ok);
+    heading.append(result, el("span", "muted small", fmtDateTime(check.at * 1000)));
+    const items = el("div", "row-gap wrap");
+    for (const key of serviceChecks[name]) {
+      const ok = check.items?.[key];
+      const label = t("service" + key[0].toUpperCase() + key.slice(1));
+      const item = el("span", "check-item", label);
+      item.setAttribute("role", "img");
+      item.title = label + " · " + t(ok == null ? "serviceUnchecked" : ok ? "servicePassed" : "serviceFailed");
+      item.setAttribute("aria-label", item.title);
+      const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      icon.setAttribute("viewBox", "0 0 16 16");
+      const path = document.createElementNS(icon.namespaceURI, "path");
+      path.setAttribute("d", ok == null ? "M3 8h10" : ok ? "M2 8l4 4 8-8" : "M3 3l10 10M13 3L3 13");
+      icon.append(path);
+      item.prepend(icon);
+      if (ok != null) item.dataset.ok = String(ok);
+      items.append(item);
+    }
+    panel.replaceChildren(heading, items);
+  }
+
+  function renderServices() {
+    if ($("integrationsPanel").hidden) return;
+    const info = $("integrationInfo");
+    info.toggleAttribute("data-warn", !editable() && !serviceBusy);
+    $("serviceCards").hidden = !services;
+    $("refreshServices").disabled = !!serviceBusy;
+    if (!services) {
+      info.textContent = t(serviceBusy ? "loading" : "servicesFailed");
+      return;
+    }
+    info.textContent = t(services.demo ? "servicesDemo" : editable() ? "servicesInfo" : "servicesLocked");
+    $("redirectUri").placeholder = expectedCallback() || "https://…/api/google/callback";
+    $("tokenReady").hidden = !services.google.token_key_set;
+    $("generateToken").hidden = !!services.google.token_key_set;
+    $("pickerState").textContent = t(services.google.picker_ready ? "serviceConfigured" : "serviceMissing");
+    for (const name of serviceNames) {
+      const saved = services[name];
+      const configLabel = (name === "google" ? "google" : "service") + (saved.configured ? "Configured" : "Missing");
+      $(name + "State").replaceChildren(
+        el("span", saved.configured ? "badge ok" : "badge warn", t(configLabel)),
+        el("span", saved.enabled ? "badge ok" : "badge", t(saved.enabled ? "serviceEnabled" : "serviceDisabled")),
+      );
+      credentialFields(name).forEach((input) => {
+        input.placeholder = t(saved[input.dataset.key + "_set"] ? "serviceSet" : "serviceUnset");
+      });
+      renderCheck(name);
+      serviceButtons(name);
+    }
+  }
+
+  function clearServices() {
+    servicePage++;
+    services = null;
+    serviceBusy = "";
+    for (const name of serviceNames) {
+      resetService(name);
+      serviceButtons(name);
+    }
+    $("serviceCards").hidden = true;
+  }
+
+  async function loadServices() {
+    if (serviceBusy || (serviceNames.some(dirty) && !confirm(t("servicesDiscard")))) return;
+    clearServices();
+    const page = servicePage;
+    serviceBusy = "load";
+    renderServices();
+    try {
+      const data = await opsFetch("./integrations");
+      if (page !== servicePage || !data?.google || !data?.voice) return;
+      services = data;
+      serviceNames.forEach(resetService);
+    } catch {
+      if (page === servicePage) services = null;
+    } finally {
+      if (page === servicePage) {
+        serviceBusy = "";
+        renderServices();
+      }
+    }
+  }
+
+  function expectedCallback() {
+    return state?.public_domain ? "https://" + state.public_domain + "/api/google/callback" : "";
+  }
+
+  function validCallback(value) {
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && (!expectedCallback() || value === expectedCallback())
+        && !url.username && !url.password && !/[?#\\\s]/.test(value) && url.pathname === "/api/google/callback";
+    } catch {
+      return false;
+    }
+  }
+
+  async function importGoogleClient() {
+    const file = $("googleJson").files[0];
+    $("googleJson").value = "";
+    if (!file || !editable() || serviceBusy) return;
+    const page = servicePage;
+    serviceBusy = "import";
+    renderServices();
+    try {
+      if (file.size > 65536) throw new Error();
+      const { web } = JSON.parse(await file.text());
+      if (page !== servicePage) return;
+      if (![web?.client_id, web?.client_secret].every((s) => typeof s === "string" && s.trim())) throw new Error();
+      const callbacks = (web.redirect_uris || []).filter((s) => typeof s === "string" && validCallback(s));
+      const current = $("redirectUri").value;
+      // Do not guess which environment a multi-origin client belongs to.
+      $("redirectUri").value = callbacks.includes(current) ? current : callbacks.length === 1 ? callbacks[0] : "";
+      for (const key of ["client_id", "client_secret"]) {
+        $("googleFields").querySelector('[data-key="' + key + '"]').value = web[key].trim();
+      }
+      serviceMessage("google", $("redirectUri").value ? "importedClient" : "invalidCallback");
+    } catch {
+      if (page === servicePage) serviceMessage("google", "invalidClient", true);
+    } finally {
+      if (page === servicePage) {
+        serviceBusy = "";
+        renderServices();
+      }
+    }
+  }
+
+  async function runService(name, save) {
+    if (!editable() || serviceBusy) return;
+    const patch = save ? changes(name) : null;
+    if (save ? !Object.keys(patch).length : dirty(name)) return;
+    if (save && name === "google" && (patch.redirect_uri || patch.enabled || patch.client_id)
+        && !validCallback($("redirectUri").value)) {
+      serviceMessage(name, "invalidCallback", true);
+      $("redirectUri").focus();
+      return;
+    }
+    if (save && name === "voice" && (!$("voiceSeconds").reportValidity() || !$("voiceTurns").reportValidity())) return;
+    if (save && patch.enabled) {
+      const needed = name === "google" ? ["client_id", "client_secret"] : ["api_key"];
+      const missing = needed.find((key) => !services[name][key + "_set"] && !patch[key]);
+      const needToken = name === "google" && !services.google.token_key_set && !patch.generate_token_key;
+      if (missing || needToken) {
+        const field = missing ? $(name + "Fields").querySelector('[data-key="' + missing + '"]') : $("generateTokenKey");
+        serviceMessage(name, "integrationNotReady", true);
+        field.focus();
+        return;
+      }
+    }
+    const page = servicePage;
+    const other = name === "google" ? "voice" : "google";
+    const keepOther = dirty(other);
+    serviceBusy = name;
+    serviceMessage(name, save ? "serviceSaving" : "serviceChecking");
+    renderServices();
+    try {
+      const data = save
+        ? await opsFetch("./integrations", "PATCH", { [name]: patch })
+        : await opsFetch("./integrations/check", "POST", { service: name });
+      if (page !== servicePage) return;
+      if (!data?.google || !data?.voice) throw new Error();
+      services = data;
+      resetService(name);
+      if (!keepOther || !editable()) resetService(other);
+      if (save) serviceMessage(name, "saved");
+      void refreshAudit().catch(() => { auditUnavailable = true; renderAudit(); });
+    } catch (error) {
+      if (page !== servicePage) return;
+      // Never show a raw validation error, which could contain submitted values.
+      const key = Object.hasOwn(serviceErrors, error.message) ? serviceErrors[error.message] : "integrationUnavailable";
+      if (save) resetService(name);
+      serviceMessage(name, key, true);
+    } finally {
+      if (page === servicePage) {
+        serviceBusy = "";
+        renderServices();
+        if (!save && $(name + "Message").hidden) {
+          const result = $(name + "Check");
+          if (result.getBoundingClientRect().top < document.querySelector(".topbar").getBoundingClientRect().bottom) {
+            result.scrollIntoView({ block: "center" });
+          }
+        }
+      }
+    }
+  }
+
+  function setupServices() {
+    function navigate() {
+      const show = location.hash === "#integrations";
+      if (show === !$("integrationsPanel").hidden) return;
+      if (!show && !serviceBusy && serviceNames.some(dirty) && !confirm(t("servicesDiscard"))) {
+        location.hash = "integrations";
+        return;
+      }
+      $("overviewPanel").hidden = show;
+      $("integrationsPanel").hidden = !show;
+      for (const name of ["overview", "integrations"]) {
+        const btn = $(name + "Btn");
+        btn.dataset.on = String(name === (show ? "integrations" : "overview"));
+        btn.setAttribute("aria-pressed", btn.dataset.on);
+      }
+      if (show) void loadServices();
+      else clearServices();
+    }
+    $("integrationsBtn").onclick = () => { location.hash = "integrations"; };
+    $("overviewBtn").onclick = () => { location.hash = "overview"; };
+    $("refreshServices").onclick = () => void loadServices();
+    $("importClient").onclick = () => {
+      if (editable() && !serviceBusy) $("googleJson").click();
+    };
+    $("googleJson").onchange = importGoogleClient;
+    for (const name of serviceNames) {
+      $(name + "Fields").oninput = () => {
+        serviceMessage(name);
+        serviceButtons(name);
+      };
+      $(name + "Save").onclick = () => void runService(name, true);
+      $(name + "Probe").onclick = () => void runService(name, false);
+    }
+    window.addEventListener("hashchange", navigate);
+    window.addEventListener("pagehide", clearServices);
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted && !$("integrationsPanel").hidden) void loadServices();
+    });
+    navigate();
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     applyI18n();
+    setupServices();
     $("langBtn").addEventListener("click", () => {
       locale = locale === "zh" ? "en" : "zh";
       localStorage.setItem("orbit.ops.locale", locale);

@@ -1,12 +1,7 @@
 import { useEffect, useState, type ImgHTMLAttributes, type Ref } from "react";
 import { PawPrint } from "lucide-react";
 
-export function legacyPortrait(animal: string) {
-  const ext = animal === "schnauzer" || animal === "westie" ? "png" : "webp";
-  return "/companions/cutouts/medallion/bust_cel_" + animal + "." + ext;
-}
-
-// Keep each edition self-contained even when an individual file is missing.
+// A missing illustration can fall back to the other view of the same animal.
 export function storySources(animal: string, variant: "full" | "bust") {
   if (!/^[a-z0-9]+$/.test(animal)) return [];
   const base = "/companions/ink/" + animal + "/";
@@ -19,8 +14,6 @@ type Props = Omit<ImgHTMLAttributes<HTMLImageElement>, "src" | "onError"> & {
   imageRef?: Ref<HTMLImageElement>;
 };
 
-// A failed poster may recover through an existing full-body cutout, then the same
-// animal's portrait. Never silently show a different animal when offline.
 export function CompanionArtwork({ sources, imageRef, ...attrs }: Props) {
   const [failed, setFailed] = useState<string[]>([]);
   useEffect(() => {

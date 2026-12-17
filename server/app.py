@@ -943,6 +943,7 @@ class ChatPageContext(Body):
     project_id: int | None = Field(default=None, gt=0)
     ledger_id: int | None = Field(default=None, gt=0)
     task_id: int | None = Field(default=None, gt=0)
+    milestone_id: int | None = Field(default=None, gt=0)
     traveler: str | None = Field(default=None, min_length=1, max_length=64)
     date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     document_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
@@ -955,6 +956,7 @@ class ChatExpenseRef(Body):
 
 class ChatSend(Body):
     single_agent: bool = False
+    voice_turn: bool = Field(default=False, strict=True)
     reply_to_id: int | None = Field(default=None, ge=1)
     temporary: bool = False
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
@@ -969,6 +971,13 @@ class ChatSend(Body):
     attachment_visibility: dict[str, Literal["shared", "private"]] = Field(
         default_factory=dict, max_length=agent_brain.MAX_ATTACHMENTS_PER_MESSAGE)
     web_search: bool | None = None
+
+    def check_voice_turn(self):
+        if self.voice_turn and (
+            not self.single_agent or self.mode != "router" or self.temporary or not self.request_id
+            or self.attachment_ids or self.attachment_visibility or self.expense_ref is not None
+        ):
+            raise HTTPException(422, "Voice turns require a single assistant, a request id and spoken text only.")
 
 
 class AttachmentMetadata(Body):
@@ -1975,12 +1984,14 @@ def _state_snapshot(project_id, schedule_date, ctx, request=None):
             })
         llm_ledger_rows = [
             {"id": r["id"], "agent_slug": r["agent_slug"], "model": r["model"], "mode": r["mode"],
+             "requested_model": r["requested_model"], "model_source": r["model_source"], "model_route": r["model_route"],
              "prompt_tokens": r["prompt_tokens"], "completion_tokens": r["completion_tokens"],
              "cost_cny": r["cost_cny"], "summary": r["summary"], "created_at": r["created_at"]}
             for r in db.execute("SELECT * FROM llm_ledger WHERE user_id=? ORDER BY id DESC LIMIT 15", (uid,)).fetchall()
         ]
         notif_logs = notify.history(db, uid)
-        gw_status = llm.gateway_status(db)
+        gw_status = llm.gateway_status(db, cfg=gw_cfg)
+        gw_status["model_origin"] = gw_cfg["model_origin"]
         memories = _user_memories(db, uid)
         notification_policy = notify.policy(db, uid)
         briefing_version = _briefing_version(db, user, notification_policy)
@@ -2717,7 +2728,7 @@ def _generate_subtasks(task_id, body, ctx):
         live = llm.try_live_subtasks(db, uid, forge, title, notes, lang)
         if live:
             llm.record_usage(db, uid, "forge", live["model"], "task_breakdown", live["prompt_tokens"], live["completion_tokens"], title,
-                             requested_model=live.get("requested_model", ""))
+                             receipt=live)
     titles = live["titles"] if live else None
     source = "live" if titles else "local"
     with get_db() as db:
@@ -3363,7 +3374,7 @@ def generate_trip_packing(project_id: int, ctx=Depends(auth)):
         if live:
             llm.record_usage(db, uid, "roam", live["model"], "trip_packing",
                              live["prompt_tokens"], live["completion_tokens"], "Smart packing",
-                             requested_model=live.get("requested_model", ""))
+                             receipt=live)
         packed = [_trip_row(row, project, user["home_timezone"]) for row in _trip_packing(db, project, uid)]
     if added or live:
         bump()
@@ -3580,7 +3591,7 @@ def _parse_trip_file_or_text(
             live["prompt_tokens"],
             live["completion_tokens"],
             "Smart booking import",
-            requested_model=live.get("requested_model", ""),
+            receipt=live,
         )
     drafts = travel.distinct_booking_drafts([*(live["drafts"] if live else []), *pdf_flights])
     if pdf_flights and not live:
@@ -5122,7 +5133,7 @@ def work_weekly_report(body: WeeklyReportReq, ctx=Depends(auth)):
         if live and live.get("report"):
             llm.record_usage(db, uid, "forge", live["model"], "weekly_report",
                              live["prompt_tokens"], live["completion_tokens"], "Forge weekly report",
-                             requested_model=live.get("requested_model", ""))
+                             receipt=live)
             return {"report": live["report"], "stats": stats, "engine": llm.last_call_diagnostic()}
     if lang == "zh":
         lines = [
@@ -5272,7 +5283,7 @@ def parse_trip_expense_receipt(project_id: int, body: ReceiptParseReq, ctx=Depen
         if live and live.get("draft"):
             llm.record_usage(db, uid, "roam", live["model"], "receipt_parse",
                              live["prompt_tokens"], live["completion_tokens"], "Receipt parse",
-                             requested_model=live.get("requested_model", ""))
+                             receipt=live)
             return {"draft": live["draft"], "engine": llm.last_call_diagnostic()}
     local = travel.parse_receipt_local(body.text)
     return {"draft": local, "engine": llm.last_call_diagnostic()}
@@ -6873,7 +6884,7 @@ def parse_vault_item(body: VaultParseReq, ctx=Depends(auth)):
         if live and live.get("draft"):
             llm.record_usage(db, uid, "iggy", live["model"], "vault_parse",
                              live["prompt_tokens"], live["completion_tokens"], "Life Vault parse",
-                             requested_model=live.get("requested_model", ""))
+                             receipt=live)
             return {"draft": live["draft"], "engine": llm.last_call_diagnostic()}
     local = llm.vault_text_draft(body.text, _today(ctx["user"]))
     return {"draft": local, "engine": llm.last_call_diagnostic()}
@@ -7366,8 +7377,8 @@ def patch_agent(agent_id: int, body: AgentPatch, ctx=Depends(auth)):
         "autonomy_gear": body.autonomy_gear,
         "animal_id": body.animal_id,
         "avatar_style": body.avatar_style,
-        "primary_model": body.primary_model,
-        "fallback_model": body.fallback_model,
+        "primary_model": ops.normalize_model_id(body.primary_model) if body.primary_model is not None else None,
+        "fallback_model": ops.normalize_model_id(body.fallback_model) if body.fallback_model is not None else None,
         "monthly_budget_cny": body.monthly_budget_cny,
     }.items() if v is not None}
     if not changes:
@@ -8597,16 +8608,21 @@ def archive_chat_attachment_to_trip(att_id: str, body: ChatArchiveToTripReq, ctx
     return {"document": doc}
 
 
-def _message_row(m, db=None) -> dict:
+def _message_row(m, db) -> dict:
     action = json.loads(m["action_json"]) if m["action_json"] else None
+    meta = json.loads(m["meta_json"])
+    discarded = not action and not m["action_state"] and meta.get("discarded")
+    discardable = followups.can_discard(m, action)
+    origin = followups.plan_origin(db, m, action) if action and action.get("kind") == "structured_plan" else None
     results = []
     retry = None
     if action and action["kind"] == "structured_plan":
         retry = task_chain.retry_info(m, action)
-        results = action["results"]
+        results = action.get("results", [])
         steps = []
-        for item in action["queued"]:
-            outcome = results[item["index"]] if item["index"] < len(results) else {}
+        for item in action.get("queued", []):
+            index = item.get("index")
+            outcome = results[index] if type(index) is int and 0 <= index < len(results) else {}
             if outcome.get("status") == "skipped":
                 continue
             planned = item["action"]
@@ -8662,9 +8678,11 @@ def _message_row(m, db=None) -> dict:
     return {"id": m["id"], "mode": m["mode"], "sender": m["sender_kind"], "speaker": m["speaker_slug"],
             "speaker_name": {"zh": m["speaker_zh"], "en": m["speaker_en"]},
             "content": content,
-            "action": action, "action_state": m["action_state"], "action_results": results,
+            "action": action, "action_state": "dismissed" if discarded else m["action_state"], "action_results": results,
+            **({"can_discard": True} if action and discardable else {}),
+            **({"user_message_id": origin} if origin else {}),
             **({"schedule_retry": retry} if retry else {}),
-            "attachments": json.loads(m["attachments_json"]), "meta": json.loads(m["meta_json"])}
+            "attachments": json.loads(m["attachments_json"]), "meta": meta}
 
 
 def _say(db, uid, pid, mode, slug, zh, en, action=None, *, observe_as=None, lang="zh", meta=None) -> int:
@@ -8795,6 +8813,7 @@ class _ChatTurn:
     share_anchor: int | None = None
     edit_snapshot: followups.EditSnapshot | None = None
     declined_flight: bool = False
+    history_context: str | None = None
 
 
 @dataclass
@@ -8810,6 +8829,14 @@ class _ChatReply:
     ui_intents: list[dict] | None = None
     findings: str = ""
     meeting_offer: dict | None = None
+
+
+def _check_chat_image_sources(db, uid, turn):
+    # The source can belong to a different project than the currently open
+    # page. Check after intent resolution and again before saving the answer.
+    for prior in turn.history["recent_turns"]:
+        if prior.get("images") and not agent_brain.chat_image_message(db, uid, prior["images"]):
+            raise HTTPException(409, "Conversation access changed. Refresh the conversation.")
 
 
 def _chat_attachments(db, uid: int, ids: list[str]) -> list[dict]:
@@ -8841,6 +8868,8 @@ def _chat_page(db, uid: int, body: ChatSend, pid: int | None, domain: str) -> di
         scope.update(("traveler", "document_id", "project_id"))
     elif body.cabin == "work":
         scope.update(("task_id", "project_id"))
+        if domain == "work" and page.get("scope") == "project" and page.get("project_id"):
+            scope.add("milestone_id")
     elif body.cabin == "schedule":
         scope.add("date")
     elif body.cabin == "life":
@@ -8863,6 +8892,32 @@ def _chat_page(db, uid: int, body: ChatSend, pid: int | None, domain: str) -> di
         row = db.execute("SELECT * FROM trip_documents WHERE id=? AND project_id=?", (doc_id, pid)).fetchone()
         if row is None or not _doc_visible_to(row, uid):
             raise HTTPException(404, "document not found")
+    return page
+
+
+def _work_page_context(db, uid: int, page: dict, lang: str) -> dict:
+    """Resolve the visible project again after intent routing. Never infer it from a default project."""
+    page = dict(page)
+    selected = page.pop("milestone_id", None)
+    pid = page.get("project_id")
+    if page.get("scope") != "project" or not pid:
+        return page
+    project = db.execute(
+        "SELECT p.name_zh, p.name_en, m.role FROM projects p JOIN project_members m ON m.project_id=p.id "
+        "WHERE p.id=? AND p.domain='work' AND m.user_id=?", (pid, uid),
+    ).fetchone()
+    if not project:
+        raise HTTPException(404, "project not found")
+    locale = "en" if lang == "en" else "zh"
+    page.update(project_name=project["name_" + locale], role=project["role"],
+                can_edit_milestones=project["role"] in ROLES_WRITE)
+    if selected:
+        item = db.execute(
+            "SELECT title_zh, title_en, target_date FROM project_milestones WHERE project_id=? AND id=?",
+            (pid, selected),
+        ).fetchone()
+        if item:
+            page["milestone_filter"] = {"title": item["title_" + locale], "target_date": item["target_date"]}
     return page
 
 
@@ -8916,7 +8971,10 @@ def _prepare_chat(body: ChatSend, user: dict) -> _ChatTurn:
             if project is None:
                 raise HTTPException(404, "project not found")
             domain = project["domain"]
-        history = agent_brain.build_chat_history_window(db, uid, body.mode, lead, user["locale"])
+        history = agent_brain.build_chat_history_window(
+            db, uid, body.mode, lead, user["locale"],
+            through=body.reply_to_id if "reply_to_id" in body.model_fields_set else ...,
+        )
         page = _chat_page(db, uid, body, pid, domain)
         # Pin both references in one short read transaction, before any model call.
         if not db.in_transaction:
@@ -9067,7 +9125,11 @@ def _local_chat_tool(db, user: dict, turn: _ChatTurn) -> _ChatReply | None:
 
 
 def _grounded_reply(db, user, body, turn, seat, *, scope="") -> _ChatReply:
-    brief = agent_brain.build_grounded_briefing(db, user, turn.text, body.cabin, seat, scope=scope)
+    selected = None
+    if body.voice_turn and body.cabin == "work" and turn.domain == "work":
+        selected = turn.page.get("project_id") or body.project_id
+    brief = agent_brain.build_grounded_briefing(db, user, turn.text, body.cabin, seat, scope=scope,
+                                               work_project_id=selected)
     return _ChatReply(seat, brief["zh"], brief["en"], brief["reply_kind"], citations=brief["citations"][user["locale"]])
 
 
@@ -9444,6 +9506,10 @@ def _local_chat_replies(db, user, body, turn, intent, engine) -> list[_ChatReply
     action = None
     if tool_reply:
         action = tool_reply.action
+    elif body.voice_turn and intent == "proposal":
+        # Without a verified command or a parsed plan, a stray word must not
+        # become the title of a task merely because Work is open.
+        return [_ChatReply(turn.lead, "这句话我没听明白，可以换个说法吗？", "Could you say that another way?", "clarify")]
     elif intent == "proposal" and turn.project_id is not None and turn.lead != "scout":
         action = {"kind": "create_trip_item" if turn.domain == "trip" else "create_task",
                   "title": turn.text[:120], "project_id": turn.project_id}
@@ -9701,12 +9767,16 @@ def _trip_archive_candidates(db, pid, blobs, item_ids, *, total_attachments, rec
 def _chat_digest(body: ChatSend) -> str:
     # Store only a digest, never a second copy of the prompt or attachment names.
     fields = body.model_dump(mode="json", exclude={"request_id", "temporary"})
+    if not body.voice_turn:
+        fields.pop("voice_turn", None)
     if not body.single_agent:
         fields.pop("single_agent", None)
     if "reply_to_id" not in body.model_fields_set:
         fields.pop("reply_to_id", None)
     if body.expense_ref is None:  # Keep receipts created by earlier clients replayable.
         fields.pop("expense_ref", None)
+    if body.page_context is not None and body.page_context.milestone_id is None:
+        fields["page_context"].pop("milestone_id", None)
     encoded = json.dumps(fields, sort_keys=True)
     return hashlib.sha256(encoded.encode()).hexdigest()
 
@@ -10032,6 +10102,20 @@ def _last_created_task(db, uid, body, turn):
     return None
 
 
+def _voice_chat_authorizer(operation, table, column, database, trigger):
+    """A voice turn may save its transcript, review card, usage and request receipt only.
+
+    Keep this restriction on the turn's own short-lived connection. A later explicit
+    confirmation uses the ordinary action endpoint and checks the current permissions.
+    """
+    if operation == sqlite3.SQLITE_INSERT:
+        if table not in {"agent_messages", "llm_ledger", "chat_requests", "autopilot_runs"}:
+            return sqlite3.SQLITE_DENY
+    elif operation in (sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE) and table != "chat_jobs":
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
 def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, on_stage=None, worker_id=None) -> tuple[dict, int]:
     uid, lang = user["id"], user["locale"]
     pid, lead, text = turn.project_id, turn.lead, turn.text
@@ -10106,6 +10190,8 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
     ).strip()
 
     with get_db() as db:
+        if body.voice_turn:
+            db.set_authorizer(_voice_chat_authorizer)
         agent = db.execute("SELECT * FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
         llm.reset_call_diagnostic()
         spec = routing_usage = schedule_reference = None
@@ -10139,6 +10225,10 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             plain = mixed_arrival = stop_sharing = progress_requested = False
             previous_skill = domain_kind == "share"
             entry_request = domain_kind == "entry"
+            if domain_kind == "task_only":
+                # Only the independently verified task can pass a no-scheduling constraint.
+                read_only = held
+                explicit = {"type": "create_task", "title": spec["title"], "priority": "p3", "due_date": ""}
             chain = (task_chain.from_intent(spec, _today(user))
                      if domain_kind in ("schedule", "schedule_edit", "schedule_retry") else None)
             if chain and "correction" in chain:
@@ -10165,13 +10255,16 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
                          or entry_request or batch or focus or chain is not None or previous_skill or stop_sharing
                          or local_plan or reference_flights or history_mode
                          or archive_requested or progress_requested or read_only or reminder)
-        if not (flight_lookup or itinerary_edit or local_request or turn.attachments) and turn.domain == "trip" and pid is not None:
+        if not (flight_lookup or itinerary_edit or local_request or turn.attachments or turn.history_context) and turn.domain == "trip" and pid is not None:
             address_text = agent_brain.address_followup(db, uid, pid, body.mode, text)
             address_turn = agent_brain.explicit_trip_address(db, uid, pid, address_text, turn.page, lang)
             if address_turn is None:
                 document_turn = agent_documents.prepare_document_turn(db, user, pid, turn.page, text, lang, on_stage=on_stage)
         if entry_request:
             pid, table_zh, table_en, sources, live = entry_helper.prepare(db, user, body, turn, agent, on_stage, intent=spec)
+        elif domain_kind == "work_help":
+            page = _work_page_context(db, uid, turn.page, lang) if turn.domain == "work" else {}
+            live = llm.work_help(db, uid, agent, text, lang, page, on_stage)
         elif flight_lookup:
             flight_reply, live, flight_ref = _chat_flight_status(db, user, body, turn, agent, on_stage)
         elif local_request or address_turn is not None or document_turn is not None:
@@ -10188,6 +10281,15 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             )
         else:
             plan_kwargs: dict = {"page_context": turn.page} if turn.page else {}
+            if (body.cabin == "work" and turn.domain == "work" and turn.page
+                    and not turn.history_context and not turn.attachments):
+                plan_kwargs["page_context"] = _work_page_context(db, uid, turn.page, lang)
+            if body.single_agent:
+                _check_chat_image_sources(db, uid, turn)
+            if body.voice_turn:
+                plan_kwargs["voice_turn"] = True
+            if turn.history_context:
+                plan_kwargs["history_context"] = turn.history_context
             if itinerary_edit or turn.declined_flight:
                 plan_kwargs["web_search"] = False
             elif body.web_search is not None:
@@ -10202,6 +10304,18 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             )
         engine = llm.last_call_diagnostic()
         replies, candidates = _gateway_replies(live, body, turn, intent) if not flight_reply else ([], [])
+        if domain_kind == "work_help" and not replies:
+            replies = [_ChatReply(lead, "这次没能核对工作舱的操作说明，请稍后重试。",
+                                  "I couldn't check the Work controls. Please try again.", "grounded_qa")]
+        if turn.history_context and not replies and not local_request:
+            # A failed private follow-up is not a request for a workspace digest.
+            if turn.history_context == "image" and any(t.get("images") for t in turn.history["recent_turns"]):
+                replies = [_ChatReply(lead, "之前的图片收到了。这次没能核对完，请稍后重试。",
+                                      "I received the earlier image but couldn't finish checking it. Please try again.",
+                                      "grounded_qa")]
+            else:
+                replies = [_ChatReply(lead, "这次没能接着上文回答，请稍后重试。",
+                                      "I couldn't complete that follow-up. Please try again.", "grounded_qa")]
         evidence = live.get("evidence", []) if live else []
         if domain_kind in ("expense", "expense_edit", "expense_cancel", "refund_check", "refund_reminder", "clarify"):
             zh, en = (delegation.NO_SOURCE if domain_kind == "refund_check" else delegation.clarification(spec))
@@ -10227,7 +10341,15 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
                                       "Nothing was changed. Check the original leg and new local times.", "clarify")]
         if focus and not focus["task_id"]:
             focus["task_id"] = _last_created_task(db, uid, body, turn)
-        if domain_kind == "schedule_check":
+        if domain_kind == "navigate":
+            nav_intent = agent_brain.make_cabin_intent(spec["cabin"])
+            replies = [_ChatReply(lead, nav_intent["label"]["zh"] + "。", nav_intent["label"]["en"] + ".")]
+        elif domain_kind == "work_open_tasks":
+            if body.cabin == "work" and turn.domain == "work" and (turn.page.get("project_id") or body.project_id):
+                replies = [_grounded_reply(db, user, body, turn, lead, scope="work")]
+            else:
+                replies = [_ChatReply(lead, "请先在工作舱选中一个项目。", "First select a project in Work.", "clarify")]
+        elif domain_kind == "schedule_check":
             explicit, candidates = None, []
             replies = [_ChatReply(lead, "", "", "grounded_qa")]
         elif domain_kind == "google_day":
@@ -10323,7 +10445,7 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             evidence = document_turn["evidence"]
             reply = document_turn["reply"]
             replies = [_ChatReply("roam", reply, reply, "proposal" if candidates else "grounded_qa")]
-        elif intent == "capability" and not turn.attachments:
+        elif intent == "capability" and not turn.attachments and not (turn.history_context and replies) and domain_kind != "work_help":
             replies = [_capability_reply(lead, engine, agent["autonomy_gear"] if agent else "copilot")]
         if not replies and pdf_context_blocks and agent_brain.is_read_only_question(text):
             replies = [_ChatReply(lead, "已读到 PDF 中的文字。当前本地引擎无法可靠回答这个问题。",
@@ -10392,6 +10514,10 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             return previous
         if body.request_id:
             chat_jobs.check(db, uid, body.request_id, _chat_digest(body), worker_id)
+        if body.single_agent and live:
+            _check_chat_image_sources(db, uid, turn)
+        if domain_kind == "work_help" and turn.domain == "work" and _work_page_context(db, uid, turn.page, lang) != page:
+            raise HTTPException(409, "work selection changed")
         projects = {pid, *(reply.project_id for reply in replies)}
         for project_id in projects - {None}:
             writes = bool(candidates or explicit or chain is not None or any(reply.action for reply in replies))
@@ -10436,6 +10562,8 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
         thread_meta = {"cabin": body.cabin, "scope_project": pid}
         if body.single_agent:
             thread_meta["single_agent"] = True
+        if body.voice_turn:
+            thread_meta["voice_turn"] = True
         if body.reply_to_id:
             thread_meta["reply_to_id"] = body.reply_to_id
         if flight_ref:
@@ -10468,21 +10596,36 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
             (uid, pid, body.mode, "user", lead, "你", "You", body.message, body.message,
              json.dumps([_attachment_row(row) for row in attached], ensure_ascii=False), json.dumps(thread_meta), int(time.time())),
         ).lastrowid
-        db.executemany("UPDATE chat_attachments SET message_id=? WHERE id=? AND user_id=?",
-                       [(user_message_id, row["id"], uid) for row in attached])
+        if attached:
+            db.executemany("UPDATE chat_attachments SET message_id=? WHERE id=? AND user_id=?",
+                           [(user_message_id, row["id"], uid) for row in attached])
 
         current_agent = db.execute("SELECT autonomy_gear FROM personal_agents WHERE user_id=? AND slug=?", (uid, lead)).fetchone()
         gear = current_agent["autonomy_gear"] if current_agent else "copilot"
-        if (review_schedule or itinerary_edit) and gear == "autopilot":
+        if (body.voice_turn or review_schedule or itinerary_edit) and gear == "autopilot":
             gear = "copilot"
         final = replies[-1]
+        if body.voice_turn:
+            # Copilot normally applies an explicit one-step command immediately.
+            # Route even a literal task or preference through its proposal path.
+            if explicit:
+                candidates, explicit = [explicit], None
+            # These workflows commit directly or invalidate an existing proposal.
+            # Never interpret speech as confirmation of one of them.
+            if (domain_kind in {"expense", "expense_edit", "expense_cancel", "refund_reminder", "followup_edit"}
+                    or reminder or (chain and "correction" in chain)
+                    or (local_plan and local_plan.keys() - {"channel", "reply", "suppress_reminder"})):
+                candidates, chain = [], None
+                final.zh = "这项更改需要你在聊天中核对后发送。尚未执行。"
+                final.en = "Review and send this change in chat. Nothing has been applied."
+            local_plan = reminder = None
         if domain_kind == "schedule_check":
             final.zh, final.en, source = task_chain.check_window(db, uid, body, turn, user_message_id, schedule_reference)
             if source:
                 thread_meta["schedule_check_source"] = source
-        elif domain_kind in ("expense", "expense_edit", "expense_cancel"):
+        elif not body.voice_turn and domain_kind in ("expense", "expense_edit", "expense_cancel"):
             final.zh, final.en = expense_intent.execute(db, user, body, turn, spec, user_message_id, gear)
-        elif domain_kind == "refund_reminder":
+        elif not body.voice_turn and domain_kind == "refund_reminder":
             try:
                 final.zh, final.en = delegation.manual_check(db, user, body, turn, spec, user_message_id, gear)
             except ValueError as exc:
@@ -10633,6 +10776,7 @@ def _finish_chat(body: ChatSend, user: dict, turn: _ChatTurn, *, on_delta=None, 
 
 @app.post("/api/chat/send")
 def chat_send(body: ChatSend, ctx: Annotated[dict, Depends(auth)]):
+    body.check_voice_turn()
     user = ctx["user"]
     if body.temporary:
         return _temporary_chat(body,user)
@@ -10651,6 +10795,7 @@ def _chat_event(event: str, **data) -> str:
 
 @app.post("/api/chat/stream")
 def chat_stream(body: ChatSend, ctx: Annotated[dict, Depends(auth)]):
+    body.check_voice_turn()
     user = ctx["user"]
     if body.temporary:
         return StreamingResponse(iter([_chat_event("done", **_temporary_chat(body,user))]),
@@ -10694,7 +10839,8 @@ def chat_stream(body: ChatSend, ctx: Annotated[dict, Depends(auth)]):
         # A new thread does not inherit the request context.
         google_link.request_session.set(request_session)
         try:
-            cb = None if body.mode == "roundtable" else push_delta
+            # In a call, only the verified final answer should reach speech playback.
+            cb = None if body.mode == "roundtable" or body.voice_turn else push_delta
             res = _finish_chat(body, user, turn, on_delta=cb, on_stage=push_stage, worker_id=worker_id)
             events_q.put(("ok", res))
         except HTTPException as exc:
@@ -11046,8 +11192,9 @@ def edit_chat_schedule(message_id: int, body: ScheduleRevision, ctx=Depends(auth
                    (json.dumps(plan, ensure_ascii=False), json.dumps(refs),
                     *_structured_chat_reply(plan["results"], findings=plan.get("findings", "")), message_id, uid))
         updated = db.execute("SELECT * FROM agent_messages WHERE id=? AND user_id=?", (message_id, uid)).fetchone()
+        receipt = _message_row(updated, db)
     bump()
-    return _message_row(updated)
+    return receipt
 
 
 class RetrySchedule(Body):
@@ -11107,25 +11254,33 @@ def retry_chat_schedule(message_id: int, body: RetrySchedule, ctx=Depends(auth))
         db.execute("UPDATE agent_messages SET meta_json=? WHERE user_id=? AND id=?",
                    (json.dumps(meta, ensure_ascii=False), uid, child_id))
         saved = db.execute("SELECT * FROM agent_messages WHERE user_id=? AND id=?", (uid, child_id)).fetchone()
+        receipt = _message_row(saved, db)
     bump()
-    return _message_row(saved)
+    return receipt
 
 
-class ChatDecision(Decision):
+class ChatDecision(Body):
+    action: Literal["approve", "dismiss", "discard"]
     schedule_version: int = Field(default=0, strict=True, ge=0)
 
 
 @app.post("/api/chat/messages/{message_id}/action")
 def chat_action(message_id: int, body: ChatDecision, ctx=Depends(auth)):
     uid = ctx["user"]["id"]
-    if body.action not in ("approve", "dismiss"):
-        raise HTTPException(422, "use approve (apply) or dismiss (undo)")
     results = []
     ui_intents: list[dict] = []
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
-        m = db.execute("SELECT * FROM agent_messages WHERE id=? AND user_id=?", (message_id, uid)).fetchone()
-        if not m or not m["action_json"]:
+        m = db.execute("SELECT * FROM agent_messages WHERE id=? AND user_id=? AND sender_kind='agent'",
+                       (message_id, uid)).fetchone()
+        if not m:
+            raise HTTPException(404, "action not found")
+        if not m["action_json"]:
+            if not m["action_state"] and json.loads(m["meta_json"]).get("discarded"):
+                _check_chat_access(db, uid, m)
+                if body.action == "discard":
+                    return {"action_state": "dismissed", "action_results": [], "ui_intents": []}
+                raise HTTPException(409, "proposal discarded")
             raise HTTPException(404, "action not found")
         if not followups.readable_chat(db, uid, m):
             if body.action == "approve" and not m["action_state"]:
@@ -11135,7 +11290,17 @@ def chat_action(message_id: int, body: ChatDecision, ctx=Depends(auth)):
             raise HTTPException(403, "This conversation is no longer available.")
         action = json.loads(m["action_json"])
         kind = action["kind"]
-        if kind == "structured_plan":
+        if body.action == "discard":
+            followups.discard_plan(db, uid, m, action)
+            state_name = "dismissed"
+        elif kind == "structured_plan":
+            # Some early drafts have a preview but no result slots. Never
+            # guess an execution target. They can still be viewed and discarded.
+            if body.action == "approve" and any(
+                type(q.get("index")) is not int or not 0 <= q["index"] < len(action.get("results", []))
+                for q in action.get("queued", [])
+            ):
+                raise HTTPException(409, "incomplete proposal")
             if action.get("focus_chain") and action["results"][-1].get("schedule_version", 0) != body.schedule_version:
                 raise HTTPException(409, "schedule stale")
             try:
@@ -12149,7 +12314,7 @@ def parse_ledger_entry_api(ledger_id: int, body: LedgerParseReq, ctx=Depends(aut
         if live and live.get("draft"):
             llm.record_usage(db, uid, "iggy", live["model"], "ledger_parse",
                              live["prompt_tokens"], live["completion_tokens"], "Ledger smart parse",
-                             requested_model=live.get("requested_model", ""))
+                             receipt=live)
             return {"draft": live["draft"], "engine": llm.last_call_diagnostic()}
     if not body.text.strip():
         return {"draft": None, "engine": llm.last_call_diagnostic()}

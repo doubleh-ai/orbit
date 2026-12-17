@@ -3,7 +3,6 @@
 import hashlib
 import json
 import math
-import os
 import re
 import time
 from threading import Timer
@@ -14,7 +13,7 @@ import httpx
 from fastapi import Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from . import config
+from . import config, integration_settings
 from .db import get_db
 
 _CALLS = "https://api.openai.com/v1/realtime/calls"
@@ -71,28 +70,28 @@ class CallOffer(BaseModel):
 
 def _int_setting(name: str, default: int, low: int, high: int) -> int:
     try:
-        value = int(os.environ.get(name, str(default)))
+        value = int(integration_settings.value(name, str(default)))
     except ValueError:
         value = default
     return max(low, min(value, high))
 
 
 def _provider_key() -> str:
-    return "" if config.demo_enabled() else os.environ.get(_API_KEY, "").strip()
+    return "" if config.demo_enabled() else integration_settings.value(_API_KEY, "").strip()
 
 
 def realtime_issues():
     issues = {}
-    flag = os.environ.get(_ENABLED, "")
+    flag = integration_settings.value(_ENABLED, "")
     if flag != "1":
         issues[_ENABLED] = {"": "missing", "0": "disabled"}.get(flag, "invalid")
-    if not os.environ.get(_API_KEY, "").strip():
+    if not integration_settings.value(_API_KEY, "").strip():
         issues[_API_KEY] = "missing"
     return issues
 
 
 def _key() -> str:
-    return _provider_key() if os.environ.get(_ENABLED) == "1" else ""
+    return _provider_key() if integration_settings.value(_ENABLED) == "1" else ""
 
 
 def _session(locale: str) -> dict:
@@ -272,6 +271,8 @@ def install(app, auth):
         with get_db() as db:
             db.execute(_SCHEMA)
             db.execute("BEGIN IMMEDIATE")
+            if key != _key():
+                return {"status": "unavailable"}
             db.execute("DELETE FROM orbit_voice_calls WHERE created_at<? AND provider_id IS NULL", (now - _RECEIPT_TTL,))
             row = db.execute("SELECT * FROM orbit_voice_calls WHERE operation_id=?", (operation,)).fetchone()
             if row:

@@ -44,7 +44,7 @@ const ctx = {
 createRoot(document.querySelector("#app")).render(
   <AppContext.Provider value={ctx}>
     <form onSubmit={event => { event.preventDefault(); window.submits++; }}>
-      <OrbitCall onText={text => { window.handoffs.push(text); out.textContent = text; }} />
+      <OrbitCall onTalk={() => { throw new Error("Unexpected live voice chat"); }} onText={text => { window.handoffs.push(text); out.textContent = text; }} />
     </form>
   </AppContext.Provider>
 );
@@ -132,6 +132,18 @@ await build({
 """
 
 
+def choose_call_draft(panel, press=None):
+    """Enter dictation/Realtime, also supporting the direct fallback without browser speech."""
+    expect(panel.locator(".voice-intro, .orbit-call-inner")).to_be_visible()
+    draft = panel.locator(".voice-intro .voice-draft")
+    if draft.is_visible():
+        if press is None:
+            draft.click()
+        else:
+            press(draft)
+    expect(panel.locator(".orbit-call-editor")).to_be_visible()
+
+
 def run_page(browser, origin, assets, width, height, locale, theme):
     context = browser.new_context(viewport={"width": width, "height": height}, service_workers="block",
                                   has_touch=width <= 430, is_mobile=width <= 430)
@@ -208,6 +220,10 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     handoff = panel.locator(".orbit-call-editor .primary")
     start = panel.locator(".orbit-call-privacy .primary")
 
+    def open_call():
+        launch.click()
+        choose_call_draft(panel)
+
     def button(en, zh):
         return panel.get_by_role("button", name=en if locale == "en" else zh, exact=True)
 
@@ -230,7 +246,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     def emit(kind, **args):
         page.evaluate("(event) => callMocks.peers.at(-1).emit(event)", {"type": kind, **args})
 
-    launch.click()
+    open_call()
     expect(start).to_be_enabled()
     expect_within()
     assert not provider_calls
@@ -348,7 +364,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     assert not errors, errors
 
     settings["realtime"] = False
-    launch.click()
+    open_call()
     browser_start = button("Start browser dictation", "开始浏览器听写")
     expect(browser_start).to_be_visible()
     expect(start).to_be_hidden()
@@ -374,7 +390,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     # One final transcript can contain the original amount, correction and
     # cancellation. A second price on the original must require manual review.
     for extra in ("", "Taxi 700 JPY. " if locale == "en" else "另有出租车700日元，"):
-        launch.click()
+        open_call()
         browser_start.click()
         button("Mute", "静音").wait_for()
         page.evaluate("callMocks.recognizer.speech()")
@@ -414,7 +430,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
             ("车费1500日元，明早8点提醒我联系酒店。", "改成9。", None),
             ("车费1500日元，明早8点提醒我联系酒店。", "改成1300泰铢。", None),
         ):
-            launch.click()
+            open_call()
             browser_start.click()
             button("Mute", "静音").wait_for()
             for transcript in (initial, revision):
@@ -435,7 +451,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
             page.keyboard.press("Escape")
             expect(panel).to_be_hidden()
 
-    launch.click()
+    open_call()
     page.evaluate("callMocks.quiet = true")
     browser_start.click()
     expect(panel).to_contain_text("Microphone unavailable" if locale == "en" else "麦克风不可用")
@@ -447,7 +463,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     # A final browser result stays provisional until this particular input
     # is released. A different key and an unrelated touch must not release it.
     page.evaluate("callMocks.quiet=false")
-    launch.click()
+    open_call()
     browser_start.click()
     button("Push-to-talk mode", "按住说话模式").click()
     hold.focus()
@@ -474,7 +490,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     page.keyboard.press("Escape")
     # A normal release without a final transcript must not discard the
     # correction or enable an older draft. Intentional cancellation above does.
-    launch.click()
+    open_call()
     browser_start.click()
     button("Push-to-talk mode", "按住说话模式").click()
     field.fill(sample)
@@ -496,7 +512,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     keep = button("Keep original draft", "保留原稿")
     for mode in ("cancel", "silent", "nomatch", "commit-empty", "short", "later", "empty"):
         settings["realtime"] = mode in ("commit-empty", "short")
-        launch.click()
+        open_call()
         (start if settings["realtime"] else browser_start).click()
         button("Push-to-talk mode", "按住说话模式").click()
         if mode != "empty":
@@ -556,7 +572,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     # If the earlier turn stalls, do not drop the second confirmed utterance
     # on disconnect, or silently hand off the incomplete pair to the composer.
     settings["realtime"] = True
-    launch.click()
+    open_call()
     start.click()
     button("Mute", "静音").wait_for()
     emit("input_audio_buffer.speech_started", item_id="gap")
@@ -571,7 +587,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
     page.keyboard.press("Escape")
     # Arrival order must not decide which expense a correction edits.
     def begin():
-        launch.click()
+        open_call()
         start.click()
         button("Mute", "静音").wait_for()
 
@@ -690,7 +706,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
         # nor releasing a held key may reopen capture or commit a partial turn.
         settings["realtime"] = False
         for manual in (False, True):
-            launch.click()
+            open_call()
             browser_start.click()
             button("Mute", "静音").wait_for()
             field.fill(draft)
@@ -720,7 +736,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
         settings.update(realtime=True, starts_remaining=0, retry_after_seconds=3)
         before = capture_counts()
         reads = config_reads
-        launch.click()
+        open_call()
         expect(cooldown).to_be_visible()
         expect(start).to_be_hidden()
         expect(panel).not_to_contain_text("OpenAI")
@@ -750,7 +766,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
         # A race after the preflight GET can still reject the final offer.
         # This POST must drop the track and use the server's new cooldown.
         settings.update(starts_remaining=1, retry_after_seconds=0)
-        launch.click()
+        open_call()
         expect(start).to_be_enabled()
         field.fill(draft)
         limit_offer = True
@@ -770,7 +786,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
         # the editor intact without dialling again.
         limit_offer = False
         fail_last_offer = True
-        launch.click()
+        open_call()
         expect(start).to_be_enabled()
         field.fill(draft)
         reads = config_reads
@@ -786,7 +802,7 @@ def run_page(browser, origin, assets, width, height, locale, theme):
         settings.update(starts_remaining=1, retry_after_seconds=0)
         fail_last_offer = False
         delay_handshake = True
-        launch.click()
+        open_call()
         expect(start).to_be_enabled()
         field.fill(draft)
         with page.expect_request(lambda r: r.url.endswith("/api/orbit-call")):
@@ -814,7 +830,7 @@ def main():
         Path(out).mkdir(parents=True, exist_ok=True)
     strings = options.keys.read_text() if options.keys else "\n".join(
         line for line in (ROOT / "src/i18n/dictionary.ts").read_text().splitlines()
-        if line.strip().startswith("voiceCall")
+        if line.strip().startswith(("voiceCall", "talk"))
     )
     with TemporaryDirectory(prefix="orbit-call-browser-") as temporary:
         folder = Path(temporary)

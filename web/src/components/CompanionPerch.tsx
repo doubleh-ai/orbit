@@ -1,9 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MessageSquare, Sparkles } from "lucide-react";
-import { useCompanionEdition } from "../companionEdition";
 import { useSkin } from "../skin";
 import type { Agent, Cabin } from "../types";
-import type { ArtStyle } from "../vendor/dh-companion/types";
 import { MascotAvatar } from "./MascotAvatar";
 import "../styles/companion-perch.css";
 
@@ -22,7 +20,6 @@ interface Props {
 
 export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0, isQuiet, dockOpen, overlayOpen = false, onOpenDock, t }: Props) {
   const skin = useSkin();
-  const edition = useCompanionEdition();
   const perchRef = useRef<HTMLDivElement>(null);
   const [celebrating, setCelebrating] = useState(false);
   const [patted, setPatted] = useState(false);
@@ -105,9 +102,7 @@ export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0,
         : t("perchWhisper_triage_clear")
       : t(`perchWhisper_${cabin}`);
 
-  const pose = celebrating ? "sit" : isQuiet ? "rest" : "sit";
   const status = celebrating ? "celebrate" : isQuiet ? "resting" : "idle";
-  const artStyle: ArtStyle = "cel";
 
   const isHidden = dockOpen || overlayOpen;
 
@@ -175,10 +170,9 @@ export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0,
         <button
           type="button"
           className="perch-stage"
-          data-edition={edition}
+          data-edition="story"
           data-animal={agent.animal_id}
           data-celebrate={celebrating}
-          data-awake={!isQuiet}
           onClick={onOpenDock}
           title={`${agent.name} · ${t("perchOpenDock")}`}
           aria-label={`${agent.name} · ${t("perchOpenDock")}`}
@@ -186,13 +180,10 @@ export function CompanionPerch({ agent, cabin, pending, compact, unreadChat = 0,
         >
           <span className="perch-halo" aria-hidden="true" />
           <MascotAvatar
-            key={`${agent.slug}-${agent.animal_id}-${artStyle}`}
+            key={`${agent.slug}-${agent.animal_id}`}
             animal={agent.animal_id}
-            artStyle={artStyle}
             variant="full"
-            pose={pose}
             shape="floating"
-            engine="rig"
             motionMode={isHidden || isQuiet ? "still" : "daily"}
             status={status}
             ring={false}
