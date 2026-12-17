@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CalendarClock, ChevronRight, FileText, Link2, Mail } from "lucide-react";
 import { api, ApiError, SESSION_INVALIDATED } from "../api";
 import { useApp, type GoogleTarget } from "../ctx";
+import { GOOGLE_CONNECTIONS_OPEN } from "../googleAvailability";
 import { Select } from "../ui";
 import { clockIn, dateIn, wallTimeSeconds, offsetLabel } from "../time";
 import { dayPreviewExpiry, rowsFor, type Day, type Row } from "../googleDay";
@@ -82,8 +83,9 @@ export function GoogleConnections({ request, onHandled }: {
     const match = /^#agents\?google=(busy|events|calendar|files|mail)$/.exec(window.location.hash);
     return match ? match[1] as Kind : undefined;
   });
-  const [opened,setOpened] = useState(()=>!!returned || !!redirectValue("result") || !!redirectValue("open"));
+  const [opened,setOpened] = useState(()=>GOOGLE_CONNECTIONS_OPEN && (!!returned || !!redirectValue("result") || !!redirectValue("open")));
   const [message,setMessage] = useState(()=>{
+    if (!GOOGLE_CONNECTIONS_OPEN) return "";
     const result = redirectValue("result");
     // A redirect is not proof of a grant for this account.
     return result === "google_connected" ? "google_unconfirmed" : result || (returned ? "google_unconfirmed" : "");
@@ -122,6 +124,7 @@ export function GoogleConnections({ request, onHandled }: {
       if (seq.current === request) {
         setStatus(info); setLoadError(""); setCheckingAccess(false);
         // An opaque receipt reference is useful only with its original permission.
+        if (!GOOGLE_CONNECTIONS_OPEN) return;
         try {
           for (const id of ["files","calendar"]) {
             const key = GOOGLE_RECEIPT+state.user.id+"."+id;
@@ -147,6 +150,11 @@ export function GoogleConnections({ request, onHandled }: {
   // real OAuth redirect needs session storage to survive a page replacement.
   useEffect(() => {
     if (!request || pending) return;
+    if (!GOOGLE_CONNECTIONS_OPEN) {
+      mounted.current?.scrollIntoView({block:"nearest"});
+      onHandled(undefined);
+      return;
+    }
     setReturning(false);
     if (request.section !== kind) {
       setKind(request.section);
@@ -181,31 +189,35 @@ export function GoogleConnections({ request, onHandled }: {
     } catch { /* In-app navigation also works without storage. */ }
     // Hide the last account's results before waiting for a new session check.
     // Keeping the editor mounted preserves a draft only for the same revision.
+    // While closed for rollout, only check Orbit's local grant status for
+    // revocation. No tools, redirects or provider reads are mounted.
+    const watchGrants = opened || !GOOGLE_CONNECTIONS_OPEN;
     const check = () => {
-      if (!opened) return;
+      if (!watchGrants) return;
       setCheckingAccess(true);
       if (!offline) void reload();
     };
-    if (opened) {mounted.current?.scrollIntoView({block:"nearest"}); check();}
+    if (opened) mounted.current?.scrollIntoView({block:"nearest"});
+    if (watchGrants) check();
     else {setStatus(undefined); setLoadError(""); setLogout(false); setCheckingAccess(false);}
     const clear = () => {redirectAttempt.current++;seq.current++;setStatus(undefined);setLogout(false);setMessage("");};
     const changed = (scope: string) => {
-      if (!opened) return;
+      if (!watchGrants) return;
       setLogout(false);
       setStatus(info => info && ({...info,grants:info.grants.filter(g=>scope!=="all" && scope!==g.kind)}));
       check();
     };
     let updates: BroadcastChannel|undefined;
-    if (opened) try {
+    if (watchGrants) try {
       updates = new BroadcastChannel("orbit:google-access");
       updates.onmessage = event => changed(event.data);
     } catch { /* Focus and periodic checks also cover other devices. */ }
     window.addEventListener(SESSION_INVALIDATED,clear);
-    const timer = window.setInterval(()=>{
+    const timer = opened ? window.setInterval(()=>{
       // Polling and the network deadline are both 15 seconds. A poll must
       // not supersede a stalled check just before its retry action appears.
       if (opened && !offline && !document.hidden && !activeCheck.current) void reload();
-    },15000);
+    },15000) : undefined;
     window.addEventListener("focus",check);
     document.addEventListener("visibilitychange",check);
     return ()=>{redirectAttempt.current++;seq.current++;updates?.close();window.removeEventListener(SESSION_INVALIDATED,clear);clearInterval(timer);window.removeEventListener("focus",check);document.removeEventListener("visibilitychange",check);};
@@ -320,8 +332,12 @@ export function GoogleConnections({ request, onHandled }: {
     <small>{t("gScopeControls")}</small>
   </>;
   return <section className="card pad stack orbit-google" ref={mounted} data-testid="google-connections">
-    <button className="og-summary" type="button" aria-expanded={opened} onClick={()=>{redirectAttempt.current++;setOpened(!opened);}}>
-      <Link2 size={19}/><span><strong>{t("gTitle")}</strong><small>{t("gDetails")}</small></span><ChevronRight size={18}/>
+    <button className="og-summary" type="button" disabled={!GOOGLE_CONNECTIONS_OPEN}
+      aria-expanded={GOOGLE_CONNECTIONS_OPEN ? opened : undefined}
+      onClick={GOOGLE_CONNECTIONS_OPEN ? ()=>{redirectAttempt.current++;setOpened(!opened);} : undefined}>
+      <Link2 size={19} strokeWidth={1.65} aria-hidden="true"/>
+      <span><strong>{t("gTitle")}</strong><small>{t(GOOGLE_CONNECTIONS_OPEN ? "gDetails" : "gNotOpen")}</small></span>
+      {GOOGLE_CONNECTIONS_OPEN && <ChevronRight size={18}/>}
     </button>
     {opened && <>
       {offline && mailNotSaved ? <p role="alert" className="small og-banner">{t("gMailSaveOffline")}</p>
@@ -389,9 +405,13 @@ export function GoogleConnections({ request, onHandled }: {
           {(pending || (!returnNotice && feedback && status)) && <div ref={resultRef} className="small og-result" role="status">{pending?t("gLoading"):t(feedback)}</div>}
         </div>
       </div>
+    </>}
+    {!GOOGLE_CONNECTIONS_OPEN && !checking && (loadError || feedback) &&
+      <small role="status">{t(loadError || feedback)}</small>}
+    {(opened || !GOOGLE_CONNECTIONS_OPEN) && <>
       {visible && !!status?.grants.length && <div className={logout?"og-row og-banner":"og-row"}>
         <span className="small">{logout && <><strong>{status.email} · {status.grants.map(g=>t(options[g.kind][0])).join(" / ")}</strong>
-          <small>{t("gAllDevices")}</small></>}{t("gHint")}</span>
+          <small>{t("gAllDevices")}</small></>}{t(GOOGLE_CONNECTIONS_OPEN ? "gHint" : "gExistingGrants")}</span>
         <button className="btn" disabled={pending||offline||!status.access_revision} onClick={event=>{
           if(event.detail<2) logout?manage("disconnect"):setLogout(status.access_revision);
         }}>{t(logout?"gConfirmOff":"gDisconnect")}</button>

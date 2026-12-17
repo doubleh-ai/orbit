@@ -12,6 +12,7 @@ export interface AgentPageSelection {
   project_id?: number;
   ledger_id?: number;
   task_id?: number;
+  milestone_id?: number;
   date?: string;
   traveler?: string;
   document_id?: string;

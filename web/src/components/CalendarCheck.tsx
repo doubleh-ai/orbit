@@ -3,13 +3,15 @@ import { api, ApiError } from "../api";
 import { useApp } from "../ctx";
 import { busyIntervals, dayPreviewExpiry, type Day } from "../googleDay";
 import { dayAccess, dayErrorKey, watchDayAccess } from "../googleDayAccess";
+import { GOOGLE_CONNECTIONS_OPEN } from "../googleAvailability";
 import "./CalendarCheck.css";
 
 type Props = { day: string; zone?: string; disabled?: boolean; onChecked?: () => void };
 
 // A check only reads availability. The caller must show the new plan before any write.
 export function CalendarCheck({ day, zone, ...props }: Props) {
-  const { state } = useApp();
+  const { state, t } = useApp();
+  if (!GOOGLE_CONNECTIONS_OPEN) return <div className="calendar-check">{t("gCalendarOnHold", { day })}</div>;
   const tz = zone || state.user.home_timezone;
   return <Check key={[state.user.id, day, tz].join("/")} day={day} zone={tz} {...props} />;
 }

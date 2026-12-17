@@ -1,14 +1,16 @@
 # Google 连接
 
-在「设置 → 时区与通知 → Google 连接」按需开通。设置 `ORBIT_DEMO=1` 的独立实例使用示例账号和模拟数据，无法连接真实 Google。未接入 Google 也能粘贴一封邮件、手动导入文件。
+「设置 → 时区与通知 → Google 连接」暂未开放新连接。已有授权可以撤销，日历订阅（ICS）仍可用。「快捷导入」支持手动粘贴单封邮件。前端暂停开放不会清除服务端配置或自动撤销既有授权。
 
-在与服务相同的环境变量下，从仓库根目录运行 `.venv/bin/python scripts/check_orbit_integrations.py`。分别检查授权回调、令牌加密、文件选择器和实时语音的 `ready`、`issues` 与 `blocked_by`。脚本不加载配置文件、不打开业务数据库、不发起网络请求，也不会打印密钥。任一项未就绪都会返回 1，包括可选的语音和文件选择器。配置通过后仍需用测试账号验证授权、读取和撤销。
+以下为维护者联调说明。仅在隔离环境将 `web/src/googleAvailability.ts` 中的 `GOOGLE_CONNECTIONS_OPEN` 设为 `true` 并重新构建前端后，才可从设置发起连接。设置 `ORBIT_DEMO=1` 的独立实例使用示例账号和模拟数据，无法连接真实 Google。
+
+在与服务相同的环境变量下，从仓库根目录运行 `.venv/bin/python scripts/check_orbit_integrations.py`。分别检查授权回调、令牌加密、文件选择器和实时语音的 `ready`、`issues` 与 `blocked_by`。脚本按服务端顺序读取加密的运维设置与环境变量，不打开工作数据库、不发起网络请求，也不会打印密钥。任一项未就绪都会返回 1，包括可选的语音和文件选择器。配置通过后仍需用测试账号验证授权、读取和撤销。
 
 ## 在隔离的测试环境启用真实授权
 
 1. 使用独立数据目录、普通登录账号和 `ORBIT_DEMO=0`。通过 HTTPS 访问。仅限本机开发时可用回环地址。不要复用演示实例的用户目录或会话。
 2. 在同一个 Google Cloud 项目中配置 OAuth 同意页和测试用户，按需要启用 Calendar、Gmail、Drive、Sheets、Google Picker API。创建 Web 应用 OAuth 客户端。回调须与访问页面同源且与配置完全一致，例如 `http://127.0.0.1:8000/api/google/callback`。使用 Picker 时登记同源 JavaScript 来源，例如 `http://127.0.0.1:8000`。[Google Web 授权说明](https://developers.google.com/identity/protocols/oauth2/web-server)
-3. 通过服务的私密配置注入下表中的值，重启进程。避免把回调的查询参数写入访问日志。Uvicorn 本地联调可用 `--no-access-log`，反向代理也需单独配置。勿将密钥、回调地址中的授权码或令牌提交到版本库。
+3. 在[运维台的外部服务页](integrations.md)导入 Web 客户端 JSON，或通过服务的私密配置注入下表中的值并重启进程。避免把回调的查询参数写入访问日志。Uvicorn 本地联调可用 `--no-access-log`，反向代理也需单独配置。勿将密钥、回调地址中的授权码或令牌提交到版本库。
 4. 以测试账号先开忙闲，再按需开其他用途。授权回调使用 PKCE 和一次性 state，绑定当前登录会话。同一 Orbit 用户各用途使用同一个已验证的 Google 账号。留意 Google 同意页列出的实际授权范围，特别是邮箱。面向外部用户提供服务前，按 Google 对相应用途的要求核对验证状态。
 
 | 服务端变量 | 用途 |

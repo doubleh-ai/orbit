@@ -20,6 +20,7 @@ from playwright.sync_api import expect, sync_playwright
 from verify_mail_inbox import inbox
 from verify_notice_devices import isolated
 from verify_work_actions import capture
+from verify_orbit_call import choose_call_draft
 from verify_workspace_sync import ROOT
 
 
@@ -375,6 +376,7 @@ def journey(ctx, base, width, lang, theme, entry, interrupted, traveler="avery",
     press("navi", page.locator(".perch-stage:visible").first)
     press("call", page.locator(".orbit-call-launch:visible").first)
     dialog = page.locator(".orbit-call")
+    choose_call_draft(dialog, lambda node: press("voice-draft", node))
     press("browser-speech", dialog.locator(".orbit-call-privacy .orbit-call-button:not(.primary)"))
     expect(dialog).to_contain_text("麦克风不可用" if zh else "Microphone unavailable")
     snap("denied")

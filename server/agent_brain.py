@@ -1,5 +1,6 @@
 """Grounded companion plans and recurring scheduling preferences."""
 
+import base64
 import hashlib
 import json
 import logging
@@ -1081,7 +1082,73 @@ def _history_applied_facts(db, user_id: int, lang: str) -> list[str]:
     return [_history_text(fact)[:100] for fact in facts[:2] if fact]
 
 
-def build_chat_history_window(db, user_id, mode, lead_slug, lang, *, max_turns=6, max_bytes=7200) -> dict:
+def _history_reply(row):
+    reply = {"seat": row["speaker_slug"], "text": _history_text(row["content"])}
+    # The UI can show the actual options only under "View sources". Include
+    # those visible labels, never the hidden evidence, actions or engine data.
+    meta = json.loads(row["meta_json"])
+    for key in ("bullets", "citations"):
+        labels = [s[:160] for s in meta.get(key) or [] if isinstance(s, str) and s.strip()]
+        if labels:
+            reply[key] = labels[:6]
+    return reply
+
+
+def chat_image_message(db, uid, source):
+    """Recheck the original message, including its project, after a model call."""
+    from . import followups
+
+    message = db.execute(
+        "SELECT project_id,meta_json,attachments_json FROM agent_messages "
+        "WHERE id=? AND user_id=? AND sender_kind='user' AND mode='router' "
+        "AND json_extract(meta_json,'$.private_query') IS NULL AND json_extract(meta_json,'$.ledger_id') IS NULL",
+        (source["message_id"], uid),
+    ).fetchone()
+    return message if message and followups.readable_chat(db, uid, message) else None
+
+
+def review_chat_images(db, uid, source, *, vision_capable):
+    """The model cannot supply IDs. Keep missing slots so a deleted photo
+    never makes the next one become "the first" or selects an older group.
+    """
+    source["inputs"] = [None] * source["count"]
+    if not vision_capable or not (message := chat_image_message(db, uid, source)):
+        return []
+    refs = [a for a in json.loads(message["attachments_json"]) if a.get("mime_type") in ALLOWED_IMAGE_MIMES]
+    if len(refs) != source["count"] or len(refs) > MAX_ATTACHMENTS_PER_MESSAGE:
+        return []
+    urls = []
+    for index, ref in enumerate(refs):
+        row = db.execute(
+            "SELECT * FROM chat_attachments WHERE id=? AND message_id=? AND user_id=? "
+            "AND purged_at IS NULL AND created_at>=?",
+            (ref["id"], source["message_id"], uid, int(time.time()) - _ATTACHMENT_RETENTION),
+        ).fetchone()
+        if not row or row["mime_type"] not in ALLOWED_IMAGE_MIMES:
+            continue
+        try:
+            raw = read_chat_attachment(row)
+        except OSError:
+            continue
+        urls.append(f"data:{row['mime_type']};base64,{base64.b64encode(raw).decode('ascii')}")
+        source["inputs"][index] = len(urls)
+    return urls
+
+
+def build_chat_history_window(db, user_id, mode, lead_slug, lang, *, through=..., max_turns=6, max_bytes=7200) -> dict:
+    from . import followups
+
+    # A draft belongs to the answer on screen when composing began. A reply
+    # arriving in another tab must never silently replace its source image.
+    if through is ...:
+        through = 2**63 - 1
+    else:
+        anchor = db.execute(
+            "SELECT project_id,meta_json FROM agent_messages WHERE user_id=? AND id=? AND mode=? AND sender_kind='agent'",
+            (user_id, through, mode),
+        ).fetchone() if through else None
+        if not anchor or not followups.readable_chat(db, user_id, anchor):
+            return {"recent_turns": [], "rolling_summary": ""}
     suffix = "en" if lang == "en" else "zh"
     turns = []
     filters, params = "", ()
@@ -1097,25 +1164,31 @@ def build_chat_history_window(db, user_id, mode, lead_slug, lang, *, max_turns=6
         filters = " AND m.mode!='direct'"
         max_turns = min(max_turns, 4)
     starts = db.execute(
-        f"SELECT m.id,m.mode,m.speaker_slug,m.content_{suffix} AS content FROM agent_messages m "
-        "WHERE m.user_id=? AND m.sender_kind='user' "
+        f"SELECT m.id,m.mode,m.attachments_json,m.content_{suffix} AS content FROM agent_messages m "
+        "WHERE m.user_id=? AND m.sender_kind='user' AND m.id<? "
         "AND json_extract(m.meta_json,'$.private_query') IS NULL AND json_extract(m.meta_json,'$.ledger_id') IS NULL "
         "AND (m.project_id IS NOT NULL OR json_extract(m.meta_json,'$.scope_project') IS NULL) "
         "AND (m.project_id IS NULL OR EXISTS (SELECT 1 FROM project_members p "
         f"WHERE p.project_id=m.project_id AND p.user_id=m.user_id)){filters} ORDER BY m.id DESC LIMIT ?",
-        (user_id, *params, max_turns + 8),
+        (user_id, through, *params, max_turns + 8),
     ).fetchall()
     for start in reversed(starts):
         turn = {"mode": start["mode"], "user": _history_text(start["content"])}
         if mode != "roundtable":
             replies = db.execute(
-                f"SELECT speaker_slug,content_{suffix} AS content FROM agent_messages m WHERE user_id=? AND id>? "
+                f"SELECT speaker_slug,meta_json,content_{suffix} AS content FROM agent_messages m "
+                "WHERE user_id=? AND id>? AND id<=? AND sender_kind='agent' AND mode=? "
+                "AND json_extract(m.meta_json,'$.private_query') IS NULL AND json_extract(m.meta_json,'$.ledger_id') IS NULL "
+                "AND (m.project_id IS NOT NULL OR json_extract(m.meta_json,'$.scope_project') IS NULL) "
                 "AND id<COALESCE((SELECT MIN(id) FROM agent_messages WHERE user_id=? AND id>? AND sender_kind='user'),"
                 " 9223372036854775807) AND (m.project_id IS NULL OR EXISTS (SELECT 1 FROM project_members p "
                 "WHERE p.project_id=m.project_id AND p.user_id=m.user_id)) ORDER BY id LIMIT 3",
-                (user_id, start["id"], user_id, start["id"]),
+                (user_id, start["id"], through, start["mode"], user_id, start["id"]),
             )
-            turn["replies"] = [{"seat": reply["speaker_slug"], "text": _history_text(reply["content"])} for reply in replies]
+            turn["replies"] = [_history_reply(reply) for reply in replies]
+            count = sum(a.get("mime_type") in ALLOWED_IMAGE_MIMES for a in json.loads(start["attachments_json"] or "[]"))
+            if count:
+                turn["images"] = {"message_id": start["id"], "count": count}
         turns.append(turn)
 
     recent = turns[-max_turns:] if max_turns else []
@@ -1133,16 +1206,30 @@ def build_chat_history_window(db, user_id, mode, lead_slug, lang, *, max_turns=6
         return "\n".join(facts)[:800]
 
     window = {"recent_turns": recent, "rolling_summary": summary()}
-    while recent and _json_size(window) > max_bytes:
-        # Preserve the latest turn and remove stale detail before truncating its text.
-        if len(recent) == 1:
-            break
+    # Spend the budget on the visible exchange before older summaries. Long
+    # replies with many citations must not eject the photo after one follow-up.
+    while len(recent) > 1 and _json_size({"recent_turns": recent, "rolling_summary": ""}) > max_bytes:
+        if len(recent) <= 3 and recent[0].get("images"):
+            for turn in recent:
+                turn["user"] = turn["user"][:120]
+                for reply in turn.get("replies", []):
+                    reply["text"] = reply["text"][:240]
+                    for key in ("bullets", "citations"):
+                        if key in reply:
+                            reply[key] = [s[:30] for s in reply[key]]
+            if _json_size({"recent_turns": recent, "rolling_summary": ""}) <= max_bytes:
+                break
         earlier.append(recent.pop(0))
         window["rolling_summary"] = summary()
     while window["rolling_summary"] and _json_size(window) > max_bytes:
         window["rolling_summary"] = window["rolling_summary"][:max(0, len(window["rolling_summary"]) - 50)]
     if recent and _json_size(window) > max_bytes:
-        recent[0].pop("replies", None)
+        for reply in recent[0].get("replies", []):
+            for key in ("citations", "bullets"):
+                if _json_size(window) > max_bytes:
+                    reply.pop(key, None)
+        if _json_size(window) > max_bytes:
+            recent[0].pop("replies", None)
         while recent[0]["user"] and _json_size(window) > max_bytes:
             recent[0]["user"] = recent[0]["user"][:-25]
         if _json_size(window) > max_bytes:
@@ -1204,22 +1291,29 @@ def briefing_roles(text: str) -> tuple[tuple[str, str], ...]:
     return tuple((seat, scope) for seat, scope, pattern in _BRIEFING_ROLES if re.search(pattern, text, re.I))
 
 
-def _briefing_work(db, uid: int, day: str) -> tuple[str, str, list[str], list[str]]:
+def _briefing_work(db, uid: int, day: str, project_id: int | None = None) -> tuple[str, str, list[str], list[str]]:
     scope = (
         "FROM tasks t LEFT JOIN project_members m ON m.project_id=t.project_id AND m.user_id=? "
         "WHERE (m.user_id IS NOT NULL OR (t.project_id IS NULL AND t.owner_id=?)) AND t.status!='done'"
     )
+    args = [uid, uid]
+    if project_id is not None:
+        scope += " AND t.project_id=?"
+        args.append(project_id)
     counts = db.execute(
         "SELECT COUNT(*),COALESCE(SUM(status='in_progress'),0),COALESCE(SUM(status='review'),0),"
-        "COALESCE(SUM(due_date!='' AND due_date<=?),0) " + scope, (day, uid, uid),
+        "COALESCE(SUM(due_date!='' AND due_date<=?),0) " + scope, (day, *args),
     ).fetchone()
     total, active, review, due = counts
     rows = db.execute(
         "SELECT t.id,substr(t.title_zh,1,65) AS zh,substr(t.title_en,1,65) AS en " + scope
-        + " ORDER BY t.due_date='',t.due_date,t.priority,t.id LIMIT 3", (uid, uid),
+        + " ORDER BY t.due_date='',t.due_date,t.priority,t.id LIMIT 3", args,
     ).fetchall()
     zh = f"工作区有 {total} 项未完成任务，{active} 项进行中，{review} 项待评审。截至 {day} 有 {due} 项到期或逾期。"
     en = f"There are {total} open tasks, {active} in progress and {review} in review. {due} are due or overdue by {day}."
+    if project_id is not None:
+        zh = f"这个项目还有 {total} 项未完成，其中 {active} 项进行中，{review} 项待评审。"
+        en = f"This project has {total} open tasks, {active} in progress and {review} in review."
     if rows:
         zh += " 优先核对：" + "、".join(row["zh"] for row in rows) + "。"
         en += " Check first: " + ", ".join(row["en"] for row in rows) + "."
@@ -1335,13 +1429,14 @@ def _briefing_life(db, uid: int, day: str) -> tuple[str, str, list[str], list[st
     return zh, en, sources_zh, sources_en
 
 
-def build_grounded_briefing(db, user: dict, text: str, cabin: str, lead_slug: str, *, scope: str = "") -> dict:
+def build_grounded_briefing(db, user: dict, text: str, cabin: str, lead_slug: str, *, scope: str = "",
+                            work_project_id: int | None = None) -> dict:
     uid = user["id"]
     today = date.fromisoformat(timezones.today_in(user["home_timezone"]))
     day = requested_day(text, today)
     scope = scope or _briefing_scope(text, cabin, lead_slug)
     if scope == "work":
-        zh, en, sources_zh, sources_en = _briefing_work(db, uid, day.isoformat())
+        zh, en, sources_zh, sources_en = _briefing_work(db, uid, day.isoformat(), work_project_id)
     elif scope == "schedule":
         zh, en, sources_zh, sources_en = _briefing_schedule(db, user, day.isoformat(), text)
     elif scope == "trips":

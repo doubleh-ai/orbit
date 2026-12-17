@@ -67,3 +67,26 @@ def test_unexpected_argument_is_not_echoed(tmp_path):
                             capture_output=True, text=True, timeout=10)
     assert result.returncode == 2
     assert value not in result.stdout + result.stderr
+
+
+def test_check_respects_encrypted_pause_and_rejects_wrong_key(tmp_path):
+    data = tmp_path / "settings"
+    data.mkdir()
+    key = Fernet.generate_key()
+    settings = {"version": 1, "values": {"ORBIT_GOOGLE_ENABLED": "0", "ORBIT_CALL_ENABLED": "0"}}
+    path = data / ".integrations.enc"
+    path.write_bytes(Fernet(key).encrypt(json.dumps(settings).encode()))
+    path.chmod(0o600)
+    for secret in (key, Fernet.generate_key()):
+        env = {"ORBIT_DATA_DIR": str(data), "ORBIT_INTEGRATIONS_KEY": secret.decode(),
+               "ORBIT_CALL_ENABLED": "1", "ORBIT_GOOGLE_ENABLED": "1"}
+        proc = subprocess.run([sys.executable, str(SCRIPT)], cwd=tmp_path, env=env,
+                              capture_output=True, text=True, timeout=10)
+        assert proc.returncode == 1 and not proc.stderr and secret.decode() not in proc.stdout
+        report = json.loads(proc.stdout)
+        if secret == key:
+            assert report["google_callback"]["issues"]["ORBIT_GOOGLE_ENABLED"] == "disabled"
+            assert report["realtime_voice"]["issues"]["ORBIT_CALL_ENABLED"] == "disabled"
+        else:
+            assert all(item["blocked_by"] == ["integration_locked"] for item in report.values())
+    assert list(data.iterdir()) == [path]

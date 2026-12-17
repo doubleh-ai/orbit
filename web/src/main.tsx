@@ -6,7 +6,6 @@ import { registerPwaInstallListener } from "./pwaInstall";
 import "./styles/premium.css";
 import "./styles/conversation.css";
 import "./styles/minimal.css";
-import "./vendor/dh-companion/dh-companion.esm.js";
 
 if (!document.documentElement.dataset.launchError) {
   registerPwaInstallListener();
@@ -19,6 +18,6 @@ if (!document.documentElement.dataset.launchError) {
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js?v=0194").catch(() => undefined);
+    navigator.serviceWorker.register("/sw.js?v=0195").catch(() => undefined);
   });
 }

@@ -72,7 +72,7 @@ def inventory(page, origin):
                 for ext in ["mov", "webm"]:
                     assert (folder / f"{clip}-{size}.{ext}").stat().st_size > 0
     print(f"decoded {len(report)} posters/portraits, {len(motions)} animals with 3 gestures × 2 sizes × 2 video formats", flush=True)
-    return animals, {d.parent.name for d in motions}
+    return animals
 
 
 BOUNDS = """async (el) => {
@@ -95,95 +95,67 @@ BOUNDS = """async (el) => {
 }"""
 
 
-def check(context, origin, animals, motions, width):
+def check_legacy_device(context, origin, width):
+    # An old tab may leave or rewrite this device-only key. The current app
+    # must never follow it, even before login or when storage is unavailable.
     page = context.new_page()
     page.set_default_timeout(7500)
-    errors = []
+    errors, legacy_assets = [], []
     page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("request", lambda r: legacy_assets.append(r.url) if any(
+        part in r.url for part in ("/companions/motion/", "/companions/cutouts/")
+    ) else None)
     page.goto(origin)
     page.locator(".login-meet-crew").click()
+    expect(page.locator(".login-pose-bar")).to_have_count(0)
     cast = page.locator(".login-cast-btn")
-    assert cast.count() == 6
+    expect(cast).to_have_count(6)
     for btn in cast.all():
         thumbnail = btn.locator(".companion-portrait")
         animal = thumbnail.get_attribute("data-animal")
-        portrait = thumbnail.evaluate(BOUNDS)
-        assert max(portrait["dx"], portrait["dy"]) < .04, (animal, portrait)
+        expect(thumbnail).to_have_attribute("data-edition", "story")
         btn.click()
-        page.locator(f'.login-crew-pet .mascot-host[data-animal="{animal}"]').wait_for()
+        hero = page.locator(f'.login-crew-pet .story-avatar[data-animal="{animal}"]')
+        hero.wait_for()
+        bounds = hero.evaluate(BOUNDS)
+        assert max(bounds["dx"], bounds["dy"]) < .04, (animal, bounds)
     page.locator(".login-crew-close").click()
     login = context.request.post(origin + "/api/auth/demo")
     assert login.ok
-    theme = "dark" if width < 640 else "light"
     headers = {"X-Orbit-CSRF": login.json()["csrf"]}
-    assert context.request.patch(origin + "/api/me/preferences", headers=headers, data={"theme":theme}).ok
+    theme = "dark" if width < 640 else "light"
+    assert context.request.patch(origin + "/api/me/preferences", headers=headers,
+                                 data={"theme": theme, "skin": "companion", "locale": "en"}).ok
     page.goto(origin + "/#agents")
-    page.reload()
-    page.wait_for_selector(".seat")
-    assert page.locator("html").evaluate("e=>e.classList.contains('dark')") == (theme == "dark")
+    page.reload()  # Hash-only navigation doesn't re-read the session created via the API.
     stage = page.locator(".perch-stage")
-    active = stage.get_attribute("data-animal")
-    seat = page.locator(".seat").filter(has=page.locator(f'header .mascot-host[data-animal="{active}"]')).first
-    seat_index = seat.evaluate("s=>[...document.querySelectorAll('.seat')].indexOf(s)")
-    seat = page.locator(".seat").nth(seat_index)
-    seat.locator(".seat-toggle").click()
-    assert page.locator(".animal").count() == len(animals)
-    portraits = {}
-    bodies = {}
-    floating = {}
-    for animal in animals:
-        button = seat.locator(f'.animal:has(.companion-portrait[data-animal="{animal}"])')
-        button.scroll_into_view_if_needed()
-        portraits[animal] = button.locator(".companion-portrait").evaluate(BOUNDS)
-        if button.get_attribute("aria-selected") != "true":
-            button.click()
-        seat.locator(f'header .mascot-host[data-animal="{animal}"]').wait_for()
-        bodies[animal] = seat.locator("header .mascot-host").evaluate(BOUNDS)
-        shape = page.locator(f'.perch-stage[data-animal="{animal}"]')
-        shape.wait_for()
-        if animal in motions:
-            floating[animal] = shape.locator(".mascot-host").evaluate(BOUNDS)
-            if width > 800:
-                shape.locator("video[data-current]").first.wait_for()
-        else:
-            shape.locator("dh-companion").wait_for()
-            page.wait_for_function("""() => {
-              const root = document.querySelector('.perch-stage dh-companion')?.shadowRoot;
-              const image = root?.querySelector('img'), canvas = root?.querySelector('canvas');
-              return image?.naturalWidth || (canvas && !canvas.hidden && canvas.width > 0);
-            }""")
-        box = shape.bounding_box()
-        assert box["x"] >= 0 and box["x"] + box["width"] <= width + .5, (animal, box)
-        if width < 640:
-            edge = page.locator(".bottom-dock").evaluate("el=>Math.max(...[...el.children].map(b=>b.getBoundingClientRect().right))")
-            assert edge <= box["x"]+.5, (animal, edge, box)
-    for kind, readings in [("portrait", portraits), ("full body", bodies), ("floating poster", floating)]:
-        worst = max(max(v["dx"], v["dy"]) for v in readings.values())
-        print(width, kind, len(readings), "max center deviation", round(100*worst, 2), "%", flush=True)
-        for animal, reading in readings.items():
-            assert max(reading["dx"], reading["dy"]) < .04 and .695 < reading["size"] < .98, (animal, reading)
-    # On network loss the still must replace the video. A failed poster
-    # falls back to the same animal and unavailable art to a neutral paw.
-    page.route("**/companions/motion/devon/**", lambda route: route.abort())
-    page.reload()
-    page.wait_for_selector(".seat")
-    seat.locator(".seat-toggle").click()
-    seat.locator('.animal:has(.companion-portrait[data-animal="devon"])').click()
-    page.wait_for_selector('.perch-stage[data-animal="devon"] img[data-fallback="true"]')
-    assert seat.locator('.companion-portrait[data-animal="devon"] img').evaluate("async el=>{await el.decode();return el.src.includes('bust_cel_devon')}")
-    page.route("**/*bust_cel_devon.webp", lambda route: route.abort())
-    page.reload()
-    page.wait_for_selector('.perch-stage[data-animal="devon"]')
+    expect(stage).to_have_attribute("data-edition", "story")
+    current = stage.get_attribute("data-animal")
+    expect(page.locator(".seat-portrait .story-avatar")).to_have_attribute("data-animal", current)
+    expect(page.locator(".companion-edition,.seat-drawer")).to_have_count(0)
+    expect(page.locator(".seat")).not_to_contain_text("Style on this device")
+    assert page.locator("html").evaluate("e=>e.classList.contains('dark')") == (theme == "dark")
+    box = stage.bounding_box()
+    assert 0 <= box["x"] and box["x"] + box["width"] <= width + .5, box
+    if width < 640:
+        edge = page.locator(".bottom-dock").evaluate("el=>Math.max(...[...el.children].map(b=>b.getBoundingClientRect().right))")
+        assert edge <= box["x"] + .5, (edge, box)
+    page.locator(".seat-toggle").click()
+    expect(page.locator(".illustrated-picker .story-avatar")).to_have_attribute("data-animal", current)
+    page.locator(".illustrated-actions button").first.click()
     stage.click()
-    portrait = page.locator('.conversation-choice .companion-portrait[data-animal="devon"]')
-    portrait.locator(".companion-unavailable").wait_for()
-    page.locator(".conversation-choice").click()
-    expect(page.locator("#conversation-picker .companion-portrait")).to_have_count(0)
-    page.unroute("**/*bust_cel_devon.webp")
-    page.evaluate("window.dispatchEvent(new Event('online'))")
-    portrait.locator("img").evaluate("el=>el.decode()")
-    assert not errors, errors
-    print(f"{width}: login crew, settings, floating figures, chat OK", flush=True)
+    expect(page.locator(".chat-welcome .story-avatar,.conversation-choice .story-avatar").first).to_have_attribute("data-animal", current)
+    blocked = context.new_page()
+    blocked.on("pageerror", lambda err: errors.append(str(err)))
+    blocked.add_init_script("""Object.defineProperty(window, 'localStorage', {
+      get() { throw new DOMException("Unavailable", "SecurityError"); }
+    })""")
+    blocked.goto(origin + "/#agents")
+    expect(blocked.locator(".seat-portrait .story-avatar")).to_have_attribute("data-animal", current)
+    expect(blocked.locator(".perch-stage")).to_have_attribute("data-edition", "story")
+    blocked.close()
+    assert not errors and not legacy_assets, (errors, legacy_assets)
+    print(f"{width}: existing classic preference ignored at login, settings, perch and chat", flush=True)
 
 
 MOTION = """async (canvas, name) => {
@@ -338,12 +310,19 @@ def check_illustrations(context, origin, animals, width):
     expect(stage.locator("img")).to_be_visible()
     page.emulate_media(reduced_motion="no-preference")
     expect(stage.locator("canvas")).to_be_visible()
-    page.locator(".companion-edition .seg button").last.click()
-    expect(stage).to_have_attribute("data-edition", "classic")
-    page.reload()
-    expect(stage).to_have_attribute("data-edition", "classic")
-    page.locator(".companion-edition .seg button").first.click()
+    expect(page.locator(".companion-edition,.seat-drawer")).to_have_count(0)
+    old_tab = context.new_page()
+    old_tab.goto(origin + "/api/health")
+    page.evaluate("""addEventListener("storage", e => {
+        if (e.key === "orbit.companionEdition") window.receivedEdition = e.newValue;
+    })""")
+    old_tab.evaluate("localStorage.setItem('orbit.companionEdition','classic')")
+    page.wait_for_function("window.receivedEdition === 'classic'")
+    old_tab.close()
     expect(stage).to_have_attribute("data-edition", "story")
+    page.reload()
+    expect(stage).to_have_attribute("data-edition", "story")
+    expect(stage).to_have_attribute("data-animal", other)
     assert len(updates) == 1
     page.route(f"**/ink/{other}/body.webp", lambda route: route.abort())
     page.reload()
@@ -358,7 +337,7 @@ def check_illustrations(context, origin, animals, width):
     page.evaluate("window.dispatchEvent(new Event('online'))")
     expect(stage.locator("canvas")).to_be_visible()
     assert not errors, errors
-    print(f"{width}: preview all {len(animals)}, dismiss, apply once, reload, switch editions and fallback OK", flush=True)
+    print(f"{width}: preview all {len(animals)}, dismiss, apply once, reload, legacy tab and fallback OK", flush=True)
 
 
 def main():
@@ -370,7 +349,7 @@ def main():
                 if stream is not None:
                     Thread(target=stream.read, daemon=True).start()
             page = browser.new_page()
-            animals, motions = inventory(page, origin)
+            animals = inventory(page, origin)
             page.close()
             for width, height in [(1440,900), (390,844)]:
                 context = browser.new_context(viewport={"width":width,"height":height},
@@ -383,10 +362,11 @@ def main():
                 context = browser.new_context(viewport={"width":width,"height":height},
                                               reduced_motion="reduce" if width < 640 else "no-preference",
                                               service_workers="block")
-                context.add_init_script("localStorage.setItem('orbit.companionEdition','classic')")
-                if width < 640:
-                    context.add_init_script("localStorage.setItem('orbit.theme','dark')")
-                check(context, origin, animals, motions, width)
+                legacy = context.new_page()
+                legacy.goto(origin + "/api/health")
+                legacy.evaluate("localStorage.setItem('orbit.companionEdition','classic')")
+                legacy.close()
+                check_legacy_device(context, origin, width)
                 context.close()
         finally:
             browser.close()

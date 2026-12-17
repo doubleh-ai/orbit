@@ -16,6 +16,8 @@ import { TripVisibilityChoice } from "./TripFileVisibility";
 import { VoiceMicButton } from "./VoiceMicButton";
 
 import { MailInboxReview, MailSummary } from "./MailInboxReview";
+import { MailReview } from "./GoogleMailReview";
+import { GOOGLE_CONNECTIONS_OPEN } from "../googleAvailability";
 
 export interface QuickIngestInitial {
   mailId?: string;
@@ -66,6 +68,7 @@ function QuickIngestForm({ initial, onClose }: Props) {
   const [source] = useState(() => initial ? undefined : requestedDraftReview(uid));
   const [selected, setSelected] = useState(() => initial || source ? undefined : captureToResume(base.key));
   const [mailId, setMailId] = useState(initial?.mailId || "");
+  const [pasteMail, setPasteMail] = useState(false);
   const [driveId, setDriveId] = useState(initial?.fileDraftId);
   const [driveError, setDriveError] = useState("");
   const [fromMail, setFromMail] = useState(false);
@@ -455,6 +458,12 @@ function QuickIngestForm({ initial, onClose }: Props) {
     {driveError === "gCopyMissing" && <button type="button" className="btn" onClick={onClose}>{t("close")}</button>}
   </Modal>;
 
+  if (pasteMail) return <Modal key="paste" title={t("gPaste")} closeLabel={t("close")}
+    onClose={() => { if (!submitting) setPasteMail(false); }}>
+    <p className="muted small">{t("gPasteHelp")}</p>
+    <MailReview onSaving={setSubmitting} onLeave={onClose}
+      onOpen={id => { setPasteMail(false); setMailId(id); }} />
+  </Modal>;
   if (mailId) return <Modal title={t("gMailDraft")} closeLabel={t("close")} onClose={onClose}>
     <MailInboxReview key={mailId} id={mailId} close={onClose} targets={TARGETS}
       show={id => { setMailId(id); setFromMail(!id); }}
@@ -501,7 +510,12 @@ function QuickIngestForm({ initial, onClose }: Props) {
 
   return <Modal title={t("pwaQuickImportTitle")} closeLabel={t("close")} onClose={() => { if (!submitting) onClose(); }}>
     <div className="stack input-capture">
-      {!hasInput && !isTemporaryDevice() && !offline && (
+      {!GOOGLE_CONNECTIONS_OPEN && !hasInput && !source && !temporaryDevice && <div className="import-sources">
+        <button type="button" disabled={inputLocked} onClick={() => setPasteMail(true)}>
+          <Mail size={16} strokeWidth={1.65} aria-hidden="true"/>{t("gPaste")}
+        </button>
+      </div>}
+      {GOOGLE_CONNECTIONS_OPEN && !hasInput && !temporaryDevice && !offline && (
         <div className="import-sources" role="group" aria-label={t("gTitle")}>
           {([["mail", "Gmail", Mail], ["files", "Drive", FolderOpen], ["busy", t("gBusy"), CalendarClock]] as const)
             .map(([section, label, Icon]) => <button key={section} type="button" disabled={inputLocked}

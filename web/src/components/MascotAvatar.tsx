@@ -1,36 +1,22 @@
 import { Activity, Clock, Compass, Layers, Plane, Radar, Terminal } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ImgHTMLAttributes, type ReactNode } from "react";
-import { CompanionArtwork, legacyPortrait, storySources } from "./CompanionArtwork";
-import { CompanionMotion, companionMotionPortraitUrl, getCompanionMotion, type CompanionMotionMode } from "./CompanionMotion";
-import { useCompanionEdition } from "../companionEdition";
+import { useLayoutEffect, useRef, useState, type ImgHTMLAttributes } from "react";
+import { CompanionArtwork, storySources } from "./CompanionArtwork";
+import "../styles/companion-motion.css";
 import { animateInk, hasInkMotion } from "../inkMotion";
 import { useSkin } from "../skin";
-import type { DhCompanionAttributes } from "../vendor/dh-companion/react";
-import type { ArtStyle, CompanionPose, CompanionVariant, ContainerShape, EngineMode } from "../vendor/dh-companion/types";
-
-declare global {
-  namespace JSX {
-    interface IntrinsicElements {
-      "dh-companion": DhCompanionAttributes & { key?: string | number };
-    }
-  }
-}
 
 export type MascotStatus = "working" | "idle" | "resting" | "focus" | "celebrate" | "travel_shield";
 
 interface Props {
   url?: string;
   animal?: string;
-  artStyle?: ArtStyle;
-  variant?: CompanionVariant;
-  pose?: CompanionPose;
-  shape?: ContainerShape;
-  engine?: EngineMode;
+  variant?: "full" | "bust";
+  shape?: "floating" | "medallion";
   name: string;
   size?: number;
   status?: MascotStatus;
   ring?: boolean;
-  motionMode?: CompanionMotionMode;
+  motionMode?: "still" | "daily" | "closeup";
 }
 
 const URL_PATTERN = /(?:bust|full_(?:sit|work|rest))_(cel|matte|print|planar)_([a-z0-9]+)\.(?:webp|png)/i;
@@ -39,34 +25,13 @@ const MOTION_PORTRAIT_PATTERN = /\/companions\/motion\/([a-z0-9]+)\/v1\/portrait
 const STORY_PATTERN = /\/companions\/ink\/([a-z0-9]+)\/(?:portrait|body)\.webp(?:[?#]|$)/;
 
 function animalFromUrl(url?: string) {
-  const motion = url?.match(MOTION_PORTRAIT_PATTERN)?.[1];
-  if (motion && getCompanionMotion(motion)?.portrait) return motion;
-  return url?.match(STORY_PATTERN)?.[1] ?? url?.match(URL_PATTERN)?.[2].toLowerCase();
+  // Older records can still carry cutout or motion URLs. Keep only the animal ID.
+  return url?.match(STORY_PATTERN)?.[1] ?? url?.match(MOTION_PORTRAIT_PATTERN)?.[1] ?? url?.match(URL_PATTERN)?.[2].toLowerCase();
 }
 
 export function CompanionThumbnail({ animal, ...props }: Omit<ImgHTMLAttributes<HTMLImageElement>, "src" | "onError"> & { animal: string }) {
-  const edition = useCompanionEdition();
-  const sources = edition === "story" ? storySources(animal, "bust")
-    : [companionMotionPortraitUrl(animal) ?? legacyPortrait(animal), legacyPortrait(animal)];
-  return <span className="companion-portrait" data-animal={animal} data-edition={edition}>
-    <CompanionArtwork {...props} key={edition + animal} sources={sources} />
-  </span>;
-}
-
-function LegacyFigure({ animal, children }: { animal: string; children: ReactNode }) {
-  const host = useRef<HTMLSpanElement>(null);
-  const [fallback, setFallback] = useState(false);
-  useLayoutEffect(() => {
-    const el = host.current?.querySelector("dh-companion");
-    const img = el?.shadowRoot?.querySelector("img");
-    if (!img) { setFallback(true); return; }
-    const fail = () => setFallback(true);
-    img.addEventListener("error", fail);
-    if (img.src && img.complete && !img.naturalWidth) fail();
-    return () => img.removeEventListener("error", fail);
-  }, []);
-  return <span className="companion-legacy" ref={host}>
-    {fallback ? <CompanionArtwork sources={["/companions/cutouts/medallion/full_sit_cel_" + animal + ".webp", legacyPortrait(animal)]} /> : children}
+  return <span className="companion-portrait" data-animal={animal} data-edition="story">
+    <CompanionArtwork {...props} key={animal} sources={storySources(animal, "bust")} />
   </span>;
 }
 
@@ -118,11 +83,8 @@ function InkFigure({ animal, daily }: { animal: string; daily: boolean }) {
 export function MascotAvatar({
   url,
   animal,
-  artStyle: _artStyle,
   variant = "bust",
-  pose = "auto",
   shape = "medallion",
-  engine,
   name,
   size = 40,
   status = "idle",
@@ -130,7 +92,6 @@ export function MascotAvatar({
   motionMode,
 }: Props) {
   const skin = useSkin();
-  const edition = useCompanionEdition();
   const resolvedAnimal = animal || animalFromUrl(url);
   if (skin === "minimal" || !resolvedAnimal) {
     const seat = resolveSeatKey(name, animal, url);
@@ -148,56 +109,15 @@ export function MascotAvatar({
       </span>
     );
   }
-  if (edition === "story") {
-    const animate = shape === "floating" && motionMode && motionMode !== "still"
-      && status !== "resting" && status !== "focus" && hasInkMotion(resolvedAnimal);
-    return <span className="mascot-host story-avatar" data-edition={edition} data-animal={resolvedAnimal}
-      data-status={status} data-shape={shape} data-ring={ring}
-      style={{ width: size, height: motionMode === "closeup" ? undefined : size }} role="img" aria-label={name} title={name}>
-      {variant === "bust" ? <CompanionThumbnail animal={resolvedAnimal} alt="" width={size} height={size} />
-        : animate ? <InkFigure key={resolvedAnimal} animal={resolvedAnimal} daily={motionMode === "daily"} />
-        : <CompanionArtwork key={edition + resolvedAnimal} sources={storySources(resolvedAnimal, "full")} />}
-    </span>;
-  }
-  const motion = getCompanionMotion(resolvedAnimal);
-  const resolvedStyle: ArtStyle = "cel";
-  const resolvedVariant: CompanionVariant = variant;
-  const dhState = status === "resting" || status === "focus" ? "focus_dnd" : status;
-  if (resolvedVariant === "full" && motion && (motionMode || resolvedAnimal === "westie" || resolvedAnimal === "schnauzer" || pose === "sit")) {
-    return <span className="mascot-host motion-avatar" data-edition={edition} data-animal={resolvedAnimal} data-motion-frame={shape === "floating" ? motion.frame : undefined}
-      data-status={status} data-shape={shape} data-ring={ring}
-      style={{ width: size, height: motionMode === "closeup" ? undefined : size }} role="img" aria-label={name} title={name}>
-      <CompanionMotion key={resolvedAnimal} animal={resolvedAnimal} motion={motion} medallion={shape === "medallion"}
-        mode={dhState === "focus_dnd" ? "still" : motionMode ?? "still"} />
-    </span>;
-  }
-  if (resolvedVariant === "bust" || shape === "medallion") {
-    return <span className="mascot-host motion-avatar" data-edition={edition} data-animal={resolvedAnimal} data-status={status} data-shape={shape} data-ring={ring}
-      style={{ width: size, height: size }} role="img" aria-label={name} title={name}>
-      {resolvedVariant === "bust" ? <CompanionThumbnail animal={resolvedAnimal} alt="" width={size} height={size} />
-        : <CompanionArtwork key={edition + resolvedAnimal} sources={["/companions/cutouts/medallion/full_sit_cel_" + resolvedAnimal + ".webp", legacyPortrait(resolvedAnimal)]} />}
-    </span>;
-  }
-  return (
-    <span className="mascot-host" data-edition={edition} data-animal={resolvedAnimal} data-status={status} data-shape={shape} style={{ width: size, height: size }}>
-      <LegacyFigure animal={resolvedAnimal} key={resolvedAnimal + ":" + pose}>
-        <dh-companion
-          animal={resolvedAnimal}
-          art-style={resolvedStyle}
-          variant={resolvedVariant}
-          pose={pose}
-          shape={shape}
-          state={dhState}
-          size={size}
-          ring={ring ? "true" : "false"}
-          engine={engine ?? "rig"}
-          asset-base="/companions"
-          aria-label={name}
-          title={name}
-        />
-      </LegacyFigure>
-    </span>
-  );
+  const animate = shape === "floating" && motionMode && motionMode !== "still"
+    && status !== "resting" && status !== "focus" && hasInkMotion(resolvedAnimal);
+  return <span className="mascot-host story-avatar" data-edition="story" data-animal={resolvedAnimal}
+    data-status={status} data-shape={shape} data-ring={ring}
+    style={{ width: size, height: motionMode === "closeup" ? undefined : size }} role="img" aria-label={name} title={name}>
+    {variant === "bust" ? <CompanionThumbnail animal={resolvedAnimal} alt="" width={size} height={size} />
+      : animate ? <InkFigure key={resolvedAnimal} animal={resolvedAnimal} daily={motionMode === "daily"} />
+      : <CompanionArtwork key={resolvedAnimal} sources={storySources(resolvedAnimal, "full")} />}
+  </span>;
 }
 
 export function Monogram({ name, size = 28 }: { name: string; size?: number }) {

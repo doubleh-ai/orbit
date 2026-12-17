@@ -14,6 +14,15 @@ Understand the goal across languages, colloquialisms and numerals. Use the narro
 Only extract explicit facts. Do not guess a payer, book, recipient, person, currency or missing time.
 Local time and date are supplied. Times are 24-hour, dates ISO. Use JSON numbers, never number strings.
 Schemas (omit optional fields when absent):
+* work_help: in cabin=work, a question about using the current product, what a workflow status means,
+which controls exist or where to find them. No fields. Prefer this over other for UI questions even
+after a previous upload. Excludes reading records, external research and requests to make changes.
+* task_only: a direct instruction to create ONE new named work task or to-do, with no requested
+deadline, time slot, reminder, assignee or other change. A prohibition on scheduling alone still
+permits creating the task. Copy title EXACTLY (without surrounding quotes), request_quote (the
+complete affirmative instruction INCLUDING the title), and, only if present, no_schedule_quote
+(the separate clause excluding scheduling). Both quotes must be verbatim, non-overlapping spans.
+Never use for a question, example, veto on creation, conditional, or a request to do the work itself.
 * schedule: create/find ONE work task AND reserve time for it. Include title (short, user's language,
 no timing or qualifiers), date YYYY-MM-DD, duration in minutes, earliest HH:MM, latest HH:MM
 (hard end limit, not latest start), flexible and shift booleans. For a window pick the earliest allowed
@@ -103,10 +112,32 @@ Use only for an explicit unconditional request with pending_expense_reference=tr
 Cancelling or changing the reminder too, posting an expense, or any other mixed request -> clarify.
 * clarify: unsatisfied required field, ambiguous correction, incompatible goals, quoted example,
 hypothetical or vetoed change. Optional missing is one of time, task, expense, people, scope.
-* other: all remaining requests, including ordinary chat, generic tasks without scheduling,
+* other: all remaining requests, including ordinary chat, tasks outside the above scope,
 unrelated changes, ordinary reminders, cancellation, and existing Orbit workflows outside these kinds.
+Use context only for read-only requests that actually depend on prior chat. A standalone question
+about a named concept, an Orbit feature or how to find or edit something is a new topic. Omit context
+for these, public lookups and requests to read or change records, even if recent_images=true.
+Use other with context="conversation" for prior replies, listed options, cited sources or confirmation
+of receiving an upload. Only use context="image" when the question needs a fresh look at a previous
+upload. With latest_turn_has_images=true this can be implicit (e.g. explaining the items just shown).
+An older image requires a reference to the image itself. An upload flag alone never establishes the
+topic. The private conversation will resolve references. Do not use clarify for missing chat context.
 Do not turn requests for explanations, instructions, or drafts of messages into changes."""
+_VOICE_INSTRUCTIONS = """
+This request is a final spoken utterance. Account for misheard app names, homophones and
+repeated fragments in navigation requests. Two additional read-only kinds are available:
+* navigate: open one screen, not a workflow or a change. Supply only cabin, one of
+triage (Today), schedule, work (projects, boards), trips, ledger, life, connections or agents
+(settings). Interpret the meaning even when the spoken name of a cabin is slightly garbled.
+Do not navigate on a negation, an example, a question about how to use a screen or unclear intent.
+* work_open_tasks: which tasks remain unfinished in the currently selected work project.
+No fields. Excludes requests about one task, another named project, dates or changes.
+"""
 _FIELDS = {
+    "navigate": {"cabin"},
+    "work_open_tasks": set(),
+    "work_help": set(),
+    "task_only": {"title", "request_quote", "no_schedule_quote"},
     "schedule": {"title", "date", "duration", "earliest", "latest", "flexible", "shift",
                  "request_quote", "availability_quote"},
     "schedule_edit": {"duration"},
@@ -126,7 +157,7 @@ _FIELDS = {
                      "participant_names", "price_quote", "split_quote", "time_quote"},
     "expense_cancel": set(),
     "clarify": {"missing"},
-    "other": set(),
+    "other": {"context"},
 }
 NO_CHANGE = ("这次无法可靠核对操作，没有写入。请稍后重试。", "I could not verify the action. Nothing was saved. Please retry.")
 NO_SOURCE = ("没有可查询的退款到账记录，无法按到账情况通知你。没有新建任务或提醒。"
@@ -157,6 +188,8 @@ def _parse(content):
         return None
     kind = obj["kind"]
     if kind not in _FIELDS or obj.keys() - {"kind"} - _FIELDS[kind]:
+        return None
+    if "context" in obj and obj["context"] not in ("conversation", "image"):
         return None
     for k, v in obj.items():
         if k in {"shift", "flexible", "official", "previous", "details", "offline"}:
@@ -234,6 +267,42 @@ _VETO = re.compile(
     r"例如|比如|举例|示例|仅供|转发|[「」“”]|"
     r"\b(?:don['’]t|do not|never|until|only if|after approval)\b", re.I,
 )
+
+
+def _task_evidence(text, spec):
+    """The classifier chooses the intent. A scheduling exclusion cannot grant any other write."""
+    title, request, exclusion = (spec.get(k, "").strip() for k in ("title", "request_quote", "no_schedule_quote"))
+    if not re.search(r"\w", title) or title not in request or text.count(title) != 1 or request not in text:
+        return False
+    if exclusion:
+        # Only remove a distinct, scheduling-only constraint. Never trust the model
+        # to discard a broader veto, condition or extra instruction along with it.
+        if (text.count(exclusion) != 1 or request not in text.replace(exclusion, " ", 1)
+                or not re.fullmatch(
+                    r"(?:但|也)?(?:先|暂时?|现在)?(?:不要|不用|别|不必|无需|不需要|不)(?:给它|帮我)?"
+                    r"(?:安排|排|定|设|分配|预留)(?:时间|期|时段|日程|日历|专注时间)|"
+                    r"(?:(?:but|and) )?(?:(?:do not|don['’]t) schedule(?: it| this)?|no scheduling|"
+                    r"leave it unscheduled)(?: yet| for now)?", exclusion.strip("。.!！"), re.I)):
+            return False
+        text = text.replace(exclusion, " ", 1)
+    # No unaccounted instructions before or after the model's selected spans.
+    if text.strip(" ，,。.;；！!\n") != request.strip(" ，,。.;；！!\n"):
+        return False
+    # Inspect the whole remainder, including the title. Quote marks are only
+    # meaningful around the literal title, never around a user instruction.
+    for left, right in ("「」", "『』", "“”", "‘’", '""', "''"):
+        text = text.replace(left + title + right, title)
+    if (personal_requests.read_only(text) or agent_brain.instruction_on_hold(text)
+            or agent_brain.is_read_only_question(text) or _VETO.search(text) or conditional(text)
+            or _DRAFT.search(text) or _ALERT.search(text) or _CANCEL.search(text) or _payment(text)["currency"]
+            or re.search(r"""[『』‘’"'`?？]|不|勿|拒绝|仅看|只看|模拟|示范|假设|先等|付款|转账|支付|发给|同时|顺便|然后|"""
+                         r"\b(?:not|no|example|preview|wait|pay|send|transfer|and|then|also|instead)\b", text, re.I)):
+        return False
+    action = request.replace(title, " ")
+    return bool(re.search(r"建|加|添|记|放|列入|\b(?:create|make|put|add|log)\b", action, re.I)
+                and len(re.findall(r"任务|待办|\b(?:task|to-?do)\b", action, re.I)) == 1
+                and not re.search(r"截止|到期|排期|安排|指派|分配|如何|怎么|例子|演示|确认|审批|建议|暂缓|"
+                                  r"\b(?:schedule|due|assign|demonstrate|confirm|approval)\b", action, re.I))
 
 
 def _expense_instruction(text, spec):
@@ -438,6 +507,10 @@ def resolve(db, user, body, turn, agent, on_stage=None, missed=False):
         "cabin": body.cabin,
     }
     # The classifier may learn that a reference exists, never its contents.
+    recent = turn.history["recent_turns"]
+    if any(t.get("images") for t in recent):
+        payload["recent_images"] = True
+        payload["latest_turn_has_images"] = bool(recent[-1].get("images"))
     ref = turn.flight
     if turn.share_anchor and ref is None:
         ref = agent_brain.flight_chat_context(
@@ -451,7 +524,8 @@ def resolve(db, user, body, turn, agent, on_stage=None, missed=False):
         payload["unscheduled_task_reference"] = True
     if on_stage:
         on_stage("understanding")
-    response = llm._chat_completion(*config, _INSTRUCTIONS, json.dumps(payload, ensure_ascii=False),
+    instructions = _INSTRUCTIONS + (_VOICE_INSTRUCTIONS if body.voice_turn else "")
+    response = llm._chat_completion(*config, instructions, json.dumps(payload, ensure_ascii=False),
                                     None, 420, web_search=False)
     if response is None:
         return {"kind": "clarify", "failed": True}, None
@@ -460,6 +534,14 @@ def resolve(db, user, body, turn, agent, on_stage=None, missed=False):
     if not spec:
         return {"kind": "clarify", "failed": True}, usage
     kind = spec["kind"]
+    if kind in ("navigate", "work_open_tasks"):
+        if not body.voice_turn:
+            return None, usage
+        if kind == "navigate" and spec.get("cabin") not in agent_brain.CABIN_LABELS:
+            return {"kind": "clarify", "missing": "scope"}, usage
+        return spec, usage
+    if kind == "work_help" and body.cabin != "work":
+        return None, usage
     if _expense_conflict(kind, turn.text, body.expense_ref is not None):
         return {"kind": "clarify"}, usage
     if kind == "itinerary_edit" and (len(spec) > 1 or personal_requests.read_only(turn.text)):
@@ -490,7 +572,12 @@ def resolve(db, user, body, turn, agent, on_stage=None, missed=False):
                 context["offline"] = True
             turn.flight = context
         return None, usage
+    if kind == "task_only":
+        if turn.domain != "work" or not _task_evidence(turn.text, spec):
+            return {"kind": "clarify", "missing": "scope"}, usage
+        return {"kind": kind, "title": spec["title"].strip()}, usage
     if kind == "other":
+        turn.history_context = spec.get("context")
         # A heuristic match such as a project or train number is not authority
         # to send a public query, including through the generic online planner.
         if turn.flight:

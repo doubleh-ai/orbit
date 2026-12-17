@@ -13,8 +13,6 @@
   flex-direction: column;
   background: #faf8f3;
   color: var(--text);
-  --login-pose-bg: rgba(255, 255, 255, 0.82);
-  --login-pose-border: rgba(47, 122, 98, 0.16);
   --login-cast-bg: rgba(255, 255, 255, 0.56);
   --login-cast-hover-border: rgba(47, 122, 98, 0.3);
 }
@@ -25,8 +23,6 @@
 
 html.dark .login-shell {
   background: var(--bg);
-  --login-pose-bg: rgba(20, 29, 25, 0.78);
-  --login-pose-border: rgba(138, 198, 166, 0.2);
   --login-cast-bg: rgba(18, 26, 22, 0.62);
   --login-cast-hover-border: rgba(138, 198, 166, 0.34);
 }
@@ -343,60 +339,6 @@ html.dark .login-pet-shadow {
   background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.42) 0%, transparent 72%);
 }
 
-.login-pose-bar {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-}
-
-.login-pose-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 29px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 1px solid var(--login-pose-border);
-  background: var(--login-pose-bg);
-  color: var(--text2);
-  font-size: 12px;
-  font-weight: 560;
-  white-space: nowrap;
-  transition: transform 0.16s var(--spring), background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
-}
-
-.login-pose-btn:hover {
-  transform: translateY(-1px);
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.login-pose-btn.is-on {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 620;
-}
-
-.login-pose-btn.is-on:hover {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
-  color: var(--accent-ink);
-}
-
-.login-pose-btn.is-pet {
-  background: #fdf3df;
-  border-color: rgba(214, 152, 54, 0.35);
-  color: #8f5c00;
-}
-
-html.dark .login-pose-btn.is-pet {
-  background: rgba(229, 181, 103, 0.16);
-  border-color: rgba(229, 181, 103, 0.34);
-  color: #f0c67a;
-}
-
 .login-cast {
   width: 100%;
   display: grid;
@@ -435,7 +377,6 @@ html.dark .login-pose-btn.is-pet {
 }
 
 .login-cast-btn:hover { border-color: var(--login-cast-hover-border); }
-.login-cast-btn:has([data-edition="classic"]):hover { transform: translateY(-2px); }
 
 .login-cast-btn[data-active="true"] {
   background: var(--surface);
@@ -694,10 +635,6 @@ html.dark .login-form-pane input:focus {
     height: 152px;
   }
 
-  .login-pet-stage dh-companion {
-    --dh-size: 144px;
-  }
-
   .login-form-pane {
     padding: 8px 6px 10px;
   }
@@ -755,19 +692,6 @@ html.dark .login-form-pane input:focus {
   .login-pet-stage .mascot-host {
     width: 94px !important;
     height: 94px !important;
-  }
-
-  .login-pet-stage dh-companion {
-    --dh-size: 94px;
-  }
-
-  .login-pose-bar {
-    gap: 5px;
-  }
-
-  .login-pose-btn {
-    padding: 3px 8px;
-    font-size: 11px;
   }
 
   .login-cast {
@@ -832,10 +756,6 @@ html.dark .login-form-pane input:focus {
   .login-pet-stage .mascot-host {
     width: 96px !important;
     height: 96px !important;
-  }
-
-  .login-pet-stage dh-companion {
-    --dh-size: 96px;
   }
 }
 
@@ -990,9 +910,6 @@ html.dark .login-companion-pane { background: linear-gradient(155deg,#233c2e,#25
 .login-companion-ring { position: absolute; width: 230px; height: 230px; top: calc(50% - 145px); border: 1px solid rgba(90,144,107,.12); border-radius: 50%; pointer-events: none; }
 .login-greeting-pet, .login-crew-pet { display: grid; place-items: center; padding: 0; border: 0; background: transparent; cursor: pointer; line-height: 0; }
 .login-greeting-pet { position: relative; width: 190px; height: 190px; }
-@media (prefers-reduced-motion: no-preference) {
-  .login-greeting-pet[data-edition="classic"][data-celebrate="true"] .mascot-host { animation: loginPetHop .6s var(--spring); }
-}
 .login-companion-greeting { color: var(--login-ink); font: 600 20px/1.5 Georgia, "Songti SC", serif; letter-spacing: -.03em; margin: 11px 0 5px; }
 .login-meet-crew { display: inline-flex; align-items: center; gap: 6px; margin-top: 20px; padding: 8px; border: 0; background: transparent; color: var(--accent); font-size: 12px; font-weight: 650; }
 .login-crew-dialog { width: min(480px, calc(100% - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 23px; border: 1px solid var(--login-line); border-radius: 18px; color: var(--login-ink); background: var(--login-panel); box-shadow: 0 24px 80px rgba(15,35,22,.25); }
@@ -1006,7 +923,6 @@ html.dark .login-companion-pane { background: linear-gradient(155deg,#233c2e,#25
 .login-crew-identity strong, .login-crew-identity span { display: block; }
 .login-crew-identity strong { color: var(--accent); font-size: 15px; }
 .login-crew-identity span { color: var(--login-muted); font-size: 12px; }
-.login-crew-dialog .login-pose-bar { justify-content: center; }
 .login-crew-dialog .login-cast { margin-top: 18px; }
 .login-crew-dialog .login-cast-btn { color: var(--login-muted); }
 .login-crew-dialog .login-cast-btn[data-active="true"] { background: var(--login-soft); color: var(--accent); }
@@ -1028,12 +944,10 @@ html.dark .login-companion-pane { background: linear-gradient(155deg,#233c2e,#25
   .login-companion-ring { width: 78px; height: 78px; top: 13px; left: 20px; }
   .login-greeting-pet { grid-row: 1 / 3; width: 82px; height: 82px; }
   .login-greeting-pet .mascot-host { width: 82px !important; height: 82px !important; }
-  .login-greeting-pet dh-companion { --dh-size: 82px !important; }
   .login-companion-greeting { align-self: end; margin: 2px 0 0; font-size: 16px; line-height: 1.3; }
   .login-meet-crew { align-self: start; justify-self: start; margin: 2px 0 0; padding: 3px 0; font-size: 11px; }
   .login-crew-pet { width: 135px; height: 135px; }
   .login-crew-pet .mascot-host { width: 135px !important; height: 135px !important; }
-  .login-crew-pet dh-companion { --dh-size: 135px !important; }
   .login-crew-dialog .login-cast-btn .companion-portrait { width: min(100%, 35px); }
 }
 .login-alt { display: flex; flex-wrap: wrap; align-items: center; }

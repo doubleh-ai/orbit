@@ -2,6 +2,8 @@ import { ProjectRoster } from "./ProjectRoster";
 import { assistantOf } from "../assistant";
 import { QuickTaskForm } from "./QuickTaskForm";
 import { EntityPicker } from "./EntityPicker";
+import { WorkProjectTabs } from "./WorkProjectTabs";
+import { WorkOverview } from "./WorkOverview";
 import { CabinSectionNav } from "./CabinSectionNav";
 import { MissingScope } from "./MissingScope";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -18,20 +20,22 @@ import {
   List,
   ListChecks,
   NotebookText,
+  Pencil,
   Plus,
   Search,
   Settings,
   Share2,
   Trash2,
   UserRoundPlus,
+  X,
   XCircle,
 } from "lucide-react";
 import { api, ApiError } from "../api";
 import { useAgentPage, useApp, useRecordTarget } from "../ctx";
 import { shortDate, tzCity } from "../time";
-import type { Project, ProjectHealth, Task } from "../types";
-import { Empty, Modal, Seg, Select } from "../ui";
-import { fmtTaskEstimate, useUiState } from "../uiCache";
+import type { Project, ProjectHealth, ProjectMilestone, Task } from "../types";
+import { DatePill, Empty, Modal, Seg, Select } from "../ui";
+import { fmtTaskEstimate, readUiCache, useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
 import { ArrowRightIcon, FlagIcon, PaperclipIcon, PlusIcon } from "./Icons";
 import { MarkdownPreview, stripMarkdown, TaskDrawer } from "./TaskDrawer";
@@ -53,16 +57,17 @@ function HealthIcon({ health }: { health: ProjectHealth }) {
 }
 
 type HealthDraft = { health: ProjectHealth; body: string; sending?: boolean };
+type Position = { view: "board" | "list" | "timeline"; milestone: string; priority: string; search: string };
+const clearFilters = { milestone: "", priority: "", search: "" };
+function initialPosition(scope: string): Position {
+  return { view: scope === "all" ? "list" : "board", ...clearFilters };
+}
 
 function useWorkScope() {
   const { state, toast, t } = useApp();
   const uid = state.user.id;
   const projects = state.projects.filter((p) => p.domain === "work");
   const [projectFilter, setProjectFilter] = useUiState<string>(uid, "work.projectFilter", "");
-  const [milestoneFilter, setMilestoneFilter] = useUiState<string>(uid, "work.milestoneFilter", "");
-  const [priorityFilter, setPriorityFilter] = useUiState<string>(uid, "work.priorityFilter", "");
-  const [search, setSearch] = useUiState<string>(uid, "work.search", "");
-  const [viewMode, setViewMode] = useUiState<"board" | "list" | "timeline">(uid, "work.viewMode", "board");
 
   // Pin the first selection too. Recomputing projects[0] on refresh
   // would silently move the editor to a new project after access loss.
@@ -73,8 +78,22 @@ function useWorkScope() {
   const projectIds = new Set(projects.map(p => p.id));
   const project = projects.find(p => String(p.id) === scope);
   const missing = !project && scope !== "all" && scope !== "unassigned";
+  // Read the pre-upgrade filters only for their original destination.
+  const [legacy] = useState(() => ({
+    [scope]: {
+      view: readUiCache<Position["view"]>(uid, "work.viewMode", initialPosition(scope).view),
+      milestone: readUiCache(uid, "work.milestoneFilter", ""),
+      priority: readUiCache(uid, "work.priorityFilter", ""),
+      search: readUiCache(uid, "work.search", ""),
+    },
+  }));
+  const [positions, setPositions] = useUiState<Record<string, Position>>(uid, "work.positions", legacy);
+  const { view: viewMode, milestone: milestoneFilter, priority: priorityFilter, search } = positions[scope] ?? initialPosition(scope);
+  function remember(patch: Partial<Position>, target = scope) {
+    setPositions(old => ({ ...old, [target]: { ...(old[target] ?? initialPosition(target)), ...patch } }));
+  }
+  const previousTab = useRef<string>();
   const [healthDrafts, setHealthDrafts] = useState(() => new Map<number, HealthDraft>());
-  const lastMilestones = useRef(new Map<string, string>()).current;
   const [selection, setSelection] = useState<Pick<Task, "id" | "project_id">>();
   const activeTask = !missing && selection ? state.tasks.find(task =>
     task.id === selection.id && task.project_id === selection.project_id) : undefined;
@@ -83,14 +102,17 @@ function useWorkScope() {
     if ([...healthDrafts.keys()].some(id => !writable.has(id))) {
       setHealthDrafts(new Map([...healthDrafts].filter(([id]) => writable.has(id))));
     }
-    for (const key of lastMilestones.keys()) if (!writable.has(Number(key))) lastMilestones.delete(key);
+    const allowed = new Set(["all", "unassigned", ...state.projects.filter(p => p.domain === "work").map(p => String(p.id))]);
+    // Migrate before a plain switch + refresh can associate legacy filters with a different project.
+    if (positions === legacy || Object.keys(positions).some(key => !allowed.has(key))) {
+      setPositions(old => Object.fromEntries(Object.entries(old).filter(([key]) => allowed.has(key))));
+    }
     if (selection && !activeTask) setSelection(undefined);
-  }, [state.projects, healthDrafts, lastMilestones, selection, activeTask]);
+  }, [state.projects, healthDrafts, positions, setPositions, legacy, selection, activeTask]);
 
-  function chooseScope(next: string) {
-    if (project && project.role !== "viewer") lastMilestones.set(scope, milestoneFilter);
+  function chooseScope(next: string, reveal = false) {
+    if (reveal) remember(clearFilters, next);
     setProjectFilter(next);
-    setMilestoneFilter(lastMilestones.get(next) ?? "");
     setSelection(undefined);
   }
 
@@ -104,10 +126,7 @@ function useWorkScope() {
     if (!task) return null;
     // The drawer also supports linked tasks from other cabins.
     if (task.project_id == null || projectIds.has(task.project_id)) {
-      chooseScope(task.project_id == null ? "unassigned" : String(task.project_id));
-      setMilestoneFilter("");
-      setPriorityFilter("");
-      setSearch("");
+      chooseScope(task.project_id == null ? "unassigned" : String(task.project_id), true);
     } else if (missing) return null;
     setTaskId(task.id);
   }
@@ -115,10 +134,7 @@ function useWorkScope() {
   useRecordTarget("work", target => {
     if (target.kind === "task") return revealTask(target.id);
     if (!projectIds.has(target.id)) return null;
-    chooseScope(String(target.id));
-    setMilestoneFilter("");
-    setPriorityFilter("");
-    setSearch("");
+    chooseScope(String(target.id), true);
     return ".work-context-bar h2";
   });
 
@@ -139,7 +155,7 @@ function useWorkScope() {
   }, []);
 
   return { uid, projects, projectIds, project, scope, missing, chooseScope, healthDrafts, setHealthDrafts, activeTask, setTaskId,
-    milestoneFilter, setMilestoneFilter, priorityFilter, setPriorityFilter, search, setSearch, viewMode, setViewMode };
+    previousTab, milestoneFilter, priorityFilter, search, viewMode, remember };
 }
 
 export function WorkView() {
@@ -149,9 +165,107 @@ export function WorkView() {
   return <ProjectBoard key={board.uid + "/" + board.scope + "/" + board.project?.role} board={board} />;
 }
 
+function MilestoneDialog({ projectId, milestone, onClose, onDeleted }: {
+  projectId: number;
+  milestone?: ProjectMilestone;
+  onClose: () => void;
+  onDeleted: (id: number, trashId?: number) => void;
+}) {
+  const { b, t, locale, run } = useApp();
+  // Preserve independent translations and concurrent edits to untouched fields.
+  const [initial] = useState(() => ({
+    title: milestone ? b(milestone.title) : "",
+    description: milestone?.description ? b(milestone.description) : "",
+    target_date: milestone?.target_date ?? "",
+  }));
+  const [fields, setFields] = useState(initial);
+  const [confirming, setConfirming] = useState(false);
+  const [pending, setPending] = useState(false);
+  const path = `/api/projects/${projectId}/milestones${milestone ? "/" + milestone.id : ""}`;
+  const changes = Object.fromEntries(Object.entries(fields)
+    .filter(([key, value]) => value.trim() !== initial[key as keyof typeof initial].trim())
+    .map(([key, value]) => [key, value.trim()]));
+  const canSave = !pending && !!fields.title.trim() && Object.keys(changes).length > 0;
+
+  async function save() {
+    if (!canSave || confirming) return;
+    setPending(true);
+    const ok = await run(() => api(path, milestone ? "PATCH" : "POST", changes));
+    if (ok) onClose();
+    else setPending(false);
+  }
+
+  async function remove() {
+    if (!milestone || !confirming || pending) return;
+    setPending(true);
+    const res = await run(() => api<{ trash_id?: number }>(path, "DELETE"));
+    if (!res) return setPending(false);
+    onDeleted(milestone.id, res.trash_id);
+    onClose();
+  }
+
+  function dismiss() {
+    if (pending) return;
+    if (confirming) setConfirming(false);
+    else onClose();
+  }
+
+  return (
+    <Modal title={t(confirming ? "workDeleteMilestone" : milestone ? "workEditMilestone" : "workAddMilestone")}
+      closeLabel={t("close")} onClose={dismiss}>
+      {confirming && milestone ? (
+        <div className="stack">
+          <strong className="milestone-delete-name">{b(milestone.title)}</strong>
+          <p className="small">{t("workDeleteMilestoneHint")}</p>
+          <div className="row-gap end">
+            <button type="button" className="btn" disabled={pending} autoFocus onClick={dismiss}>{t("cancel")}</button>
+            <button type="button" className="btn danger" disabled={pending} onClick={() => void remove()}>
+              <Trash2 size={14} /> {t("workConfirmDelete")}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form className="stack work-project-form milestone-form" onSubmit={e => { e.preventDefault(); void save(); }}>
+          <label className="field">{t("workMilestoneTitle")}
+            <input name="title" required maxLength={100} autoFocus disabled={pending} value={fields.title}
+              onChange={e => setFields({ ...fields, title: e.target.value })} />
+          </label>
+          <label className="field">{t("workMilestoneDesc")}
+            <textarea name="description" rows={2} maxLength={1000} disabled={pending} value={fields.description}
+              onChange={e => setFields({ ...fields, description: e.target.value })} />
+          </label>
+          <div className="field">{t("workMilestoneTarget")}
+            <div className="row-gap">
+              <DatePill name="target_date" locale={locale} value={fields.target_date} readOnly={pending}
+                ariaLabel={t("workMilestoneTarget")} placeholder={t("workMilestoneNoDate")}
+                onChange={target_date => setFields({ ...fields, target_date })} />
+              {fields.target_date && (
+                <button type="button" className="icon-btn" disabled={pending} title={t("workMilestoneClearDate")}
+                  aria-label={t("workMilestoneClearDate")} onClick={() => setFields({ ...fields, target_date: "" })}>
+                  <X size={16} />
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="row-gap end wrap">
+            {milestone && (
+              <button type="button" className="btn ghost milestone-remove" disabled={pending}
+                aria-label={t("workDeleteMilestone")} onClick={() => setConfirming(true)}>
+                <Trash2 size={14} /> {t("delete")}
+              </button>
+            )}
+            <button type="button" className="btn" disabled={pending} onClick={dismiss}>{t("cancel")}</button>
+            <button className="btn primary" disabled={!canSave}>{t(milestone ? "workSave" : "create")}</button>
+          </div>
+        </form>
+      )}
+    </Modal>
+  );
+}
+
 function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
   const { projects, projectIds, project, scope, missing, chooseScope, healthDrafts, setHealthDrafts, activeTask, setTaskId,
-    milestoneFilter, setMilestoneFilter, priorityFilter, setPriorityFilter, search, setSearch, viewMode, setViewMode } = board;
+    previousTab, milestoneFilter, priorityFilter, search, viewMode, remember } = board;
   const { state, drafts, t, b, locale, run, toast, dockOpen, openDock } = useApp();
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
@@ -187,7 +301,7 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
     if (!project || project.role === "viewer") return;
     setHealthDrafts(current => new Map(current).set(project.id, next));
   }
-  const [msModalOpen, setMsModalOpen] = useState(false);
+  const [msDialog, setMsDialog] = useState<number | "new">();
   const [shareOpen, setShareOpen] = useState<number>();
 
   const [drag, setDrag] = useState<Pick<Task, "id" | "project_id"> | null>(null);
@@ -199,6 +313,11 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
 
   const milestones = project?.milestones ?? [];
   const milestoneMap = new Map(milestones.map((m) => [m.id, m]));
+  const editingMs = typeof msDialog === "number" ? milestoneMap.get(msDialog) : undefined;
+  const canEditMs = project?.role === "owner" || project?.role === "editor";
+  useEffect(() => {
+    if (typeof msDialog === "number" && !editingMs) setMsDialog(undefined);
+  }, [msDialog, editingMs]);
   const activeMsFilter = milestoneFilter && milestones.some((m) => String(m.id) === milestoneFilter) ? milestoneFilter : "";
 
   const workTasks = state.tasks.filter((task) => task.project_id == null || projectIds.has(task.project_id));
@@ -234,6 +353,7 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
     tab: viewMode,
     scope: scope === "all" || scope === "unassigned" ? scope : "project",
     project_id: contextTask ? contextTask.project_id ?? undefined : project?.id,
+    milestone_id: activeMsFilter && (!contextTask || contextTask.project_id === project?.id) ? Number(activeMsFilter) : undefined,
     task_id: contextTask?.id,
   });
   const hasFilters = priorityFilter !== "" || search !== "" || activeMsFilter !== "";
@@ -283,9 +403,7 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
         timezone: state.user.home_timezone,
       }));
       if (result && request === createRequest.current) {
-        chooseScope(String(result.id));
-        setPriorityFilter("");
-        setSearch("");
+        chooseScope(String(result.id), true);
         setNewProject(false);
       }
     } finally {
@@ -321,26 +439,14 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
     }
   }
 
-  async function createMilestone(form: HTMLFormElement) {
-    if (!project) return;
-    const data = new FormData(form);
-    const title = String(data.get("title")).trim();
-    if (!title) return;
-    const ok = await run(() => api(`/api/projects/${project.id}/milestones`, "POST", {
-      title,
-      description: String(data.get("description")).trim(),
-      target_date: String(data.get("target_date")),
-    }));
-    if (ok) setMsModalOpen(false);
-  }
-
-  async function deleteMilestone(msId: number) {
-    if (!project) return;
-    const res = await run(() => api<{ ok: boolean; trash_id?: number }>(`/api/projects/${project.id}/milestones/${msId}`, "DELETE"));
-    if (res) {
-      setMilestoneFilter(current => current === String(msId) ? "" : current);
-      toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: res.trash_id });
-    }
+  function milestoneEditButton(ms: ProjectMilestone) {
+    if (!canEditMs) return null;
+    return (
+      <button type="button" className="milestone-edit" title={t("workEditMilestone")}
+        aria-label={`${t("workEditMilestone")} · ${b(ms.title)}`} onClick={() => setMsDialog(ms.id)}>
+        <Pencil size={14} strokeWidth={1.8} />
+      </button>
+    );
   }
 
   async function postHealthUpdate(e: React.FormEvent) {
@@ -368,7 +474,6 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
 
   const projHealth: ProjectHealth = project?.health ?? "on_track";
   const hasUnassigned = workTasks.some((tk) => tk.project_id == null);
-  const hasChoices = projects.length > 1 || hasUnassigned || !project;
   const scopeName = project ? b(project.name) : scope === "unassigned" ? t("workNoProject") : t("workAllProjects");
   function closeProjectForm() {
     createRequest.current++;
@@ -416,17 +521,11 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
       {/* Row 1: Unified Project Switcher & Compact Actions */}
       <section className="toolbar work-projects" data-aggregate={!project || undefined}>
         <div className="work-switcher">
-          {(projects.length > 0 || hasUnassigned || scope === "unassigned") && <EntityPicker label={t("navWork")} activeId={project?.id}
-            onPick={(id) => chooseScope(String(id))} compactLabel={hasChoices ? scopeName : undefined} maxVisible={hasUnassigned ? 1 : 2}
-            leading={hasChoices && <>
-              <button type="button" className="entity-pill work-all-projects" data-active={scope === "all"}
-                aria-pressed={scope === "all"} onClick={() => chooseScope("all")}><span className="entity-pill-name">{t("workAllProjects")}</span></button>
-              {hasUnassigned && <button type="button" className="entity-pill work-unassigned" data-active={scope === "unassigned"}
-                aria-pressed={scope === "unassigned"} onClick={() => chooseScope("unassigned")}>{t("workNoProject")}</button>}
-            </>}
-            items={projectItems} />}
-          <button type="button" className="btn sm work-new-proj-btn" onClick={() => setNewProject(true)}>
-            <Plus size={15} strokeWidth={1.75} /> {t("newProject")}
+          {(projects.length > 0 || hasUnassigned || scope === "unassigned") &&
+            <WorkProjectTabs items={projectItems} scope={scope} choose={chooseScope} previous={previousTab}
+              unassigned={hasUnassigned || scope === "unassigned"} />}
+          <button type="button" className="btn sm work-new-proj-btn" aria-label={t("newProject")} title={t("newProject")} onClick={() => setNewProject(true)}>
+            <Plus size={16} strokeWidth={1.75} /> <span>{t("newProject")}</span>
           </button>
         </div>
 
@@ -580,45 +679,29 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
                   <div
                     key={ms.id}
                     className="milestone-pill"
-                    role="button"
-                    tabIndex={0}
                     data-current={ms.is_current || undefined}
                     data-selected={selected || undefined}
-                    title={desc ? `${b(ms.title)} — ${desc}` : b(ms.title)}
-                    onClick={() => setMilestoneFilter(selected ? "" : String(ms.id))}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setMilestoneFilter(selected ? "" : String(ms.id));
-                      }
-                    }}
                   >
-                    <Diamond size={11} strokeWidth={2} className="milestone-pill-ic" />
-                    <strong className="milestone-pill-title">{b(ms.title)}</strong>
-                    {desc && <span className="milestone-pill-desc">{desc}</span>}
-                    {ms.target_date && <span className="milestone-pill-date tnum">{shortDate(ms.target_date, locale)}</span>}
-                    <span className="milestone-pill-pct tnum">{ms.pct ?? 0}%</span>
-                    {project.role !== "viewer" && (
-                      <button
-                        type="button"
-                        className="milestone-pill-del"
-                        aria-label={t("delete")}
-                        title={t("delete")}
-                        onClick={(e) => { e.stopPropagation(); void deleteMilestone(ms.id); }}
-                      >
-                        <Trash2 size={11} />
-                      </button>
-                    )}
+                    <button type="button" className="milestone-filter" aria-pressed={selected}
+                      title={desc ? `${b(ms.title)} — ${desc}` : b(ms.title)}
+                      onClick={() => remember({ milestone: selected ? "" : String(ms.id) })}>
+                      <Diamond size={11} strokeWidth={2} className="milestone-pill-ic" />
+                      <strong className="milestone-pill-title">{b(ms.title)}</strong>
+                      {desc && <span className="milestone-pill-desc">{desc}</span>}
+                      {ms.target_date && <span className="milestone-pill-date tnum">{shortDate(ms.target_date, locale)}</span>}
+                      <span className="milestone-pill-pct tnum">{ms.pct ?? 0}%</span>
+                    </button>
+                    {milestoneEditButton(ms)}
                   </div>
                 );
               })}
               {activeMsFilter && (
-                <button type="button" className="link sm" onClick={() => setMilestoneFilter("")}>
+                <button type="button" className="link sm" onClick={() => remember({ milestone: "" })}>
                   {t("workAllMilestones")}
                 </button>
               )}
-              {project.role !== "viewer" && (
-                <button type="button" className="btn ghost sm work-add-ms-btn" onClick={() => setMsModalOpen(true)}>
+              {canEditMs && (
+                <button type="button" className="btn ghost sm work-add-ms-btn" onClick={() => setMsDialog("new")}>
                   <Plus size={12} strokeWidth={1.85} /> {t("workAddMilestone")}
                 </button>
               )}
@@ -631,7 +714,7 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
       <section className="toolbar work-toolbar" aria-label={t("navWork")}>
         <CabinSectionNav><Seg
           value={viewMode}
-          onChange={setViewMode}
+          onChange={view => remember({ view })}
           label={t("navWork")}
           options={[
             { id: "board", label: t("workViewBoard") },
@@ -647,12 +730,12 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
         <div className="work-toolbar-right">
           <label className="work-search">
             <Search size={14} strokeWidth={1.65} aria-hidden="true" />
-            <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} aria-label={t("workSearch")} placeholder={t("workSearch")} />
+            <input type="search" value={search} onChange={(event) => remember({ search: event.target.value })} aria-label={t("workSearch")} placeholder={t("workSearch")} />
           </label>
           <div className="work-filter-select">
             <Select
               value={priorityFilter}
-              onChange={setPriorityFilter}
+              onChange={priority => remember({ priority })}
               ariaLabel={t("workPriority")}
               options={[
                 { value: "", label: t("workAllPriorities") },
@@ -664,11 +747,7 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
             <button
               type="button"
               className="btn ghost sm"
-              onClick={() => {
-                setMilestoneFilter("");
-                setPriorityFilter("");
-                setSearch("");
-              }}
+              onClick={() => remember(clearFilters)}
             >
               {t("workResetFilters")}
             </button>
@@ -712,6 +791,10 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
                       onDragStart={() => setDrag({ id: k.id, project_id: k.project_id })}
                       onDragEnd={() => { setDrag(null); setOver(null); }}
                     >
+                      {scope === "all" && <button type="button" className="work-task-project" onClick={event => {
+                        event.stopPropagation();
+                        chooseScope(String(k.project_id ?? "unassigned"));
+                      }}>{k.project_id == null ? t("workNoProject") : b(projects.find(p => p.id === k.project_id)!.name)}</button>}
                       <div className="work-task-hd">
                         <button type="button" className="task-t work-task-title" aria-label={t("workOpenTask", { title })}>{title}</button>
                         <span className="badge tnum" data-prio={k.priority}>{k.priority}</span>
@@ -747,7 +830,12 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
         </section>
       )}
 
-      {viewMode === "list" && (
+      {scope === "all" && viewMode !== "board" && (
+        <WorkOverview projects={projects} tasks={tasks} timeline={viewMode === "timeline"} choose={chooseScope}
+          open={setTaskId} advance={task => move(task, NEXT[task.status] ?? "in_progress")} />
+      )}
+
+      {scope !== "all" && viewMode === "list" && (
         <section className="stack work-list-view" aria-label={t("workViewList")}>
           {tasks.length === 0 ? (
             <Empty>{t("workNoTasksMatch")}</Empty>
@@ -796,7 +884,7 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
         </section>
       )}
 
-      {viewMode === "timeline" && (
+      {scope !== "all" && viewMode === "timeline" && (
         <section className="card work-timeline-view" aria-label={t("workViewTimeline")}>
           <header className="work-timeline-hd">
             <h3><CalendarRange size={16} strokeWidth={1.7} /> {t("workViewTimeline")}</h3>
@@ -816,6 +904,7 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
                       {ms.target_date && <span className="badge tnum">{shortDate(ms.target_date, locale)}</span>}
                       <span className="badge shield tnum">{ms.pct ?? 0}%</span>
                       <div className="milestone-bar work-timeline-bar"><span style={{ width: `${ms.pct ?? 0}%` }} /></div>
+                      {milestoneEditButton(ms)}
                     </div>
                     {ms.description && b(ms.description) && (
                       <p className="muted small work-timeline-desc">{b(ms.description)}</p>
@@ -923,18 +1012,13 @@ function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
         </Modal>
       )}
 
-      {msModalOpen && project && (
-        <Modal title={t("workAddMilestone")} closeLabel={t("close")} onClose={() => setMsModalOpen(false)}>
-          <form className="stack work-project-form" onSubmit={(e) => { e.preventDefault(); void createMilestone(e.currentTarget); }}>
-            <label className="field">{t("workMilestoneTitle")}<input name="title" required maxLength={100} autoFocus /></label>
-            <label className="field">{t("workMilestoneDesc")}<textarea name="description" rows={2} maxLength={1000} /></label>
-            <label className="field">{t("workMilestoneTarget")}<input name="target_date" type="date" /></label>
-            <div className="row-gap end">
-              <button type="button" className="btn" onClick={() => setMsModalOpen(false)}>{t("cancel")}</button>
-              <button className="btn primary">{t("create")}</button>
-            </div>
-          </form>
-        </Modal>
+      {canEditMs && (msDialog === "new" || editingMs) && (
+        <MilestoneDialog key={msDialog} projectId={project.id} milestone={editingMs}
+          onClose={() => setMsDialog(undefined)}
+          onDeleted={(id, trashId) => {
+            if (milestoneFilter === String(id)) remember({ milestone: "" });
+            toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: trashId });
+          }} />
       )}
 
       {project?.role === "owner" && project.share && shareOpen === project.id && (

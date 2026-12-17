@@ -25,9 +25,10 @@ from typing import BinaryIO
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
-from . import config, google_link, seed
+from . import config, google_link, ops_integrations, seed
 from .db import get_db
 from .security import hash_password
 
@@ -70,7 +71,7 @@ _DISPLAY_MODEL_PREFIX = re.compile(
 
 def normalize_model_id(value: str) -> str:
     cleaned = (value or "").strip()
-    if re.fullmatch(r"(?:gpt[- _]?)?6\.3[- _]+astra", cleaned, re.I):
+    if re.fullmatch(r"(?:gpt[- _]?)?(?:6\.3[- _]+astra|astra[- _]+6\.3)", cleaned, re.I):
         return "gpt-6.3-astra"
     if cleaned and re.search(r"\s", cleaned) and _DISPLAY_MODEL_PREFIX.match(cleaned):
         return re.sub(r"[\s_]+", "-", cleaned).lower()
@@ -271,7 +272,9 @@ def get_llm_config(db=None) -> dict:
     elif base_provider == "gemini" and "/openai" not in base_url:
         base_url = _LLM_NATIVE_GATEWAYS["gemini"]["base_url"]
     provider = provider or resolved_provider or _LLM_DEFAULT_PROVIDER
-    model = normalize_model_id(db_model or os.environ.get("ORBIT_LLM_MODEL", ""))
+    saved = model_override(db_model)
+    model = saved or model_override(os.environ.get("ORBIT_LLM_MODEL", ""))
+    model_origin = "ops" if saved else "environment" if model else "default"
     if not model and resolved_provider in _LLM_NATIVE_GATEWAYS:
         model = _LLM_NATIVE_GATEWAYS[resolved_provider]["model"]
     env_proxy = (
@@ -292,6 +295,7 @@ def get_llm_config(db=None) -> dict:
         "provider": provider,
         "base_url": base_url,
         "model": model,
+        "model_origin": model_origin,
         "fallback_model": normalize_model_id(fallback_model),
         "vision_model": normalize_model_id(vision_model),
         "api_key": api_key,
@@ -353,6 +357,23 @@ def require_ops_token(request: Request) -> str:
 
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
+
+
+@router.get("/integrations")
+def integrations(_principal: str = Depends(require_ops)):
+    return JSONResponse(ops_integrations.status(), headers={"Cache-Control": "no-store"})
+
+
+@router.patch("/integrations")
+def update_integrations(principal: str = Depends(require_ops_token), data=Depends(ops_integrations.payload)):
+    result = ops_integrations.update(data, principal, log_ops_action)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/integrations/check")
+def check_integrations(principal: str = Depends(require_ops_token), data=Depends(ops_integrations.payload)):
+    result = ops_integrations.check(data, principal, log_ops_action)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @router.get("", include_in_schema=False)

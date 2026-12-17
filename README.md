@@ -4,7 +4,7 @@ Open-source, self-hosted human–agent Living OS across **Work**, **Trips**, **L
 
 开源可自托管的人机协同 Living OS（工作舱 · 出行舱 · 生活舱 · 全球时区日程 · 三级分诊台 · 跨舱个人伙伴 · 独立运维台）。
 
-Optional integrations / 可选连接 · [Google 日历、文件与邮件](docs/google.md) · [Copilot 语音通话](docs/voice.md)
+Guides / 使用指南 · [和 Navi 说话](docs/agent-delegation.md#和-navi-说话) · [Voice chat & dictation](docs/voice.md) · [Google 日历、文件与邮件](docs/google.md) · [可选服务配置](docs/integrations.md)
 
 ## Core Capabilities / 核心能力
 - **Areas Cabins / 领域舱**：
@@ -36,6 +36,7 @@ ORBIT_DEMO=1 .venv/bin/uvicorn server.app:app --host localhost --port 8095
 | `ORBIT_PUBLIC_DOMAIN` | `orbit.local` | Public hostname used in ICS UIDs and invite links |
 | `ORBIT_DEMO` | `0` | Must be `0` in production (disables one-click demo login) |
 | `ORBIT_COOKIE_SECURE` | `0` | Set to `1` behind HTTPS |
+| `ORBIT_INTEGRATIONS_KEY` | *(empty)* | Dedicated Fernet key for [encrypted Ops settings](docs/integrations.md). Without it the integrations panel is read-only. |
 | `ORBIT_OPS_TOKEN` | *(empty)* | Required 32+ byte secret injected by the reverse proxy for `/api/ops/*` in production and for audit, snapshots, and backups in demo mode |
 | `ORBIT_BRIDGE_KEY` | *(empty)* | Optional fallback key for `POST /api/bridge/prism` (can also be rotated in Ops UI) |
 | `ORBIT_LLM_MODEL` | `gpt-6.3-astra` for OpenAI | Set a model served by your gateway. Saved model overrides and native defaults for other providers are preserved. |

@@ -89,6 +89,7 @@ footer.dock-composer p { flex: 1 1 190px; margin: 0; }
 .assistant-finops > div { display: grid; gap: 4px; align-content: start; overflow-wrap: anywhere; }
 .assistant-cost-row > span { min-width: 0; overflow-wrap: anywhere; }
 .assistant-cost-row > span:last-child { flex: none; }
+.assistant-cost-row .model-receipt-note { display: block; font: inherit; color: var(--text); }
 @media (max-width: 639px) {
   .assistant-finops { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .assistant-finops > div:first-child { grid-column: 1 / -1; }

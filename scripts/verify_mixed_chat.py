@@ -16,6 +16,7 @@ from playwright.sync_api import expect, sync_playwright
 from verify_assistant_tools import PNG, choose_files, close_tools, open_tools
 from verify_dictation_lifecycle import MOCK
 from verify_history_sync import register
+from verify_orbit_call import choose_call_draft
 from verify_workspace_sync import ROOT, server
 
 
@@ -337,6 +338,7 @@ def exercise(ctx, origin, width, case, output):
             expect(count).to_have_count(1)
             press(open_tools(page).locator(".orbit-call-launch"))
             call = page.locator(".orbit-call[open]")
+            choose_call_draft(call, press)
             press(call.locator(".orbit-call-privacy button:not(.primary)"))
             page.evaluate("""() => {
               let rec=fixtureMic.fallback;rec.onstart();

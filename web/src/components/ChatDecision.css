@@ -28,3 +28,5 @@
   color: var(--text);
 }
 .orbit-plan-notice .btn { display: flex; margin-top: 6px; }
+.copilot-shell .receipt-actions .plan-discard { margin-inline-end: auto; color: var(--text2); }
+.copilot-shell .receipt-actions .plan-discard + .orbit-plan-cta { width: auto; }

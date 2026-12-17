@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from verify_history_sync import register
+from verify_orbit_call import choose_call_draft
 from verify_workspace_sync import ROOT, server
 
 
@@ -179,6 +180,7 @@ def run(browser, origin, width):
             return panel.get_by_role("button",name=zh if mobile else en, exact=True)
         press(page.locator(".perch-stage:visible").first)
         press(page.locator(".orbit-call-launch:visible").first)
+        choose_call_draft(panel, press)
         press(button("开始实时通话","Start live call"))
         wait("probe.mic?.enabled && probe.channel?.readyState === 'open'")
         wait("probe.meter && probe.max(probe.meter) > 0.1")

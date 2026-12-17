@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
-from . import expense_split, ledger, personal_requests, schedule, seed, travel
+from . import expense_split, ledger, personal_requests, schedule, seed, skill_privacy, travel
 from .assistant_queries import both, departure_times, after_arrival, needs_departure
 
 
@@ -248,13 +248,13 @@ def _plan_key(row, plan, meta):
             json.dumps(plan.get("queued"), sort_keys=True))
 
 
-def retire_plan_replays(db, uid, message, plan):
-    """Called in the approval transaction, before applying or clearing the queued actions."""
+def _plan_replays(db, uid, message, plan):
     key = _plan_key(message, plan, json.loads(message["meta_json"]))
     if key is None:
         return
     candidates = db.execute("""
-        SELECT id,project_id,mode,speaker_slug,action_state,action_json,meta_json
+        SELECT id,project_id,mode,speaker_slug,sender_kind,action_state,action_json,meta_json,
+               applied_task_id,applied_refs_json
         FROM agent_messages WHERE user_id=? AND sender_kind='agent' AND id>? AND id!=?
         AND CASE WHEN json_valid(action_json) THEN json_extract(action_json,'$.user_message_id') END=?
     """, (uid, plan["user_message_id"], message["id"], plan["user_message_id"])).fetchall()
@@ -264,12 +264,113 @@ def retire_plan_replays(db, uid, message, plan):
             continue
         if other["action_state"]:
             raise HTTPException(409, "this proposal has already been handled")
+        yield other, copy
+
+
+def retire_plan_replays(db, uid, message, plan):
+    """Called in the approval transaction, before applying or clearing the queued actions."""
+    for other, copy in _plan_replays(db, uid, message, plan):
         # Keep the message, original proposal and its link to the reviewed copy.
         # Even an all-skipped approval must not resurrect a second approval button.
         copy["replayed_by"] = message["id"]
         copy["replayed_queue"], copy["queued"] = copy["queued"], []
         db.execute("UPDATE agent_messages SET action_json=? WHERE user_id=? AND id=?",
                    (json.dumps(copy, ensure_ascii=False), uid, other["id"]))
+
+
+def plan_origin(db, message, plan):
+    """Link only to an earlier, readable request by this user in the same conversation."""
+    origin = plan.get("user_message_id")
+    if db is None or type(origin) is not int or not 0 < origin < message["id"]:
+        return None
+    row = db.execute(
+        "SELECT project_id,meta_json FROM agent_messages WHERE id=? AND user_id=? AND sender_kind='user' AND mode=?",
+        (origin, message["user_id"], message["mode"]),
+    ).fetchone()
+    if row and readable_chat(db, message["user_id"], row):
+        return origin
+    return None
+
+
+def can_discard(message, plan):
+    # Autopilot can commit part of a plan before review. Its outer state
+    # remains empty and the only receipt may be in the individual steps.
+    if (not plan or message["sender_kind"] != "agent" or message["action_state"]
+            or message["applied_task_id"] is not None or json.loads(message["applied_refs_json"] or "[]")
+            or plan.get("_runs") or plan.get("scheduled_by")):
+        return False
+    if plan.get("kind") != "structured_plan":
+        return bool(plan.get("steps")) if plan.get("kind") == "manifest" else bool(plan.get("kind"))
+    return bool(plan.get("queued")) and all(
+        step.get("status") in ("queued", "pending", "skipped") for step in plan.get("results", [])
+    )
+
+
+def discard_plan(db, uid, message, plan):
+    """Retire only an untouched draft and its exact replays under the caller's write lock.
+
+    Clearing the action takes it out of the legacy pending index and prevents
+    older clients from applying or undoing it. No business record is touched.
+    """
+    for row, draft in [(message, plan), *_plan_replays(db, uid, message, plan)]:
+        if not can_discard(row, draft) or not readable_chat(db, uid, row):
+            raise HTTPException(409, "proposal no longer pending")
+        meta = json.loads(row["meta_json"])
+        meta.update(discarded=True, ui_intents=[], reply_kind="grounded_qa", bullets=[])
+        db.execute(
+            "UPDATE agent_messages SET action_json='',meta_json=?,content_zh=?,content_en=? "
+            "WHERE id=? AND user_id=? AND action_state=''",
+            (json.dumps(meta, ensure_ascii=False), "已放弃这份提案，未执行任何操作。",
+             "Proposal discarded. Nothing was applied.", row["id"], uid),
+        )
+
+
+_PLAN_LABELS = {
+    "create_task": ("新建任务", "Create task"), "update_task": ("更新任务", "Update task"),
+    "move_task": ("移动任务", "Move task"), "create_block": ("新建日程", "Schedule"),
+    "move_block": ("调整日程", "Reschedule"), "delete_block": ("删除日程", "Delete event"),
+    "create_trip": ("新建行程", "Create trip"), "create_trip_item": ("添加行程项", "Add trip item"),
+    "create_booking": ("添加预订", "Add booking"), "update_trip_item": ("调整行程项", "Update trip item"),
+    "delete_trip_item": ("删除行程项", "Delete trip item"), "create_trip_todo": ("添加行程待办", "Add trip task"),
+    "add_trip_expense": ("记录行程开销", "Record trip expense"), "add_ledger_expense": ("记账", "Record expense"),
+    "update_trip_memo": ("更新行程备注", "Update trip notes"), "create_contact": ("新增联系人", "Add contact"),
+    "toggle_habit": ("更新习惯", "Update habit"), "save_memory": ("保存记忆", "Save memory"),
+    "create_vault_item": ("新增生活存档", "Add vault item"), "update_vault_item": ("更新生活存档", "Update vault item"),
+}
+
+
+def _plan_summary(plan, projects):
+    """Use the queued operation, never the raw request, findings or private record contents."""
+    if plan["kind"] == "structured_plan":
+        steps = [q["action"] for q in plan["queued"]]
+    else:
+        steps = plan["steps"] if plan["kind"] == "manifest" else [plan]
+    labels = []
+    when = ""
+    for step in steps[:2]:
+        kind = step.get("type") or step.get("kind")
+        zh, en = _PLAN_LABELS.get(kind, ("聊天提案", "Chat proposal"))
+        # A target can differ from the chat's own project. Avoid previewing
+        # details after access changes. Private data stays inside the chat.
+        readable = all(not step.get(key) or step[key] in projects
+                       for key in ("project_id", "source_project_id", "destination_project_id"))
+        if readable and kind in ("create_task", "update_task", "move_task", "create_block", "move_block", "delete_block"):
+            title = " ".join(skill_privacy.redact(step.get("title") or "").split())
+            if title:
+                short = title if len(title) <= 48 else title[:47] + "…"
+                zh, en = f"{zh} · {short}", f"{en} · {short}"
+            day = step.get("date") if kind in ("create_block", "move_block") else step.get("due_date")
+            if not labels and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day or ""):
+                when = f" · {day}"
+                start = step.get("start_time") or step.get("start")
+                if re.fullmatch(r"\d{2}:\d{2}", start or ""):
+                    when += " " + start
+        labels.append((zh, en))
+    title = both(*(labels[0] if labels else ("聊天提案", "Chat proposal")))
+    zh, en = f"待确认 {len(steps)} 项{when}", f"{len(steps)} awaiting confirmation{when}"
+    if len(labels) > 1:
+        zh, en = f"{zh} · {labels[1][0]}", f"{en} · {labels[1][1]}"
+    return title, both(zh, en)
 
 
 def pending_plans(db, uid):
@@ -288,7 +389,7 @@ def pending_plans(db, uid):
         key = _plan_key(row, plan, meta)
         if key is not None:
             origins.append(plan["user_message_id"])
-        pending.append((row, meta, key))
+        pending.append((row, meta, key, plan))
 
     # Replies always follow their originating user message. Only inspect handled
     # replies that could be siblings of a still-open proposal, never the entire history.
@@ -300,11 +401,22 @@ def pending_plans(db, uid):
             (uid, min(origins)),
         ):
             seen.add(_plan_key(row, json.loads(row["action_json"]), json.loads(row["meta_json"])))
-    for row, meta, key in pending:
+    if not pending:
+        return
+    projects = {p[0] for p in db.execute("SELECT project_id FROM project_members WHERE user_id=?", (uid,))}
+    displayed = Counter()
+    for row, meta, key, plan in pending:
         if key is not None:
             if key in seen:
                 continue
             seen.add(key)
+        title, detail = _plan_summary(plan, projects)
+        # Different requests must not be merged, even if both their visible
+        # contents and the minute shown in Today are identical.
+        label = (title["zh"], detail["zh"], row["created_at"] // 60)
+        displayed[label] += 1
+        if (n := displayed[label]) > 1:
+            detail = both(f"{detail['zh']} · 同名第 {n} 份", f"{detail['en']} · Same title ({n})")
         yield {
             "id": -row["id"],
             "message_id": row["id"],
@@ -318,8 +430,9 @@ def pending_plans(db, uid):
             "check_at": None,
             "choices": [],
             "updated_at": row["created_at"],
-            "title": both("等你核对聊天提案", "Review a chat proposal"),
-            "detail": both(row["content_zh"][:150], row["content_en"][:150]),
+            "title": title,
+            "detail": detail,
+            "can_discard": can_discard(row, plan),
         }
 
 

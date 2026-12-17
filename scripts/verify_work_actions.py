@@ -88,27 +88,26 @@ def toolbar(page):
     aggregate = bar.get_attribute("data-aggregate") == "true"
     labels = ".work-all-projects:visible .entity-pill-name,.work-unassigned:visible .entity-pill-name"
     if aggregate:
-        labels += ", .entity-compact-trigger:visible .entity-pill-name"
         expect(bar.locator(".work-report-btn")).to_be_visible()
         expect(bar.locator(".work-more-btn")).to_be_hidden()
     assert bar.locator(labels).evaluate_all("els=>els.every(e=>e.scrollWidth <= e.clientWidth + 1)"), "scope clipped"
     if page.viewport_size["width"] < 500:
         expect(bar.locator(".work-more-btn:visible, .entity-more:visible")).to_have_count(0 if aggregate else 1)
-        expect(bar.locator(".entity-compact-trigger")).to_be_visible()
-        if aggregate:
-            assert bar.evaluate("""el => {
-                const ys = [...el.querySelectorAll('button')].filter(e=>e.offsetWidth)
-                    .map(e=>e.getBoundingClientRect().top);
-                return Math.max(...ys)-Math.min(...ys) <= 1;
-            }"""), "aggregate controls are not aligned"
-        else:
+        expect(bar.locator(".work-project-tab:visible")).to_have_count(3)
+        expect(bar.locator(".work-unassigned")).to_be_visible()
+        assert bar.locator(".work-switcher").evaluate("""el => {
+            const ys = [...el.querySelectorAll('button')].filter(e=>e.offsetWidth)
+                .map(e=>e.getBoundingClientRect().top + e.offsetHeight / 2);
+            return Math.max(...ys)-Math.min(...ys) <= 1;
+        }"""), "scope controls are not aligned"
+        if not aggregate:
             expect(bar.locator(".work-more-btn")).to_be_visible()
             expect(bar.locator(".work-act-2nd:visible")).to_have_count(0)
 
 
 def select_project(page, title, *, aggregate=False):
     bar = page.locator(".work-projects")
-    if aggregate and bar.locator(".work-all-projects").is_visible():
+    if bar.get_by_role("button", name=title, exact=True).is_visible():
         bar.get_by_role("button", name=title, exact=True).click()
     else:
         picker = bar.locator(".entity-compact-trigger:visible, .entity-more:visible")

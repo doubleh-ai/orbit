@@ -10,6 +10,7 @@ import { useApp, useChatSelection } from "../ctx";
 import { cycleModalTab } from "../ui";
 import { cleanExternalUrl, renderInlineRich, RichChatText } from "./RichChatText";
 import { GoogleDayReply } from "./GoogleDayReply";
+import { GOOGLE_CONNECTIONS_OPEN } from "../googleAvailability";
 import { isTemporaryDevice } from "../devicePrivacy";
 import { chatDraftKey, requestDraftReview, useHasSharedDraft, useInputDraft } from "../chatDraft";
 import { cacheBlobDirect, currentOfflineEpoch, readOrFetchFileBlob } from "../offlineVault";
@@ -28,6 +29,7 @@ import { useActionBus } from "./OrbitActionBus";
 import { IMAGE_TYPES, normalizeImage } from "../normalizeImage";
 import { VoiceMicButton } from "./VoiceMicButton";
 import { OrbitCall } from "./OrbitCall";
+import { NaviConversation } from "./NaviConversation";
 import { offersReusableSkill, SharedSkills } from "./SharedSkills";
 import { AgentsIcon, CloseIcon, ConnectionsIcon, LedgerIcon, LifeIcon, ScheduleIcon, TripIcon, UndoIcon, WorkIcon } from "./Icons";
 
@@ -113,7 +115,7 @@ const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
 
 interface Props {
   onReady: (ready: boolean) => void;
-  focusMessage?: number;
+  focusMessage?: { id: number };
   open: boolean; onClose: () => void;
   mode: "router" | "direct" | "roundtable"; setMode: (m: "router" | "direct" | "roundtable") => void;
   target: string; setTarget: (slug: string) => void;
@@ -346,16 +348,18 @@ function TripArchivePrompt({ candidate, messageId, onCloseDock }: { candidate: T
   </section>;
 }
 
-export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMode, target, setTarget }: Props) {
+export function CopilotDock({ open, onReady, focusMessage: focusRequest, onClose, mode, setMode, target, setTarget }: Props) {
+  const focusMessage = focusRequest?.id;
   useEffect(() => { onReady(true); }, [onReady]);
   const { chatJobs, agentPage, state, t, b, locale, skin, cabin, go, openRecord, reload, toast, offline, openQuickImport } = useApp();
   const actionBus = useActionBus();
   const [temporary, setTemporary] = useState(false);
   const [dictating,setDictating] = useState(false);
+  const [talking, setTalking] = useState(false);
   const [skills, setSkills] = useState<{ uid: number; source?: { id: number; scope: string; text?: string; answerId?: number } } | null>(null);
   const [declinedSkill, setDeclinedSkill] = useState("");
   useEffect(() => { if (!open || temporary) setSkills(null); }, [open, temporary]);
-  const [archived, setArchived] = useState<{message:Message; scope:string}>();
+  const [archived, setArchived] = useState<{ message: Message; origin?: Message; scope: string }>();
   const [sessionMessages, setSessionMessages] = useState<Message[]>([]);
   const selection = useChatSelection();
   const selectedTask = state.tasks.find((task) => task.id === selection.task_id);
@@ -382,6 +386,7 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
   const persistedId = state.messages[state.messages.length - 1]?.id ?? 0;
   const allMessages = [...state.messages, ...delivered.filter((message) => message.id > persistedId)];
   const history = mode !== "router";
+  useLayoutEffect(() => { if (history || temporary) setTalking(false); }, [history, temporary]);
   const replyId = temporary || history ? undefined : latestReplyId(allMessages);
   const draft = useInputDraft(key, expense && { id: expense.id, version: expense.version }, replyId);
   const { text, setText, snapshot: draftSnapshot, clearSent: clearSentDraft } = draft;
@@ -426,7 +431,7 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
   const [lastEngine, setLastEngine] = useState<ChatEngineMeta | null>(null);
   const [stage, setStage] = useState("seat_thinking");
   const [shownDelta, setShownDelta] = useState("");
-  const { decide, deciding, flash, checkFor, forget } = useChatDecision(onClose);
+  const { decide, deciding, discarding, flash, checkFor, forget } = useChatDecision();
   const [kbdOpen, setKbdOpen] = useState(false);
   const [closing, setClosing] = useState(false);
   const prevOpenRef = useRef(open);
@@ -482,9 +487,13 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
     if (message.mode === "roundtable") hasRoundtable = true;
     return message.mode === mode && (mode !== "direct" || recipient === target);
   });
-  const foundFocus = !!focusMessage && messages.some((m) => m.id === focusMessage);
-  if (archived && open && !temporary && !foundFocus && archived.message.id === focusMessage && archived.scope === conversationScope) {
-    messages.unshift(archived.message);
+  const foundFocus = !temporary && focusMessage ? messages.find(m => m.id === focusMessage) : undefined;
+  if (archived && open && !temporary && archived.message.id === focusMessage && archived.scope === conversationScope) {
+    if (!foundFocus) messages.unshift(archived.message);
+    const origin = archived.origin;
+    if (origin && !messages.some(m => m.id === origin.id)) {
+      messages.splice(messages.findIndex(m => m.id === focusMessage), 0, origin);
+    }
   }
   const latestId = messages[messages.length - 1]?.id;
   const turns = chatTurns(messages);
@@ -511,7 +520,7 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
   const archiveName = mode === "roundtable" ? t("modeRound") : state.agents.find((agent) => agent.slug === target)?.name || target;
   // Uploads belong to their original conversation. Only a turn in progress
   // or a pending receipt lookup needs to keep the conversation selected.
-  const conversationLocked = busy || checking;
+  const conversationLocked = busy || checking || talking;
   const disabled = conversationLocked || uploading;
   // A reply reserves its own draft, not the next task's editor.
   const filesBlocked = (conversationLocked && !waitingElsewhere) || draft.busy || !draft.restored ||
@@ -626,7 +635,7 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
     }
     el.style.height = "auto";
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 38), 156)}px`;
-  }, [text, open]);
+  }, [text, open, talking]);
 
   useEffect(() => {
     if (open) scrollToEnd(false);
@@ -646,18 +655,26 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
     setArchived(undefined);
     if (!open || !focusMessage) return;
     if (temporary) endTemporary();
-    if (foundFocus) return;
+    if (foundFocus && (!foundFocus.user_message_id || messages.some(m => m.id === foundFocus.user_message_id))) return;
     let active = true;
-    void api<Message>("/api/chat/messages/" + focusMessage).then((message) => {
+    // A receipt may predate the live chat window. Only load the original
+    // request explicitly linked to this reply, never a neighbouring message.
+    const lookup = (id: number) => api<Message>("/api/chat/messages/" + id);
+    void (foundFocus ? Promise.resolve(foundFocus) : lookup(focusMessage)).then(async (message) => {
       if (!active) return;
-      if (message.mode !== mode || (mode === "direct" && (message.meta?.direct_target || message.speaker) !== target)) {
+      if (message.id !== focusMessage || message.mode !== mode || (mode === "direct" && (message.meta?.direct_target || message.speaker) !== target)) {
         toast(t("chatReceiptExpired"));
         return;
       }
-      setArchived({message, scope:conversationScope});
+      const originId = message.user_message_id;
+      const origin = originId ? await lookup(originId).catch(() => undefined) : undefined;
+      if (!active) return;
+      const linked = origin && origin.id === originId && origin.sender === "user" && origin.mode === mode &&
+        (mode !== "direct" || (origin.meta?.direct_target || origin.speaker) === target);
+      setArchived({ message, origin: linked ? origin : undefined, scope: conversationScope });
     }).catch(() => { if (active) toast(t("chatReceiptExpired")); });
     return () => { active = false; };
-  }, [open, focusMessage]);
+  }, [open, focusRequest]);
 
   useEffect(() => {
     if (!open || !focusMessage || (!foundFocus && archived?.message.id !== focusMessage)) return;
@@ -668,11 +685,11 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
       }
       if (!message) { toast(t("chatReceiptExpired")); return; }
       userScrolledUp.current = true;
-      message.scrollIntoView({block:"center"});
+      (message.querySelector(".orbit-plan-card") ?? message).scrollIntoView({ block: "center", behavior: "instant" });
       message.focus({preventScroll:true});
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [open, focusMessage, foundFocus, archived?.message.id]);
+  }, [open, focusRequest, foundFocus?.id, archived?.message.id]);
   const stopTypewriter = () => {
     if (twFrameRef.current !== null) {
       window.cancelAnimationFrame(twFrameRef.current);
@@ -1497,8 +1514,7 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
           aria-controls="conversation-picker" aria-label={`${recipient} · ${t("chatChooseMode")}`}
           disabled={conversationLocked} onClick={() => setPickerOpen(!pickerOpen)}>
           {isRendered && (!welcome || skin === "minimal") && lead && <MascotAvatar
-            url={lead.avatar_url} animal={lead.animal_id} artStyle="cel" variant="bust"
-            pose={busy ? "work" : "sit"} shape="medallion" name={lead.name}
+            url={lead.avatar_url} animal={lead.animal_id} variant="bust" shape="medallion" name={lead.name}
             size={32} ring={false} status={busy ? "working" : "idle"}
           />}
           <span className="dock-identity">
@@ -1576,11 +1592,11 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
               {isRendered && lead && skin !== "minimal" && (!lead.animal_id
                 ? <span className="chat-welcome-name">{lead.name}</span>
                 : <MascotAvatar animal={lead.animal_id} name={lead.name} variant="full" shape="floating"
-                    pose="sit" engine="rig" motionMode={open ? "daily" : "still"} size={108} ring={false} />
+                    motionMode={open ? "daily" : "still"} size={108} ring={false} />
               )}
               <h2>{t("chatWelcome")}</h2>
             </div>
-            <div className="starter-pills" aria-hidden={hasDraft || undefined}>
+            {!talking && <div className="starter-pills" aria-hidden={hasDraft || undefined}>
               {STARTERS[cabin].map((s, idx) => (
                 <button type="button" key={s.title.en} className="starter" title={s.body[locale]}
                   disabled={disabled || sendBlocked || hasDraft} onClick={() => {
@@ -1591,7 +1607,7 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
                   <span>{s.title[locale]}</span>
                 </button>
               ))}
-            </div>
+            </div>}
           </div>
         )}
         {turns.map(({ user, replies }) => {
@@ -1622,11 +1638,13 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
             const editTime = (slot || (retry && !retry.scheduled)) && !uncertain && notice !== "planReselectProject"
               ? <ScheduleReceiptEditor message={m} disabled={deciding !== null} onSaved={updated => {
                   forget(m.id);
-                  if (archived?.message.id === updated.id) setArchived({message:updated,scope:conversationScope});
+                  if (archived?.message.id === updated.id) setArchived({ ...archived, message: updated });
                   setDelivered(list => list.map(old => old.id === updated.id ? updated : old));
                 }} /> : null;
             const meeting = !temporary && !history && !m.action && m.meta?.meeting_offer;
-            const prose = slot || (retry && m.action) || uncertain || (m.action_state === "undone" && !m.action_results?.length)
+            const prose = !GOOGLE_CONNECTIONS_OPEN && m.meta?.google_day
+              ? t("gCalendarOnHold", { day: m.meta.google_day.day })
+              : slot || (retry && m.action) || uncertain || (m.action_state === "undone" && !m.action_results?.length)
               ? String(m.action?.findings ?? "") : b(m.content);
             // Keep the model attribution with this reply, even after the primary recovers.
             const replyEngine = m.meta?.engine;
@@ -1640,7 +1658,7 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
                 : [t("chatReason_fallback_model"), model].filter(Boolean).join(" · ");
             }
             return m.sender === "user" ? (
-            <div key={m.id} className="msg-user-turn">
+            <div key={m.id} className="msg-user-turn" data-request-id={m.id}>
               {!!m.attachments?.length && (
                 <div className="msg-user-images">
                   {m.attachments.map((image) => (
@@ -1666,11 +1684,11 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
                   <MeetingOfferReply key={attachmentScope + ":" + m.id} messageId={m.id} offer={meeting} onOpen={onClose}
                     onSent={sent => {
                       const updated = { ...m, meta: { ...m.meta, meeting_offer: { ...meeting, sent } } };
-                      if (archived?.message.id === m.id) setArchived({ message: updated, scope: conversationScope });
+                      if (archived?.message.id === m.id) setArchived({ ...archived, message: updated });
                       setDelivered(list => list.map(old => old.id === m.id ? updated : old));
                     }} />
                 ) : !pureExpense && <RichChatText text={prose} />}
-                {open && m.meta?.google_day && <GoogleDayReply
+                {GOOGLE_CONNECTIONS_OPEN && open && m.meta?.google_day && <GoogleDayReply
                   key={JSON.stringify([attachmentScope, m.id, m.meta.google_day, offline])}
                   query={m.meta.google_day} onCloseDock={onClose} />}
                 {bill && <ExpenseReceipt key={bill.id} item={bill} onCloseDock={onClose} />}
@@ -1723,6 +1741,7 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
                   <TripArchivePrompt key={`${state.user.id}:${candidate.attachment_id}:${candidate.project_id}`} candidate={candidate} messageId={m.id} onCloseDock={onClose} />
                 ))}
                 {(() => {
+                  if (m.action_state === "dismissed") return null;
                   const originalReceipts = uncertain || m.action_state === "undone" ? undefined : m.meta?.ui_intents;
                   const addressIds = new Set((m.action?.steps ?? (m.action ? [m.action] : []))
                     .filter((step) => typeof step.address === "string" && step.item_id != null).map((step) => String(step.item_id)));
@@ -1750,6 +1769,7 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
                             <strong>
                               {uncertain ? t("planCheckNeeded") : notice === "planUndoFailed" ? t("planUndoBlocked")
                                 : notice === "planReselectProject" ? t("planProjectNeeded")
+                                : notice === "planDiscardFailed" ? t("planDiscardBlocked")
                                 : notice === "planApplyFailed" ? t("planApplyBlocked")
                                 : retry ? t(retry.scheduled ? "scheduleRetryLinked" : "scheduleRetryTask")
                                 : slot && planState !== "undone" ? t(planState === "applied" ? "chatPlanDone" : "chatPlanReady")
@@ -1834,13 +1854,19 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
                           </div>
                         )}
                         {notice && <div className="orbit-plan-notice" role="alert">
-                          {t(notice)}
-                          {uncertain && <button type="button" className="btn sm" disabled={deciding !== null}
+                          {t(check?.reason ?? notice)}
+                          {uncertain && <button type="button" className="btn sm" disabled={deciding !== null || offline}
                             onClick={() => void decide(m)}>{t("planCheckAgain")}</button>}
                         </div>}
                         {!uncertain && <div className="receipt-actions">
                         {editTime}
                         <footer className="orbit-plan-ft">
+                          {planState === "pending" && m.can_discard && (
+                            <button type="button" className="btn sm ghost plan-discard" disabled={offline || deciding !== null}
+                              onClick={() => void decide(m, "discard")}>
+                              {t(isApplying && discarding ? "planDiscarding" : "planDiscard")}
+                            </button>
+                          )}
                           {planState === "applied" ? (
                             <>
                               {!!receipts?.length && (
@@ -1866,11 +1892,11 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
                               onClick={() => { onClose(); go("work"); }}>
                               {t("planChooseProject")} <ArrowUpRight size={14} aria-hidden="true" />
                             </button>
-                          ) : (
+                          ) : notice === "planApplyFailed" ? null : (
                             <button type="button" className="btn primary orbit-plan-cta" disabled={offline || deciding !== null} onClick={() => void decide(m, "approve")}>
                               <Check size={14} strokeWidth={2} aria-hidden="true" />
                               <span>
-                                {isApplying
+                                {isApplying && !discarding
                                   ? t("planApplying")
                                   : slot ? t("chatConfirmSchedule") : steps.length > 1 ? t("planApplyMulti", { n: steps.length }) : t("planApplySingle")}
                               </span>
@@ -1980,7 +2006,14 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
         )}
       </div>
       {!temporary && !history && <ExpenseDraftList key={key} rows={expenses} onCloseDock={onClose} />}
-      {history ? <footer className="dock-composer">
+      {talking && !history && !temporary ? <NaviConversation
+        replyId={replyId} onEnd={() => setTalking(false)}
+        onResult={(rows, engine) => {
+          userScrolledUp.current = false;
+          setDelivered(rows);
+          setLastEngine(engine);
+        }}
+      /> : history ? <footer className="dock-composer">
         <p className="small muted">{t("chatArchiveHint")}</p>
         <button type="button" className="btn sm" disabled={conversationLocked} onClick={() => chooseConversation("router")}>{t("chatReturn")}</button>
       </footer> : <form className="dock-composer" onSubmit={(event) => { event.preventDefault(); submitDraft(); }}
@@ -2148,6 +2181,7 @@ export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMod
               />}
               {open && !temporary && !busy && !dictating && <OrbitCall
                 launchIn={hasDraft ? callSlot : null} onLaunch={closeTools}
+                onTalk={!receipt && !sendWhenReady && !sending.current && !restoring ? () => setTalking(true) : undefined}
                 key={"call-" + conversationKey}
                 disabled={disabled || busy || !draft.restored || reviewRequired || uploading}
                 priorLength={text.trim() ? text.length + 1 : 0}

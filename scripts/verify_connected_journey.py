@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from ui_viewport_gate import _launch_browser, _start_ephemeral_orbit, _stop_ephemeral_orbit
+from verify_orbit_call import choose_call_draft
 
 
 def journey(browser, width, height, locale="zh", theme="light", interrupt=False):
@@ -102,6 +103,7 @@ def journey(browser, width, height, locale="zh", theme="light", interrupt=False)
         page.locator(".perch-stage:visible").first.click()
         page.locator(".orbit-call-launch:visible").first.click()
         dialog = page.locator(".orbit-call")
+        choose_call_draft(dialog)
         dialog.locator(".orbit-call-privacy button").last.click()
         expect(dialog).to_contain_text(re.compile("麦克风不可用|Microphone unavailable"))
         english = locale == "en"

@@ -41,7 +41,7 @@ html.dark .companion-perch {
     gap: 4px;
   }
   .app[data-perch-space] ~ .companion-perch:not(.is-minimal) .perch-stage {
-    --perch-figure-size: calc((var(--perch-lane) - 4px) / var(--perch-ratio, 1));
+    --perch-figure-size: calc(var(--perch-lane) - 4px);
   }
   .app[data-perch-space] ~ .companion-perch .perch-card {
     position: relative; width: 100%; margin: 0; padding: 6px 9px; border-radius: 14px;
@@ -224,8 +224,7 @@ html.dark .perch-mini-btn.is-pat {
 .perch-stage {
   --perch-figure-size: clamp(86px, 9vw, 120px);
   position: relative;
-  --perch-width: calc(var(--perch-figure-size) * var(--perch-ratio, 1));
-  width: calc(var(--perch-width) + 4px);
+  width: calc(var(--perch-figure-size) + 4px);
   height: calc(var(--perch-figure-size) + 4px);
   padding: 0;
   border: 0;
@@ -240,24 +239,8 @@ html.dark .perch-mini-btn.is-pat {
 }
 
 .perch-stage > .mascot-host {
-  width: var(--perch-width) !important;
+  width: var(--perch-figure-size) !important;
   height: var(--perch-figure-size) !important;
-}
-
-@keyframes perchEnter {
-  from {
-    opacity: 0;
-    transform: translateY(12px) scale(0.9);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes perchHop {
-  0%, 100% { transform: translateY(0) scale(1); }
-  42% { transform: translateY(-11px) scale(1.07); }
 }
 
 .perch-halo {
@@ -315,10 +298,6 @@ html.dark .perch-shadow {
     --perch-figure-size: 78px;
   }
 
-  .perch-stage dh-companion {
-    --dh-size: var(--perch-figure-size) !important;
-  }
-
   .perch-card {
     max-width: 210px;
     margin-bottom: 8px;
@@ -330,21 +309,8 @@ html.dark .perch-shadow {
   .companion-perch[data-compact="true"] .perch-stage {
     --perch-figure-size: 52px;
   }
-
-  .companion-perch[data-compact="true"] .perch-stage dh-companion {
-    --dh-size: var(--perch-figure-size) !important;
-  }
 }
 
-/* Keep one optical centre across static and animated poses. Ratios describe
-   source canvases; the halo and shadow use the size of the animal inside. */
-.perch-stage[data-edition="classic"][data-animal="devon"] { --perch-ratio: 1.3617; }
-.perch-stage[data-edition="classic"][data-animal="schnauzer"] { --perch-ratio: 1.2308; --ground: .437; }
-.perch-stage[data-edition="classic"]:is([data-animal="aby"], [data-animal="cheetahcub"], [data-animal="bluegold"]) {
-  --perch-ratio: 1.3333;
-}
-.perch-stage[data-edition="classic"][data-animal="bluegold"] { --ground: .295; }
-.perch-stage[data-edition="classic"][data-animal="aby"] { --ground: .356; }
 .perch-stage > .perch-halo {
   inset: auto;
   place-self: center;
@@ -358,16 +324,6 @@ html.dark .perch-shadow {
   top: calc(50% + var(--perch-figure-size) * var(--ground, .405));
   translate: 0 -50%;
 }
-.mascot-host[data-shape="floating"] .companion-motion > :is(video, img[data-fallback="false"]) {
-  transform: var(--figure-fit, none);
-}
-.mascot-host[data-shape="floating"][data-animal="westie"] { --figure-fit: translate(-.5%, 3%) scale(1.25); }
-.mascot-host[data-shape="floating"][data-animal="schnauzer"] { --figure-fit: translateX(-2.5%); }
-.mascot-host[data-shape="floating"][data-animal="devon"] { --figure-fit: translateX(.6%); }
-.mascot-host[data-shape="floating"][data-animal="cheetahcub"] { --figure-fit: translate(1%, -1.6%); }
-.mascot-host[data-shape="floating"][data-animal="aby"] { --figure-fit: translate(9%, -6%); }
-.mascot-host[data-shape="floating"][data-animal="bluegold"] { --figure-fit: translate(2.8%, -16%) scale(1.12); }
-.perch-stage .companion-motion { pointer-events: none; }
 .companion-perch .perch-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .companion-perch .perch-acts { flex: none; }
 .companion-perch[data-compact="true"] .perch-card { max-width: min(207px, 54vw); }
@@ -386,19 +342,6 @@ html.dark .perch-shadow {
     margin-bottom: 12px;
   }
   #root[data-trip-footer-layout] .companion-perch[data-compact="true"] .perch-card { display: grid; }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .perch-stage[data-edition="classic"] {
-    transition: translate var(--motion-base) var(--ease-out), scale 100ms var(--ease-spring);
-    animation: perchEnter 420ms var(--ease-spring) backwards;
-  }
-  .perch-stage[data-edition="classic"][data-awake="true"] { translate: 0 -2px; }
-  .perch-stage[data-edition="classic"][data-celebrate="true"] { animation: perchHop 580ms var(--ease-spring); }
-  .perch-stage[data-edition="classic"]:active { scale: 0.98; }
-  @media (hover: hover) and (pointer: fine) {
-    .perch-stage[data-edition="classic"]:hover { translate: 0 -4px; }
-  }
 }
 
 .companion-perch.is-minimal {

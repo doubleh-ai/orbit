@@ -231,7 +231,7 @@ def _extract_flights(db, uid, project, doc):
     content, usage = result
     llm.record_usage(db, uid, "roam", usage["model"], "booking_vision" if images else "booking_parse",
                      usage["prompt_tokens"], usage["completion_tokens"], "Trip voucher lookup",
-                     requested_model=usage.get("requested_model", ""))
+                     receipt=usage)
     rows = llm._extract_booking_list(content)
     live = [flight for row in rows[:12] if (flight := _normalize_flight(row, project))]
     return travel.distinct_booking_drafts([*live, *flights])[:12]

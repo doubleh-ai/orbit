@@ -95,6 +95,42 @@ export interface ReleaseEntry {
 
 export const RELEASES: ReleaseEntry[] = [
   {
+    version: "v0.24.0",
+    date: "2026-12-17",
+    headline: { zh: "直接问 Navi，随手切项目", en: "Speak to Navi and switch projects in one tap" },
+    intro: { zh: "说完就能得到答复。常用项目保持原位，切回来还能接着看上次的进度。", en: "Get a reply when you finish speaking. Projects stay in place and remember the view you left." },
+    features: [
+      {
+        id: "navi-voice-turns", tag: { zh: "语音", en: "Voice" },
+        title: { zh: "说完就问，写入前确认", en: "Talk hands-free and review changes" },
+        summary: { zh: "浏览器支持语音识别时，点波形开始对话。试试「打开工作舱」，再问「这个项目还有什么没完成」。", en: "In a supported browser, tap the waveform to start. Ask Navi to open Work, then ask what’s left in the project." },
+        points: { zh: ["讲话结束会自动发送。点停止播放就能打断朗读，切到后台会关闭麦克风。", "修改数据前先核对提案。只想写草稿时，点麦克风听写。"], en: ["Finished speech sends automatically. Stop playback to interrupt. Leaving the tab turns off the mic.", "Review proposed changes before applying them. Use the microphone to dictate a draft."] },
+        visual: "editorial_chat", animated: false, jumpCabin: "triage",
+      },
+      {
+        id: "steady-projects", tag: { zh: "工作舱", en: "Work" },
+        title: { zh: "三个项目，点一下就到", en: "Three projects, one tap away" },
+        summary: { zh: "手机和桌面的项目位置保持稳定。各项目分别记住自己的看板、列表或时间线和筛选条件。", en: "Project positions stay stable on desktop and mobile. Each one keeps its board, list or timeline and filters." },
+        points: { zh: ["在全部项目中直接推进任务。", "点里程碑旁的铅笔修改名称、说明或日期，关联任务保留。"], en: ["Advance tasks from the combined view.", "Edit milestone details or dates with the pencil. Linked tasks stay put."] },
+        visual: "work_linear_workspace", animated: false, jumpCabin: "work",
+      },
+      {
+        id: "navi-review", tag: { zh: "对话", en: "Chat" },
+        title: { zh: "接着问图片，找回旧提案", en: "Follow up on images and find earlier proposals" },
+        summary: { zh: "Navi 可以回看当前对话中仍可访问的图片。只想新建任务时，说清「先不排时间」即可。", en: "Navi can revisit accessible images from this chat. Ask for a task without scheduling it." },
+        points: { zh: ["从「今天」查看原话，放弃尚未执行的提案。", "回执不明时先核对结果，避免重复写入。"], en: ["Open the original request from Today or discard an unexecuted proposal.", "Check uncertain results before retrying a change."] },
+        visual: "navi_task_receipt", animated: false, jumpCabin: "triage",
+      },
+      {
+        id: "navi-model-control", tag: { zh: "设置", en: "Settings" },
+        title: { zh: "核对实际使用的模型", en: "See which model answered" },
+        summary: { zh: "模型与预算支持选择 GPT-6.3 Astra 或跟随系统，流水里可以对照请求型号和网关回报。", en: "Select GPT-6.3 Astra or follow the system setting. Compare requested and reported models in the usage log." },
+        points: { zh: ["保留童话原画与形象切换。Google 连接暂不开放，可撤销已有授权。", "管理员可在运维台检查外部服务配置和连通性。"], en: ["Keep the illustrated avatars. New Google connections are paused. Existing access can be revoked.", "Admins can check external service settings and connectivity in Ops."] },
+        visual: "companions_cast", animated: false, jumpCabin: "agents",
+      },
+    ],
+  },
+  {
     version: "v0.23.0",
     date: "2026-12-17",
     headline: { zh: "和 Navi 接着聊，把事情办完", en: "Pick up where you left off with Navi" },

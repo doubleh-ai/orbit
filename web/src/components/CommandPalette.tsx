@@ -30,6 +30,7 @@ import { api, ApiError } from "../api";
 import { CreationError } from "../creation";
 import { useApp, useChatSelection } from "../ctx";
 import { isTemporaryDevice } from "../devicePrivacy";
+import { GOOGLE_CONNECTIONS_OPEN } from "../googleAvailability";
 import { ASSISTANT_CHAT, assistantOf, latestReplyId } from "../assistant";
 import { CURRENT_VERSION } from "../releaseVersion";
 import { useSwipeDismiss } from "../swipeBack";
@@ -260,7 +261,7 @@ export function CommandPalette({ onClose, onReflow, onTimezones, onOpenReleases 
 
   // Search-only shortcuts keep the default action list short. Navigation
   // never requests access or reads the user's messages, files or calendar.
-  const sources: PaletteRow[] = !needle || offline || isTemporaryDevice() ? [] :
+  const sources: PaletteRow[] = !GOOGLE_CONNECTIONS_OPEN || !needle || offline || isTemporaryDevice() ? [] :
     ([["mail", "gMail", "google gmail email flight changes mailbox 谷歌 邮箱 机票 航班 改签邮件"],
       ["files", "gFiles", "google drive docs sheets 谷歌 云端硬盘 云盘 文件 文档 表格"],
       ["busy", "gBusy", "google calendar availability 谷歌 日历 忙闲"]] as const)

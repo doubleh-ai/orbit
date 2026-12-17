@@ -11,6 +11,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { CompanionPerch } from "./components/CompanionPerch";
 import { useChatJobs } from "./components/ChatJobs";
 import { CopilotDock } from "./components/DeferredDock";
+import { ChatDecisionProvider } from "./components/useChatDecision";
 import { ASSISTANT_SLUG, assistantOf } from "./assistant";
 import { DailyRitualModal } from "./components/DailyRitualModal";
 import { ConnectionsIcon, LedgerIcon, LifeIcon, LogoutIcon, MoonIcon, OrbitMark, ScheduleIcon, SearchIcon, SettingsIcon, SunIcon, TriageIcon, TripIcon, WorkIcon } from "./components/Icons";
@@ -212,8 +213,17 @@ function OrbitApp() {
           (entry.milestoneId != null && !project.milestones?.some(m => m.id === entry.milestoneId))) drafts.task.delete(key);
     }
   }, [drafts, state]);
-  const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem("orbit.locale") as Locale) || (navigator.language.startsWith("zh") ? "zh" : "en"));
-  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("orbit.theme") as Theme) || "light");
+  const [locale, setLocale] = useState<Locale>(() => {
+    try {
+      const saved = localStorage.getItem("orbit.locale");
+      if (saved === "zh" || saved === "en") return saved;
+    } catch { /* Browser storage is optional. */ }
+    return navigator.language.startsWith("zh") ? "zh" : "en";
+  });
+  const [theme, setTheme] = useState<Theme>(() => {
+    try { return localStorage.getItem("orbit.theme") === "dark" ? "dark" : "light"; }
+    catch { return "light"; }
+  });
   const skin = useSkin();
   const minimalTone = useMinimalTone();
   const deviceSkinPin = useDeviceSkinPin();
@@ -235,7 +245,7 @@ function OrbitApp() {
     if (pendingRecord && pendingRecord.cabin !== cabin) consumeRecord(pendingRecord);
     if (cabin !== "schedule") setCalendarTool(null);
   }, [cabin, pendingRecord, consumeRecord]);
-  const [focusMessage, setFocusMessage] = useState<number>();
+  const [focusMessage, setFocusMessage] = useState<{ id: number }>();
   const [hideSamples, setHideSamples] = useUiState(state?.user.id, "today.hideSamples", false);
   const [dockOpen, setDockOpen] = useState(false);
   const [dockReady, setDockReady] = useState(false);
@@ -996,7 +1006,8 @@ function OrbitApp() {
     }
   });
   const openDock = useCallback((mode?: "router" | "direct" | "roundtable", target?: string, messageId?: number) => {
-    setFocusMessage(messageId);
+    // Reopening the same request after scrolling is a new focus command.
+    setFocusMessage(messageId ? { id: messageId } : undefined);
     setDockMode(mode ?? "router");
     setDockTarget(mode === "direct" && target ? target : ASSISTANT_SLUG);
     setDockOpen(true);
@@ -1263,6 +1274,7 @@ function OrbitApp() {
   return (
     <AppContext.Provider value={ctx}>
       <OrbitActionBusProvider>
+        <ChatDecisionProvider key={liveState.user.id} onClose={closeDock}>
         <div className="app" data-dock={dockOpen && desktop ? "split" : "closed"}
           data-perch-space={perchAgent && cabin !== "trips" && cabin !== "schedule" ? "" : undefined}>
           <div className="ios-status-cap" aria-hidden="true" />
@@ -1449,6 +1461,7 @@ function OrbitApp() {
             </div>}
             {temporaryDevice && !offline && <small className="today-sync" title={t("deviceTempHint")}>{t("deviceTemporary")} · {t("deviceTempHint")}</small>}
             <SaveRecovery key={liveState.user.id} />
+            <div id="navi-talk-slot" />
             <OrbitFollowBar />
             <OrbitMainStage cabin={cabin} onScrolledChange={setMainScrolled}>
               {View ? <View /> : <ScheduleView tool={calendarTool} onToolOpened={() => setCalendarTool(null)} />}
@@ -1565,6 +1578,7 @@ function OrbitApp() {
             )}
           </div>
         )}
+        </ChatDecisionProvider>
       </OrbitActionBusProvider>
     </AppContext.Provider>
   );
