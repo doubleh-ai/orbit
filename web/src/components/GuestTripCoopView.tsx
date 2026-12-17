@@ -1,41 +1,37 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   BedDouble, CalendarDays, Check, Copy, Download, Eye, FileText, FolderArchive,
-  GitBranch, GitMerge, Image as ImageIcon, Lock, MapPin, Moon, Pencil, Plane, Plus, RefreshCw, Sun, Upload, Users, Wallet,
+  GitBranch, GitMerge, Image as ImageIcon, Lock, MapPin, Moon, Pencil, Plane, Plus, RefreshCw, Sun, TrainFront, Upload, Users, Wallet,
 } from "lucide-react";
-import { ApiError } from "../api";
-import { forgetDeniedSnapshot, readApiJsonSnapshot, saveApiJsonSnapshot } from "../offlineVault";
+import { ApiError, newUploadId, sha256 } from "../api";
+import { readOrFetchFileBlob } from "../offlineVault";
+import { useGuestRefresh } from "../useGuestRefresh";
 import { shortDate } from "../time";
+import { ALL_TRACKS, travelerName } from "../tripTracks";
+import { ledgerPeople } from "../ledgerPeople";
 import { tripDocumentsByItem } from "../tripDocuments";
 import { tripVaultFileFailure, tripVaultRequestFailure, type TripVaultUploadFailure } from "../tripVaultUpload";
 import type { Bi, Locale, PublicTripCoopData, PublicTripCoopItem, Theme, TripDocKind, TripDocument, TripTodo, TripTodoStage } from "../types";
 import { Empty, Seg, Select, Switch } from "../ui";
-import { copyTripPassLink } from "./GuestTripView";
+import { copyTripPassLink } from "./copyTripPassLink";
 import { Monogram } from "./MascotAvatar";
-import { TripConflict, TripVaultFilters, formatBytes, readFileAsDataUrl, TODO_STAGE_FILTERS, TripDocPreviewModal, TripDocumentSummary, TripMemoMarkdown, TripStubButtons, TripTodoEditModal } from "./TripHubPanels";
+import { formatBytes } from "../formatBytes";
+import { TripConflict, TripVaultFilters, readFileAsDataUrl, TODO_STAGE_FILTERS, TripDocPreviewModal, TripDocumentSummary, TripMemoMarkdown, TripStubButtons, TripTodoEditModal } from "./TripHubPanels";
+import { DayTransitTime } from "./DayTransitTime";
 import { OrbitMark } from "./Icons";
 import "../styles/trip-hub.css";
 
-async function coopFetch<T>(path: string, code: string, method = "GET", body?: unknown): Promise<T> {
+async function coopFetch<T>(path: string, code: string, method = "GET", body?: unknown, checkId?: string): Promise<T> {
   const headers: Record<string, string> = {};
   if (code) headers["X-Orbit-Trip-Code"] = code;
+  if (checkId) headers["X-Orbit-Check-Request"] = checkId;
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  let resp: Response;
-  try {
-    resp = await fetch(path, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-  } catch (err) {
-    if (method === "GET") {
-      const snap = await readApiJsonSnapshot<T>(path);
-      if (snap !== undefined) return snap;
-    }
-    throw err;
-  }
+  const resp = await fetch(path, {
+    method, headers, cache: "no-store",
+    signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(method === "GET" ? 15_000 : 120_000) : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
   if (!resp.ok) {
-    if (method === "GET") await forgetDeniedSnapshot(path, resp.status).catch(() => undefined);
     let detail = resp.statusText;
     try {
       const err = (await resp.json()) as { detail?: string };
@@ -43,11 +39,7 @@ async function coopFetch<T>(path: string, code: string, method = "GET", body?: u
     } catch { /* ignore */ }
     throw new ApiError(resp.status, detail);
   }
-  const data = (await resp.json()) as T;
-  if (method === "GET" && resp.headers.get("X-Orbit-Offline") !== "1") {
-    void saveApiJsonSnapshot(path, data);
-  }
-  return data;
+  return (await resp.json()) as T;
 }
 
 export function GuestTripCoopView({
@@ -65,21 +57,41 @@ export function GuestTripCoopView({
   toggleLang: () => void;
   toggleTheme: () => void;
 }) {
-  const [passcode, setPasscode] = useState<string>(() => {
-    try { return sessionStorage.getItem(`orbit.trip_coop_code.${token}`) || ""; } catch { return ""; }
-  });
+  const [passcode, setPasscode] = useState("");
+  const { attempt, retry } = useGuestRefresh();
+  const [interrupted, setInterrupted] = useState(false);
+  useEffect(() => {
+    // Old versions kept the passcode in the tab across account changes.
+    try { sessionStorage.removeItem(`orbit.trip_coop_code.${token}`); } catch { /* unavailable */ }
+  }, [token]);
   const [codeDraft, setCodeDraft] = useState("");
   const [codeErr, setCodeErr] = useState("");
-  const [guestName, setGuestName] = useState<string>(() => {
-    try { return localStorage.getItem("orbit.coop_guest_name") || ""; } catch { return ""; }
-  });
+  const [guestName, setGuestName] = useState("");
+  const pendingCreates = useRef(new Map<string, string>());
+  const [stopError, setStopError] = useState("");
+  const [todoError, setTodoError] = useState("");
+  const [verified, setVerified] = useState("");
   const [data, setData] = useState<PublicTripCoopData | null>(null);
   const latestRead = useRef(0);
   const [unavailable, setUnavailable] = useState(false);
   const [tab, setTab] = useState<"overview" | "vault" | "memo">("overview");
-  const [activeTrack, setActiveTrack] = useState<string>("all");
+  const [selection, setSelection] = useState<{ track: string; roster?: string }>();
+  const staleTrack = !!selection && selection.roster !== data?.trip?.roster_token;
+  // A removed track must not silently keep filtering a refreshed itinerary.
+  const activeTrack = staleTrack ? ALL_TRACKS : selection?.track ?? ALL_TRACKS;
+  const rosterChanged = staleTrack && !!data?.allow_write;
+  const reviewNotice = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    if (rosterChanged && stopError === "tripReviewRoster") reviewNotice.current?.focus();
+  }, [rosterChanged, stopError]);
+  function selectTrack(track: string) {
+    setSelection({ track, roster: data?.trip?.roster_token });
+    setStopError("");
+  }
   const [copiedMsg, setCopiedMsg] = useState("");
   const [previewDoc, setPreviewDoc] = useState<TripDocument | null>(null);
+  const [downloadId, setDownloadId] = useState<string>();
+  const [downloadFailed, setDownloadFailed] = useState(false);
 
   // Itinerary quick add state
   const [stopDay, setStopDay] = useState(1);
@@ -90,7 +102,7 @@ export function GuestTripCoopView({
 
   // Vault state
   const [docFilter, setDocFilter] = useState<"all" | TripDocKind>("all");
-  const [autoExtract, setAutoExtract] = useState(true);
+  const [autoExtract, setAutoExtract] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [failedUploads, setFailedUploads] = useState<TripVaultUploadFailure[]>([]);
 
@@ -113,25 +125,32 @@ export function GuestTripCoopView({
 
   const effectiveGuest = guestName.trim() || (locale === "zh" ? "同行伙伴" : "Companion");
 
-  const loadCoop = useCallback(async (codeToUse: string) => {
+  const loadCoop = useCallback(async (codeToUse: string, checkId?: string) => {
     if (!token) {
       setUnavailable(true);
       return;
     }
     const request = ++latestRead.current;
     try {
-      const payload = await coopFetch<PublicTripCoopData>(`/api/public/trip-coop/${encodeURIComponent(token)}`, codeToUse);
+      const payload = await coopFetch<PublicTripCoopData & { confirmed?: { kind: string; request_id: string } }>(
+        `/api/public/trip-coop/${encodeURIComponent(token)}`, codeToUse, "GET", undefined, checkId,
+      );
       if (request !== latestRead.current) return;
       setData(payload);
+      if (payload.trip) setSelection(current => current ?? { track: ALL_TRACKS, roster: payload.trip?.roster_token });
+      if ((tab === "memo" && !payload.include_memo) || (tab === "vault" && !payload.include_vault)) setTab("overview");
+      if (!payload.allow_write || !payload.include_memo) setEditingTodo(null);
       setPreviewDoc((current) => current && payload.documents?.some((doc) => doc.id === current.id) ? current : null);
       setUnavailable(false);
       setCodeErr("");
-      if (!payload.locked && codeToUse) {
-        try { sessionStorage.setItem(`orbit.trip_coop_code.${token}`, codeToUse); } catch { /* ignore */ }
-      }
+      setInterrupted(false);
+      if (!payload.locked) setCodeDraft("");
+      if (checkId && payload.confirmed?.request_id === checkId) return payload.confirmed.kind;
     } catch (err) {
       if (request !== latestRead.current) return;
       setPreviewDoc(null);
+      setData(null);
+      setInterrupted(!(err instanceof ApiError && [401, 403, 404, 410].includes(err.status)));
       if (err instanceof ApiError && err.status === 401) {
         setUnavailable(false);
         setCodeErr(t("guestCoopWrongCode"));
@@ -140,56 +159,120 @@ export function GuestTripCoopView({
         setUnavailable(true);
       }
     }
-  }, [token, t]);
+  }, [token, t, tab]);
 
-  useEffect(() => {
+  // Discard the old authorization before the browser can paint a restored tab.
+  useLayoutEffect(() => {
+    setData(null);
+    setVerified("");
+    setPreviewDoc(null);
+    setUnavailable(false);
+    setInterrupted(false);
+  }, [attempt, token]);
+
+  useLayoutEffect(() => {
     void loadCoop(passcode);
     return () => { latestRead.current++; };
-  }, [loadCoop, passcode, tab]);
+  }, [loadCoop, passcode, tab, attempt]);
 
   const vaultOpen = tab === "vault" && !!data?.include_vault && !data?.locked;
   useEffect(() => {
-    if (!vaultOpen) return;
+    if (!vaultOpen && !interrupted) return;
     function refreshVisible() {
       if (document.visibilityState === "visible" && navigator.onLine) void loadCoop(passcode);
     }
-    const timer = window.setInterval(refreshVisible, 45_000);
-    document.addEventListener("visibilitychange", refreshVisible);
-    window.addEventListener("online", refreshVisible);
+    const timer = vaultOpen ? window.setInterval(refreshVisible, 45_000) : undefined;
+    // The service worker may still be offline when the page receives "online".
+    let reconnect: number | undefined;
+    const resume = () => {
+      window.clearTimeout(reconnect);
+      reconnect = window.setTimeout(refreshVisible, 350);
+    };
+    window.addEventListener("online", resume);
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refreshVisible);
-      window.removeEventListener("online", refreshVisible);
+      window.clearTimeout(reconnect);
+      window.removeEventListener("online", resume);
     };
-  }, [vaultOpen, loadCoop, passcode]);
+  }, [vaultOpen, loadCoop, passcode, interrupted]);
 
-  function updateGuestName(val: string) {
-    setGuestName(val);
-    try { localStorage.setItem("orbit.coop_guest_name", val); } catch { /* ignore */ }
+  async function downloadDocument(doc: TripDocument) {
+    if (downloadId) return;
+    setDownloadId(doc.id);
+    setDownloadFailed(false);
+    try {
+      const { blob } = await readOrFetchFileBlob(doc.file_url, passcode);
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = doc.original_name || doc.title + "." + doc.ext;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
+    } catch {
+      setDownloadFailed(true);
+      await loadCoop(passcode);
+    } finally {
+      setDownloadId(undefined);
+    }
+  }
+
+  // Only unconfirmed submissions in this link's mounted page share an ID.
+  // A confirmed submission, even with identical text, starts a new entry next time.
+  async function createOnce<T>(kind: "items" | "todos" | "documents", body: object, file?: File) {
+    const fileKey = file && (crypto.subtle ? await sha256(await file.arrayBuffer()) : [file.size, file.lastModified]);
+    const key = JSON.stringify([kind, body, fileKey], (name, value) => name === "data_url" ? undefined : value);
+    const id = pendingCreates.current.get(key) ?? newUploadId();
+    pendingCreates.current.set(key, id);
+    setVerified("");
+    let result: T | undefined;
+    try {
+      result = await coopFetch<T>(`/api/public/trip-coop/${encodeURIComponent(token)}/${kind}`,
+        passcode, "POST", { ...body, request_id: id });
+    } catch (err) {
+      // Ask about this exact submission. Never guess from a matching filename or title.
+      const uncertain = writeError(err) === "guestCoopUnconfirmed";
+      const confirmed = await loadCoop(passcode, uncertain ? id : undefined);
+      if (confirmed !== kind) throw err;
+      setVerified(kind);
+    }
+    if (result && !file) await loadCoop(passcode);
+    pendingCreates.current.delete(key);
+    return result;
+  }
+
+  function writeError(err: unknown) {
+    if (err instanceof ApiError) {
+      if (err.status === 429) return "tooMany";
+      if (err.status === 409) return err.message === "project members changed" ? "tripReviewRoster" : "guestCoopChanged";
+      if (err.status < 500 && err.status !== 408) return "actionFailed";
+    }
+    return "guestCoopUnconfirmed";
   }
 
   async function handleAddStop() {
-    if (!stopTitle.trim() || addingStop) return;
+    if (!stopTitle.trim() || addingStop || rosterChanged) return;
     setAddingStop(true);
+    setStopError("");
     try {
-      await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/items`, passcode, "POST", {
+      await createOnce("items", {
         kind: stopKind,
+        members_version: selection?.roster,
         day_index: Math.max(1, Math.min(60, stopDay || 1)),
         start_time: stopTime,
         title: stopTitle.trim(),
         guest_name: effectiveGuest,
-        travelers: activeTrack !== "all" && stopKind === "transit" ? [activeTrack] : [],
+        travelers: activeTrack !== ALL_TRACKS && stopKind === "transit" ? [activeTrack] : [],
       });
       setStopTitle("");
       setStopTime("");
-      await loadCoop(passcode);
+    } catch (err) {
+      setStopError(writeError(err));
     } finally {
       setAddingStop(false);
     }
   }
 
   async function handleUploadDocs(files: FileList | null) {
-    if (!files || !files.length || uploading) return;
+    if (!files || !files.length || uploading || rosterChanged) return;
     setUploading(true);
     setFailedUploads([]);
     const failures: TripVaultUploadFailure[] = [];
@@ -202,20 +285,28 @@ export function GuestTripCoopView({
           const invalid = tripVaultFileFailure(file);
           if (invalid) { fail(invalid); continue; }
           const dataUrl = await readFileAsDataUrl(file);
-          const result = await coopFetch<{ document: TripDocument }>(
-            `/api/public/trip-coop/${encodeURIComponent(token)}/documents`, passcode, "POST", {
+          const result = await createOnce<{ document: TripDocument }>(
+            "documents", {
               filename: file.name,
               mime_type: isPdf ? "application/pdf" : file.type,
               data_url: dataUrl,
               auto_parse: autoExtract,
               auto_commit: autoExtract,
               guest_name: effectiveGuest,
-              travelers: activeTrack !== "all" ? [activeTrack] : undefined,
-            },
+              members_version: selection?.roster,
+              travelers: activeTrack !== ALL_TRACKS ? [activeTrack] : undefined,
+            }, file,
           );
-          if (docFilter !== "all" && docFilter !== result.document.doc_kind) setDocFilter("all");
+          if (docFilter !== "all" && docFilter !== result?.document.doc_kind) setDocFilter("all");
         } catch (error) {
-          fail(tripVaultRequestFailure(file, error));
+          const failure = tripVaultRequestFailure(file, error);
+          if (writeError(error) === "guestCoopUnconfirmed") failure.reason = "guestCoopUnconfirmedFile";
+          fail(failure);
+          if (error instanceof ApiError && error.status === 409 && error.message === "project members changed") {
+            for (const remaining of batch.slice(batch.indexOf(file) + 1)) fail({ name: remaining.name, reason: "tripReviewRoster" });
+            break;
+          }
+          if (error instanceof ApiError && [401, 403, 404, 410].includes(error.status)) break;
         }
       }
       setFailedUploads(failures);
@@ -228,15 +319,18 @@ export function GuestTripCoopView({
   async function handleAddTodo() {
     if (!todoTitle.trim() || addingTodo) return;
     setAddingTodo(true);
+    setTodoError("");
     try {
-      await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/todos`, passcode, "POST", {
+      await createOnce("todos", {
         title: todoTitle.trim(),
         stage: todoStage,
         assignee: effectiveGuest,
         guest_name: effectiveGuest,
       });
       setTodoTitle("");
-      await loadCoop(passcode);
+      if (stageFilter !== "all" && stageFilter !== todoStage) setStageFilter("all");
+    } catch (err) {
+      setTodoError(writeError(err));
     } finally {
       setAddingTodo(false);
     }
@@ -251,8 +345,8 @@ export function GuestTripCoopView({
       });
       await loadCoop(passcode);
     } catch (err) {
+      await loadCoop(passcode);
       if (err instanceof ApiError && err.status === 409) {
-        await loadCoop(passcode);
         setUpdateError(t("tripVersionConflict"));
       } else setUpdateError(t("actionFailed"));
     }
@@ -269,8 +363,8 @@ export function GuestTripCoopView({
       setEditingMemo(false);
       await loadCoop(passcode);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) await loadCoop(passcode);
-      else setUpdateError(t("tripDraftNotStored"));
+      await loadCoop(passcode);
+      if (!(err instanceof ApiError && err.status === 409)) setUpdateError(t("tripDraftNotStored"));
     } finally {
       setSavingMemo(false);
     }
@@ -289,7 +383,10 @@ export function GuestTripCoopView({
               </button>
             </div>
           </header>
-          <section className="card pad"><Empty>{t("guestCoopUnavailable")}</Empty></section>
+          <section className="card pad stack" role="alert">
+            <Empty>{t(interrupted ? "guestCoopOffline" : "guestCoopUnavailable")}</Empty>
+            {interrupted && <button type="button" className="btn" onClick={retry}>{t("workspaceRetry")}</button>}
+          </section>
         </div>
       </div>
     );
@@ -308,6 +405,7 @@ export function GuestTripCoopView({
               </button>
             </div>
           </header>
+          {!data && <div role="status"><Empty>{t("loading")}</Empty></div>}
           {data?.locked && (
             <section className="card pad stack guest-coop-lock-card" style={{ marginInline: "auto" }}>
               <div className="row-gap">
@@ -321,11 +419,14 @@ export function GuestTripCoopView({
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!codeDraft.trim()) return;
-                  setPasscode(codeDraft.trim());
+                  if (codeDraft.trim() === passcode) retry();
+                  else setPasscode(codeDraft.trim());
                 }}
               >
                 <input
                   type="password"
+                  aria-label={t("guestCoopLockedTitle")}
+                  autoComplete="off"
                   value={codeDraft}
                   onChange={(e) => setCodeDraft(e.target.value)}
                   placeholder="••••"
@@ -345,13 +446,16 @@ export function GuestTripCoopView({
   const trip = data.trip!;
   const canEdit = Boolean(data.allow_write);
   const allItems = data.items ?? [];
-  const roster = trip.travelers && trip.travelers.length > 0
+  const rawRoster = trip.travelers && trip.travelers.length > 0
     ? trip.travelers
     : trip.members.map((m) => ({ username: m.username, display_name: m.display_name, role: m.role }));
+  const tripPeople = ledgerPeople([], t, rawRoster, "tripTrackNameOnly");
+  const roster = rawRoster.map(p => ({ ...p, display_name: tripPeople.label(p.username) }));
   const trackIndexByUser = new Map<string, number>(roster.map((tv, idx) => [tv.username, idx]));
-  const matchesTrack = (travelers?: string[]) => activeTrack === "all" || !travelers || travelers.length === 0 || travelers.includes(activeTrack);
+  const matchesTrack = (travelers?: string[]) => activeTrack === ALL_TRACKS || !travelers || travelers.length === 0 || travelers.includes(activeTrack);
   const items = allItems.filter((it) => matchesTrack(it.travelers));
-  const convergences = data.convergences ?? [];
+  const convergences = (data.convergences ?? []).filter(cv => cv.day > 0 &&
+    (activeTrack === ALL_TRACKS || cv.travelers.includes(activeTrack)));
   const docs = data.documents ?? [];
   const todos = data.todos ?? [];
   const memoConflict = !!memoBase && memoBase !== data.memo?.version;
@@ -359,7 +463,7 @@ export function GuestTripCoopView({
   const docByItem = tripDocumentsByItem(docs);
   const itemById = new Map(allItems.map((item) => [item.id, item]));
 
-  const daySet = new Set<number>();
+  const daySet = new Set(convergences.map(cv => cv.day));
   for (const it of items) {
     const startD = Math.max(1, it.day || 1);
     daySet.add(startD);
@@ -395,7 +499,8 @@ export function GuestTripCoopView({
                 <span className="muted">{t("guestCoopNicknameLabel")}:</span>
                 <input
                   value={guestName}
-                  onChange={(e) => updateGuestName(e.target.value)}
+                  onChange={(e) => setGuestName(e.target.value)}
+                  disabled={addingStop || addingTodo || uploading}
                   placeholder={t("guestCoopNicknamePh")}
                   maxLength={32}
                 />
@@ -445,8 +550,10 @@ export function GuestTripCoopView({
           </div>
         </section>
 
-        <div className="guest-traveler-strip">
-          {tab === "overview" && roster.length >= 2 ? (
+        <div className="guest-traveler-strip" data-review={rosterChanged}>
+          {rosterChanged && tab !== "memo" && <p className="notice warn small" role="alert" ref={reviewNotice} tabIndex={-1}>{t("tripChooseTrackAgain")}</p>}
+          {((tab === "overview" || (canEdit && tab === "vault" && autoExtract)) && roster.length >= 2 ||
+              (rosterChanged && tab !== "memo")) ? (
             <section className="trip-track-bar" aria-label={t("tripTrackBarLabel")}>
               <div className="trip-track-bar-main">
                 <div className="trip-track-pills">
@@ -454,9 +561,9 @@ export function GuestTripCoopView({
                   <button
                     type="button"
                     className="trip-track-tab"
-                    data-on={activeTrack === "all"}
-                    aria-pressed={activeTrack === "all"}
-                    onClick={() => setActiveTrack("all")}
+                    data-on={!rosterChanged && activeTrack === ALL_TRACKS}
+                    aria-pressed={!rosterChanged && activeTrack === ALL_TRACKS}
+                    onClick={() => selectTrack(ALL_TRACKS)}
                   >
                     <span>{t("tripTrackAll")}</span>
                     <span className="trip-track-cnt tnum">{allItems.length}</span>
@@ -469,10 +576,11 @@ export function GuestTripCoopView({
                         type="button"
                         className="trip-track-tab"
                         data-track-idx={idx % 4}
-                        data-on={activeTrack === tv.username}
-                        aria-pressed={activeTrack === tv.username}
+                        data-qualified={tripPeople.needsReview(tv.username)}
+                        data-on={!rosterChanged && activeTrack === tv.username}
+                        aria-pressed={!rosterChanged && activeTrack === tv.username}
                         title={t("tripTrackOnlyOne", { name: tv.display_name })}
-                        onClick={() => setActiveTrack(tv.username)}
+                        onClick={() => selectTrack(tv.username)}
                       >
                         <i className="trip-track-dot" />
                         <span>{t("tripTrackOnlyOne", { name: tv.display_name })}</span>
@@ -506,7 +614,7 @@ export function GuestTripCoopView({
             {days.length === 0 && <section className="card pad"><Empty>{t("noStops")}</Empty></section>}
             {days.map((dNum) => {
               const dItems = items.filter((it) => (it.day || 1) === dNum);
-              const dayConverge = convergences.filter((c) => c.day === dNum && (activeTrack === "all" || c.travelers.includes(activeTrack)));
+              const dayConverge = convergences.filter(c => c.day === dNum);
               const tonightStays = items.filter((it) => it.kind === "stay" && dNum >= (it.day || 1) && dNum < Math.max(it.end_day || 0, (it.day || 1) + 1));
               const checkoutStays = items.filter((it) => it.kind === "stay" && (it.end_day || 0) > (it.day || 1) && it.end_day === dNum);
               return (
@@ -546,23 +654,25 @@ export function GuestTripCoopView({
                   <ol>
                     {dItems.map((it: PublicTripCoopItem) => {
                       const note = it.location_note?.[locale] ?? bi(it.meta);
-                      const KindIcon = it.kind === "transit" ? Plane : (it.kind === "stay" ? BedDouble : MapPin);
-                      const whenLabel = it.start && it.end && it.kind === "transit" ? `${it.start}–${it.end}` : (it.start || "—");
+                      const KindIcon = it.kind === "transit" ? (it.transport_mode === "rail" ? TrainFront : Plane)
+                        : (it.kind === "stay" ? BedDouble : MapPin);
                       const assigned = it.travelers ?? [];
                       return (
-                        <li key={it.id} data-kind={it.kind}>
-                          <span className={`tnum when${whenLabel.includes("–") ? " when-range" : ""}`}>{whenLabel}</span>
+                        <li key={it.id} data-kind={it.kind} data-transport={it.transport_mode}>
+                          {it.kind === "transit" ? <DayTransitTime item={{ ...it, date: dayDate(dNum) }} t={t} />
+                            : <span className="tnum when">{it.start || "—"}</span>}
                           <span className="day-row-main">
                             <span className="day-row-head">
                               <KindIcon size={13} strokeWidth={1.75} />
                               {it.badge && <span className="badge tnum">{it.badge}</span>}
-                              {roster.length >= 2 && (
+                              {(roster.length >= 2 || assigned.length > 0) && (
                                 assigned.length === 0 ? (
                                   <span className="trip-track-pill is-shared">{t("tripTrackSharedBadge")}</span>
                                 ) : (
                                   assigned.map((u) => {
-                                    const tIdx = trackIndexByUser.get(u) ?? 0;
-                                    const dName = roster.find((x) => x.username === u)?.display_name || u;
+                                    const tIdx = trackIndexByUser.get(u);
+                                    if (tIdx === undefined) return <span key={u} className="trip-track-pill">{travelerName(u, t, t("tripFormerTraveler"))}</span>;
+                                    const dName = roster[tIdx].display_name;
                                     return (
                                       <span key={u} className="trip-track-pill" data-track-idx={tIdx % 4}>
                                         <i className="trip-track-dot" /> {dName}
@@ -588,10 +698,15 @@ export function GuestTripCoopView({
             {canEdit && (
               <section className="card pad stack">
                 <strong>{t("guestCoopAddStopTitle")}</strong>
+                {!rosterChanged && roster.length > 1 && <small className="muted" style={{ overflowWrap: "anywhere" }}>
+                  {t("tripTrackAssignLabel")} · {stopKind === "transit" && activeTrack !== ALL_TRACKS
+                    ? tripPeople.label(activeTrack) : t("tripTrackSharedBadge")}
+                </small>}
                 <form className="trip-todo-form" onSubmit={(e) => { e.preventDefault(); void handleAddStop(); }}>
                   <input
                     value={stopTitle}
-                    onChange={(e) => setStopTitle(e.target.value)}
+                    disabled={addingStop}
+                    onChange={(e) => { setStopTitle(e.target.value); setVerified(""); setStopError(""); }}
                     placeholder={t("addStop")}
                     maxLength={120}
                     required
@@ -619,14 +734,17 @@ export function GuestTripCoopView({
                     <input
                       type="time"
                       value={stopTime}
+                    disabled={addingStop}
                       onChange={(e) => setStopTime(e.target.value)}
                       aria-label={t("start")}
                     />
                   </div>
-                  <button type="submit" className="btn primary sm" disabled={addingStop || !stopTitle.trim()}>
+                  <button type="submit" className="btn primary sm" disabled={addingStop || rosterChanged || !stopTitle.trim()}>
                     <Plus size={14} /> {t("guestCoopAddStopBtn")}
                   </button>
                 </form>
+                {verified === "items" && <p className="small" role="status">{t("guestCoopVerified")}</p>}
+                {stopError && !rosterChanged && <p role="alert" className="notice warn small">{t(stopError)}</p>}
               </section>
             )}
           </div>
@@ -657,7 +775,7 @@ export function GuestTripCoopView({
                   type="file"
                   accept="application/pdf,.pdf,image/png,image/jpeg,image/webp"
                   multiple
-                  disabled={uploading}
+                  disabled={uploading || rosterChanged}
                   onChange={(e) => {
                     void handleUploadDocs(e.currentTarget.files);
                     e.currentTarget.value = "";
@@ -666,9 +784,10 @@ export function GuestTripCoopView({
               </label>
             )}
 
-            {failedUploads.length > 0 && (
+            {canEdit && verified === "documents" && !failedUploads.length && <p className="small" role="status">{t("guestCoopVerified")}</p>}
+            {canEdit && failedUploads.length > 0 && (
               <div role="status" className="notice warn small">
-                <strong>{t("tripVaultFailedUploads")}</strong>
+                <strong>{t("guestCoopCheckFiles")}</strong>
                 <ul>{failedUploads.map((failure, index) => <li key={index} style={{ overflowWrap: "anywhere" }}><strong>{failure.name}</strong> · {t(failure.reason)}</li>)}</ul>
               </div>
             )}
@@ -687,9 +806,9 @@ export function GuestTripCoopView({
               <Empty>{t("tripGuestVaultEmpty")}</Empty>
             ) : (
               <div className="trip-doc-grid">
+                {downloadFailed && <p role="alert" className="notice warn">{t("guestFileRetry")}</p>}
                 {visibleDocs.map((doc) => {
                   const isPdf = doc.ext === "pdf" || doc.mime_type === "application/pdf";
-                  const dlQs = passcode ? `?code=${encodeURIComponent(passcode)}&download=1` : "?download=1";
                   return (
                     <article key={doc.id} className="trip-doc-card">
                       <div>
@@ -714,9 +833,9 @@ export function GuestTripCoopView({
                           <button type="button" className="btn sm" onClick={() => setPreviewDoc(doc)}>
                             <Eye size={13} /> {t("tripDocPreview")}
                           </button>
-                          <a className="btn sm" href={`${doc.file_url}${dlQs}`} download={doc.original_name}>
-                            <Download size={13} /> {t("tripDocDownload")}
-                          </a>
+                          <button type="button" className="btn sm" disabled={!!downloadId} onClick={() => void downloadDocument(doc)}>
+                            <Download size={13} /> {t(downloadId === doc.id ? "loading" : "tripDocDownload")}
+                          </button>
                         </div>
                       </footer>
                     </article>
@@ -750,7 +869,8 @@ export function GuestTripCoopView({
                   <input
                     className="grow"
                     value={todoTitle}
-                    onChange={(e) => setTodoTitle(e.target.value)}
+                    disabled={addingTodo}
+                    onChange={(e) => { setTodoTitle(e.target.value); setVerified(""); setTodoError(""); }}
                     placeholder={t("tripTodoAddPh")}
                     maxLength={160}
                     required
@@ -773,6 +893,8 @@ export function GuestTripCoopView({
                   </button>
                 </form>
               )}
+              {canEdit && verified === "todos" && <p className="small" role="status">{t("guestCoopVerified")}</p>}
+              {canEdit && todoError && <p role="alert" className="notice warn small">{t(todoError)}</p>}
               <div className="card list">
                 {visibleTodos.length === 0 ? (
                   <Empty>{t("tripTodoEmpty")}</Empty>
@@ -797,7 +919,7 @@ export function GuestTripCoopView({
               </div>
               {editingTodo && canEdit && <TripTodoEditModal todo={editingTodo} latest={todos.find(td => td.id === editingTodo.id)} t={t} onClose={() => setEditingTodo(null)} onSave={async (changes) => {
                 try { await coopFetch(`/api/public/trip-coop/${encodeURIComponent(token)}/todos/${editingTodo.id}`, passcode, "PATCH", changes); }
-                catch (err) { if (err instanceof ApiError && err.status === 409) await loadCoop(passcode); throw err; }
+                catch (err) { await loadCoop(passcode); throw err; }
                 await loadCoop(passcode);
               }} />}
             </section>

@@ -1,0 +1,13 @@
+:is(.trip-grid, .guest-coop-shell) .day ol li .when.trip-day-clock {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  grid-column: 1 / 3;
+}
+.trip-day-clock .trip-day-end { display: grid; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
+.trip-day-end sup { font-size: 10px; margin-inline-start: 2px; }
+.trip-day-end small { font-size: 11px; font-weight: 500; color: var(--text2); line-height: 1.35; }
+.trip-day-end time { display: inline-block; }

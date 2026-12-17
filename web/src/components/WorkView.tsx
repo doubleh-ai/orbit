@@ -1,6 +1,10 @@
+import { ProjectRoster } from "./ProjectRoster";
+import { assistantOf } from "../assistant";
+import { QuickTaskForm } from "./QuickTaskForm";
 import { EntityPicker } from "./EntityPicker";
 import { CabinSectionNav } from "./CabinSectionNav";
-import { useEffect, useRef, useState } from "react";
+import { MissingScope } from "./MissingScope";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookMarked,
@@ -23,9 +27,9 @@ import {
   XCircle,
 } from "lucide-react";
 import { api, ApiError } from "../api";
-import { useAgentPage, useApp } from "../ctx";
+import { useAgentPage, useApp, useRecordTarget } from "../ctx";
 import { shortDate, tzCity } from "../time";
-import type { ProjectHealth, Task } from "../types";
+import type { Project, ProjectHealth, Task } from "../types";
 import { Empty, Modal, Seg, Select } from "../ui";
 import { fmtTaskEstimate, useUiState } from "../uiCache";
 import { MascotAvatar, Monogram } from "./MascotAvatar";
@@ -48,8 +52,107 @@ function HealthIcon({ health }: { health: ProjectHealth }) {
   return <XCircle size={14} strokeWidth={1.85} />;
 }
 
+type HealthDraft = { health: ProjectHealth; body: string; sending?: boolean };
+
+function useWorkScope() {
+  const { state, toast, t } = useApp();
+  const uid = state.user.id;
+  const projects = state.projects.filter((p) => p.domain === "work");
+  const [projectFilter, setProjectFilter] = useUiState<string>(uid, "work.projectFilter", "");
+  const [milestoneFilter, setMilestoneFilter] = useUiState<string>(uid, "work.milestoneFilter", "");
+  const [priorityFilter, setPriorityFilter] = useUiState<string>(uid, "work.priorityFilter", "");
+  const [search, setSearch] = useUiState<string>(uid, "work.search", "");
+  const [viewMode, setViewMode] = useUiState<"board" | "list" | "timeline">(uid, "work.viewMode", "board");
+
+  // Pin the first selection too. Recomputing projects[0] on refresh
+  // would silently move the editor to a new project after access loss.
+  const scope = projectFilter || (projects[0] ? String(projects[0].id) : "all");
+  useLayoutEffect(() => {
+    if (!projectFilter) setProjectFilter(scope);
+  }, [scope, projectFilter, setProjectFilter]);
+  const projectIds = new Set(projects.map(p => p.id));
+  const project = projects.find(p => String(p.id) === scope);
+  const missing = !project && scope !== "all" && scope !== "unassigned";
+  const [healthDrafts, setHealthDrafts] = useState(() => new Map<number, HealthDraft>());
+  const lastMilestones = useRef(new Map<string, string>()).current;
+  const [selection, setSelection] = useState<Pick<Task, "id" | "project_id">>();
+  const activeTask = !missing && selection ? state.tasks.find(task =>
+    task.id === selection.id && task.project_id === selection.project_id) : undefined;
+  useLayoutEffect(() => {
+    const writable = new Set(state.projects.filter(p => p.domain === "work" && p.role !== "viewer").map(p => p.id));
+    if ([...healthDrafts.keys()].some(id => !writable.has(id))) {
+      setHealthDrafts(new Map([...healthDrafts].filter(([id]) => writable.has(id))));
+    }
+    for (const key of lastMilestones.keys()) if (!writable.has(Number(key))) lastMilestones.delete(key);
+    if (selection && !activeTask) setSelection(undefined);
+  }, [state.projects, healthDrafts, lastMilestones, selection, activeTask]);
+
+  function chooseScope(next: string) {
+    if (project && project.role !== "viewer") lastMilestones.set(scope, milestoneFilter);
+    setProjectFilter(next);
+    setMilestoneFilter(lastMilestones.get(next) ?? "");
+    setSelection(undefined);
+  }
+
+  function setTaskId(id: number | null) {
+    const task = state.tasks.find(row => row.id === id);
+    setSelection(task && { id: task.id, project_id: task.project_id });
+  }
+
+  function revealTask(id: number) {
+    const task = state.tasks.find(row => row.id === id);
+    if (!task) return null;
+    // The drawer also supports linked tasks from other cabins.
+    if (task.project_id == null || projectIds.has(task.project_id)) {
+      chooseScope(task.project_id == null ? "unassigned" : String(task.project_id));
+      setMilestoneFilter("");
+      setPriorityFilter("");
+      setSearch("");
+    } else if (missing) return null;
+    setTaskId(task.id);
+  }
+
+  useRecordTarget("work", target => {
+    if (target.kind === "task") return revealTask(target.id);
+    if (!projectIds.has(target.id)) return null;
+    chooseScope(String(target.id));
+    setMilestoneFilter("");
+    setPriorityFilter("");
+    setSearch("");
+    return ".work-context-bar h2";
+  });
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const linked = Number(url.searchParams.get("task"));
+    let focused = 0;
+    try {
+      focused = Number(sessionStorage.getItem("orbit.focus_task_id"));
+      sessionStorage.removeItem("orbit.focus_task_id");
+    } catch { /* storage is optional */ }
+    if (linked > 0) {
+      url.searchParams.delete("task");
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    }
+    const id = linked > 0 ? linked : focused;
+    if (id > 0 && revealTask(id) === null) toast(t("searchRecordMissing"));
+  }, []);
+
+  return { uid, projects, projectIds, project, scope, missing, chooseScope, healthDrafts, setHealthDrafts, activeTask, setTaskId,
+    milestoneFilter, setMilestoneFilter, priorityFilter, setPriorityFilter, search, setSearch, viewMode, setViewMode };
+}
+
 export function WorkView() {
-  const { state, t, b, locale, run, toast } = useApp();
+  const board = useWorkScope();
+  // Dialogs and pending requests belong to this exact editor. Navigation
+  // and deliberate drafts are kept outside its lifetime.
+  return <ProjectBoard key={board.uid + "/" + board.scope + "/" + board.project?.role} board={board} />;
+}
+
+function ProjectBoard({ board }: { board: ReturnType<typeof useWorkScope> }) {
+  const { projects, projectIds, project, scope, missing, chooseScope, healthDrafts, setHealthDrafts, activeTask, setTaskId,
+    milestoneFilter, setMilestoneFilter, priorityFilter, setPriorityFilter, search, setSearch, viewMode, setViewMode } = board;
+  const { state, drafts, t, b, locale, run, toast, dockOpen, openDock } = useApp();
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -70,62 +173,30 @@ export function WorkView() {
       window.removeEventListener("pointerdown", onPointer, true);
     };
   }, [moreOpen]);
-  const uid = state.user.id;
-  const projects = state.projects.filter((p) => p.domain === "work");
-  const [projectFilter, setProjectFilter] = useUiState<string>(uid, "work.projectFilter", "");
-  const [milestoneFilter, setMilestoneFilter] = useUiState<string>(uid, "work.milestoneFilter", "");
-  const [priorityFilter, setPriorityFilter] = useUiState<string>(uid, "work.priorityFilter", "");
-  const [search, setSearch] = useUiState<string>(uid, "work.search", "");
-  const [viewMode, setViewMode] = useUiState<"board" | "list" | "timeline">(uid, "work.viewMode", "board");
-
-  const [taskId, setTaskId] = useState<number | null>(null);
+  const [chatTask, setChatTask] = useState<Pick<Task, "id" | "project_id">>();
   const [newProject, setNewProject] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
-  const [invite, setInvite] = useState(false);
+  const [inviteProject, setInviteProject] = useState<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [confirmDeleteProj, setConfirmDeleteProj] = useState(false);
   const [healthOpen, setHealthOpen] = useState(false);
-  const [healthDraft, setHealthDraft] = useState<ProjectHealth>("on_track");
-  const [healthSummary, setHealthSummary] = useState("");
+  const draft = project && healthDrafts.get(project.id);
+  const healthDraft = draft?.health ?? project?.health ?? "on_track";
+  const healthSummary = draft?.body ?? "";
+  function editHealth(next: HealthDraft) {
+    if (!project || project.role === "viewer") return;
+    setHealthDrafts(current => new Map(current).set(project.id, next));
+  }
   const [msModalOpen, setMsModalOpen] = useState(false);
-  const [shareOpen, setShareOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState<number>();
 
-  const [drag, setDrag] = useState<number | null>(null);
+  const [drag, setDrag] = useState<Pick<Task, "id" | "project_id"> | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const reportRequest = useRef(0);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportData, setReportData] = useState<{ report: { markdown: string; engine: string }; stats: { done_count: number; active_count: number; overdue_count: number; focus_min: number } } | null>(null);
 
-  useEffect(() => {
-    try {
-      const fid = sessionStorage.getItem("orbit.focus_task_id");
-      if (fid) {
-        sessionStorage.removeItem("orbit.focus_task_id");
-        const num = Number(fid);
-        if (Number.isFinite(num) && num > 0) setTaskId(num);
-      }
-    } catch { /* ignore */ }
-    // Deep link: /?task=<id>#work opens that task directly.
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const linked = Number(params.get("task"));
-      if (Number.isFinite(linked) && linked > 0) {
-        setTaskId(linked);
-        params.delete("task");
-        const rest = params.toString();
-        window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
-      }
-    } catch { /* ignore */ }
-  }, []);
-
-  const projectIds = new Set(projects.map((p) => p.id));
-  // Explicit "all" stays "all" across cabin switches; empty "" defaults to first project
-  const selectedScope = projectFilter || (projects[0] ? String(projects[0].id) : "all");
-  const scope = selectedScope === "all" || selectedScope === "unassigned" || projectIds.has(Number(selectedScope))
-    ? selectedScope
-    : (projects[0] ? String(projects[0].id) : "all");
-  const project = projects.find((p) => String(p.id) === scope);
   const milestones = project?.milestones ?? [];
   const milestoneMap = new Map(milestones.map((m) => [m.id, m]));
   const activeMsFilter = milestoneFilter && milestones.some((m) => String(m.id) === milestoneFilter) ? milestoneFilter : "";
@@ -136,7 +207,7 @@ export function WorkView() {
   const tasks = cycleTasks.filter((task) =>
     (!priorityFilter || task.priority === priorityFilter)
     && (!activeMsFilter || String(task.milestone_id ?? "") === activeMsFilter)
-    && (!keyword || [task.title.zh, task.title.en, task.notes_md ?? "", task.assignee].some((value) => value.toLocaleLowerCase(locale).includes(keyword))),
+    && (!keyword || [task.title.zh, task.title.en, task.notes_md ?? "", task.assignee_kind === "agent" ? assistantOf(state.agents)?.name ?? task.assignee : task.assignee].some((value) => value.toLocaleLowerCase(locale).includes(keyword))),
   );
 
   const done = cycleTasks.filter((task) => task.status === "done").length;
@@ -148,17 +219,27 @@ export function WorkView() {
   const overdueCount = cycleTasks.filter((task) => task.status !== "done" && task.due_date && task.due_date < state.today).length;
   const focusMinTotal = cycleTasks.reduce((sum, tk) => sum + (tk.actual_focus_min ?? 0), 0);
 
-  const activeTask = state.tasks.find((task) => task.id === taskId);
-  useAgentPage({
+  const taskId = activeTask?.id;
+  const createRequest = useRef(0);
+  useLayoutEffect(() => () => {
+    reportRequest.current++;
+    createRequest.current++;
+  }, []);
+  const contextTask = activeTask ?? (dockOpen && chatTask
+    ? workTasks.find(task => task.id === chatTask.id && task.project_id === chatTask.project_id) : undefined);
+  useEffect(() => {
+    if (!dockOpen || taskId != null || !contextTask) setChatTask(undefined);
+  }, [dockOpen, taskId, contextTask]);
+  useAgentPage(missing ? null : {
     tab: viewMode,
     scope: scope === "all" || scope === "unassigned" ? scope : "project",
-    project_id: activeTask ? activeTask.project_id ?? undefined : project?.id,
-    task_id: activeTask?.id,
+    project_id: contextTask ? contextTask.project_id ?? undefined : project?.id,
+    task_id: contextTask?.id,
   });
   const hasFilters = priorityFilter !== "" || search !== "" || activeMsFilter !== "";
-  const agents = Object.fromEntries(state.agents.map((a) => [a.slug, a]));
   const canWrite = (task: Task) => task.project_id == null || state.projects.some((p) => p.id === task.project_id && p.role !== "viewer");
-  const move = (id: number, status: Task["status"]) => run(() => api(`/api/tasks/${id}`, "PATCH", { status }));
+  const move = (task: Pick<Task, "id" | "project_id">, status: Task["status"]) =>
+    run(() => api(`/api/tasks/${task.id}`, "PATCH", { status, expected_project_id: task.project_id }));
   const retentionDays = state.trash_summary?.retention_days ?? state.user.trash_retention_days ?? 30;
 
   function closeWeeklyReport() {
@@ -187,30 +268,22 @@ export function WorkView() {
     }
   }
 
-  async function addTask(form: HTMLFormElement) {
-    const title = String(new FormData(form).get("title") ?? "").trim();
-    if (!title || !project) return;
-    const payload: Record<string, unknown> = { project_id: project.id, title };
-    if (activeMsFilter) payload.milestone_id = Number(activeMsFilter);
-    if (await run(() => api("/api/tasks", "POST", payload))) form.reset();
-  }
-
   async function createProject(form: HTMLFormElement) {
     const data = new FormData(form);
     const name = String(data.get("name")).trim();
-    if (!name) return;
+    if (!name || creatingProject) return;
+    const request = ++createRequest.current;
     setCreatingProject(true);
     try {
-      const result = await run(() => api<{ id: number }>("/api/projects", "POST", {
+      const result = await run(() => drafts.creations.submit("/api/projects", {
         name,
         summary: String(data.get("summary")).trim(),
         target_date: String(data.get("target_date")),
         domain: "work",
         timezone: state.user.home_timezone,
       }));
-      if (result) {
-        setProjectFilter(String(result.id));
-        setMilestoneFilter("");
+      if (result && request === createRequest.current) {
+        chooseScope(String(result.id));
         setPriorityFilter("");
         setSearch("");
         setNewProject(false);
@@ -244,8 +317,6 @@ export function WorkView() {
     if (res) {
       setSettingsOpen(false);
       setConfirmDeleteProj(false);
-      setProjectFilter("all");
-      setMilestoneFilter("");
       toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: res.trash_id });
     }
   }
@@ -267,76 +338,73 @@ export function WorkView() {
     if (!project) return;
     const res = await run(() => api<{ ok: boolean; trash_id?: number }>(`/api/projects/${project.id}/milestones/${msId}`, "DELETE"));
     if (res) {
-      if (activeMsFilter === String(msId)) setMilestoneFilter("");
+      setMilestoneFilter(current => current === String(msId) ? "" : current);
       toast(t("trashMovedToast", { n: retentionDays }), { undoTrashId: res.trash_id });
     }
   }
 
   async function postHealthUpdate(e: React.FormEvent) {
     e.preventDefault();
-    if (!project || !healthSummary.trim()) return;
+    if (!project || !draft || draft.sending || !healthSummary.trim()) return;
+    const pending = { ...draft, sending: true };
+    editHealth(pending);
     const ok = await run(() => api(`/api/projects/${project.id}/updates`, "POST", {
       health: healthDraft,
       body: healthSummary.trim(),
     }));
-    if (ok) {
-      setHealthSummary("");
-    }
+    setHealthDrafts(current => {
+      if (current.get(project.id) !== pending) return current;
+      const next = new Map(current);
+      if (ok) next.delete(project.id);
+      else next.set(project.id, draft);
+      return next;
+    });
   }
 
   function openShareModal() {
     if (!project) return;
-    setShareOpen(true);
-  }
-
-  const [workNotFoundUser, setWorkNotFoundUser] = useState("");
-
-  async function sendInvite(form: HTMLFormElement, overrideUser?: string) {
-    if (!project) return;
-    const data = new FormData(form);
-    const uname = (overrideUser ?? String(data.get("username") ?? "")).trim().replace(/^@/, "").trim();
-    if (!uname) return;
-    setWorkNotFoundUser("");
-    try {
-      await api(`/api/projects/${project.id}/members`, "POST", { username: uname, role: String(data.get("role") || "editor") });
-      toast(t("inviteSent"));
-      setInvite(false);
-      await run(async () => undefined);
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 404) {
-        setWorkNotFoundUser(uname);
-      } else {
-        toast(t("inviteFailed"));
-      }
-    }
-  }
-
-  async function saveMissingWorkContact(uname: string) {
-    try {
-      await api("/api/connections/contacts", "POST", {
-        display_name: uname,
-        handle: `@${uname}`,
-        circle: "work",
-        timezone: project?.timezone || state.user.home_timezone || "Asia/Shanghai",
-      });
-      setWorkNotFoundUser("");
-      setInvite(false);
-      await run(async () => undefined);
-      toast(t("connSavedExternalToast", { name: uname }));
-    } catch {
-      toast(t("actionFailed"));
-    }
+    setShareOpen(project.id);
   }
 
   const projHealth: ProjectHealth = project?.health ?? "on_track";
   const hasUnassigned = workTasks.some((tk) => tk.project_id == null);
-  const hasChoices = projects.length > 1 || hasUnassigned;
+  const hasChoices = projects.length > 1 || hasUnassigned || !project;
   const scopeName = project ? b(project.name) : scope === "unassigned" ? t("workNoProject") : t("workAllProjects");
-  function chooseScope(next: string) {
-    setProjectFilter(next);
-    setMilestoneFilter("");
-    setMoreOpen(false);
+  function closeProjectForm() {
+    createRequest.current++;
+    setNewProject(false);
   }
+
+  const projectForm = newProject && (
+    <Modal title={t("newProject")} closeLabel={t("close")} onClose={closeProjectForm}>
+      <form className="stack work-project-form" onSubmit={(event) => { event.preventDefault(); void createProject(event.currentTarget); }}>
+        <label className="field">{t("workProjectName")}<input name="name" required maxLength={60} autoFocus /></label>
+        <label className="field">{t("workProjectSummary")}<textarea name="summary" rows={3} maxLength={2000} /></label>
+        <label className="field">{t("workProjectTarget")}<input name="target_date" type="date" /></label>
+        <div className="row-gap wrap end">
+          <button type="button" className="btn" onClick={closeProjectForm}>{t("cancel")}</button>
+          <button className="btn primary" disabled={creatingProject}>{t(creatingProject ? "workSaving" : "create")}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+  const projectItems = projects.map(entry => ({ id: entry.id, name: b(entry.name), date: entry.target_date || entry.start_date }));
+  if (missing) return (
+    <div className="work-view">
+      <MissingScope kind="work">
+        {!!projects.length && <EntityPicker label={t("workChooseProject")} items={projectItems}
+          onPick={id => chooseScope(String(id))} maxVisible={2} />}
+        <div className="row-gap wrap">
+          <button type="button" className="btn sm work-all-projects" onClick={() => chooseScope("all")}>{t("workAllProjects")}</button>
+          <button type="button" className="btn sm work-unassigned" onClick={() => chooseScope("unassigned")}>{t("workNoProject")}</button>
+          <button type="button" className="btn sm work-new-proj-btn" onClick={() => setNewProject(true)}>
+            <Plus size={15} strokeWidth={1.75} /> {t("newProject")}
+          </button>
+        </div>
+      </MissingScope>
+      {projectForm}
+    </div>
+  );
 
   // Timeline items: milestones + dated tasks sorted chronologically
   const timelineTasks = [...tasks].filter((tk) => tk.due_date || tk.milestone_id).sort((a, z) => (a.due_date || "9999").localeCompare(z.due_date || "9999"));
@@ -348,7 +416,7 @@ export function WorkView() {
       {/* Row 1: Unified Project Switcher & Compact Actions */}
       <section className="toolbar work-projects" data-aggregate={!project || undefined}>
         <div className="work-switcher">
-          {(projects.length > 0 || hasUnassigned) && <EntityPicker label={t("navWork")} activeId={project?.id}
+          {(projects.length > 0 || hasUnassigned || scope === "unassigned") && <EntityPicker label={t("navWork")} activeId={project?.id}
             onPick={(id) => chooseScope(String(id))} compactLabel={hasChoices ? scopeName : undefined} maxVisible={hasUnassigned ? 1 : 2}
             leading={hasChoices && <>
               <button type="button" className="entity-pill work-all-projects" data-active={scope === "all"}
@@ -356,7 +424,7 @@ export function WorkView() {
               {hasUnassigned && <button type="button" className="entity-pill work-unassigned" data-active={scope === "unassigned"}
                 aria-pressed={scope === "unassigned"} onClick={() => chooseScope("unassigned")}>{t("workNoProject")}</button>}
             </>}
-            items={projects.map((entry) => ({ id: entry.id, name: b(entry.name), date: entry.target_date || entry.start_date }))} />}
+            items={projectItems} />}
           <button type="button" className="btn sm work-new-proj-btn" onClick={() => setNewProject(true)}>
             <Plus size={15} strokeWidth={1.75} /> {t("newProject")}
           </button>
@@ -381,12 +449,12 @@ export function WorkView() {
               </div>
             )}
             {project && project.role === "owner" && (
-              <button type="button" className="btn sm ghost work-invite-btn" onClick={() => setInvite(true)} title={t("invite")}>
-                <UserRoundPlus size={15} strokeWidth={1.7} /> {t("invite")}
+              <button type="button" className="btn sm ghost work-invite-btn" onClick={() => setInviteProject(project.id)} title={t("invite")}>
+                <UserRoundPlus size={15} strokeWidth={1.7} /> {t(project.members.length > 1 ? "workManageAccess" : "invite")}
               </button>
             )}
           </div>
-          {project && project.role !== "viewer" && (
+          {project?.role === "owner" && project.share && (
             <button
               type="button"
               className="btn sm work-share-btn"
@@ -454,7 +522,7 @@ export function WorkView() {
                   type="button"
                   className="health-pill"
                   data-health={projHealth}
-                  onClick={() => { setHealthDraft(projHealth); setHealthOpen(true); }}
+                  onClick={() => setHealthOpen(true)}
                   title={t("workHealthUpdates")}
                 >
                   <HealthIcon health={projHealth} />
@@ -573,11 +641,7 @@ export function WorkView() {
         /></CabinSectionNav>
 
         {project && project.role !== "viewer" && (
-          <form className="proj-quick-add" onSubmit={(e) => { e.preventDefault(); void addTask(e.currentTarget); }}>
-            <PlusIcon size={14} />
-            <input name="title" className="plain" placeholder={t("taskPh")} maxLength={120} aria-label={t("newTask")} />
-            <button className="btn primary sm">{t("newTask")}</button>
-          </form>
+          <QuickTaskForm projectId={project.id} milestoneId={activeMsFilter ? Number(activeMsFilter) : undefined} />
         )}
 
         <div className="work-toolbar-right">
@@ -631,7 +695,7 @@ export function WorkView() {
                   <span className="col-cnt tnum">{items.length}</span>
                 </header>
                 {items.map((k) => {
-                  const agent = agents[k.assignee];
+                  const agent = k.assignee_kind === "agent" ? assistantOf(state.agents) : undefined;
                   const title = b(k.title);
                   const subtaskTotal = k.subtasks_total ?? 0;
                   const subtaskDone = k.subtasks_done ?? 0;
@@ -645,7 +709,7 @@ export function WorkView() {
                       className="task work-task"
                       draggable={writable}
                       onClick={() => setTaskId(k.id)}
-                      onDragStart={() => setDrag(k.id)}
+                      onDragStart={() => setDrag({ id: k.id, project_id: k.project_id })}
                       onDragEnd={() => { setDrag(null); setOver(null); }}
                     >
                       <div className="work-task-hd">
@@ -665,12 +729,12 @@ export function WorkView() {
                       )}
                       <div className="task-foot">
                         <span className="who" data-agent={k.assignee_kind !== "human"}>
-                          {agent ? <MascotAvatar url={agent.avatar_url} name={agent.name} size={18} ring={false} /> : <Monogram name={k.assignee || "?"} size={18} />}
+                          {agent ? <MascotAvatar url={agent.avatar_url} animal={agent.animal_id} name={agent.name} size={18} ring={false} /> : <Monogram name={k.assignee || "?"} size={18} />}
                           <span>{agent ? agent.name : k.assignee}</span>
                           <small className="muted tnum">· {t("appetite")} {fmtTaskEstimate(k.estimate_min, k.appetite_blocks)}</small>
                         </span>
                         {writable && NEXT[k.status] && (
-                          <button type="button" className="link" onClick={(event) => { event.stopPropagation(); void move(k.id, NEXT[k.status]); }}>{t("advance")} <ArrowRightIcon size={13} /></button>
+                          <button type="button" className="link" onClick={(event) => { event.stopPropagation(); void move(k, NEXT[k.status]); }}>{t("advance")} <ArrowRightIcon size={13} /></button>
                         )}
                       </div>
                     </article>
@@ -699,7 +763,7 @@ export function WorkView() {
                   </header>
                   <ul className="work-list-rows">
                     {items.map((k) => {
-                      const agent = agents[k.assignee];
+                      const agent = k.assignee_kind === "agent" ? assistantOf(state.agents) : undefined;
                       const writable = canWrite(k);
                       const ms = k.milestone_id ? milestoneMap.get(k.milestone_id) : undefined;
                       return (
@@ -716,7 +780,7 @@ export function WorkView() {
                             <button
                               type="button"
                               className="link sm"
-                              onClick={(e) => { e.stopPropagation(); void move(k.id, NEXT[k.status]); }}
+                              onClick={(e) => { e.stopPropagation(); void move(k, NEXT[k.status]); }}
                             >
                               {t("advance")} <ArrowRightIcon size={12} />
                             </button>
@@ -799,6 +863,11 @@ export function WorkView() {
           projects={projects}
           siblings={orderedTasks}
           onNavigate={setTaskId}
+          onAsk={() => {
+            setChatTask({ id: activeTask.id, project_id: activeTask.project_id });
+            setTaskId(null);
+            openDock("router");
+          }}
           onClose={() => setTaskId(null)}
         />
       )}
@@ -810,7 +879,7 @@ export function WorkView() {
               <form className="stack" onSubmit={(e) => void postHealthUpdate(e)}>
                 <Seg
                   value={healthDraft}
-                  onChange={setHealthDraft}
+                  onChange={health => editHealth({ health, body: healthSummary })}
                   label={t("workProjectHealth")}
                   options={[
                     { id: "on_track", label: t("workHealth_on_track") },
@@ -822,12 +891,12 @@ export function WorkView() {
                   rows={3}
                   maxLength={2000}
                   value={healthSummary}
-                  onChange={(e) => setHealthSummary(e.target.value)}
+                  onChange={e => editHealth({ health: healthDraft, body: e.target.value })}
                   placeholder={t("workUpdatePh")}
                   required
                 />
                 <div className="row-gap end">
-                  <button className="btn primary sm" disabled={!healthSummary.trim()}>{t("workPostUpdate")}</button>
+                  <button className="btn primary sm" disabled={draft?.sending || !healthSummary.trim()}>{t("workPostUpdate")}</button>
                 </div>
               </form>
             )}
@@ -868,11 +937,12 @@ export function WorkView() {
         </Modal>
       )}
 
-      {shareOpen && project && (
+      {project?.role === "owner" && project.share && shareOpen === project.id && (
         <ShareProgressModal
+          key={project.id}
           project={project}
           stats={{ completion, done, total: cycleTasks.length, active: inProgress + inReview, overdue: overdueCount }}
-          onClose={() => setShareOpen(false)}
+          onClose={() => setShareOpen(undefined)}
         />
       )}
 
@@ -950,7 +1020,7 @@ export function WorkView() {
                   type="button"
                   className="btn sm"
                   onClick={async () => {
-                    const ok = await run(() => api("/api/journal", "POST", {
+                    const ok = await run(() => drafts.creations.submit("/api/journal", {
                       entry_date: state.today,
                       mood: "focused",
                       title: t("workWeeklyJournalTitle", { d: state.today }),
@@ -982,76 +1052,139 @@ export function WorkView() {
         </Modal>
       )}
 
-      {newProject && (
-        <Modal title={t("newProject")} closeLabel={t("close")} onClose={() => setNewProject(false)}>
-          <form className="stack work-project-form" onSubmit={(event) => { event.preventDefault(); void createProject(event.currentTarget); }}>
-            <label className="field">{t("workProjectName")}<input name="name" required maxLength={60} autoFocus /></label>
-            <label className="field">{t("workProjectSummary")}<textarea name="summary" rows={3} maxLength={2000} /></label>
-            <label className="field">{t("workProjectTarget")}<input name="target_date" type="date" /></label>
-            <div className="row-gap wrap end">
-              <button type="button" className="btn" onClick={() => setNewProject(false)}>{t("cancel")}</button>
-              <button className="btn primary" disabled={creatingProject}>{t(creatingProject ? "workSaving" : "create")}</button>
-            </div>
-          </form>
-        </Modal>
-      )}
+      {projectForm}
 
-      {invite && project && (
-        <Modal title={t("inviteTitle")} closeLabel={t("close")} onClose={() => { setInvite(false); setWorkNotFoundUser(""); }}>
-          <p className="muted">{t("inviteHint")}</p>
-          <form className="stack" onSubmit={(e) => { e.preventDefault(); void sendInvite(e.currentTarget); }}>
-            <input
-              name="username"
-              placeholder={t("inviteUser")}
-              required
-              minLength={2}
-              maxLength={40}
-              autoFocus
-              onChange={() => { if (workNotFoundUser) setWorkNotFoundUser(""); }}
-            />
-            <Select name="role" ariaLabel={t("inviteTitle")} defaultValue="editor" options={[
-              { value: "editor", label: t("role_editor") },
-              { value: "viewer", label: t("role_viewer") },
-            ]} />
-            {workNotFoundUser && (
-              <div className="conn-fallback-box" role="status">
-                <p>{t("connUserNotFoundFallback", { user: workNotFoundUser })}</p>
-                <button type="button" className="btn sm primary" onClick={() => void saveMissingWorkContact(workNotFoundUser)}>
-                  <span>{t("connWorkFallbackSaveBtn")}</span>
-                </button>
-              </div>
-            )}
-            {(() => {
-              const curMembers = new Set(project.members.map((m) => m.username.toLowerCase()));
-              const avail = (state.connections?.friends ?? []).filter((f) => !curMembers.has(f.username.toLowerCase()));
-              if (!avail.length) return null;
-              return (
-                <div className="conn-quick-picker">
-                  <span className="conn-quick-picker-lbl">{t("connQuickPickFriends")}</span>
-                  <div className="conn-quick-chips">
-                    {avail.map((f) => (
-                      <button
-                        key={f.friendship_id}
-                        type="button"
-                        className="conn-quick-chip"
-                        onClick={(e) => {
-                          const form = e.currentTarget.closest("form");
-                          if (form) void sendInvite(form, f.username);
-                        }}
-                      >
-                        <PlusIcon size={11} />
-                        <span>{f.alias || f.display_name}</span>
-                        <small>@{f.username}</small>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              );
-            })()}
-            <div className="row-gap end"><button type="button" className="btn" onClick={() => { setInvite(false); setWorkNotFoundUser(""); }}>{t("cancel")}</button><button className="btn primary">{t("sendInvite")}</button></div>
-          </form>
-        </Modal>
+      {project?.role === "owner" && inviteProject === project.id && (
+        <WorkInviteModal project={project} close={() => setInviteProject(null)} />
       )}
     </div>
+  );
+}
+
+function WorkInviteModal({ project, close }: { project: Project; close: () => void }) {
+  const { state, drafts, t, b, run, toast } = useApp();
+  const [account, setAccount] = useState("");
+  const [friendshipId, setFriendshipId] = useState<number>();
+  const [role, setRole] = useState("viewer");
+  const [failure, setFailure] = useState<"missing" | "changed" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const members = new Set(project.members.map((m) => m.username.toLowerCase()));
+  const friends = (state.connections?.friends ?? []).filter((f) => !members.has(f.username.toLowerCase()));
+  const normalize = (value: string) => value.replace(/^[@\s]+/, "").trimEnd().toLowerCase();
+  const username = normalize(account);
+  const stale = failure === "changed" || (friendshipId !== undefined &&
+    !friends.some((f) => f.friendship_id === friendshipId && f.username.toLowerCase() === username));
+  const ready = username.length >= 2 && username.length <= 40 && !members.has(username) && !stale && !failure;
+  const projectName = b(project.name);
+
+  function choose(value: string, id?: number) {
+    setAccount(value);
+    const next = normalize(value);
+    // Preserve the selected relationship across a refresh, even when it disappears.
+    if (next === username && (id === undefined || id === friendshipId)) return;
+    setFriendshipId(id ?? friends.find((f) => f.username.toLowerCase() === next)?.friendship_id);
+    setRole("viewer");
+    setFailure(null);
+  }
+
+  async function confirmAccess() {
+    if (busy || !ready) return;
+    setBusy(true);
+    try {
+      await api("/api/projects/" + project.id + "/members", "POST", {
+        username, role, friendship_id: friendshipId, members_version: project.members_version,
+      });
+      close();
+      toast(t("workInviteAdded", { user: username }), { dismissOnAction: true });
+      await run(async () => undefined);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404 && friendshipId === undefined) {
+        setFailure("missing");
+      } else if (error instanceof ApiError && (error.status === 409 || error.status === 404)) {
+        setFailure("changed");
+        setRole("viewer");
+        await run(async () => undefined);
+      } else {
+        toast(t("inviteFailed"));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveExternal() {
+    if (busy || failure !== "missing") return;
+    setBusy(true);
+    try {
+      const saved = await run(() => drafts.creations.submit("/api/connections/contacts", {
+        display_name: username, handle: "@" + username, circle: "work",
+        timezone: project.timezone || state.user.home_timezone || "Asia/Shanghai",
+      }));
+      if (!saved) return;
+      close();
+      toast(t("connSavedExternalToast", { name: username }), { dismissOnAction: true });
+    } catch {
+      toast(t("actionFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={t("inviteTitle")} closeLabel={t("close")} onClose={() => { if (!busy) close(); }}>
+      <div className="stack conn-review work-invite-review" aria-busy={busy}>
+        <strong>{projectName}</strong>
+        <p className="muted">{t("inviteHint")}</p>
+        {friends.length > 0 && (
+          <div className="conn-quick-picker">
+            <span className="conn-quick-picker-lbl">{t("connQuickPickFriends")}</span>
+            <div className="conn-quick-chips">
+              {friends.map((f) => (
+                <button key={f.friendship_id} type="button" className="conn-quick-chip" disabled={busy}
+                  aria-pressed={friendshipId === f.friendship_id} onClick={() => choose("@" + f.username, f.friendship_id)}>
+                  {friendshipId === f.friendship_id ? <CheckCircle2 size={14} /> : <PlusIcon size={11} />}
+                  <span>{f.alias || f.display_name}</span>
+                  <small>@{f.username}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <label className="field">
+          {t("inviteUser")}
+          <input name="username" value={account} onChange={(e) => choose(e.target.value)} disabled={busy}
+            maxLength={41} autoFocus autoCapitalize="none" autoComplete="off" spellCheck={false} />
+        </label>
+        {failure === "missing" ? (
+          <div className="conn-fallback-box" role="status">
+            <p>{t("connUserNotFoundFallback", { user: username })}</p>
+            <button type="button" className="btn primary" disabled={busy} onClick={() => void saveExternal()}>
+              {t("connSaveAsExternalBtn")}
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="field">
+              {t("workInviteAccess")}
+              <Select name="role" ariaLabel={t("workInviteAccess")} value={role} onChange={setRole} disabled={busy || !ready}
+                options={[{ value: "viewer", label: t("role_viewer") }, { value: "editor", label: t("role_editor") }]} />
+            </div>
+            <p role="status">
+              {members.has(username) ? t("workInviteMember") : stale ? t("workInviteChanged") : ready &&
+                t(role === "editor" ? "workInviteEdit" : "workInviteView", { user: username, project: projectName })}
+            </p>
+          </>
+        )}
+        <div className="row-gap end">
+          <button type="button" className="btn" onClick={close} disabled={busy}>{t("cancel")}</button>
+          {failure !== "missing" && (
+            <button type="button" className="btn primary" disabled={busy || !ready} onClick={() => void confirmAccess()}>
+              {t("workInviteConfirm")}
+            </button>
+          )}
+        </div>
+        {project.members.length > 1 && <ProjectRoster project={project} busy={busy} setBusy={setBusy} />}
+      </div>
+    </Modal>
   );
 }

@@ -692,7 +692,7 @@
     });
 
     const PRESETS = {
-      openai: { provider: "openai", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+      openai: { provider: "openai", base: "https://api.openai.com/v1", model: "gpt-6.3-astra" },
       gemini: { provider: "gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash" },
       deepseek: { provider: "deepseek", base: "https://api.deepseek.com/v1", model: "deepseek-chat" },
       minimax: { provider: "minimax", base: "https://api.minimaxi.com/v1", model: "MiniMax-Text-01" },

@@ -39,9 +39,9 @@ const places = [
   ["札幌", "Sapporo", "札幌"], ["温哥华", "Vancouver", "バンクーバー"], ["多伦多", "Toronto", "トロント"],
 ];
 
-export function JapanEntrySheet({ journey, personal, source, origin, hotelEnglish, setJourney, setPersonal, copy, children, tripId, flightId, stayId }: {
+export function JapanEntrySheet({ journey, personal, source, origin, hotelEnglish, setJourney, setPersonal, copy, children, tripId, travelerKey, flightId, stayId }: {
   journey: Journey; personal: Personal; origin?: string; hotelEnglish?: string;
-  tripId: number; flightId?: number; stayId?: number;
+  tripId: number; travelerKey: string; flightId?: number; stayId?: number;
   source: (field: keyof Journey) => string;
   setJourney: (field: keyof Journey, value: string) => void;
   setPersonal: (field: Identity, value: string) => void;
@@ -114,7 +114,7 @@ export function JapanEntrySheet({ journey, personal, source, origin, hotelEnglis
     }} options={[
       { id: "paper", label: t("entrySheet") }, { id: "web", label: t("entryWeb") }, { id: "original", label: t("entryOriginal") },
     ]} />
-    <JapanEntryPortable tripId={tripId} title={t(isWeb ? "entryOnlineHeading" : "entryPaperHeading")}
+    <JapanEntryPortable tripId={tripId} travelerKey={travelerKey} title={t(isWeb ? "entryOnlineHeading" : "entryPaperHeading")}
       rows={keys.map((key) => ({ field: key, label: t(names[key]), reference: labels[key][lang], value: content(key), private: privateFields.includes(key) }))}
       travel={{ arrival: content("arrival"), flight: content("flight"), origin: content("origin"), duration: content("duration") }} />
     {mode === "original" ? children : <>

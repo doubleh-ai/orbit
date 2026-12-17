@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { useGuestRefresh } from "../useGuestRefresh";
 import { OrbitMark } from "./Icons";
 import {
   AlertTriangle,
@@ -9,16 +10,17 @@ import {
   Flag,
   Layers,
   Lock,
+  MessageSquare,
   Moon,
   Printer,
   Sun,
   XCircle,
 } from "lucide-react";
-import { ApiError } from "../api";
+import { api, ApiError } from "../api";
 import { formatIanaTz, shortDate } from "../time";
 import type { Bi, Locale, ProjectHealth, PublicProjectPortalData, PublicProjectTask, Theme } from "../types";
 import { Empty } from "../ui";
-import { copyTripPassLink } from "./GuestTripView";
+import { copyTripPassLink } from "./copyTripPassLink";
 import { Monogram } from "./MascotAvatar";
 import "../styles/work-inspector.css";
 import "../styles/project-portal.css";
@@ -50,31 +52,38 @@ export function GuestProjectView({
   const [codeError, setCodeError] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState("");
 
-  const load = useCallback(async (code?: string) => {
-    if (!token) {
-      setUnavailable(true);
-      return;
-    }
-    setCodeError(false);
-    try {
-      const headers: Record<string, string> = {};
-      if (code) headers["X-Orbit-Project-Code"] = code;
-      const res = await fetch(`/api/public/project/${encodeURIComponent(token)}`, { headers });
-      if (res.status === 401) {
-        setCodeError(true);
-        return;
-      }
-      if (!res.ok) throw new ApiError(res.status, res.statusText);
-      const json = (await res.json()) as PublicProjectPortalData;
-      setData(json);
-    } catch {
-      setUnavailable(true);
-    }
+  const { attempt, retry } = useGuestRefresh();
+  const activeCode = useRef("");
+  useLayoutEffect(() => {
+    activeCode.current = "";
+    setPasscode("");
   }, [token]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useLayoutEffect(() => {
+    let active = true;
+    setData(null);
+    setUnavailable(!token);
+    setCodeError(false);
+    if (!token) return;
+    const headers = activeCode.current ? { "X-Orbit-Project-Code": activeCode.current } : undefined;
+    api<PublicProjectPortalData>(`/api/public/project/${encodeURIComponent(token)}`, "GET", undefined, headers)
+      .then(res => {
+        if (!active) return;
+        if (res.locked) activeCode.current = "";
+        setData(res);
+      })
+      .catch(err => {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 401) {
+          activeCode.current = "";
+          setData({ locked: true });
+          setCodeError(true);
+        } else {
+          setUnavailable(true);
+        }
+      });
+    return () => { active = false; };
+  }, [token, attempt]);
 
   const bi = (v?: Bi | null) => (!v ? "" : v[locale] || v[locale === "zh" ? "en" : "zh"]);
   const cleanPublicDesc = (s: string) => s.replace(/[（(]\s*(?:仅自己可见|Private(?:\s+only)?)\s*[）)]/gi, "").trim();
@@ -146,6 +155,7 @@ export function GuestProjectView({
         {unavailable ? (
           <div className="pp-state-card">
             <Empty>{t("workPortalUnavailable")}</Empty>
+            <button className="btn" type="button" onClick={retry}>{t("entryRefresh")}</button>
           </div>
         ) : !data ? (
           <div className="pp-state-card">
@@ -160,7 +170,10 @@ export function GuestProjectView({
               className="row-gap wrap"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (passcode.trim()) void load(passcode.trim());
+                if (!passcode.trim()) return;
+                activeCode.current = passcode.trim();
+                setPasscode("");
+                retry();
               }}
             >
               <input
@@ -281,6 +294,12 @@ export function GuestProjectView({
                                 {tk.is_milestone && <span className="badge pin"><Flag size={11} /></span>}
                                 <span className="pp-ledger-title">{bi(tk.title)}</span>
                                 <span className="pp-ledger-meta tnum">
+                                  {data.options?.show_comments && tk.comments_count != null && (
+                                    <span className="pp-comments" aria-label={t("workPublicComments", { n: tk.comments_count })}
+                                      title={t("workPublicComments", { n: tk.comments_count })}>
+                                      <MessageSquare size={13} strokeWidth={1.65} aria-hidden="true" /> {tk.comments_count}
+                                    </span>
+                                  )}
                                   {tk.subtasks_total > 0 && <span>{tk.subtasks_done}/{tk.subtasks_total}</span>}
                                   {tk.due_date && <span>{shortDate(tk.due_date, locale)}</span>}
                                 </span>

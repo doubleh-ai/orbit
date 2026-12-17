@@ -1,0 +1,52 @@
+.delegation-drawer[tabindex] { scroll-margin-block-start: 12px; }
+.delegation-drawer .shared-day-card[data-target-day] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+}
+.delegation-drawer .shared-day-card[data-target-day] .shared-day-head strong { color: var(--accent); }
+.delegation-drawer fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.delegation-drawer :is(.delegation-grant-meta, strong, .badge, .switch) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.delegation-drawer .switch input { flex-shrink: 0; }
+.delegation-drawer .copy-row { flex-wrap: wrap; }
+.delegation-drawer .copy-row code { flex: 1 1 160px; }
+.delegation-drawer .shared-free-wrap .chip {
+  min-height: 32px;
+  justify-content: center;
+  white-space: normal;
+  padding-inline: 6px;
+}
+.delegation-drawer .chip[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-bg);
+  border-color: currentColor;
+}
+.delegation-drawer form.delegation-pane { scroll-margin-block-end: 96px; }
+.delegation-drawer .delegation-time-grid > * { min-width: 0; }
+.delegation-drawer .form-row:has(.field.grow) { align-items: flex-end; }
+.delegation-drawer .form-row > .field.grow { flex: 1 1 180px; min-width: 0; }
+.delegation-drawer .seg { overflow: visible; flex-wrap: wrap; }
+.delegation-drawer .seg button { height: auto; min-height: 30px; white-space: normal; }
+
+@container main-area (max-width: 520px) {
+  .delegation-drawer :is(.btn, .switch, .seg button, .select-btn, .shared-free-wrap .chip, input:not([type="checkbox"])) {
+    min-height: 44px;
+    height: auto;
+  }
+  .delegation-drawer .seg { width: 100%; }
+  .delegation-drawer .seg button { flex: 1 1 100px; padding-inline: 6px; }
+  .delegation-drawer .chips .chip { flex: 1 1 90px; }
+  .delegation-drawer .delegation-time-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .delegation-drawer .delegation-time-grid label:has(input[type="date"]) { grid-column: 1 / -1; }
+  .delegation-drawer .form-row > .btn.primary { flex: 1 1 100%; }
+  .delegation-drawer .copy-row code { flex-basis: 100%; }
+  .delegation-drawer input:not([type="checkbox"]) { font-size: 16px; }
+}

@@ -9,9 +9,9 @@ from zoneinfo import ZoneInfo
 from fastapi import Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from . import seed, timezones, travel, trip_changes, trip_status
+from . import schedule, seed, timezones, travel, trip_changes, trip_status
 from .db import get_db
-from .trip_notifications import _FLIGHT, _GROUND_TRANSIT
+from .travel import FLIGHT_HINT
 
 CHECK_SECONDS = 300
 ESTIMATE_MAX_AGE = 12 * 3600
@@ -57,16 +57,20 @@ CREATE TABLE IF NOT EXISTS trip_watch_signals (
 """
 
 
-class WatchSetup(BaseModel):
-    arrival_item_id: int = Field(gt=0)
+class WatchSelection(BaseModel):
+    arrival_item_version: str | None = Field(default=None, min_length=64, max_length=64)
     connection_item_id: int | None = Field(default=None, gt=0)
+    connection_item_version: str | None = Field(default=None, min_length=64, max_length=64)
+
+
+class WatchSetup(WatchSelection):
+    arrival_item_id: int = Field(gt=0)
     buffer_min: int = Field(default=50, ge=0, le=720)
     until_local: str = Field(default="", max_length=22)
 
 
-class WatchSettings(BaseModel):
+class WatchSettings(WatchSelection):
     version: int = Field(ge=1)
-    connection_item_id: int | None = Field(default=None, gt=0)
     buffer_min: int = Field(ge=0, le=720)
     until_local: str = Field(min_length=16, max_length=22)
 
@@ -166,9 +170,9 @@ def _times(project, item):
     start_zone = end_zone = item["dest_tz"] or project["timezone"]
     if item["kind"] == "transit":
         title = f"{item['title_zh']} {item['title_en']}"
-        if not _GROUND_TRANSIT.search(title):
+        if not trip_status.GROUND_TRANSIT.search(title):
             depart, arrive = trip_status.scheduled_transit(project, item)
-            if (depart or arrive or item["origin_tz"] or item["dest_tz"] or _FLIGHT.search(title)
+            if (depart or arrive or item["origin_tz"] or item["dest_tz"] or FLIGHT_HINT.search(title)
                     or travel.is_flight_estimate(item["code_badge"])):
                 return depart, arrive
         # An explicitly ground service is not an inferred airport leg.
@@ -190,7 +194,7 @@ def _leg(project, item):
     if not arrive or not depart or _timestamp(arrive) <= _timestamp(depart):
         return None
     return {
-        "id": item["id"], "version": trip_changes.item_version(item, project),
+        "id": item["id"], "version": trip_changes.transit_version(item, project),
         "title": {"zh": item["title_zh"], "en": item["title_en"]},
         "basis": "estimate" if travel.is_flight_estimate(item["code_badge"]) else "itinerary",
         **_span(_timestamp(depart), _timestamp(arrive), depart.tzinfo.key, arrive.tzinfo.key),
@@ -216,9 +220,18 @@ def _receipt(db, wid, operation_id):
     ).fetchone()
 
 
+def _receipt_result(record):
+    # Decisions survive grant expiry. Pre-upgrade rows (including imports) may
+    # still contain the original session's temporary availability check.
+    result = json.loads(record["result_json"])
+    if isinstance(result.get("conflict"), dict):
+        result["conflict"].pop("google", None)
+    return result
+
+
 def _applied(db, row):
     record = _receipt(db, row["id"], row["applied_id"])
-    return json.loads(record["result_json"]) if record else None
+    return _receipt_result(record) if record else None
 
 
 def _google_busy(db, uid, start, end):
@@ -254,7 +267,8 @@ def _collisions(db, user, project, items, start, end, excluded):
         (user["id"], first, last),
     ):
         day = date.fromisoformat(block["date"])
-        a, b = (trip_status.scheduled_local(day, block[key], home) for key in ("start_time", "end_time"))
+        a = trip_status.scheduled_local(day, block["start_time"], home)
+        b = schedule.block_end(day, block["end_time"], home)
         known = known and a is not None and b is not None
         add(a, b)
     for item in items:
@@ -269,11 +283,88 @@ def _collisions(db, user, project, items, start, end, excluded):
             "google": _google_busy(db, user["id"], start, end)}
 
 
-def _snapshot(db, user, project, row, now):
+def assistant_connections(db, user, project_id):
+    """Use the same live calculation as Trips, never another traveler's private plan."""
+    project = _project(db, user["id"], project_id)
+    if not project or project["status"].lower() in trip_status.INACTIVE_STATUSES:
+        return []
+
+    def local(moment):
+        return datetime.fromtimestamp(moment["at"], ZoneInfo(moment["zone"])).isoformat(timespec="minutes")
+
+    now = _now()
+    watches = db.execute(
+        "SELECT * FROM trip_watches WHERE user_id=? AND project_id=? AND status IN ('active','paused') "
+        "AND connection_item_id IS NOT NULL AND until_at>? ORDER BY baseline_at,id LIMIT 6",
+        (user["id"], project_id, now),
+    )
+    rows = []
+    for watch in watches:
+        view = _snapshot(db, user, project, watch, now, timing_only=True)
+        if view["status"] not in LIVE or not view["connection"] or not view["arrival"]:
+            continue
+        applied = view["applied"]
+        personal = bool(applied and not applied["source_changed"])
+        departure = (applied["after"] if personal else view["connection"])["start"]
+        report = view["report"]
+        rows.append({
+            "arrival_item_id": view["arrival_item_id"], "connection_item_id": view["connection_item_id"],
+            "arrival": local(view["effective"]), "ready": local(view["ready"]), "departure": local(departure),
+            "buffer_min": view["buffer_min"], "gap_after_buffer_min": view["connection_gap_min"],
+            "state": view["connection_state"], "watch_status": view["status"],
+            "arrival_basis": report["kind"] if report and report["freshness"] == "current" else view["arrival"]["basis"],
+            "departure_basis": "personal_plan" if personal else view["connection"]["basis"],
+            "previous_plan_changed": bool(applied and applied["source_changed"]),
+        })
+    return rows
+
+
+def rebooking_warning(db, uid, action, revision, *, pending):
+    """Compute a private warning at read time, without saving a forecast in the chat."""
+    pid, item_id = action.get("trip_id"), action.get("item_id")
+    watch = db.execute(
+        "SELECT * FROM trip_watches WHERE user_id=? AND project_id=? AND arrival_item_id=? "
+        "AND status='active' AND connection_item_id IS NOT NULL", (uid, pid, item_id),
+    ).fetchone()
+    if not watch:
+        return None
+    project = _project(db, uid, pid)
+    user = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    if not project or not user:
+        return None
+    view = _snapshot(db, user, project, watch, _now(), timing_only=True)
+    if (view["status"] != "active" or not view["connection"] or not view["arrival"]
+            or view["arrival"]["version"] != revision):
+        return None
+    if pending:
+        # Do not project a personal alternative or a live report onto a new ticket.
+        preview = action["_leg_preview"]
+        if (not preview.get("arrival_date") or view["applied"] or view["report"]
+                or not travel.item_applies_to_traveler(action, watch["traveler"])):
+            return None
+        landing = trip_status.scheduled_local(
+            date.fromisoformat(preview["arrival_date"]), preview["end"], preview["dest_tz"],
+        )
+        if not landing:
+            return None
+        gap = (view["connection"]["start"]["at"] - _timestamp(landing)) // 60 - view["buffer_min"]
+    elif view["connection_state"] == "missed":
+        gap = view["connection_gap_min"]
+    else:
+        return None
+    if gap >= 0:
+        return None
+    leg = db.execute("SELECT code_badge FROM trip_items WHERE id=? AND project_id=?",
+                     (watch["connection_item_id"], pid)).fetchone()
+    badge = leg["code_badge"] if leg and not view["applied"] else ""
+    return {"short_min": -gap, "buffer_min": view["buffer_min"], "badge": badge}
+
+
+def _snapshot(db, user, project, row, now, *, timing_only=False):
     trip_end = _trip_end(project)
     deadline = min(row["until_at"], trip_end) if trip_end is not None else row["until_at"]
     status = row["status"]
-    active_trip = project["status"] not in trip_status.INACTIVE_STATUSES
+    active_trip = project["status"].lower() not in trip_status.INACTIVE_STATUSES
     applies = row["traveler"] == travel.normalize_traveler_id(user["username"])
     items = _items(db, project, row["traveler"]) if applies else []
     by_id = {item["id"]: item for item in items}
@@ -296,12 +387,19 @@ def _snapshot(db, user, project, row, now):
         "effective": None, "ready": None, "connection_gap_min": None, "connection_state": "unknown",
         "option": None, "proposal": None, "existing_conflict": None, "applied": _applied(db, row),
     }
+    applied = result["applied"]
+    if applied:
+        applied["source_changed"] = (
+            not active_trip or not arrival or not connection or applied["connection_item_id"] != connection["id"]
+            or not trip_changes.matches_transit_version(applied.get("arrival_version"), by_id[arrival["id"]], project)
+            or not trip_changes.matches_transit_version(applied["connection_version"], by_id[connection["id"]], project)
+        )
     if not arrival:
         return result
     effective = arrival["end"]
     if row["report_json"]:
         report = json.loads(row["report_json"])
-        if report["source_version"] != arrival["version"]:
+        if not trip_changes.matches_transit_version(report["source_version"], by_id[arrival["id"]], project):
             report["freshness"] = "changed"
         elif report["kind"] == "estimate" and now >= min(
             report["recorded_at"] + ESTIMATE_MAX_AGE, report["time"]["at"] + 3600,
@@ -314,21 +412,17 @@ def _snapshot(db, user, project, row, now):
     ready = effective["at"] + row["buffer_min"] * 60
     result.update(effective=effective, ready=_moment(ready, effective["zone"]),
                   arrival_delta=(effective["at"] - row["baseline_at"]) // 60)
-    applied = result["applied"]
-    if applied:
-        applied["source_changed"] = not connection or applied["connection_version"] != connection["version"]
     if not connection:
         return result
-    current = connection
-    if applied and applied["connection_item_id"] == connection["id"]:
-        if not applied["source_changed"]:
-            current = applied["after"]
+    current = applied["after"] if applied and not applied["source_changed"] else connection
     gap = (current["start"]["at"] - ready) // 60
     result.update(connection_gap_min=gap, connection_state="missed" if gap < 0 else "reachable")
     if result["report"] and result["report"]["freshness"] != "current":
         result["connection_state"] = "uncertain"
     elif gap >= 0 and current["start"]["at"] <= now:
         result["connection_state"] = "departed"
+    if timing_only:
+        return result
     excluded = {arrival["id"], connection["id"]}
     if status == "active":
         result["existing_conflict"] = _collisions(
@@ -338,7 +432,7 @@ def _snapshot(db, user, project, row, now):
         return result
     option = json.loads(row["option_json"])
     result["option"] = option
-    if option["connection_version"] != connection["version"]:
+    if not trip_changes.matches_transit_version(option["connection_version"], by_id[connection["id"]], project):
         option["state"] = "changed"
     elif option["start"]["at"] < ready:
         option["state"] = "too_early"
@@ -354,17 +448,21 @@ def _snapshot(db, user, project, row, now):
         option["state"] = "inactive"
     elif db.execute(
         "SELECT 1 FROM trip_watches WHERE user_id=? AND project_id=? AND connection_item_id=? "
-        "AND id!=? AND applied_id IS NOT NULL",
+        "AND id!=? AND applied_id IS NOT NULL AND status!='unavailable'",
         (row["user_id"], row["project_id"], row["connection_item_id"], row["id"]),
     ).fetchone():
         option["state"] = "other_plan"
     else:
         option["state"] = "ready"
         collision = _collisions(db, user, project, items, option["start"]["at"], option["end"]["at"], excluded)
+        # Rechecking an unchanged grant keeps the proposal valid. Replacing
+        # or resuming a grant requires review even if both answers match.
+        from .google_link import busy_revision
         result["proposal"] = {
             "version": trip_changes.version(
                 row["id"], row["version"], arrival["version"], connection["version"],
                 current, effective, option, result["existing_conflict"], collision, deadline,
+                busy_revision(db, user["id"]),
             ),
             "expires_at": min(deadline, option["start"]["at"]),
             "before": {"start": current["start"], "end": current["end"]},
@@ -376,10 +474,62 @@ def _snapshot(db, user, project, row, now):
     return result
 
 
+def _suspend_notice(db, row):
+    # A temporary loss of evidence must not be treated as the user's decision.
+    # Keep the original card and any snooze deadline, out of the wake-up queue.
+    if not row["notice_id"]:
+        return False
+    return bool(db.execute(
+        """UPDATE triage_items SET
+           payload_json=json_set(payload_json,'$.watch_hold',json_object(
+             'status',status,'wake_at',wake_at,'focus_after',focus_after,'missed',missed)),
+           status='dismissed',wake_at=NULL,focus_after=NULL,missed=0
+           WHERE id=? AND user_id=? AND kind='trip_watch' AND status IN ('pending','snoozed')""",
+        (row["notice_id"], row["user_id"]),
+    ).rowcount)
+
+
+def _resume_notice(db, row):
+    return bool(db.execute(
+        """UPDATE triage_items SET
+           status=json_extract(payload_json,'$.watch_hold.status'),
+           wake_at=json_extract(payload_json,'$.watch_hold.wake_at'),
+           focus_after=json_extract(payload_json,'$.watch_hold.focus_after'),
+           missed=json_extract(payload_json,'$.watch_hold.missed'),
+           payload_json=json_remove(payload_json,'$.watch_hold')
+           WHERE id=? AND user_id=? AND kind='trip_watch' AND status='dismissed'
+           AND json_extract(payload_json,'$.watch_hold.status') IN ('pending','snoozed')""",
+        (row["notice_id"], row["user_id"]),
+    ).rowcount)
+
+
+def _risk_signal(view):
+    return trip_changes.version(
+        view["connection_item_id"], view["effective"]["at"], view["connection_gap_min"],
+    )
+
+
+def restorable_notice(db, uid, notice_id):
+    """A dismissed card in Trash cannot outlive the connection that produced it."""
+    row = db.execute(
+        "SELECT * FROM trip_watches WHERE user_id=? AND notice_id=? AND status='active'", (uid, notice_id),
+    ).fetchone()
+    if not row:
+        return False
+    project = _project(db, uid, row["project_id"])
+    user = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    if not project or not user:
+        return False
+    view = _snapshot(db, user, project, row, _now(), timing_only=True)
+    return (view["status"] == "active" and view["connection_state"] == "missed"
+            and row["signal"] == _risk_signal(view))
+
+
 def _dismiss_notice(db, row):
     if row["notice_id"]:
         return bool(db.execute(
-            "UPDATE triage_items SET status='dismissed' WHERE id=? AND status IN ('pending','snoozed')",
+            "UPDATE triage_items SET status='dismissed',wake_at=NULL,focus_after=NULL,missed=0 "
+            "WHERE id=? AND status IN ('pending','snoozed')",
             (row["notice_id"],),
         ).rowcount)
     return False
@@ -393,6 +543,8 @@ def _check(db, user, project, row, now, *, alert):
         return True
     view = _snapshot(db, user, project, row, now)
     status = view["status"]
+    if status == "paused":
+        return _suspend_notice(db, row)
     if status != "active":
         dismissed = _dismiss_notice(db, row)
         if status != row["status"]:
@@ -405,14 +557,12 @@ def _check(db, user, project, row, now, *, alert):
     changed = status != row["status"]
     if view["connection_state"] == "missed":
         # Use material timing, independent of polling/check timestamps or repeated identical reports.
-        change = trip_changes.version(
-            view["connection_item_id"], view["effective"]["at"], view["connection_gap_min"],
-        )
+        change = _risk_signal(view)
         if alert and signal != change:
-            changed = _dismiss_notice(db, row) or changed
             is_new = db.execute("INSERT OR IGNORE INTO trip_watch_signals VALUES(?,?)", (row["id"], change)).rowcount
-            notice = None
+            # A repeated estimate must not remove the only notice while the risk is still live.
             if is_new:
+                _dismiss_notice(db, row)
                 notice = seed.add_triage(
                     db, row["user_id"], "briefing", "roam", "trip_watch",
                     "接驳时间不足", "Connection needs review",
@@ -422,15 +572,33 @@ def _check(db, user, project, row, now, *, alert):
                 )
                 changed = True
             signal = change
+        if notice and notice == row["notice_id"] and signal == change:
+            changed = _resume_notice(db, row) or changed
+    elif view["connection_state"] == "uncertain":
+        changed = _suspend_notice(db, row) or changed
     else:
         changed = _dismiss_notice(db, row) or changed
         notice = None
+        # Deduplicate within one delay. A verified recovery ends it, so a new delay can alert again.
+        if signal and view["connection_state"] == "reachable":
+            db.execute("DELETE FROM trip_watch_signals WHERE watch_id=?", (row["id"],))
+            signal = None
     db.execute(
         "UPDATE trip_watches SET checked_at=?, status=?, pause_until=NULL, signal=?, notice_id=?, "
         "version=version+? WHERE id=?",
         (now, status, signal, notice, int(row["status"] != status), row["id"]),
     )
     return changed
+
+
+def refresh_leg(db, pid, item_id):
+    """A booking edit can invalidate a live connection before its next periodic check."""
+    rows = db.execute(
+        "SELECT * FROM trip_watches WHERE project_id=? AND status IN ('active','paused') "
+        "AND (arrival_item_id=? OR connection_item_id=?)",
+        (pid, item_id, item_id),
+    ).fetchall()
+    _check_rows(db, rows, _now())
 
 
 def tick(db) -> bool:
@@ -445,10 +613,14 @@ def tick(db) -> bool:
         "w.status='paused' OR "
         "(w.status IN ('active','paused') AND (u.is_active=0 OR NOT EXISTS "
         "(SELECT 1 FROM project_members m WHERE m.project_id=w.project_id AND m.user_id=w.user_id) OR EXISTS "
-        "(SELECT 1 FROM projects p WHERE p.id=w.project_id AND p.status IN "
+        "(SELECT 1 FROM projects p WHERE p.id=w.project_id AND lower(p.status) IN "
         "('completed','archived','cancelled','canceled')))) ORDER BY w.checked_at, w.id",
         (now - CHECK_SECONDS, now),
     ).fetchall()
+    return _check_rows(db, rows, now)
+
+
+def _check_rows(db, rows, now):
     changed = False
     for row in rows:
         user = db.execute("SELECT * FROM users WHERE id=? AND is_active=1", (row["user_id"],)).fetchone()
@@ -460,6 +632,17 @@ def tick(db) -> bool:
 def _expect(row, version):
     if row["version"] != version:
         raise HTTPException(409, "watch_stale")
+
+
+def _reviewed_items(db, project, traveler, arrival_id, body: WatchSelection):
+    # The picker reads /api/state revisions. A peer can edit either leg without
+    # changing the private watch, including a connection not yet attached to it.
+    items = {item["id"]: item for item in _items(db, project, traveler)}
+    for item_id, version in ((arrival_id, body.arrival_item_version),
+                             (body.connection_item_id, body.connection_item_version)):
+        if version is not None and (item_id not in items or trip_changes.item_version(items[item_id], project) != version):
+            raise HTTPException(409, "watch_stale")
+    return items
 
 
 def _settings(project, items, arrival, connection_id, until_local, home, now):
@@ -492,7 +675,7 @@ def _decide(db, user, project, row, body, kind, now):
     if existing:
         if existing["request_version"] != request_version:
             raise HTTPException(409, "watch_operation")
-        return json.loads(existing["result_json"])
+        return _receipt_result(existing)
     if kind == "apply":
         view = _mutable(db, user, project, row, body.version, now, paused=False)
         proposal = view["proposal"]
@@ -503,7 +686,7 @@ def _decide(db, user, project, row, body, kind, now):
             "connection_item_id": view["connection"]["id"], "connection_version": view["connection"]["version"],
             "before": proposal["before"], "after": proposal["after"], "previous_id": row["applied_id"],
             "proposal_version": body.target, "arrival_version": view["arrival"]["version"],
-            "conflict": proposal["conflict"],
+            "conflict": {k: proposal["conflict"][k] for k in ("local_min", "local_known")},
         }
         applied_id = body.operation_id
     else:
@@ -554,7 +737,7 @@ def install(app, auth):
                     (view["id"],),
                 ).fetchone()
                 if record:
-                    view["last_receipt"] = json.loads(record["result_json"])
+                    view["last_receipt"] = _receipt_result(record)
             return {"watches": snapshots, "trip_end": _trip_end(project), "check_seconds": CHECK_SECONDS}
 
     @app.post(base, status_code=201)
@@ -564,9 +747,9 @@ def install(app, auth):
         with get_db() as db:
             db.execute("BEGIN IMMEDIATE")
             project = project_for(db, user, project_id)
-            if project["status"] in trip_status.INACTIVE_STATUSES:
+            if project["status"].lower() in trip_status.INACTIVE_STATUSES:
                 raise HTTPException(409, "watch_inactive")
-            items = {item["id"]: item for item in _items(db, project, traveler)}
+            items = _reviewed_items(db, project, traveler, body.arrival_item_id, body)
             arrival = _leg(project, items.get(body.arrival_item_id))
             if not arrival:
                 raise HTTPException(422, "watch_arrival")
@@ -603,11 +786,11 @@ def install(app, auth):
     @app.patch(base + "/{watch_id}")
     def edit_settings(project_id: int, watch_id: int, body: WatchSettings, ctx=Depends(auth)):
         def change(db, user, project, row, view, body, now):
+            items = _reviewed_items(db, project, row["traveler"], row["arrival_item_id"], body)
             if not view["arrival"]:
                 raise HTTPException(422, "watch_arrival")
             if row["applied_id"] and body.connection_item_id != row["connection_item_id"]:
                 raise HTTPException(409, "watch_undo_first")
-            items = {item["id"]: item for item in _items(db, project, row["traveler"])}
             until = _settings(project, items, view["arrival"], body.connection_item_id, body.until_local,
                               user["home_timezone"], now)
             option = row["option_json"] if body.connection_item_id == row["connection_item_id"] else None
@@ -661,12 +844,12 @@ def install(app, auth):
                 pause = _local_value(body.pause_local, user["home_timezone"])
                 if pause <= now:
                     raise HTTPException(422, "watch_time")
-            if status != "active":
+            if status == "stopped":
                 _dismiss_notice(db, row)
             db.execute(
                 "UPDATE trip_watches SET status=?, pause_until=?, notice_id=?, "
                 "option_json=CASE WHEN ?='stopped' THEN NULL ELSE option_json END, version=version+1 WHERE id=?",
-                (status, pause, row["notice_id"] if status == "active" else None, status, watch_id),
+                (status, pause, None if status == "stopped" else row["notice_id"], status, watch_id),
             )
 
         return edit(project_id, watch_id, ctx, body, change)

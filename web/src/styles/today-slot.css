@@ -1,0 +1,45 @@
+.today-slot-form, .today-slot-info, .today-slot-days {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px;
+}
+.today-slot-form { min-width: 0; container: slot-form / inline-size; }
+.today-slot-form p { margin: 0; }
+.today-slot-form [role="alert"] { color: var(--danger); font-size: 13px; line-height: 1.55; }
+.today-slot-info { gap: 4px; overflow-wrap: anywhere; }
+.today-slot-info strong { font-size: 16px; line-height: 1.5; }
+.today-slot-info small, .today-slot-label span, .today-slot-date { font-size: 13px; color: var(--text2); }
+.today-slot-label, .today-slot-footer, .today-slot-receipt {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px;
+}
+.today-slot-label { padding-top: 14px; border-top: 1px solid var(--border); font-size: 14px; }
+.today-slot-days { max-height: min(36dvh, 260px); overflow-y: auto; overscroll-behavior: contain; padding: 3px; margin: -3px; }
+.today-slot-date { margin-bottom: 6px; }
+.today-slot-choices { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
+.today-slot-choice {
+  font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text);
+  border-radius: var(--r-sm); min-height: 40px; border: 1px solid var(--border);
+  padding: 6px 2px; background: var(--surface); cursor: pointer; white-space: nowrap;
+}
+.today-slot-choice:enabled:hover, .today-slot-choice[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.today-slot-choice[aria-pressed="true"] { background: var(--accent-bg); font-weight: 600; }
+.today-slot-fields { display: grid; grid-template-columns: minmax(0,1.25fr) minmax(0,1fr); gap: 12px; }
+.today-slot-fields :is(label,input) { width: 100%; min-width: 0; max-width: 100%; }
+.today-slot-fields input { min-height: 40px; font-variant-numeric: tabular-nums; }
+.today-slot-footer { justify-content: flex-end; }
+.today-slot-footer span { margin-inline-end: auto; color: var(--text2); font-size: 13px; }
+.today-slot-footer .btn { min-height: 40px; }
+.today-slot-receipt {
+  display: flex; width: 100%; border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
+  background: var(--surface); color: var(--text); cursor: pointer; font: inherit; text-align: start; font-size: 14px;
+  scroll-margin-block: 80px 120px;
+}
+.today-slot-receipt > span { display: inline-flex; gap: 4px 10px; flex-wrap: wrap; align-items: center; }
+.today-slot-receipt > span:first-child { flex: 1 1 210px; min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+.today-slot-ready { color: var(--accent); font-size: 13px; }
+.today-slot-when { display: flex; flex-wrap: wrap; gap: 2px 10px; flex-basis: 100%; color: var(--text2); font-size: 13px; }
+.today-slot-zone { white-space: nowrap; }
+.today-slot-receipt > span:last-child { color: var(--accent); font-weight: 600; }
+.today-slot-receipt:hover { border-color: var(--accent); }
+@container slot-form (max-width: 290px) {
+  .today-slot-choices { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .today-slot-fields { grid-template-columns: minmax(0,1fr); }
+}

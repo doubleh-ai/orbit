@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { api } from "../api";
+import { useLayoutEffect, useState } from "react";
+import { api, ApiError } from "../api";
+import { useGuestRefresh } from "../useGuestRefresh";
 import type { Bi, Locale, Theme } from "../types";
 import { Select } from "../ui";
 import { CheckIcon, GlobeIcon, MoonIcon, OrbitMark, SunIcon } from "./Icons";
@@ -39,14 +40,20 @@ export function GuestMeetView({
 }) {
   const [data, setData] = useState<MeetData | null>(null);
   const [guestTz, setGuestTz] = useState<string>("");
-  const [picked, setPicked] = useState<string>("");
+  const [picked, setPicked] = useState<string>();
   const [name, setName] = useState("");
   const [note, setNote] = useState("");
   const [done, setDone] = useState(false);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
+  const { attempt, retry } = useGuestRefresh();
+  useLayoutEffect(() => {
+    setData(null);
+    setErr("");
+  }, [token, attempt]);
+
+  useLayoutEffect(() => {
     let active = true;
     const qs = guestTz ? `?guest_tz=${encodeURIComponent(guestTz)}` : "";
     api<MeetData>(`/api/public/meet/${encodeURIComponent(token)}${qs}`)
@@ -54,15 +61,17 @@ export function GuestMeetView({
         if (!active) return;
         setData(res);
         setErr("");
-        setPicked((selected) => res.slots.some((slot) => slot.host_start === selected) ? selected : res.slots[0]?.host_start ?? "");
+        // A previously selected slot may have been taken while this tab was away.
+        setPicked(selected => selected === undefined ? res.slots[0]?.host_start
+          : res.slots.some(slot => slot.host_start === selected) ? selected : "");
       })
-      .catch(() => {
+      .catch(err => {
         if (!active) return;
         setData(null);
-        setErr("actionFailed");
+        setErr(err instanceof ApiError && [403, 404, 410].includes(err.status) ? "portalUnavailable" : "actionFailed");
       });
     return () => { active = false; };
-  }, [token, guestTz]);
+  }, [token, guestTz, attempt]);
 
   const loadingSlots = !!data && !!guestTz && data.guest_tz !== guestTz;
 
@@ -78,8 +87,9 @@ export function GuestMeetView({
         note: note.trim(),
       });
       setDone(true);
-    } catch {
+    } catch (err) {
       setErr("actionFailed");
+      if (err instanceof ApiError && [403, 404, 409, 410].includes(err.status)) retry();
     } finally {
       setBusy(false);
     }
@@ -99,8 +109,9 @@ export function GuestMeetView({
             {data && <p className="muted small">{data.target_date} · {t("guestMeetDuration", { min: data.duration_min })}</p>}
           </div>
         </div>
-        <p className="muted small">{t("guestMeetSubtitle")}</p>
-        {err && <div className="notice warn" role="status">{t(err)}</div>}
+        {data && !done && <p className="muted small">{t("guestMeetSubtitle")}</p>}
+        {err && <div className="notice warn" role="status">{t(err)} {!data && <button type="button" className="btn sm" onClick={retry}>{t("entryRefresh")}</button>}</div>}
+        {!data && !err && <p role="status">{t("loading")}</p>}
         {done && data ? (
           <div className="stack">
             <div className="notice"><CheckIcon size={16} /> {t("guestDone")}</div>
@@ -120,6 +131,7 @@ export function GuestMeetView({
             <div className="field">
               <span>{t("guestPickSlot")}</span>
               {data.slots.length === 0 && <p className="muted small">{t("guestNoSlots")}</p>}
+              {data.slots.length > 0 && picked === "" && <p role="status" className="muted small">{t("todaySlotConflict")}</p>}
               <div className="meet-slots" aria-busy={loadingSlots}>
                 {data.slots.map((s) => (
                   <button

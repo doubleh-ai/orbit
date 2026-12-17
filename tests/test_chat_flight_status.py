@@ -21,7 +21,8 @@ def _send(actor, text, **context):
     return message
 
 
-def _flight_gateway(monkeypatch, *, completed=True, cited=True, service_day="2031-04-10", unsupported=False):
+def _flight_gateway(monkeypatch, *, completed=True, cited=True, service_day="2031-04-10", unsupported=False, status="landed",
+                    board=None):
     calls = []
     monkeypatch.setenv("ORBIT_LLM_API_KEY", "synthetic-key")
     monkeypatch.setenv("ORBIT_LLM_PROVIDER", "openai-compatible")
@@ -44,9 +45,12 @@ def _flight_gateway(monkeypatch, *, completed=True, cited=True, service_day="203
             if unsupported:
                 raise urllib.error.HTTPError(request.full_url, 404, "fixture unsupported", {}, None)
             source = "https://airport.example/arrivals/2031-04-10/MM578"
-            result = {"flight_number": "MM578", "departure_date": service_day, "status": "landed",
+            result = {"flight_number": "MM578", "departure_date": service_day, "status": status,
                       "event_time": "2031-04-10T17:45:00+09:00", "source_url": source,
                       "citations": ["Invented | https://invented.example/"]}
+            if board:
+                source += "?Type=Arrival&gate=A%20B&gate=C&flag&utm_source=ai#flight"
+                result.update(board=board, event_time=None, source_url=source, source_updated_at="2031-04-10T08:48:00Z")
             annotations = [{"type": "url_citation", "title": "Airport arrivals", "url": source}] if cited else []
             output = [{"type": "web_search_call", "status": "completed"}] if completed else []
             output.append({"type": "message", "content": [{"type": "output_text", "text": json.dumps(result),
@@ -61,6 +65,50 @@ def _flight_gateway(monkeypatch, *, completed=True, cited=True, service_day="203
 
     monkeypatch.setattr(ops, "build_llm_opener", lambda *_: Transport())
     return calls
+
+
+def test_delayed_arrival_has_local_times_and_an_exact_persisted_source(tmp_path, monkeypatch):
+    maya, _, _ = _setup(tmp_path, monkeypatch)
+
+    def classify(*args, **kwargs):
+        assert kwargs["web_search"] is False
+        return json.dumps({"kind": "flight_status", "previous": False, "offline": False}), None
+
+    monkeypatch.setattr(llm, "_chat_completion", classify)
+    board = {"number": "MM 578", "airport": "NRT", "direction": "arrival",
+             "scheduled": "2031-04-10T17:45+09:00", "revised": "2031-04-10T19:00+09:00"}
+    calls = _flight_gateway(monkeypatch, status="delayed", board=board)
+    req = uuid4().hex
+    reply = _send(maya, "帮我看看 2031 年 4 月 10 日 MM578 是不是延误了？", request_id=req, single_agent=True)
+    assert "预计抵达 19:00，比原定 17:45 晚 75 分钟" in reply["content"]["zh"]
+    assert "更新 17:48 · 查询 18:00（NRT · UTC+09:00）" in reply["content"]["zh"]
+    assert "Estimated arrival at 19:00" in reply["content"]["en"]
+    assert "已落地" not in reply["content"]["zh"]
+    with db.get_db() as conn:
+        meta = json.loads(conn.execute("SELECT meta_json FROM agent_messages WHERE id=?", (reply["id"],)).fetchone()[0])
+    assert meta["flight_board"] == reply["meta"]["flight_board"] == dict(board, number="MM578")
+    assert meta["citations"] == ["Airport arrivals | https://airport.example/arrivals/2031-04-10/MM578"
+                                 "?Type=Arrival&gate=A%20B&gate=C&flag#flight"]
+    assert maya.get("/api/chat/requests/" + req).status_code == 200 and len(calls) == 1
+
+
+def test_published_board_time_is_visible_but_never_an_actual_arrival(tmp_path, monkeypatch):
+    maya, _, _ = _setup(tmp_path, monkeypatch)
+    board = {"number": "MM578", "airport": "NRT", "direction": "arrival",
+             "scheduled": "2031-04-10T18:45+09:00", "revised": None}
+    _flight_gateway(monkeypatch, status="scheduled", board=board)
+    reply = _send(maya, "查下 2031-04-10 MM578 航班动态")["content"]
+    assert "计划抵达 18:45" in reply["zh"] and "已落地" not in reply["zh"]
+    assert "Scheduled arrival at 18:45" in reply["en"] and "landed" not in reply["en"]
+
+
+def test_departure_does_not_answer_whether_the_flight_has_landed(tmp_path, monkeypatch):
+    maya, _, pid = _setup(tmp_path, monkeypatch)
+    _flight(maya, pid, "mayademo", "MM578", "08:00", "12:00")
+    _flight_gateway(monkeypatch, status="departed")
+    reply = _send(maya, "MM578 到了吗？查下航班状态。", project_id=pid)["content"]
+    assert "已起飞" in reply["zh"] and "尚未核实落地" in reply["zh"]
+    assert "departed" in reply["en"] and "Landing has not been verified" in reply["en"]
 
 
 def test_flight_followups_route_and_search_only_public_fields(tmp_path, monkeypatch):

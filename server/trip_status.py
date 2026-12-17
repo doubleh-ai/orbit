@@ -1,10 +1,17 @@
 """Per-traveler departure and return boundaries in the booking's local time zone."""
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from . import timezones
+from . import timezones, trip_calendar
+
+GROUND_TRANSIT = re.compile(
+    r"高铁|动车|新干线|火车|列车|地铁|巴士|大巴|公交|轮渡|打车|出租车|接送?机|送机|接驳|机场班车|机场接送|空港バス|(?:机场|空港)快[线線]|"
+    r"\b(?:rail|train|bus|ferry|shinkansen|subway|metro|taxi|cab|shuttle|airport (?:express|transfer|pick-?up))\b",
+    re.I,
+)
 
 INACTIVE_STATUSES = frozenset({"completed", "archived", "cancelled", "canceled"})
 
@@ -47,10 +54,47 @@ def scheduled_local(day: date, clock: str, zone_name: str) -> datetime | None:
     return None
 
 
-def scheduled_transit(project, item) -> tuple[datetime | None, datetime | None]:
-    """Use booked endpoint zones or the local airport catalog; keep unknown times unknown."""
+def is_rail(item) -> bool:
+    """Accept a stored row or a booking draft without depending on a new DB column."""
     from . import travel
 
+    if not isinstance(item, dict):
+        item = dict(item)
+    if item.get("kind") in ("train", "rail") or item.get("transport_mode") == "rail":
+        return True
+    title = item.get("title") or ""
+    if isinstance(title, dict):
+        title = " ".join(str(title.get(lang) or "") for lang in ("zh", "en"))
+    return travel.is_rail_transit(
+        item.get("title_zh") or title, item.get("title_en") or "", item.get("meta_zh") or "",
+        item.get("code_badge") or item.get("badge") or "",
+    )
+
+
+def is_ground_transit(item) -> bool:
+    """Exclude the same ground transfers from flight reminders and arrival forms."""
+    return bool(GROUND_TRANSIT.search(f"{item['title_zh']} {item['title_en']}")) or is_rail(item)
+
+
+def transit_zones(item) -> tuple[str, str]:
+    """Use each booked zone independently, then the local airport catalog."""
+    from . import travel
+
+    if not isinstance(item, dict):
+        item = dict(item)
+    origin_tz, dest_tz = item.get("origin_tz", ""), item.get("dest_tz", "")
+    if not timezones.valid_tz(origin_tz) or not timezones.valid_tz(dest_tz):
+        origin, dest = travel.infer_transit_codes(item.get("title_zh", ""), item.get("title_en", ""),
+                                                  item.get("meta_zh", ""), item.get("code_badge") or item.get("badge", ""))
+        if not timezones.valid_tz(origin_tz):
+            origin_tz = travel.AIRPORTS.get(origin, {}).get("tz", "")
+        if not timezones.valid_tz(dest_tz):
+            dest_tz = travel.AIRPORTS.get(dest, {}).get("tz", "")
+    return origin_tz, dest_tz
+
+
+def scheduled_transit(project, item, *, validate=False) -> tuple[datetime | None, datetime | None]:
+    """Keep unknown times unknown. Reject contradictory complete edits before saving."""
     try:
         if item["day_index"] < 1:
             return None, None
@@ -58,16 +102,14 @@ def scheduled_transit(project, item) -> tuple[datetime | None, datetime | None]:
         arrival_day = day + timedelta(days=item["day_offset"])
     except (ValueError, TypeError, OverflowError):
         return None, None
-    origin_tz, dest_tz = item["origin_tz"], item["dest_tz"]
-    if not timezones.valid_tz(origin_tz) or not timezones.valid_tz(dest_tz):
-        origin, dest = travel.infer_transit_codes(item["title_zh"], item["title_en"], item["meta_zh"])
-        if not timezones.valid_tz(origin_tz):
-            origin_tz = travel.AIRPORTS.get(origin, {}).get("tz", "")
-        if not timezones.valid_tz(dest_tz):
-            dest_tz = travel.AIRPORTS.get(dest, {}).get("tz", "")
+    origin_tz, dest_tz = transit_zones(item)
     depart = scheduled_local(day, item["start_time"], origin_tz)
     arrive = scheduled_local(arrival_day, item["end_time"], dest_tz)
+    if validate and origin_tz and dest_tz and item["start_time"] and item["end_time"] and not (depart and arrive):
+        raise trip_calendar.TripCalendarError("Check the local flight times and time zones around daylight saving.")
     if depart is not None and arrive is not None and arrive.astimezone(UTC) <= depart.astimezone(UTC):
+        if validate:
+            raise trip_calendar.TripCalendarError("Arrival must be after departure. Check the arrival day and time zones.")
         arrive = None
     return depart, arrive
 
@@ -109,7 +151,7 @@ def personal_window(db, project, username, home_tz):
         departure, arrival = scheduled_transit(project, item)
         depart = departure or _instant(local_day, "", origin)
         arrive = arrival or _after_day(arrival_day, dest)
-        codes = travel.infer_transit_codes(item["title_zh"], item["title_en"], item["meta_zh"])
+        codes = travel.infer_transit_codes(item["title_zh"], item["title_en"], item["meta_zh"], item["code_badge"])
         flights.append((depart, arrive, arrival_day, codes))
 
     first_day = min(day for day, _ in itinerary_days)

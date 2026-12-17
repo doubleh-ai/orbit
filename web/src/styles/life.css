@@ -1,3 +1,18 @@
+.life-view [data-routine-id] > .grow,
+.life-view .proj-head :is(h2, p) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.life-view .chips .chip.pick { height: 34px; }
+.life-view .chips .chip.pick > span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.life-vault > .row-gap.wrap > .grow { flex: 1 1 auto; min-width: 0; }
 .life-vault-journal {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -12,11 +27,43 @@
   min-width: 0;
 }
 
+.life-vault-price {
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.2fr);
+}
+
+.life-fields > input {
+  min-width: 0;
+}
+
+@media (max-width: 430px) {
+  .life-vault-price {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .life-vault-price > input {
+    grid-column: 1 / -1;
+  }
+}
+
 .life-fieldset, .life-habit-form {
   border: 0;
   margin: 0;
   padding: 0;
   min-inline-size: 0;
+}
+
+.life-vault .metric-cell { min-width: 0; }
+.life-vault .metric-val { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 639px) {
+  .life-fieldset .btn, .life-fieldset .select-btn, .life-fieldset input,
+  .life-habit-form .btn, .life-habit-form .select-btn, .life-habit-form input,
+  .life-delete-hint ~ .row-gap .btn {
+    min-height: 44px;
+  }
+  /* Leave 44px for the tap, with the visible chip aligned to the ritual buttons. */
+  .life-view .chips { row-gap: 8px; }
+  .life-view .chips .chip.pick { position: relative; height: 36px; overflow: visible; }
+  .life-view .chips .chip.pick::before { content: ""; position: absolute; inset: -5px -1px; }
 }
 
 .life-vault-notice {
@@ -76,6 +123,17 @@
 
 .life-entry-footer {
   justify-content: space-between;
+}
+
+@media (max-width: 639px) {
+  /* Keep native focus and search inside the area above both bottom bars.
+     Allow space for a transient receipt when revealing a renewed entry. */
+  .main-scroll:has(.life-view) {
+    margin-bottom: calc(114px + var(--safe-bottom));
+    scroll-padding-block: 8px 12px;
+  }
+  body:has(.cabin-section-nav) .main:has(.life-view) { padding-bottom: 76px; }
+  .life-vault .life-entry-footer { scroll-margin-block-end: 60px; }
 }
 
 .life-delete:hover:not(:disabled) {

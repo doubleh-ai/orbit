@@ -18,24 +18,24 @@ def no_external_requests(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("Use a synthetic notification response")
 
-    monkeypatch.setattr(notify.urllib.request, "urlopen", unexpected)
+    monkeypatch.setattr("server.notification_http.post", unexpected)
 
 
-def add_webhook(db, uid, provider):
+def add_webhook(db, uid, provider, path="hook"):
     db.execute(
         "INSERT INTO notification_channels(user_id,provider,label,enabled,webhook_url) VALUES(?,?,?,1,?)",
-        (uid, provider, provider, "https://synthetic.invalid/hook"),
+        (uid, provider, provider, f"https://synthetic.invalid/{path}"),
     )
 
 
 def test_http_success_requires_a_provider_receipt(monkeypatch):
     responses = iter([b'{"errcode":93000,"errmsg":"synthetic payload"}', b'{"code":0}', b'not json'])
-    monkeypatch.setattr(notify.urllib.request, "urlopen", lambda *a, **kw: Response(next(responses)))
+    monkeypatch.setattr("server.notification_http.post", lambda *a, **kw: Response(next(responses)))
     with db_mod.get_db() as db:
         uid = add_user(db, "receiver", push=False)
         add_webhook(db, uid, "wecom")
         add_webhook(db, uid, "feishu")
-        add_webhook(db, uid, "feishu")
+        add_webhook(db, uid, "feishu", "unconfirmed")
         user = dict(db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone())
         result = notify.dispatch_notification(db, user, "Synthetic notification", "Test", force=True)
         assert [row["status"] for row in result["results"]] == ["failed", "accepted", "delivery_unknown"]
@@ -57,9 +57,9 @@ def test_restart_skips_an_uncertain_send_and_recovers_untouched_reminders(monkey
         received.append(json.loads(req.data)["body"].split(" · ")[0])
         if len(received) == 1:
             raise SystemExit("interrupt after receipt, before local commit")
-        return Response(b"{}")
+        return Response(b'{"code":200}')
 
-    monkeypatch.setattr(notify.urllib.request, "urlopen", server)
+    monkeypatch.setattr("server.notification_http.post", server)
     now = instant("09:10")
     with pytest.raises(SystemExit):
         trip_notifications.deliver_due(uid, now)
@@ -151,6 +151,39 @@ def test_fresh_private_delay_blocks_obsolete_landing_and_meetup_after_restart():
     assert [(row["user_id"], row["title"]) for row in queued()] == [(peer, "Scheduled landing and travel meetup")]
 
 
+@pytest.mark.parametrize("already_queued", [False, True])
+def test_private_arrival_confirmation_retires_landing_but_not_meetup_or_peer(already_queued):
+    now = instant("12:00")
+    with db_mod.get_db() as db:
+        uid, peer = add_user(db, "receiver"), add_user(db, "companion")
+        pid = add_trip(db, uid, peer)
+        item = add_leg(db, pid, "PVG → NRT", "09:00", "12:00", traveler="receiver", zones=("UTC", "UTC"))
+        add_leg(db, pid, "HKG → NRT", "10:00", "12:10", traveler="companion", zones=("UTC", "UTC"))
+    if already_queued:
+        assert trip_notifications.deliver_due(uid, now) == 1
+    with db_mod.get_db() as db:
+        project = db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
+        leg = db.execute("SELECT * FROM trip_items WHERE id=?", (item,)).fetchone()
+        report = {"kind": "arrived", "time": {"at": int(instant("11:50").timestamp()), "zone": "UTC"},
+                  "recorded_at": int(now.timestamp()), "source_version": trip_changes.transit_version(leg, project)}
+        db.execute(
+            "INSERT INTO trip_watches(user_id,project_id,traveler,arrival_item_id,buffer_min,until_at,baseline_at,"
+            "baseline_zone,created_at,report_json) VALUES(?,?,?,?,50,?,?,'UTC',?,?)",
+            (uid, pid, "receiver", item, int(instant("18:00").timestamp()), int(now.timestamp()),
+             int(instant("11:00").timestamp()), json.dumps(report)),
+        )
+    db_mod.init_db()
+    assert trip_notifications.deliver_due(uid, now) == 0
+    with db_mod.get_db() as db:
+        trip_notifications.prune_direct_queue(db, uid, "receiver", int(now.timestamp()))
+    assert not queued()
+    assert trip_notifications.deliver_due(uid, instant("12:10")) == 1
+    assert trip_notifications.deliver_due(peer, instant("12:10")) == 1
+    assert [(row["user_id"], row["title"]) for row in queued()] == [
+        (uid, "Scheduled travel meetup"), (peer, "Scheduled landing and travel meetup"),
+    ]
+
+
 def test_direct_queue_cannot_return_an_expired_trip_on_first_pull_after_restart(monkeypatch):
     now = instant("09:00")
     monkeypatch.setattr(webpush.time, "time", lambda: now.timestamp())
@@ -197,7 +230,7 @@ def test_web_push_ttl_is_remaining_reminder_window(monkeypatch):
         requests.append(req.get_header("Ttl"))
         return Response(b"{}")
 
-    monkeypatch.setattr(notify.urllib.request, "urlopen", provider)
+    monkeypatch.setattr("server.notification_http.post", provider)
     with db_mod.get_db() as db:
         uid = add_user(db, "receiver", push=False)
         pid = add_trip(db, uid)
@@ -443,7 +476,7 @@ def test_concurrent_restart_preserves_confirmed_and_uncertain_channels_without_f
         # Independent workers may finish their two untouched destinations in either order.
         assert sorted(tuple(r) for r in db.execute(
             "SELECT provider,status FROM notification_logs WHERE status!='attempting'"
-        )) == [("PWA Push", "accepted"), ("feishu", "delivery_unknown"), ("ntfy", "accepted"), ("wecom", "accepted")]
+        )) == [("PWA Push", "delivered_direct"), ("feishu", "delivery_unknown"), ("ntfy", "accepted"), ("wecom", "accepted")]
         assert not db.execute("SELECT 1 FROM triage_items WHERE kind='trip_delivery'").fetchone()
 
 
@@ -461,3 +494,35 @@ def test_multiple_definite_channel_failures_create_one_in_app_receipt(monkeypatc
     with db_mod.get_db() as db:
         assert db.execute("SELECT count(*) FROM notification_logs WHERE status='failed'").fetchone()[0] == 2
         assert db.execute("SELECT count(*) FROM triage_items WHERE kind='trip_delivery'").fetchone()[0] == 1
+
+
+def test_shortened_watch_stops_affecting_a_westbound_landing_before_next_tick(monkeypatch):
+    from server import trip_watch
+
+    now = instant("16:00")  # Dec 12 in Tokyo, still Dec 11 in Los Angeles.
+    stamp = int(now.timestamp())
+    monkeypatch.setattr(trip_watch, "_now", lambda: stamp)
+    with db_mod.get_db() as db:
+        uid = add_user(db, "receiver")
+        pid = add_trip(db, uid)
+        item = add_leg(db, pid, "NRT → LAX", "14:00", "08:00", zones=("Asia/Tokyo", "America/Los_Angeles"))
+        user = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        project = db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
+        leg = db.execute("SELECT * FROM trip_items WHERE id=?", (item,)).fetchone()
+        report = {"kind": "estimate", "time": {"at": stamp + 3600, "zone": "America/Los_Angeles"},
+                  "recorded_at": stamp - 7200, "source_version": trip_changes.transit_version(leg, project)}
+        db.execute(
+            "INSERT INTO trip_watches(user_id,project_id,traveler,arrival_item_id,buffer_min,until_at,baseline_at,"
+            "baseline_zone,created_at,report_json) VALUES(?,?,?,?,50,?,?,'America/Los_Angeles',?,?)",
+            (uid, pid, "receiver", item, stamp + 7200, stamp, stamp - 10800, json.dumps(report)),
+        )
+        assert not list(trip_notifications._due_reminders(db, user, now))
+        db.execute("UPDATE projects SET end_date='2026-12-11' WHERE id=?", (pid,))
+        project = db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
+        watch = db.execute("SELECT * FROM trip_watches WHERE user_id=?", (uid,)).fetchone()
+        assert trip_watch._snapshot(db, user, project, watch, stamp)["status"] == "ended"
+        before = list(trip_notifications._due_reminders(db, user, now))
+        assert trip_watch.tick(db)
+        after = list(trip_notifications._due_reminders(db, user, now))
+        assert before == after
+        assert [event.kind for event in before] == ["landing"]

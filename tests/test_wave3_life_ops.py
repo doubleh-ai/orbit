@@ -43,6 +43,8 @@ def test_expense_summary_share_totals_permissions_and_revocation(app, owner, mem
                                              "currency": "CNY", "beneficiaries": ["avery", "wave3-member"]}), 201)
     result(owner.post(f"{trip}/expenses", {"title": "Private ticket", "payer": "wave3-member", "amount": 30,
                                              "currency": "CNY", "beneficiaries": ["wave3-member"]}), 201)
+    with db.get_db() as conn:
+        conn.execute("UPDATE users SET display_name='Traveler (@wave3-member)' WHERE username='wave3-member'")
     endpoint = f"{trip}/expense-summary-share"
     assert member.post(endpoint).status_code == 403
     assert result(owner.get(endpoint))["share_path"] == ""
@@ -55,6 +57,7 @@ def test_expense_summary_share_totals_permissions_and_revocation(app, owner, mem
         assert response.headers["cache-control"] == "no-store"
         assert set(payload) == {"title", "total_cny", "people", "settlements"}
         assert payload["total_cny"] == 150
+        assert "wave3-member" not in response.text and "avery" not in response.text.casefold()
         assert sorted((p["paid_cny"], p["owed_cny"], p["balance_cny"]) for p in payload["people"]) == [(30, 90, -60), (120, 60, 60)]
         assert len(payload["settlements"]) == 1 and payload["settlements"][0]["amount_cny"] == 60
         assert "Private dinner" not in response.text and "Private ticket" not in response.text
@@ -399,7 +402,7 @@ def test_booking_ingest_uses_configured_openai_gateway_vision_and_multi_leg(owne
     }))
     assert fallback["engine"]["mode"] == "gateway_error"
     assert fallback["engine"]["reason"] == "vision_unsupported"
-    assert len(fallback["drafts"]) == 1 and fallback["draft"]["engine"] == "image-fallback"
+    assert fallback["drafts"] == [] and fallback["draft"] is None
 
 
 @pytest.mark.parametrize("budget_available", [True, False])

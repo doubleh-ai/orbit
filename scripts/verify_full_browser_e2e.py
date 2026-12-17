@@ -14,15 +14,17 @@ Verifies:
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from ui_viewport_gate import _start_ephemeral_orbit, _stop_ephemeral_orbit  # noqa: E402
+from verify_workspace_sync import server  # noqa: E402
 
 PLACEHOLDER_RE = re.compile(r"\{[a-zA-Z_][a-zA-Z0-9_]*\}")
 RAW_KEY_RE = re.compile(
@@ -99,8 +101,9 @@ def run_suite() -> dict:
         steps += 1
         scan_dom(page, name, findings, expect_version=expect_version)
 
-    base_url, proc, tmp_dir = _start_ephemeral_orbit()
-    try:
+    # Pin the same build as the other journey checks, even if web/dist is rebuilt.
+    dist = Path(os.getenv("ORBIT_ACCEPTANCE_DIST", ROOT / "web/dist"))
+    with tempfile.TemporaryDirectory(prefix="orbit-e2e-") as temp, server(dist, Path(temp)) as base_url:
         with sync_playwright() as p:
             try:
                 browser = p.chromium.launch(channel="chrome", headless=True)
@@ -136,7 +139,11 @@ def run_suite() -> dict:
 
                 # Release Notes modal
                 vbtn = page.locator(".top-version-pill:visible, .rail-utility-release:visible").first
-                vbtn.click()
+                try:
+                    vbtn.click()
+                except PlaywrightTimeoutError as exc:
+                    raise AssertionError(f"{vp_name}: version badge unavailable, "
+                                         f"DOM={findings}, errors={console_errs}, HTTP={http_errs}") from exc
                 page.wait_for_timeout(150)
                 audit(page, f"{vp_name}:release_notes_modal")
                 page.keyboard.press("Escape")
@@ -301,8 +308,9 @@ def run_suite() -> dict:
                     page.locator("form input[name='start']").fill("19:00")
                     page.locator("form input[name='end']").fill("20:00")
                     page.locator("form button.primary").click()
-                    page.wait_for_timeout(220)
-                    if "E2E 专注测试块" not in (page.locator(".tl-wrap").text_content() or ""):
+                    try:
+                        page.locator(".tl-wrap").get_by_text("E2E 专注测试块").first.wait_for(state="visible", timeout=5000)
+                    except PlaywrightTimeoutError:
                         findings.append("[desktop:schedule] added focus block not visible")
 
                     # Ledger add expense
@@ -310,10 +318,10 @@ def run_suite() -> dict:
                     page.wait_for_timeout(160)
                     page.locator(".ledger-cabin input[placeholder*='拉面'], .ledger-cabin form input[type='text']").first.fill("E2E 咖啡")
                     page.locator(".ledger-cabin form input[type='number']").first.fill("38")
-                    page.get_by_role("button", name="手动记一笔").click()
-                    page.wait_for_timeout(220)
-                    if "E2E 咖啡" not in (page.locator(".ledger-cabin").text_content() or ""):
-                        findings.append("[desktop:ledger] added expense not visible")
+                    with page.expect_response("**/api/ledgers/*/entries") as posted:
+                        page.get_by_role("button", name="确认入账", exact=False).click()
+                    assert posted.value.ok
+                    page.locator(".ledger-entry-link").filter(has_text="E2E 咖啡").first.wait_for(state="visible", timeout=5000)
 
                     # Life add habit
                     page.goto(f"{base_url}/#life", wait_until="networkidle")
@@ -377,8 +385,6 @@ def run_suite() -> dict:
 
                 ctx.close()
             browser.close()
-    finally:
-        _stop_ephemeral_orbit(proc, tmp_dir)
 
     uniq_findings = list(dict.fromkeys(findings))
     return {

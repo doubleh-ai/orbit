@@ -1,0 +1,37 @@
+.ritual-form, .ritual-form .field, .ritual-plan { min-width: 0; }
+.ritual-form .list-row.check { display: flex; flex-wrap: nowrap; align-items: center; min-height: 40px; }
+.ritual-form > label.check, .ritual-form .ritual-mute > label.check { padding-inline: 0; }
+.ritual-form .ritual-mute > p { padding-inline-start: 31px; }
+.ritual-form .chips .btn[aria-pressed="true"] {
+  background: var(--accent-bg); color: var(--accent); border-color: var(--accent);
+}
+.ritual-form .list-row .grow, .ritual-plan { overflow-wrap: anywhere; }
+.ritual-form .list-row:has(input:disabled:not(:checked)) { opacity: .65; cursor: default; }
+.ritual-form .chips .btn { min-height: 36px; }
+.ritual-plan {
+  display: grid; grid-template-columns: minmax(0, 1fr);
+  background: var(--accent-bg); border-radius: var(--r-sm); padding: 12px 14px;
+}
+.ritual-head, .ritual-item {
+  display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px;
+}
+.ritual-head { font-size: 13px; color: var(--text2); }
+.ritual-head strong { color: var(--accent); }
+.ritual-plan .calendar-check {
+  margin-top: 10px; border-top: 1px solid var(--border); border-radius: 0;
+  padding: 10px 0 0; background: transparent;
+}
+.ritual-plan > p { margin: 8px 0 0; }
+.ritual-item { padding-top: 10px; font-size: 14px; line-height: 1.5; }
+.ritual-item + .ritual-item { margin-top: 10px; border-top: 1px solid var(--border); }
+.ritual-item > div:first-child { flex: 1 1 148px; min-width: 0; }
+.ritual-item > div:last-child { text-align: end; margin-inline-start: auto; }
+.ritual-item small { display: block; color: var(--text2); font-size: 12px; }
+.ritual-item[data-reason="scheduled"] .tnum:not(small) { color: var(--accent); font-weight: 650; }
+.ritual-footer { flex-wrap: wrap; }
+.ritual-footer .btn { min-height: 40px; white-space: normal; }
+@media (max-width: 520px) {
+  .ritual-form .chips .btn, .ritual-footer .btn, .ritual-form .list-row.check { min-height: 44px; }
+  .ritual-form .chips { gap: 6px; }
+  .ritual-plan { padding: 12px; }
+}

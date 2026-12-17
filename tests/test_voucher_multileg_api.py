@@ -64,7 +64,7 @@ def model_leg(leg):
 
 
 def mock_booking_gateway(monkeypatch, booking_rows, expected_images):
-    monkeypatch.setattr(app_mod.llm, "_live_config", lambda *args: ({}, "fixture"))
+    monkeypatch.setattr(app_mod.llm, "_live_config", lambda *args, **kw: ({}, "fixture"))
 
     def complete(config, model, system, data, attachments, max_tokens):
         assert len(attachments or []) == expected_images

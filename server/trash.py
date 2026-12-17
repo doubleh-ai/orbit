@@ -10,7 +10,7 @@ import stat
 import time
 from typing import Any
 
-from . import config, ledger, trip_calendar, trip_changes, trip_document_links as links
+from . import config, ledger, schedule, trip_calendar, trip_changes, trip_document_links as links
 
 VALID_RETENTION_DAYS = (7, 14, 30, 90)
 VALID_CABINS = ("triage", "schedule", "work", "trips", "ledger", "life", "connections", "agents")
@@ -97,27 +97,57 @@ def trash_summary(db, user_id: int) -> dict[str, Any]:
     return {"total": total, "retention_days": days, "by_cabin": by_cabin}
 
 
+def _review_rows(db, user_id: int, now: int, *, trash_id=None):
+    # Only the list fields travel to the client. Most archives are immutable;
+    # a partial trip recovery can replace the pending files under the same id.
+    sql = f"""SELECT id, cabin, entity_kind, original_id, title_zh, title_en,
+                     subtitle_zh, subtitle_en, deleted_at, purge_after,
+                     CASE WHEN entity_kind='trip_attachment_recovery' THEN payload_json END AS pending
+              FROM trash_items WHERE user_id=? AND purge_after>? AND {_VISIBLE_HISTORY}"""
+    args = [user_id, now]
+    if trash_id is not None:
+        sql += " AND id=?"
+        args.append(trash_id)
+    return db.execute(sql + " ORDER BY deleted_at DESC, id DESC", args).fetchall()
+
+
+def _item_version(user_id, row):
+    return trip_changes.version("trash-item", user_id, *row)
+
+
+def _review(user_id, rows, days, now):
+    # Bind destructive actions to the exact displayed set, not just its size.
+    groups = {c: [] for c in (*VALID_CABINS, "all")}
+    for row in rows:
+        version = _item_version(user_id, row)
+        groups["all"].append(version)
+        groups[row["cabin"]].append(version)
+    versions = {c: trip_changes.version("trash", user_id, c, keys) for c, keys in groups.items()}
+    options = {}
+    for target in VALID_RETENTION_DAYS:
+        expiring = sum(row["deleted_at"] + target * 86400 <= now for row in rows)
+        options[target] = {
+            "expires_now": expiring,
+            "version": trip_changes.version("retention", versions["all"], days, target, expiring),
+        }
+    return groups["all"], versions, options
+
+
 def list_trash(db, user_id: int, cabin: str | None = None) -> dict[str, Any]:
     now = _now()
     purge_expired(db, now)
-    summary = trash_summary(db, user_id)
-    if cabin and cabin in VALID_CABINS:
-        rows = db.execute(
-            f"SELECT * FROM trash_items WHERE user_id=? AND cabin=? AND {_VISIBLE_HISTORY} "
-            "ORDER BY deleted_at DESC, id DESC LIMIT 200",
-            (user_id, cabin),
-        ).fetchall()
-    else:
-        rows = db.execute(
-            f"SELECT * FROM trash_items WHERE user_id=? AND {_VISIBLE_HISTORY} ORDER BY deleted_at DESC, id DESC LIMIT 200",
-            (user_id,),
-        ).fetchall()
+    days = _user_retention_days(db, user_id)
+    rows = _review_rows(db, user_id, now)
+    keys, versions, options = _review(user_id, rows, days, now)
     items = []
-    for r in rows:
-        rem_sec = max(0, int(r["purge_after"]) - now)
-        days_left = max(1, (rem_sec + 86399) // 86400) if rem_sec > 0 else 0
+    counts = dict.fromkeys(VALID_CABINS, 0)
+    for r, version in zip(rows, keys):
+        counts[r["cabin"]] += 1
+        if cabin is not None and cabin != r["cabin"]:
+            continue
         items.append({
             "id": r["id"],
+            "version": version,
             "cabin": r["cabin"],
             "entity_kind": r["entity_kind"],
             "original_id": r["original_id"],
@@ -125,38 +155,60 @@ def list_trash(db, user_id: int, cabin: str | None = None) -> dict[str, Any]:
             "subtitle": {"zh": r["subtitle_zh"], "en": r["subtitle_en"]},
             "deleted_at": int(r["deleted_at"]),
             "purge_after": int(r["purge_after"]),
-            "days_left": days_left,
+            "days_left": (int(r["purge_after"]) - now + 86399) // 86400,
         })
     return {
-        "retention_days": summary["retention_days"],
-        "total": summary["total"],
-        "by_cabin": summary["by_cabin"],
-        "items": items,
+        "retention_days": days, "retention_options": options, "versions": versions,
+        "total": len(rows), "by_cabin": counts, "items": items,
     }
 
 
-def update_retention(db, user_id: int, days: int) -> dict[str, Any]:
+class ReviewChanged(Exception):
+    """The old confirmation no longer authorizes this action."""
+
+
+def _require_review(expected, actual):
+    if expected != actual:
+        raise ReviewChanged()
+
+
+def update_retention(db, user_id: int, days: int, *, expected=None) -> dict[str, Any]:
     if days not in VALID_RETENTION_DAYS:
         raise ValueError("retention_days must be 7, 14, 30, or 90")
+    now = _now()
+    purge_expired(db, now)
+    previous = _user_retention_days(db, user_id)
+    rows = _review_rows(db, user_id, now)
+    if expected is not None or (rows and days < previous):
+        _, _, options = _review(user_id, rows, previous, now)
+        _require_review(expected, options[days]["version"])
     db.execute("UPDATE users SET trash_retention_days=? WHERE id=?", (days, user_id))
+    # Inaccessible itinerary history keeps its original expiry.
     db.execute(
-        "UPDATE trash_items SET purge_after = deleted_at + ? WHERE user_id=?",
+        f"UPDATE trash_items SET purge_after=deleted_at + ? WHERE user_id=? AND {_VISIBLE_HISTORY}",
         (days * 86400, user_id),
     )
-    purge_expired(db)
     return trash_summary(db, user_id)
 
 
-def delete_trash_item(db, user_id: int, trash_id: int) -> bool:
+def delete_trash_item(db, user_id: int, trash_id: int, *, expected=None) -> bool:
+    rows = _review_rows(db, user_id, _now(), trash_id=trash_id)
+    if not rows:
+        return False
+    _require_review(expected, _item_version(user_id, rows[0]))
     cur = db.execute("DELETE FROM trash_items WHERE id=? AND user_id=?", (trash_id, user_id))
     return cur.rowcount > 0
 
 
-def empty_trash(db, user_id: int, cabin: str | None = None) -> int:
-    if cabin and cabin in VALID_CABINS:
-        cur = db.execute("DELETE FROM trash_items WHERE user_id=? AND cabin=?", (user_id, cabin))
-    else:
-        cur = db.execute("DELETE FROM trash_items WHERE user_id=?", (user_id,))
+def empty_trash(db, user_id: int, cabin: str | None = None, *, expected=None) -> int:
+    if cabin is not None and cabin not in VALID_CABINS:
+        raise ValueError("invalid cabin")
+    now = _now()
+    rows = _review_rows(db, user_id, now)
+    _, versions, _ = _review(user_id, rows, _user_retention_days(db, user_id), now)
+    _require_review(expected, versions[cabin or "all"])
+    ids = [(r["id"], user_id) for r in rows if cabin is None or r["cabin"] == cabin]
+    cur = db.executemany("DELETE FROM trash_items WHERE id=? AND user_id=?", ids)
     return int(cur.rowcount or 0)
 
 
@@ -273,6 +325,62 @@ def _restore_trip_version(db, row, uid, base_version):
     return {"ok": True, "cabin": "trips", "entity_kind": TRIP_VERSION, "restored_id": item["id"], "undo_id": undo_id}
 
 
+def _snapshot_trip_reminders(db, pid, item_id=None):
+    # Both tables cascade on leg deletion. The target is already a one-way
+    # channel fingerprint, never a push endpoint or notification credential.
+    params = (pid, item_id, item_id)
+    return {
+        "claims": [dict(r) for r in db.execute(
+            "SELECT c.user_id,c.item_id,c.kind,c.scheduled_at FROM trip_notification_claims c "
+            "JOIN trip_items i ON i.id=c.item_id WHERE i.project_id=? AND (? IS NULL OR i.id=?)", params)],
+        "targets": [dict(r) for r in db.execute(
+            "SELECT user_id,item_id,tag,hex(target) AS target,expires_at,status FROM trip_notification_targets "
+            "WHERE project_id=? AND (? IS NULL OR item_id=?)", params)],
+    }
+
+
+def _restore_trip_reminders(db, pid, item_map, snapshot):
+    # Preserve deduplication across a later re-invite, but only reinstate
+    # individual delivery states for current members of the restored trip.
+    db.executemany(
+        "INSERT INTO trip_notification_claims(user_id,item_id,kind,scheduled_at) "
+        "SELECT id,?,?,? FROM users WHERE id=?",
+        [(item_map[c["item_id"]], c["kind"], c["scheduled_at"], c["user_id"])
+         for c in snapshot.get("claims", []) if c["item_id"] in item_map],
+    )
+    db.executemany(
+        "INSERT INTO trip_notification_targets(user_id,project_id,item_id,tag,target,expires_at,status) "
+        "SELECT user_id,project_id,?,?,?,?,? FROM project_members WHERE project_id=? AND user_id=?",
+        [(t["item_id"], t["tag"], bytes.fromhex(t["target"]), t["expires_at"], t["status"], pid, t["user_id"])
+         for t in snapshot.get("targets", []) if item_map.get(t["item_id"]) == t["item_id"]],
+    )
+
+
+def snapshot_trip_receipts(db, pid):
+    return {
+        "_reminders": _snapshot_trip_reminders(db, pid),
+        "_imports": [dict(r) for r in db.execute(
+            "SELECT user_id,request_id,digest,committed_ids,saved_at,source_documents FROM trip_import_receipts "
+            "WHERE project_id=? ORDER BY rowid", (pid,))],
+    }
+
+
+def _restore_trip_receipts(db, pid, item_map, payload):
+    _restore_trip_reminders(db, pid, item_map, payload.get("_reminders", {}))
+    # Keep the importing account and the original confirmation time. A missing
+    # leg must still produce a conflict on retry instead of creating a new leg.
+    for receipt in payload.get("_imports", []):
+        saved = json.loads(receipt["committed_ids"])
+        ids = saved["ids"] if isinstance(saved, dict) else saved
+        ids[:] = [item_map.get(i, i) for i in ids]
+        db.execute(
+            "INSERT INTO trip_import_receipts(project_id,user_id,request_id,digest,committed_ids,saved_at,source_documents) "
+            "SELECT ?,id,?,?,?,?,? FROM users WHERE id=?",
+            (pid, receipt["request_id"], receipt["digest"], json.dumps(saved), receipt["saved_at"],
+             receipt["source_documents"], receipt["user_id"]),
+        )
+
+
 def snapshot_trip_item(db, row):
     item = dict(row)
     original_date = None if item["kind"] == "checklist" or item["day_index"] < 1 else db.execute(
@@ -288,7 +396,8 @@ def snapshot_trip_item(db, row):
                 (iid for iid in links.item_ids(db, item["project_id"], ref["document_id"]) if iid != item["id"]),
                 default=None,
             )
-    return {"trip_item": item, "departure_date": original_date, "_document_links": refs}
+    return {"trip_item": item, "departure_date": original_date, "_document_links": refs,
+            "_reminders": _snapshot_trip_reminders(db, item["project_id"], item["id"])}
 
 
 def _require_project_write(db, pid, uid):
@@ -297,7 +406,7 @@ def _require_project_write(db, pid, uid):
         raise ValueError("parent project is no longer writable")
 
 
-def restore_trip_item(db, uid, item, *, original_date=None, document_links=()):
+def restore_trip_item(db, uid, item, *, original_date=None, document_links=(), reminders=None):
     item = dict(item)
     pid = item["project_id"]
     _require_project_write(db, pid, uid)
@@ -314,6 +423,8 @@ def restore_trip_item(db, uid, item, *, original_date=None, document_links=()):
         if item.get("end_day"):
             item["end_day"] = item["day_index"] + nights
     iid = _insert_row(db, "trip_items", item, keep_id=_id_available(db, "trip_items", item.get("id")))
+    if reminders:
+        _restore_trip_reminders(db, pid, {item["id"]: iid}, reminders)
     for ref in document_links:
         doc = db.execute("SELECT trip_item_id FROM trip_documents WHERE id=? AND project_id=?",
                          (ref["document_id"], pid)).fetchone()
@@ -323,6 +434,52 @@ def restore_trip_item(db, uid, item, *, original_date=None, document_links=()):
                 db.execute("UPDATE trip_documents SET trip_item_id=? WHERE id=? AND project_id=?",
                            (iid, ref["document_id"], pid))
     return iid
+
+
+_TASK_TIME_FIELDS = {
+    # A conflict flag can change because of unrelated calendar activity.
+    "schedule_blocks": "id,user_id,created_at,date,start_time,end_time,title_zh,title_en,track,kind,source",
+    "focus_sessions": "id,user_id,created_at,started_at,ended_at,status,actual_min",
+}
+
+
+def _task_grants(db, task):
+    if task["project_id"] is None:
+        return {int(task["owner_id"]): "owner"}
+    # Reinviting a member can reuse their ID, role and even join timestamp.
+    return {r["user_id"]: "owner" if r["role"] == "owner" else r["members_version"]
+            for r in db.execute(
+                "SELECT m.user_id,m.role,p.members_version FROM project_members m "
+                "JOIN projects p ON p.id=m.project_id WHERE m.project_id=?", (task["project_id"],))}
+
+
+def snapshot_task_time_links(db, task):
+    """Only save references and digests, never another member's private calendar or focus history."""
+    grants = _task_grants(db, task)
+    return {
+        table: {str(r["id"]): trip_changes.version(tuple(r), grants[uid])
+                for r in db.execute(f"SELECT {fields} FROM {table} WHERE task_id=?", (task["id"],))
+                if (uid := int(r["user_id"])) in grants}
+        for table, fields in _TASK_TIME_FIELDS.items()
+    }
+
+
+def _restore_task_time_links(db, task, tid, refs):
+    # ON DELETE SET NULL detached these rows. A later edit, reassignment or
+    # change of access takes precedence over the archived link.
+    grants = _task_grants(db, task)
+    for table, fields in _TASK_TIME_FIELDS.items():
+        saved = refs.get(table)
+        if not saved:
+            continue
+        rows = db.execute(
+            f"SELECT {fields} FROM {table} WHERE task_id IS NULL AND id IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(saved)),),
+        ).fetchall()
+        for row in rows:
+            grant = grants.get(int(row["user_id"]))
+            if grant and saved.get(str(row["id"])) == trip_changes.version(tuple(row), grant):
+                db.execute(f"UPDATE {table} SET task_id=? WHERE id=? AND task_id IS NULL", (tid, row["id"]))
 
 
 def snapshot_trip_documents(db, pid):
@@ -474,23 +631,88 @@ def _keep_pending_attachments(db, row, project, pid, blocked):
 
 
 def snapshot_ledger(db, book):
+    ledger.freeze_implicit_shares(db, book["id"])
     return {
         "ledger": {k: book[k] for k in book.keys() if k not in ("share_token", "share_passcode_hash")},
         "participants": [dict(r) for r in db.execute("SELECT * FROM ledger_participants WHERE ledger_id=?", (book["id"],))],
+        "retired_keys": dict(db.execute("SELECT member_key,user_id FROM ledger_retired_keys WHERE ledger_id=?", (book["id"],))),
         "entries": [dict(r) for r in db.execute("SELECT * FROM ledger_entries WHERE ledger_id=?", (book["id"],))],
     }
+
+
+def snapshot_entry(db, entry):
+    """Freeze a legacy implicit split before participants can change in the bin."""
+    row = dict(entry)
+    if row["beneficiaries_json"] in ("", "[]") and row["stage"] != "estimate" and not row["allocation_pending"]:
+        keys = [p["member_key"] for p in ledger.active_participants(db, row["ledger_id"])]
+        names, _ = ledger.expense_split.participants(row, keys, row["payer_key"], keep_recorded=True)
+        row["beneficiaries_json"] = json.dumps(names, ensure_ascii=False)
+    return row
+
+
+def _restore_money_row(db, table, row):
+    """A receipt, refund or second trash item may still point at this exact ID."""
+    if not _id_available(db, table, row["id"]):
+        raise ValueError("This record already exists.")
+    # A guest has no user ID, so a UNIQUE index alone cannot detect this replay.
+    if table == "ledger_entries" and row.get("request_id") and db.execute(
+        "SELECT 1 FROM ledger_entries WHERE ledger_id=? AND created_by_user_id IS ? AND request_id=?",
+        (row["ledger_id"], row.get("created_by_user_id"), row["request_id"]),
+    ).fetchone():
+        raise ValueError("This submission has already been saved.")
+    return _insert_row(db, table, row)
+
+
+def reconcile_refund_credits(db, ledger_id, original_id):
+    """Allocate the original locked base amount in refund order, even after undo."""
+    original = db.execute("SELECT amount,amount_base FROM ledger_entries WHERE ledger_id=? AND id=?",
+                          (ledger_id, original_id)).fetchone()
+    if not original:
+        return
+    total = credited = 0
+    updates = []
+    for row in db.execute("SELECT id,amount,amount_base FROM ledger_entries "
+                          "WHERE ledger_id=? AND refund_of=? ORDER BY id", (ledger_id, original_id)):
+        total = round(total - row["amount"], 2)
+        cumulative = ledger.cumulative_refund(original, total)
+        amount_base = round(credited - cumulative, 2)
+        if row["amount_base"] != amount_base:
+            updates.append((amount_base, row["id"]))
+        credited = cumulative
+    db.executemany("UPDATE ledger_entries SET amount_base=? WHERE id=?", updates)
+
+
+def settlement_capacity(db, book, entry):
+    """Cents the payer still owes and the recipient is still due without this transfer."""
+    participants = ledger.active_participants(db, book["id"])
+    entries = [dict(e) for e in db.execute(
+        "SELECT * FROM ledger_entries WHERE ledger_id=? AND id!=? ORDER BY spent_date DESC, id DESC",
+        (book["id"], entry["id"]),
+    )]
+    balances = ledger.summarize_ledger(book, participants, entries)["participants"]
+    net = {p["member_key"]: ledger.debt.cents(p["net_base"]) for p in balances}
+    payer = entry["payer_key"]
+    targets, _ = ledger.expense_split.participants(
+        dict(entry), [p["member_key"] for p in participants], payer, keep_recorded=True,
+    )
+    return min(ledger.debt.cents(entry["amount_base"]), -net.get(payer, 0), net.get(targets[0], 0))
 
 
 def _restore_ledger(db, uid, payload, *, pid=None, expense_map=None):
     book = dict(payload["ledger"])
     book.update(owner_id=uid, project_id=pid, updated_at=_now(), share_token=secrets.token_urlsafe(16),
                 share_enabled=0, share_passcode_hash="")
-    lid = _insert_row(db, "ledgers", book, keep_id=_id_available(db, "ledgers", book["id"]))
+    lid = _restore_money_row(db, "ledgers", book)
+    retired = dict(payload.get("retired_keys", {}))
     for part in payload.get("participants", []):
         participant = {**part, "ledger_id": lid}
         if participant["user_id"] != uid:
+            if participant["user_id"] is not None:
+                retired[participant["member_key"]] = participant["user_id"]
+                if not ledger.debt.is_debt(book):
+                    continue
             participant.update(user_id=None, role="editor")
-        _insert_row(db, "ledger_participants", participant, keep_id=False)
+        _restore_money_row(db, "ledger_participants", participant)
     restored = {}
     for entry in sorted(payload.get("entries", []), key=lambda entry: bool(entry.get("refund_of"))):
         e = {**entry, "ledger_id": lid}
@@ -501,7 +723,12 @@ def _restore_ledger(db, uid, payload, *, pid=None, expense_map=None):
         if e.get("created_by_user_id") and not db.execute("SELECT 1 FROM users WHERE id=?", (e["created_by_user_id"],)).fetchone():
             e["created_by_user_id"] = None
         e["source_trip_expense_id"] = (expense_map or {}).get(e.get("source_trip_expense_id"))
-        restored[entry["id"]] = _insert_row(db, "ledger_entries", e, keep_id=False)
+        restored[entry["id"]] = _restore_money_row(db, "ledger_entries", e)
+    # Older backups used [] to mean everyone in the book at deletion, not
+    # just the owner who is now allowed to open the restored book.
+    if payload.get("participants") and "retired_keys" not in payload:
+        ledger.freeze_implicit_shares(db, lid, people=[p["member_key"] for p in payload["participants"]])
+    ledger.remember_identities(db, lid, retired)
     return lid
 
 
@@ -518,6 +745,7 @@ def restore_trash_item(db, user_id: int, trash_id: int, base_version: str | None
     restored_id: Any = None
     now = _now()
     ready, blocked = [], []
+    destination = {}
 
     if kind in ("trip", TRIP_ATTACHMENT_RECOVERY):
         ready, blocked, version = _trip_attachment_plan(db, row, payload)
@@ -576,6 +804,7 @@ def restore_trash_item(db, user_id: int, trash_id: int, base_version: str | None
                 if ti_copy.get("packing_user_id") and not db.execute("SELECT 1 FROM users WHERE id=?", (ti_copy["packing_user_id"],)).fetchone():
                     ti_copy["packing_user_id"] = None
                 item_map[ti["id"]] = _insert_row(db, "trip_items", ti_copy, keep_id=_id_available(db, "trip_items", ti_copy.get("id")))
+            _restore_trip_receipts(db, new_pid, item_map, payload)
             for todo in payload.get("trip_todos", []):
                 _insert_row(db, "trip_todos", {**todo, "project_id": new_pid},
                             keep_id=_id_available(db, "trip_todos", todo["id"]))
@@ -585,9 +814,7 @@ def restore_trash_item(db, user_id: int, trash_id: int, base_version: str | None
                 te_copy["project_id"] = new_pid
                 if te_copy.get("user_id") and not db.execute("SELECT 1 FROM users WHERE id=?", (te_copy["user_id"],)).fetchone():
                     te_copy["user_id"] = user_id
-                expense_map[te["id"]] = _insert_row(
-                    db, "trip_expenses", te_copy, keep_id=_id_available(db, "trip_expenses", te_copy.get("id")),
-                )
+                expense_map[te["id"]] = _restore_money_row(db, "trip_expenses", te_copy)
             if payload.get("trip_ledger"):
                 _restore_ledger(db, user_id, payload["trip_ledger"], pid=new_pid, expense_map=expense_map)
             user_row = db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
@@ -631,6 +858,7 @@ def restore_trash_item(db, user_id: int, trash_id: int, base_version: str | None
         t["updated_at"] = now
         new_tid = int(_insert_row(db, "tasks", t, keep_id=_id_available(db, "tasks", t.get("id"))))
         restored_id = new_tid
+        _restore_task_time_links(db, t, new_tid, payload.get("time_links") or {})
         for st in payload.get("subtasks") or []:
             st_copy = dict(st)
             st_copy["task_id"] = str(new_tid)
@@ -646,12 +874,14 @@ def restore_trash_item(db, user_id: int, trash_id: int, base_version: str | None
 
     elif kind == "trip_item":
         ti = dict(payload.get("trip_item") or {})
+        destination["project_id"] = ti.get("project_id")
         restored_id = restore_trip_item(db, user_id, ti, original_date=payload.get("departure_date"),
-                                        document_links=payload.get("_document_links", []))
+                                        document_links=payload.get("_document_links", []), reminders=payload.get("_reminders"))
 
     elif kind == "trip_expense":
         te = dict(payload.get("trip_expense") or {})
         pid = te.get("project_id")
+        destination["project_id"] = pid
         if not db.execute("SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role IN ('owner','editor')",
                           (pid, user_id)).fetchone():
             raise ValueError("parent trip is no longer writable")
@@ -661,15 +891,19 @@ def restore_trash_item(db, user_id: int, trash_id: int, base_version: str | None
             if (not ledger.can_write(book) or book["project_id"] != pid
                     or payload["base_currency"] != book["base_currency"]):
                 raise ValueError("The linked trip ledger is missing or its currency changed.")
-        restored_id = int(_insert_row(db, "trip_expenses", te, keep_id=_id_available(db, "trip_expenses", te.get("id"))))
+            if user_id not in (book["owner_id"], linked.get("created_by_user_id")):
+                raise ValueError("only the owner or creator can restore this entry")
+            te["beneficiaries_json"] = linked["beneficiaries_json"]
+        restored_id = _restore_money_row(db, "trip_expenses", te)
         if linked:
             linked["source_trip_expense_id"] = restored_id
-            _insert_row(db, "ledger_entries", linked, keep_id=_id_available(db, "ledger_entries", linked["id"]))
+            _restore_money_row(db, "ledger_entries", linked)
         ledger.ensure_trip_ledger(db, pid, user_id)
 
     elif kind == "trip_document":
         td = dict(payload.get("trip_document") or {})
         pid = td.get("project_id")
+        destination["project_id"] = pid
         _require_project_write(db, pid, user_id)
         if td.get("visibility") == "private" and td.get("uploader_user_id") != user_id:
             raise ValueError("private attachment belongs to a different user")
@@ -684,18 +918,26 @@ def restore_trash_item(db, user_id: int, trash_id: int, base_version: str | None
     elif kind == "trip_todo":
         tt = dict(payload.get("trip_todo") or {})
         pid = tt.get("project_id")
+        destination["project_id"] = pid
         _require_project_write(db, pid, user_id)
         tt["updated_at"] = now
         restored_id = _insert_row(db, "trip_todos", tt, keep_id=_id_available(db, "trip_todos", tt.get("id")))
 
     elif kind == "schedule_block":
         blk = dict(payload.get("block") or {})
+        destination["date"] = blk.get("date")
         blk["user_id"] = user_id
-        if blk.get("task_id") and not db.execute("SELECT 1 FROM tasks WHERE id=?", (blk["task_id"],)).fetchone():
-            blk["task_id"] = None
-        if blk.get("subscription_id") and not db.execute("SELECT 1 FROM ics_subscriptions WHERE id=?", (blk["subscription_id"],)).fetchone():
+        if blk.get("task_id"):
+            task = db.execute("SELECT owner_id,project_id FROM tasks WHERE id=?", (blk["task_id"],)).fetchone()
+            if not task or user_id not in _task_grants(db, task):
+                blk["task_id"] = None
+                blk["task_detached"] = 1
+        if blk.get("subscription_id") and not db.execute(
+            "SELECT 1 FROM ics_subscriptions WHERE id=? AND user_id=?", (blk["subscription_id"], user_id)
+        ).fetchone():
             blk["subscription_id"] = None
         restored_id = _insert_row(db, "schedule_blocks", blk, keep_id=_id_available(db, "schedule_blocks", blk.get("id")))
+        schedule.recompute_conflicts(db, user_id, blk["date"])
 
     elif kind == "ics_subscription":
         sub = dict(payload.get("subscription") or {})
@@ -707,6 +949,8 @@ def restore_trash_item(db, user_id: int, trash_id: int, base_version: str | None
             b_copy["user_id"] = user_id
             b_copy["subscription_id"] = new_sid
             _insert_row(db, "schedule_blocks", b_copy, keep_id=_id_available(db, "schedule_blocks", b_copy.get("id")))
+        for day in {b["date"] for b in payload.get("blocks", [])}:
+            schedule.recompute_conflicts(db, user_id, day)
 
     elif kind == "ledger":
         restored_id = _restore_ledger(db, user_id, payload)
@@ -714,15 +958,16 @@ def restore_trash_item(db, user_id: int, trash_id: int, base_version: str | None
     elif kind == "ledger_entry":
         e = dict(payload.get("entry") or {})
         lid = e.get("ledger_id")
+        destination["ledger_id"] = lid
         book = ledger.member_book(db, lid, user_id)
         if not book:
             raise ValueError("parent ledger no longer exists")
-        if e.get("created_by_user_id") and not db.execute("SELECT 1 FROM users WHERE id=?", (e["created_by_user_id"],)).fetchone():
-            e["created_by_user_id"] = user_id
         if not ledger.can_write(book):
             raise ValueError("ledger is no longer writable")
         if book["owner_id"] != user_id and e.get("created_by_user_id") != user_id:
             raise ValueError("only the owner or creator can restore this entry")
+        if e.get("created_by_user_id") and not db.execute("SELECT 1 FROM users WHERE id=?", (e["created_by_user_id"],)).fetchone():
+            e["created_by_user_id"] = None
         if payload.get("base_currency") and book["base_currency"] != payload["base_currency"]:
             raise ValueError("The ledger currency changed after this entry was deleted.")
         if ledger.debt.is_debt(book):
@@ -732,6 +977,12 @@ def restore_trash_item(db, user_id: int, trash_id: int, base_version: str | None
             if len(parties) != 2 or parties != payload.get("parties"):
                 raise ValueError("The original debt participants must still belong to the ledger.")
             ledger.debt.check_change(db, lid, adding=e)
+        elif e["entry_type"] == "settlement":
+            # Manual transfers need not match a suggestion. Allow an untouched
+            # transfer back, but don't settle a balance already paid elsewhere.
+            required = payload.get("settlement_capacity", ledger.debt.cents(e["amount_base"]))
+            if settlement_capacity(db, book, e) < required:
+                raise ValueError("settlement changed, check the latest balances")
         if e.get("refund_of"):
             remaining = db.execute(
                 "SELECT amount + COALESCE((SELECT SUM(amount) FROM ledger_entries WHERE refund_of=o.id),0),o.edit_revision "
@@ -742,8 +993,21 @@ def restore_trash_item(db, user_id: int, trash_id: int, base_version: str | None
                     or remaining["edit_revision"] != payload.get("refund_parent_revision", 0)):
                 raise ValueError("The original expense is missing or its refundable balance changed.")
         if book["project_id"] and e.get("source_trip_expense_id"):
-            e["source_trip_expense_id"] = None
-        restored_id = _insert_row(db, "ledger_entries", e, keep_id=_id_available(db, "ledger_entries", e.get("id")))
+            # Older snapshots stored the trip row ID but not the row itself.
+            mirror = dict(payload.get("trip_expense") or {
+                "id": e["source_trip_expense_id"], "project_id": book["project_id"],
+                "user_id": e.get("created_by_user_id"), "created_at": e["created_at"],
+                "payer": e["payer_key"], "amount": e["amount"], "currency": e["currency"],
+                "category": e["category"], "title_zh": e["title_zh"], "title_en": e["title_en"],
+            })
+            if mirror["project_id"] != book["project_id"] or mirror["id"] != e["source_trip_expense_id"]:
+                raise ValueError("The linked trip changed.")
+            if mirror.get("user_id") and not db.execute("SELECT 1 FROM users WHERE id=?", (mirror["user_id"],)).fetchone():
+                mirror["user_id"] = None
+            _restore_money_row(db, "trip_expenses", mirror)
+        restored_id = _restore_money_row(db, "ledger_entries", e)
+        if e.get("refund_of"):
+            reconcile_refund_credits(db, lid, e["refund_of"])
         new_entry = db.execute("SELECT * FROM ledger_entries WHERE id=?", (restored_id,)).fetchone()
         ledger.sync_ledger_entry_to_trip_expense(db, book, new_entry, e.get("created_by_user_id"))
 
@@ -803,7 +1067,19 @@ def restore_trash_item(db, user_id: int, trash_id: int, base_version: str | None
 
     elif kind == "triage_item":
         ti = dict(payload.get("triage_item") or {})
+        if ti.get("kind") == "friend_request":
+            raise ValueError("Friend request already resolved.")
         tid = ti.get("id")
+        if ti.get("kind") == "trip_watch":
+            from . import trip_watch
+            if not trip_watch.restorable_notice(db, user_id, tid):
+                raise ValueError("The original connection warning is no longer current.")
+        if ti.get("kind") == "delegated_schedule":
+            if db.execute("SELECT 1 FROM meeting_receipts WHERE triage_id=? AND reply='withdrawn'", (tid,)).fetchone():
+                raise ValueError("The meeting proposal was withdrawn.")
+            # An approval held in another tab before undo cannot answer the restored card.
+            db.execute("UPDATE meeting_receipts SET reply='',request_change=0,decision_ref=? WHERE triage_id=?",
+                       (secrets.token_hex(16), tid))
         wake_at = ti.get("wake_at") if ti.get("status") == "snoozed" else None
         ti["status"] = "snoozed" if wake_at and wake_at > time.time() else "pending"
         ti["wake_at"] = wake_at if ti["status"] == "snoozed" else None
@@ -828,5 +1104,5 @@ def restore_trash_item(db, user_id: int, trash_id: int, base_version: str | None
 
     if not blocked:
         db.execute("DELETE FROM trash_items WHERE id=? AND user_id=?", (trash_id, user_id))
-    return {"ok": True, "cabin": cabin, "entity_kind": kind, "restored_id": restored_id,
+    return {"ok": True, "cabin": cabin, "entity_kind": kind, "restored_id": restored_id, **destination,
             **({"remaining_attachments": len(blocked)} if blocked else {})}

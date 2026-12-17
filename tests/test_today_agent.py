@@ -10,6 +10,21 @@ from server import agent_brain, db, llm, schedule
 from test_orbit_api import app, owner  # noqa: F401
 
 
+def test_chat_clock_is_local_even_for_a_different_query_day(owner, monkeypatch):
+    uid = owner.get("/api/state").json()["user"]["id"]
+
+    def late_evening(tz):
+        assert tz == "Asia/Tokyo"
+        return {"date": "2026-12-31", "local_time": "23:58"}
+
+    monkeypatch.setattr(agent_brain.timezones, "tz_snapshot", late_evening)
+    with db.get_db() as conn:
+        conn.execute("UPDATE users SET home_timezone='Asia/Tokyo' WHERE id=?", (uid,))
+        context = agent_brain.build_user_context(conn, uid, "zh", "navi", "明天的待办有哪些")
+    assert (context["today"], context["local_time"], context["timezone"]) == ("2026-12-31", "23:58", "Asia/Tokyo")
+    assert context["query_date"] == "2027-01-01"
+
+
 def test_today_is_independent_and_snooze_reversible(owner):
     state = owner.get("/api/state").json()
     alt = owner.get("/api/state?schedule_date=2034-08-11").json()
@@ -109,6 +124,9 @@ def test_temporary_rules_reflow_and_capacity(owner):
     day = tuesday.isoformat()
     owner.post("/api/memories", {"content": "下周二 12:00-13:00 不排会"})
     with db.get_db() as conn:
+        # Next Tuesday can also be the first travel day of the demo trip.
+        # Keep this test specific to the temporary rule and the two meetings.
+        conn.execute("UPDATE projects SET status='cancelled' WHERE owner_id=? AND slug='kyoto-winter'", (uid,))
         assert (720, 780) in schedule.memory_blocked_windows(conn, uid, day)
         assert (720, 780) not in schedule.memory_blocked_windows(conn, uid, (tuesday + timedelta(days=7)).isoformat())
     owner.post("/api/schedule/blocks", {"date": day, "start": "11:30", "end": "12:00", "title": "午间"})

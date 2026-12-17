@@ -19,7 +19,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable
 
-from . import trip_changes
+from . import trip_changes, trip_status
 
 from . import agent_brain, chat_vouchers, config, ops, timezones, travel, trip_document_links as links
 from .security import hash_password, verify_password
@@ -409,8 +409,14 @@ def infer_doc_kind(filename: str, text: str = "", drafts: list[dict] | None = No
         first_kind = (drafts[0].get("kind") or "").lower()
         if first_kind == "stay":
             return "hotel"
-        if first_kind == "transit":
-            if re.search(r"新干线|高铁|动车|铁路|火车|shinkansen|\bjr\b|train|rail", hay):
+        if first_kind in ("transit", "train", "rail", "flight"):
+            modes = {trip_status.is_rail(d) for d in drafts if d.get("kind") in ("transit", "train", "rail", "flight")}
+            if len(modes) > 1:
+                return "ticket"
+            if True in modes:
+                return "train"
+            # A mention of the onward train in a flight receipt does not change the booked leg.
+            if not (drafts[0].get("badge") or drafts[0].get("origin_code")) and travel.is_rail_transit(hay):
                 return "train"
             return "flight"
     if re.search(r"签证|visa|passport|护照", hay):
@@ -419,7 +425,7 @@ def infer_doc_kind(filename: str, text: str = "", drafts: list[dict] | None = No
         return "insurance"
     if re.search(r"酒店|住宿|民宿|旅馆|入住|hotel|resort|inn|agoda|booking\.com|airbnb|check-in", hay):
         return "hotel"
-    if re.search(r"新干线|高铁|动车|火车|铁路|shinkansen|\bjr\b|train|rail", hay):
+    if travel.is_rail_transit(hay) or re.search(r"新干线|高铁|动车|火车|铁路|shinkansen|\bjr\b|train|rail", hay):
         return "train"
     if re.search(r"航班|机票|登机|航空|航站楼|flight|boarding|airline|airways|itinerary|e-ticket|\b[a-z]{2}\d{3,4}\b", hay):
         return "flight"
@@ -581,12 +587,25 @@ def archive_chat_original(db, project_id, att, raw, extracted, uploader_name, *,
     return doc
 
 
-def read_vault_document_bytes(doc_row) -> tuple[bytes, Path]:
+def _vault_document_path(doc_row) -> Path:
     rel = (doc_row["local_rel_path"] or "").strip()
     base = config.data_dir().resolve()
     target = (base / rel).resolve()
     if base not in target.parents or not target.is_file():
         raise FileNotFoundError("trip document file missing on disk")
+    return target
+
+
+def vault_document_available(doc_row) -> bool:
+    """A database-only restore may lack file bytes. Avoid reading the entire file on a receipt check."""
+    try:
+        return _vault_document_path(doc_row).stat().st_size == doc_row["byte_size"]
+    except (OSError, RuntimeError):
+        return False
+
+
+def read_vault_document_bytes(doc_row) -> tuple[bytes, Path]:
+    target = _vault_document_path(doc_row)
     return target.read_bytes(), target
 
 
@@ -800,10 +819,20 @@ def _obtain_gdrive_access_token(opener, auth_mode: str, creds: dict[str, str]) -
     return tok
 
 
-def sync_doc_to_gdrive(db, owner_uid: int, doc_row) -> dict[str, Any]:
+def gdrive_config_version(row):
+    # Exclude transfer status: another document syncing isn't a change of destination.
+    if not row:
+        return ""
+    return trip_changes.version(row["auth_mode"], row["credentials_json"], row["folder_id"],
+                                row["folder_name"], row["auto_sync"])
+
+
+def sync_doc_to_gdrive(db, owner_uid: int, doc_row, *, expected_config_version=None) -> dict[str, Any]:
     cfg_row = db.execute("SELECT * FROM user_gdrive_configs WHERE user_id=?", (owner_uid,)).fetchone()
     if not cfg_row:
         raise RuntimeError("Google Drive not configured")
+    if expected_config_version is not None and gdrive_config_version(cfg_row) != expected_config_version:
+        raise RuntimeError("Google Drive configuration changed")
     creds = json.loads(cfg_row["credentials_json"] or "{}")
     raw_bytes, _ = read_vault_document_bytes(doc_row)
     opener = _gdrive_opener(db)
@@ -831,6 +860,17 @@ def sync_doc_to_gdrive(db, owner_uid: int, doc_row) -> dict[str, Any]:
             },
             method="POST",
         )
+        # Token refresh can outlive both a visibility change and a destination
+        # change. Check again immediately before sending the original.
+        latest = db.execute(
+            "SELECT visibility, gdrive_file_id FROM trip_documents WHERE id=? AND project_id=?",
+            (doc_row["id"], doc_row["project_id"]),
+        ).fetchone()
+        target = db.execute("SELECT * FROM user_gdrive_configs WHERE user_id=?", (owner_uid,)).fetchone()
+        if not latest or latest["visibility"] != "shared" or latest["gdrive_file_id"]:
+            raise RuntimeError("Document no longer pending")
+        if gdrive_config_version(target) != gdrive_config_version(cfg_row):
+            raise RuntimeError("Google Drive configuration changed")
         with opener.open(req, timeout=35.0) as resp:
             uploaded = json.loads(resp.read(65536).decode("utf-8"))
         file_id = str(uploaded.get("id") or "").strip()
@@ -846,6 +886,8 @@ def sync_doc_to_gdrive(db, owner_uid: int, doc_row) -> dict[str, Any]:
             (now, owner_uid),
         )
         updated = db.execute("SELECT * FROM trip_documents WHERE id=?", (doc_row["id"],)).fetchone()
+        if not updated:
+            raise RuntimeError("Document no longer available")
         return serialize_document(updated, db=db)
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, RuntimeError, OSError, ValueError) as exc:
         err_msg = str(exc)[:200]
@@ -981,13 +1023,13 @@ def recoverable_trip_attachments(db, pid, uid):
         "AND json_extract(t.payload_json,'$.trip_document.sha256')=a.sha256) "
         "ORDER BY a.created_at DESC,a.id LIMIT 200", (uid, pid, pid, pid),
     )
-    items = db.execute("SELECT id,kind,code_badge,title_zh,title_en FROM trip_items WHERE project_id=?", (pid,)).fetchall()
+    items = db.execute("SELECT id,kind,code_badge,title_zh,title_en,meta_zh FROM trip_items WHERE project_id=?", (pid,)).fetchall()
     stays = {label.strip().casefold() for item in items if item["kind"] == "stay"
              for label in (item["title_zh"], item["title_en"]) if label and len(label.strip()) >= 4}
     item_ids = {r["id"] for r in items}
     flight_numbers = set()
     for item in items:
-        if item["kind"] == "transit":
+        if item["kind"] == "transit" and not trip_status.is_rail(item):
             flight_numbers.update(_flight_numbers(item["code_badge"]))
     matches, replies = {}, {}
     default_visibility = document_visibility(db, uid)
@@ -1165,7 +1207,7 @@ def update_coop_settings(
 ) -> dict[str, Any]:
     ensure_coop_token(db, project_id)
     cur = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
-    next_tok = secrets.token_urlsafe(16) if rotate_token else cur["coop_token"]
+    next_tok = secrets.token_urlsafe(16) if rotate_token or (cur["coop_enabled"] and enabled is False) else cur["coop_token"]
     next_en = int(enabled) if enabled is not None else int(cur["coop_enabled"] or 0)
     next_wr = int(allow_write) if allow_write is not None else int(cur["coop_allow_write"] if cur["coop_allow_write"] is not None else 1)
     next_v = int(include_vault) if include_vault is not None else int(cur["coop_include_vault"] if cur["coop_include_vault"] is not None else 1)
@@ -1201,16 +1243,19 @@ def build_public_trip_coop_payload(db, project_row, token: str) -> dict[str, Any
             "kind": r["kind"],
             "start": r["start_time"] or "",
             "end": r["end_time"] or "",
-            "origin_tz": r["origin_tz"] or "",
-            "dest_tz": r["dest_tz"] or project_row["timezone"],
+            "origin_tz": origin_tz,
+            "dest_tz": dest_tz,
             "day_offset": int(r["day_offset"] or 0),
             "badge": r["code_badge"] or "",
             "title": {"zh": r["title_zh"], "en": r["title_en"]},
             "meta": {"zh": r["meta_zh"] or "", "en": r["meta_en"] or ""},
             "who": r["assignee"] or "",
+            **({"transport_mode": "rail"} if r["kind"] == "transit" and trip_status.is_rail(r) else {}),
             "travelers": travel.parse_travelers_json(r["travelers_json"] if "travelers_json" in r.keys() else "[]"),
         }
         for r in items_rows
+        for origin_tz, dest_tz in [trip_status.transit_zones(r) if r["kind"] == "transit"
+                                   else (r["origin_tz"] or "", r["dest_tz"] or project_row["timezone"])]
     ]
     members = [
         {"username": r["username"], "display_name": r["display_name"], "role": r["role"]}

@@ -1,17 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { useGuestRefresh } from "../useGuestRefresh";
 import { CalendarDays, ChevronLeft, ChevronRight, Lock, MapPin, Send, ShieldCheck } from "lucide-react";
-import { api, ApiError } from "../api";
-import { liveTzSnap, tzCity, useNowTick } from "../time";
+import { api, ApiError, newUploadId } from "../api";
+import { clockIn, dateIn, liveTzSnap, ianaCity, useNowTick, wallTimeSeconds } from "../time";
 import type { Bi, Locale, SharedScheduleData, Theme } from "../types";
 import { Empty, Seg, Select, TzDot } from "../ui";
 import { CheckIcon, GlobeIcon, MoonIcon, OrbitMark, SunIcon } from "./Icons";
+import { SharedCalendarTime, shiftDate } from "./SharedCalendarTime";
 import "../styles/week-focus.css";
-
-function shiftDate(iso: string, delta: number): string {
-  const d = new Date(`${iso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + delta);
-  return d.toISOString().slice(0, 10);
-}
+import "./GuestPortalView.css";
 
 const ESTIMATE_OPTIONS = [
   { value: "15", label: "15 min" },
@@ -38,10 +35,12 @@ export function GuestPortalView({
   toggleTheme: () => void;
 }) {
   const [passcode, setPasscode] = useState("");
-  const [activeCode, setActiveCode] = useState("");
+  const activeCode = useRef("");
+  const { attempt, retry } = useGuestRefresh();
   const [lockedHost, setLockedHost] = useState<string | null>(null);
   const [data, setData] = useState<SharedScheduleData | null>(null);
   const [unavailable, setUnavailable] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
   const [codeError, setCodeError] = useState("");
   const [guestTz, setGuestTz] = useState("");
   const [weekStart, setWeekStart] = useState("");
@@ -60,58 +59,120 @@ export function GuestPortalView({
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const [submitErr, setSubmitErr] = useState("");
+  const [selected, setSelected] = useState<{ day: string; start: string; end: string; tz: string } | null>(null);
+  const operation = useRef<{ key: string; id: string } | null>(null);
+  const proposal = useRef<HTMLHeadingElement>(null);
+  const week = useRef<HTMLDivElement>(null);
+  const returnToForm = useRef(false);
   const nowMs = useNowTick();
   const hostTz = data ? liveTzSnap(data.host.timezone, nowMs) : null;
 
   const bi = (v: Bi) => v[locale] || v[locale === "zh" ? "en" : "zh"];
 
-  const loadPortal = useCallback(async (codeToUse: string, tzOverride: string, startOverride: string) => {
-    const params = new URLSearchParams();
-    if (tzOverride) params.set("guest_tz", tzOverride);
-    if (startOverride) params.set("start_date", startOverride);
-    const qs = params.toString() ? `?${params.toString()}` : "";
-    const headers = codeToUse ? { "X-Orbit-Portal-Code": codeToUse } : undefined;
-    try {
-      const res = await api<SharedScheduleData>(`/api/public/portal/${encodeURIComponent(token)}${qs}`, "GET", undefined, headers);
-      setUnavailable(false);
-      setCodeError("");
-      if (res.locked) {
-        setLockedHost(res.host_name || "Orbit");
-        setData(null);
-      } else {
-        setLockedHost(null);
-        setData(res);
-        setDateVal((prev) => prev || res.host.timezone.date || res.start_date);
-      }
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 401) {
-        setCodeError("portalInvalidCode");
-      } else if (e instanceof ApiError && e.status === 429) {
-        setCodeError("actionFailed");
-      } else {
-        setUnavailable(true);
-        setData(null);
-        setLockedHost(null);
-      }
+  const viewerCity = data ? ianaCity(data.viewer_tz, locale) : "";
+  const hostCity = data ? ianaCity(data.host.timezone.tz, locale) : "";
+  const selectedSlot = data && selected && selected.tz === data.host.timezone.tz && data.permissions.allow_view_schedule
+    ? data.days.find(d => d.date === selected.day)?.free_slots.find(sl => sl.start === selected.start && sl.end === selected.end)
+    : undefined;
+  const expired = Boolean(selected && !selectedSlot && kind === "schedule");
+  const invalid = expired || submitErr === "portalSlotGone";
+
+  function reveal(anchor: HTMLElement | null) {
+    anchor?.focus({ preventScroll: true });
+    anchor?.scrollIntoView({ block: "start" });
+  }
+
+  function manual() {
+    setSelected(null);
+    setSubmitErr("");
+  }
+
+  function changeZone(next: string) {
+    if (!data || next === data.viewer_tz || busy) return;
+    const from = wallTimeSeconds(dateVal + "T" + startVal, data.viewer_tz);
+    const to = wallTimeSeconds(dateVal + "T" + endVal, data.viewer_tz);
+    if (from !== null && to !== null && from < to && dateIn(from * 1000, next) === dateIn(to * 1000, next)
+        && clockIn(from * 1000, next) < clockIn(to * 1000, next)) {
+      setDateVal(dateIn(from * 1000, next));
+      setStartVal(clockIn(from * 1000, next));
+      setEndVal(clockIn(to * 1000, next));
+    } else {
+      setStartVal("");
+      setEndVal("");
+      setSubmitErr("proposeTimeWindow");
     }
+    setGuestTz(next);
+  }
+
+  function changeWeek(day: string) {
+    if (!data || busy || day === weekStart) return;
+    if (selected) {
+      manual();
+      setStartVal("");
+      setEndVal("");
+    }
+    setWeekStart(day);
+  }
+
+  useLayoutEffect(() => {
+    if (data && returnToForm.current && proposal.current) {
+      returnToForm.current = false;
+      reveal(proposal.current);
+    }
+  });
+
+  useLayoutEffect(() => {
+    activeCode.current = "";
+    setPasscode("");
   }, [token]);
 
-  useEffect(() => {
-    if (!token) {
-      setUnavailable(true);
-      return;
-    }
-    void loadPortal(activeCode, guestTz, weekStart);
-  }, [token, activeCode, guestTz, weekStart, loadPortal]);
+  useLayoutEffect(() => {
+    let active = true;
+    setData(null);
+    setLockedHost(null);
+    setUnavailable(!token);
+    setReadFailed(false);
+    setCodeError("");
+    if (!token) return;
+    const params = new URLSearchParams();
+    if (guestTz) params.set("guest_tz", guestTz);
+    if (weekStart) params.set("start_date", weekStart);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    const headers = activeCode.current ? { "X-Orbit-Portal-Code": activeCode.current } : undefined;
+    api<SharedScheduleData>(`/api/public/portal/${encodeURIComponent(token)}${qs}`, "GET", undefined, headers)
+      .then(res => {
+        if (!active) return;
+        if (res.locked) {
+          activeCode.current = "";
+          setLockedHost(res.host_name || "Orbit");
+        } else {
+          setData(res);
+          setDateVal((prev) => prev || res.host.timezone.date || res.start_date);
+        }
+      })
+      .catch(err => {
+        if (!active) return;
+        if (err instanceof ApiError && [401, 429].includes(err.status)) {
+          activeCode.current = "";
+          setLockedHost("Orbit");
+          setCodeError(err.status === 401 ? "portalInvalidCode" : "actionFailed");
+        } else {
+          if (err instanceof ApiError && [403, 404, 410].includes(err.status)) setUnavailable(true);
+          else setReadFailed(true);
+        }
+      });
+    return () => { active = false; };
+  }, [token, guestTz, weekStart, attempt]);
 
   async function submitProposal() {
-    if (!data || !proposerName.trim() || !title.trim()) return;
-    if (kind === "schedule" && (!dateVal || !startVal || !endVal)) return;
+    if (busy || !data?.permissions.allow_propose || !proposerName.trim() || !title.trim()) return;
+    if (kind === "schedule" && (invalid || !dateVal || !startVal || !endVal)) return;
     setBusy(true);
     setSubmitErr("");
     try {
-      const headers = activeCode ? { "X-Orbit-Portal-Code": activeCode } : undefined;
-      await api(`/api/public/portal/${encodeURIComponent(token)}/propose`, "POST", {
+      const headers = activeCode.current ? { "X-Orbit-Portal-Code": activeCode.current } : undefined;
+      const body = {
+        require_free: kind === "schedule" && !!selected,
         kind,
         title: title.trim(),
         proposer_name: proposerName.trim(),
@@ -119,16 +180,31 @@ export function GuestPortalView({
         date: kind === "schedule" ? dateVal : "",
         start: kind === "schedule" ? startVal : "",
         end: kind === "schedule" ? endVal : "",
-        proposer_tz: kind === "schedule" ? (guestTz || data.viewer_tz) : "",
+        proposer_tz: kind === "schedule" ? data.viewer_tz : "",
         priority,
         due_date: kind === "task" ? dueDate : "",
         estimate_min: Number(estimateMin) || 30,
+      };
+      const key = JSON.stringify(body);
+      if (operation.current?.key !== key) operation.current = { key, id: newUploadId() };
+      await api(`/api/public/portal/${encodeURIComponent(token)}/propose`, "POST", {
+        ...body, request_id: operation.current.id,
       }, headers);
+      operation.current = null;
+      returnToForm.current = true;
       setSent(true);
       setTitle("");
       setNote("");
-    } catch {
-      setSubmitErr("actionFailed");
+    } catch (err) {
+      returnToForm.current = true;
+      if (err instanceof ApiError && err.message === "slot_changed") {
+        setSubmitErr("portalSlotGone");
+        retry();
+      } else {
+        setSubmitErr(err instanceof ApiError && err.message === "proposal-time-window" ? "proposeTimeWindow"
+          : !(err instanceof ApiError) || err.status >= 500 ? "portalRetrySend" : "actionFailed");
+      }
+      if (err instanceof ApiError && [401, 403, 404, 410].includes(err.status)) retry();
     } finally {
       setBusy(false);
     }
@@ -150,14 +226,17 @@ export function GuestPortalView({
       </header>
 
       <main className="portal-main stack-lg">
-        {unavailable && (
+        {(unavailable || readFailed) && (
           <section className="card pad stack">
-            <h1>{t("portalUnavailable")}</h1>
-            <div><a className="btn" href="/">{t("backToOrbit")}</a></div>
+            <h1 role="alert">{t(readFailed ? "portalReadFailed" : "portalUnavailable")}</h1>
+            <div className="row-gap wrap">
+              <button className="btn" type="button" onClick={retry}>{t("entryRefresh")}</button>
+              <a className="btn" href="/">{t("backToOrbit")}</a>
+            </div>
           </section>
         )}
 
-        {!unavailable && !data && !lockedHost && (
+        {!unavailable && !readFailed && !data && !lockedHost && (
           <section className="card pad" role="status">{t("portalLoading")}</section>
         )}
 
@@ -174,7 +253,9 @@ export function GuestPortalView({
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!passcode.trim()) return;
-                setActiveCode(passcode.trim());
+                activeCode.current = passcode.trim();
+                setPasscode("");
+                retry();
               }}
             >
               <input
@@ -201,7 +282,7 @@ export function GuestPortalView({
                 <div className="row-gap wrap">
                   {hostTz && (
                     <span className="badge tnum">
-                      <TzDot state={hostTz.state} /> {tzCity(hostTz, locale)} · {hostTz.local_time} · {hostTz.offset}
+                      <TzDot state={hostTz.state} /> {hostCity} · {hostTz.local_time} · {hostTz.offset}
                     </span>
                   )}
                   {data.permissions.allow_view_schedule && (
@@ -249,12 +330,12 @@ export function GuestPortalView({
             {data.permissions.allow_view_schedule ? (
               <section className="card pad stack">
                 <div className="row-gap wrap">
-                  <div className="row-gap wrap grow">
-                    <button type="button" className="btn sm ghost" aria-label={t("previousWeek")} onClick={() => setWeekStart(shiftDate(data.start_date, -7))}>
+                  <div className="row-gap wrap grow portal-weeks" ref={week} tabIndex={-1}>
+                    <button type="button" className="btn sm ghost" disabled={busy} aria-label={t("previousWeek")} onClick={() => changeWeek(shiftDate(data.start_date, -7))}>
                       <ChevronLeft size={15} strokeWidth={1.65} />
                     </button>
-                    <button type="button" className="btn sm" onClick={() => setWeekStart("")}>{t("thisWeek")}</button>
-                    <button type="button" className="btn sm ghost" aria-label={t("nextWeek")} onClick={() => setWeekStart(shiftDate(data.start_date, 7))}>
+                    <button type="button" className="btn sm" disabled={busy} onClick={() => changeWeek("")}>{t("thisWeek")}</button>
+                    <button type="button" className="btn sm ghost" aria-label={t("nextWeek")} disabled={busy} onClick={() => changeWeek(shiftDate(data.start_date, 7))}>
                       <ChevronRight size={15} strokeWidth={1.65} />
                     </button>
                   </div>
@@ -265,13 +346,17 @@ export function GuestPortalView({
                         variant="inline"
                         ariaLabel={t("guestYourTz")}
                         value={guestTz || data.viewer_tz}
-                        onChange={setGuestTz}
-                        options={data.catalog.map((c) => ({ value: c.tz, label: `${c.city} · ${c.offset}` }))}
+                        disabled={busy}
+                        onChange={changeZone}
+                        options={data.catalog.map((c) => ({ value: c.tz, label: `${ianaCity(c.tz, locale)} (${c.city}) · ${c.offset}` }))}
                       />
                     </div>
                   )}
                 </div>
 
+                {data.viewer_tz !== data.host.timezone.tz && (
+                  <p className="small muted">{t("portalWeekZones", { host: hostCity, viewer: viewerCity })}</p>
+                )}
                 <div className="shared-week-grid">
                   {data.days.map((day) => {
                     const dt = new Date(`${day.date}T00:00:00Z`);
@@ -285,10 +370,10 @@ export function GuestPortalView({
                           <ul className="shared-blocks">
                             {day.blocks.map((blk) => (
                               <li key={blk.id} className="shared-block" data-kind={blk.kind}>
-                                <span className="tnum">{blk.viewer_start}–{blk.viewer_end} {data.viewer_city}</span>
+                                <SharedCalendarTime date={day.date} slot={blk} city={viewerCity} />
                                 <strong>{bi(blk.title)}</strong>
                                 {data.viewer_tz !== data.host.timezone.tz && (
-                                  <small className="tnum muted">{blk.start}–{blk.end} {data.host.timezone.city}</small>
+                                  <small className="tnum muted">{blk.start}–{blk.end} {hostCity}</small>
                                 )}
                               </li>
                             ))}
@@ -298,22 +383,27 @@ export function GuestPortalView({
                         )}
                         {data.permissions.allow_propose && day.free_slots.length > 0 && (
                           <div className="shared-free-wrap">
-                            <span className="muted small">{t("peerFreeSlots")}</span>
+                            <span className="muted small">{t("portalOpenSlots")}</span>
                             <div className="chips">
                               {day.free_slots.slice(0, 3).map((sl) => (
                                 <button
                                   key={sl.start}
                                   type="button"
                                   className="chip pick tnum"
+                                  aria-pressed={kind === "schedule" && !sent && selectedSlot === sl}
+                                  disabled={busy}
                                   onClick={() => {
+                                    returnToForm.current = true;
+                                    setSelected({ day: day.date, start: sl.start, end: sl.end, tz: data.host.timezone.tz });
                                     setKind("schedule");
-                                    setDateVal(day.date);
+                                    setDateVal(shiftDate(day.date, sl.day_delta));
                                     setStartVal(sl.viewer_start);
                                     setEndVal(sl.viewer_end);
+                                    setSubmitErr("");
                                     setSent(false);
                                   }}
                                 >
-                                  {sl.viewer_start}–{sl.viewer_end}
+                                  <SharedCalendarTime date={day.date} slot={sl} />
                                 </button>
                               ))}
                             </div>
@@ -331,21 +421,25 @@ export function GuestPortalView({
             {data.permissions.allow_propose && (
               <section className="card pad stack">
                 <div className="row-gap wrap">
-                  <h2 className="grow">{t("proposeSectionTitle", { name: data.host.display_name })}</h2>
+                  <h2 className="grow portal-proposal" ref={proposal} tabIndex={-1}>{t("proposeSectionTitle", { name: data.host.display_name })}</h2>
                   <Seg
                     value={kind}
                     label={t("proposeSectionTitle", { name: data.host.display_name })}
-                    onChange={(next) => { setKind(next); setSent(false); }}
+                    onChange={(next) => { if (!busy) { setKind(next); setSent(false); setSubmitErr(""); } }}
                     options={[
                       { id: "schedule", label: t("proposeKindSchedule") },
                       { id: "task", label: t("proposeKindTask") },
                     ]}
                   />
                 </div>
-                {submitErr && <div className="notice warn" role="status">{t(submitErr)}</div>}
+                {!sent && (invalid || submitErr) && <div className="notice warn row-gap wrap" role="alert">
+                  <span className="grow">{t(invalid ? "portalSlotGone" : submitErr)}</span>
+                  {invalid && data.permissions.allow_view_schedule && <button className="btn sm" type="button"
+                    onClick={() => reveal(week.current)}>{t("portalPickAgain")}</button>}
+                </div>}
                 {sent ? (
                   <div className="stack">
-                    <div className="notice"><CheckIcon size={16} /> {t("portalDone", { name: data.host.display_name })}</div>
+                    <div className="notice" role="status"><CheckIcon size={16} /> {t("portalDone", { name: data.host.display_name })}</div>
                     <div>
                       <button type="button" className="btn sm" onClick={() => setSent(false)}>{t("portalSendAnother")}</button>
                     </div>
@@ -353,42 +447,49 @@ export function GuestPortalView({
                 ) : (
                   <form
                     className="stack"
+                    aria-busy={busy}
+                    ref={form => { if (form) form.inert = busy; }}
                     onSubmit={(e) => {
                       e.preventDefault();
                       void submitProposal();
                     }}
                   >
+                    {kind === "schedule" && selected && selectedSlot && !invalid && (
+                      <div className="portal-choice tnum" role="status">
+                        <div><span>{t("portalYourTime")} · {viewerCity}</span>
+                          <strong>{dateVal}　{startVal}–{endVal}</strong></div>
+                        {data.viewer_tz !== selected.tz && <div><span>{t("portalHostTime", { name: data.host.display_name })} · {hostCity}</span>
+                          <strong>{selected.day}　{selected.start}–{selected.end}</strong></div>}
+                        <button className="btn ghost sm" type="button" disabled={busy} onClick={() => reveal(week.current)}>
+                          {t("portalPickAgain")}
+                        </button>
+                      </div>
+                    )}
                     <div className="delegation-form-grid">
-                      <input
-                        value={proposerName}
-                        onChange={(e) => setProposerName(e.target.value)}
-                        placeholder={t("guestNamePh")}
-                        aria-label={t("guestNamePh")}
-                        maxLength={40}
-                        required
-                      />
-                      <input
-                        value={title}
-                        onChange={(e) => setTitle(e.target.value)}
-                        placeholder={t("proposeTitlePh")}
-                        aria-label={t("proposeTitlePh")}
-                        maxLength={120}
-                        required
-                      />
+                      <label className="field">
+                        <span>{t("guestNamePh")}</span>
+                        <input value={proposerName} onChange={(e) => setProposerName(e.target.value)}
+                          autoComplete="name" maxLength={40} required />
+                      </label>
+                      <label className="field">
+                        <span>{t("portalMatter")}</span>
+                        <input value={title} onChange={(e) => setTitle(e.target.value)}
+                          placeholder={t("portalExample")} maxLength={120} required />
+                      </label>
                     </div>
                     {kind === "schedule" ? (
                       <div className="delegation-time-grid">
                         <label className="field">
-                          <span>{t("proposeDateLabel")}</span>
-                          <input type="date" value={dateVal} onChange={(e) => setDateVal(e.target.value)} required />
+                          <span>{t("proposeDateLabel")} · {viewerCity}</span>
+                          <input type="date" value={dateVal} onChange={(e) => { manual(); setDateVal(e.target.value); }} required />
                         </label>
                         <label className="field">
                           <span>{t("start")}</span>
-                          <input type="time" value={startVal} onChange={(e) => setStartVal(e.target.value)} required />
+                          <input type="time" value={startVal} onChange={(e) => { manual(); setStartVal(e.target.value); }} required />
                         </label>
                         <label className="field">
                           <span>{t("end")}</span>
-                          <input type="time" value={endVal} onChange={(e) => setEndVal(e.target.value)} required />
+                          <input type="time" value={endVal} onChange={(e) => { manual(); setEndVal(e.target.value); }} required />
                         </label>
                       </div>
                     ) : (
@@ -421,17 +522,14 @@ export function GuestPortalView({
                         </label>
                       </div>
                     )}
-                    <input
-                      value={note}
-                      onChange={(e) => setNote(e.target.value)}
-                      placeholder={t("proposeNotePh")}
-                      aria-label={t("proposeNotePh")}
-                      maxLength={240}
-                    />
+                    <label className="field">
+                      <span>{t("portalNote")}</span>
+                      <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={240} />
+                    </label>
                     <div className="row-gap wrap end">
                       <button
                         className="btn primary"
-                        disabled={busy || !proposerName.trim() || !title.trim() || (kind === "schedule" && (!dateVal || !startVal || !endVal))}
+                        disabled={busy || !proposerName.trim() || !title.trim() || (kind === "schedule" && (invalid || !dateVal || !startVal || !endVal))}
                       >
                         <Send size={14} strokeWidth={1.65} /> {t("proposeSubmit")}
                       </button>

@@ -1,4 +1,10 @@
-import type { LedgerSplitMode } from "./types";
+import type { AppState, LedgerBook, LedgerSplitMode } from "./types";
+
+export function canWriteLedger(book: LedgerBook, state: AppState): boolean {
+  const role = book.project_id != null ? state.projects.find(p => p.id === book.project_id)?.role
+    : book.is_owner ? "owner" : book.participants.find(p => !p.historical && p.user_id === state.user.id)?.role;
+  return role === "owner" || role === "editor";
+}
 
 export const CURRENCIES = [
   "CNY", "JPY", "USD", "EUR", "GBP", "HKD", "SGD",

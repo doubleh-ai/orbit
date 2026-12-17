@@ -34,6 +34,13 @@
 .work-collaboration:empty { display: none; }
 .work-projects .btn.sm { min-height: 34px; white-space: nowrap; }
 .work-projects .work-new-proj-btn { flex: none; }
+.work-projects .work-new-proj-btn:not(:hover, :focus-visible) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text2);
+  box-shadow: none;
+}
+.work-projects .work-more-btn[aria-expanded="true"] { background: var(--accent-bg); color: var(--accent); }
 .work-projects .work-settings-btn { width: 34px; padding-inline: 0; }
 .work-projects[data-aggregate] .work-more { display: none; }
 .work-share-btn + .work-act-2nd { margin-inline-start: 6px; }
@@ -129,8 +136,8 @@
   flex: 1 1 280px;
 }
 .work-context-left h2 {
-  font-size: 16.5px;
-  font-weight: 660;
+  font-size: 18px;
+  font-weight: 630;
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
 }
@@ -175,6 +182,7 @@
 
 /* Row 3: Unified View Switcher + Inline Quick-Add + Compact Filters */
 .work-toolbar {
+  --field-height: 36px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -183,7 +191,7 @@
 }
 .work-toolbar .proj-quick-add {
   flex: 1 1 240px;
-  height: 32px;
+  height: var(--field-height);
   padding: 0 3px 0 10px;
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
@@ -192,7 +200,12 @@
 }
 .work-toolbar .proj-quick-add:focus-within { border-color: var(--accent); }
 .work-toolbar .proj-quick-add .plain { height: 28px; font-size: 13px; }
-.work-toolbar .proj-quick-add .btn.sm { height: 26px; padding: 0 10px; font-size: 12px; }
+.work-toolbar .proj-quick-add .btn.sm {
+  height: calc(var(--field-height) - 8px);
+  padding: 0 12px;
+  flex: none;
+  box-shadow: none;
+}
 .work-toolbar-right {
   display: flex;
   flex: 0 0 auto;
@@ -202,21 +215,23 @@
   margin-inline-start: auto;
   min-width: 0;
 }
-@media (max-width: 820px) {
+@container main-area (max-width: 760px) {
   .work-toolbar-right {
     flex: 1 1 100%;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     margin-inline-start: 0;
   }
+  .work-toolbar-right > :is(.work-search, .work-filter-select) { min-width: 0; }
 }
 .work-filter-select { flex: 0 1 128px; min-width: 110px; }
-.work-filter-select .select-btn { height: 32px; font-size: 12.5px; }
+.work-filter-select .select-btn { height: var(--field-height); font-size: 12.5px; }
 .work-search { position: relative; display: flex; align-items: center; flex: 0 1 178px; min-width: 132px; }
 .work-search svg { position: absolute; left: 9px; color: var(--text3); pointer-events: none; }
-.work-search input { height: 32px; font-size: 12.5px; padding-inline-start: 28px; }
+.work-search input { height: var(--field-height); font-size: 12.5px; padding-inline-start: 30px; }
 
 /* High-density Kanban Cards & Minimal Lanes */
-.work-view .work-task { cursor: pointer; gap: 6px; padding: 10px 11px; }
+.work-view .work-task { cursor: pointer; gap: 8px; padding: 12px; }
 .work-view .work-task[draggable="true"]:active { cursor: grabbing; }
 .work-task-hd {
   display: flex;
@@ -241,7 +256,8 @@
   line-height: 1.38;
 }
 .work-task:has(.work-task-title:focus-visible) { border-color: var(--edge-hover); }
-.work-task .task-foot { padding-top: 6px; }
+.work-task .task-foot { padding-top: 0; border-top: 0; }
+.work-task .task-foot .link { min-height: 26px; }
 .work-task .task-foot .who { flex-wrap: wrap; overflow-wrap: anywhere; font-size: 11.5px; }
 .work-task .work-task-artifact { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
@@ -595,7 +611,8 @@ textarea.td-title:focus { outline: none; border-color: var(--border2); backgroun
 .td-focus-hd span { display: inline-flex; align-items: center; gap: 5px; }
 .td-focus-hd .tnum { font-family: var(--mono); font-size: 11.5px; }
 .td-focus-acts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-.td-focus-acts .btn { width: 100%; padding: 0 8px; }
+.td-focus-acts:has(> .td-scheduled), .td-focus-acts:has(> :only-child) { grid-template-columns: minmax(0, 1fr); }
+.td-focus-acts .btn { width: 100%; height: auto; min-height: 34px; padding: 6px 8px; white-space: normal; }
 .td-foot-meta { display: grid; gap: 3px; margin: auto 0 0; font-size: 11.5px; color: var(--text3); }
 
 /* Single-column layout: side peek on desktop + every mobile / foldable screen */
@@ -732,12 +749,23 @@ textarea.td-title:focus { outline: none; border-color: var(--border2); backgroun
 .work-delete-footer .work-delete-button { color: var(--danger); }
 .work-delete-footer .work-delete-button:not(.ghost) { border-color: var(--danger); background: var(--danger-bg); }
 
-@container main-area (max-width: 650px) {
-  .work-filter-select { flex: 1 1 136px; }
+@media (max-width: 639px) {
+  .work-toolbar { --field-height: 44px; }
+  .work-toolbar .proj-quick-add .plain { height: 100%; }
+  .work-toolbar .proj-quick-add .btn.sm { padding-inline: 14px; }
+  .work-toolbar .work-filter-select .select-btn { font-size: 14px; }
+  .work-task .task-foot .link { min-height: 34px; padding-inline: 6px; }
+  .work-context-left { row-gap: 4px; }
+  .work-context-left .work-proj-desc { flex-basis: 100%; }
 }
 
 @media (max-width: 900px), (pointer: coarse) {
-  .td-notes-input, .td-composer textarea { font-size: 16px; }
+  .td-notes-input, .td-composer textarea, .td-inline-add .plain { font-size: 16px; }
+  .work-task-drawer :is(.td-focus-acts, .td-composer-ft, .td-inline-add) .btn.sm,
+  .work-task-drawer .td-forge, .work-task-drawer .td-inline-add .plain { min-height: 44px; }
+  .td-composer-ft .td-shortcut { display: none; }
+  .td-composer-ft { flex-wrap: wrap; }
+  .td-composer-ft .btn { margin-inline-start: auto; }
 }
 
 @media (prefers-reduced-motion: reduce) {

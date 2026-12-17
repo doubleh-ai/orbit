@@ -45,6 +45,7 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
     show_backlog: share ? share.show_backlog : true,
     show_comments: share ? share.show_comments : false,
   };
+  const [editingVersion, setEditingVersion] = useState(share?.version);
   const [form, setForm] = useState<ShareForm>(initial);
   const [passcode, setPasscode] = useState("");
   const [showPass, setShowPass] = useState(false);
@@ -67,7 +68,19 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
     form.show_comments !== initial.show_comments ||
     passcode.trim() !== "" ||
     clearPass;
-  const linkOpen = form.enabled && Boolean(shareUrl);
+  const changed = editingVersion !== share?.version && !busy;
+  const linkOpen = initial.enabled && Boolean(shareUrl) && !changed && !dirty && !busy;
+  const liveHint = !initial.enabled ? "workShareLiveDesc" :
+    share?.has_passcode ? "workShareMetaLocked" : "workShareLiveOn";
+  function useLatest() {
+    setEditingVersion(share?.version);
+    setForm(initial);
+    setPasscode("");
+    setShowPass(false);
+    setClearPass(false);
+    setConfirmRotate(false);
+    setCopied(false);
+  }
   const host = window.location.hostname;
 
   function later(fn: () => void, ms: number) {
@@ -75,19 +88,22 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
   }
 
   async function save(regenerate = false) {
-    if (busy) return;
+    if (busy || changed || (regenerate && !linkOpen)) return;
     setBusy(true);
+    setCopied(false);
     try {
-      const payload: Record<string, unknown> = { ...form, regenerate_token: regenerate };
+      const payload: Record<string, unknown> = { ...form, expected_version: editingVersion, regenerate_token: regenerate };
       if (passcode.trim()) payload.passcode = passcode.trim();
       else if (clearPass) payload.clear_passcode = true;
       const res = await run(() => api<ProjectShareConfig>(`/api/projects/${project.id}/share`, "PUT", payload));
       if (res) {
+        setEditingVersion(res.version);
+        setShowPass(false);
         setPasscode("");
         setClearPass(false);
         setJustSaved(true);
         later(() => setJustSaved(false), 1400);
-        toast(regenerate ? t("delegationLinkRotated") : t("workShareSaved"));
+        if (regenerate) toast(t("delegationLinkRotated"));
       }
     } finally {
       setBusy(false);
@@ -95,7 +111,7 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
   }
 
   function copyLink() {
-    if (!shareUrl) return;
+    if (!linkOpen) return;
     const done = () => {
       setCopied(true);
       toast(t("tripPassCopied"));
@@ -123,7 +139,7 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="modal-hd share-hd">
-          <span className="share-hd-ic" data-live={form.enabled || undefined} aria-hidden="true">
+          <span className="share-hd-ic" data-live={initial.enabled || undefined} aria-hidden="true">
             <Radio size={18} strokeWidth={1.8} />
           </span>
           <div className="share-hd-txt">
@@ -137,16 +153,22 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
 
         <div className="share-body">
           <div className="share-controls">
-            <div className="share-live" data-on={form.enabled || undefined}>
+            <div className="share-live" data-on={initial.enabled || undefined}>
               <span className="share-live-dot" aria-hidden="true" />
               <div className="share-live-txt">
                 <strong>{t("workShareEnable")}</strong>
-                <span>{form.enabled ? t("workShareLiveOn") : t("workShareLiveDesc")}</span>
+                <span role="status">{t(initial.enabled && !form.enabled ? "workShareWillClose"
+                  : !initial.enabled && form.enabled ? "workShareWillOpen" : liveHint)}</span>
               </div>
-              <Switch checked={form.enabled} onChange={(next) => setForm({ ...form, enabled: next })} label={t("workShareEnable")} />
+              <Switch disabled={busy || changed} checked={form.enabled} onChange={(next) => setForm({ ...form, enabled: next })} label={t("workShareEnable")} />
             </div>
 
-            {linkOpen ? (
+            {changed ? (
+              <div className="share-link-block" role="alert">
+                <span className="small">{t("settingsConflict")}</span>
+                <button type="button" className="btn" onClick={useLatest}>{t("entryRefresh")}</button>
+              </div>
+            ) : linkOpen ? (
               <div className="share-link-block">
                 <div className="share-link">
                   <Link2 size={15} strokeWidth={1.8} aria-hidden="true" />
@@ -169,9 +191,9 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
                   {hasPass ? <><Lock size={11} strokeWidth={2} aria-hidden="true" /> {t("workShareMetaLocked")}</> : t("workShareMetaOpen")}
                 </p>
               </div>
-            ) : (
-              <input type="text" readOnly hidden value={shareUrl} aria-hidden="true" tabIndex={-1} />
-            )}
+            ) : initial.enabled && form.enabled ? (
+              <p className="share-link-meta">{t("workShareAfterSave")}</p>
+            ) : null}
 
             <div className="share-group-lbl">{t("workShareScope")}</div>
             <div className="share-rows" data-dim={!form.enabled || undefined}>
@@ -183,6 +205,7 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
                     <small>{row.desc}</small>
                   </span>
                   <Switch
+                    disabled={busy || changed}
                     checked={Boolean(form[row.field])}
                     onChange={(next) => setForm({ ...form, [row.field]: next })}
                     label={row.title}
@@ -193,7 +216,7 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
                 <span className="share-row-ic" aria-hidden="true"><KeyRound size={16} strokeWidth={1.75} /></span>
                 <span className="share-row-txt">
                   <strong>{t("workSharePasscode")}</strong>
-                  <small>{clearPass ? t("workSharePassWillClear") : hasPass ? t("workSharePasscodeSet") : t("workSharePasscodeUnset")}</small>
+                  <small>{passcode.trim() ? t("workSharePassPending") : clearPass ? t("workSharePassWillClear") : hasPass ? t("workSharePasscodeSet") : t("workSharePasscodeUnset")}</small>
                 </span>
                 <div className="share-pass-col">
                   <div className="share-pass">
@@ -201,6 +224,8 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
                       type={showPass ? "text" : "password"}
                       value={passcode}
                       autoComplete="new-password"
+                      disabled={busy || changed}
+                      maxLength={64}
                       aria-label={t("workSharePasscode")}
                       placeholder={hasPass ? t("workSharePassChangePh") : t("delegationPasscodePh")}
                       onChange={(event) => { setPasscode(event.target.value); setClearPass(false); }}
@@ -216,7 +241,7 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
                     </button>
                   </div>
                   {share?.has_passcode && !clearPass && (
-                    <button type="button" className="share-clear" onClick={() => { setClearPass(true); setPasscode(""); }}>
+                    <button type="button" className="share-clear" disabled={busy || changed} onClick={() => { setClearPass(true); setPasscode(""); }}>
                       {t("delegationClearPasscode")}
                     </button>
                   )}
@@ -231,7 +256,7 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
               <div className="share-browser-bar">
                 <i /><i /><i />
                 <span className="share-browser-url">{host}/?project=••••••</span>
-                {hasPass && <Lock size={10} strokeWidth={2.2} aria-hidden="true" />}
+                {(hasPass || passcode.trim()) && <Lock size={10} strokeWidth={2.2} aria-hidden="true" />}
               </div>
               <div className="share-browser-body">
                 <span className="share-pv-eyebrow">
@@ -245,7 +270,7 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
                     <div><b>{stats.active}</b><small>{t("colDoing")}</small></div>
                     <div><b>{stats.overdue}</b><small>{t("workOverdue")}</small></div>
                   </div>
-                  <div className="share-pv-bar"><span style={{ width: `${Math.max(4, stats.completion)}%` }} /></div>
+                  <div className="share-pv-bar"><span style={{ width: `${stats.completion}%` }} /></div>
                 </div>
                 <div className="share-pv-rows">
                   {[0, 1, 2].map((n) => (
@@ -280,7 +305,7 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
         </div>
 
         <footer className="share-ft">
-          {share?.token && form.enabled ? (
+          {linkOpen ? (
             confirmRotate ? (
               <div className="share-rotate-confirm" role="alert">
                 <span>{t("workShareRegenHint")}</span>
@@ -300,9 +325,9 @@ export function ShareProgressModal({ project, stats, onClose }: { project: Proje
               <span className="share-unsaved"><i aria-hidden="true" />{t("workShareUnsaved")}</span>
             )}
             <button type="button" className="btn ghost" onClick={onClose}>{t("cancel")}</button>
-            <button type="button" className="btn primary share-save" disabled={busy || !dirty} onClick={() => void save(false)}>
-              {busy ? <LoaderCircle className="work-spin" size={14} strokeWidth={2} aria-hidden="true" /> : justSaved ? <Check size={14} strokeWidth={2.4} aria-hidden="true" /> : null}
-              {t("workSave")}
+            <button type="button" className="btn primary share-save" disabled={busy || changed || !dirty} onClick={() => void save(false)}>
+              {busy ? <LoaderCircle className="work-spin" size={14} strokeWidth={2} aria-hidden="true" /> : justSaved && !dirty ? <Check size={14} strokeWidth={2.4} aria-hidden="true" /> : null}
+              <span aria-live="polite">{t(justSaved && !dirty ? "opsSaved" : "workSave")}</span>
             </button>
           </div>
         </footer>

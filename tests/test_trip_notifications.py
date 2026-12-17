@@ -125,17 +125,36 @@ def test_overnight_meetup_uses_local_arrival_day_and_combines_simultaneous_landi
     assert all("12-12 16:30 UTC+0900" in r["body"] for r in queued()[1:])
 
 
-def test_shared_connection_supersedes_an_intermediate_arrival_meetup():
+@pytest.mark.parametrize("onward", ["15:00", "13:20"])
+def test_shared_connection_supersedes_an_intermediate_arrival_meetup(onward):
+    from server import travel
+
     with db_mod.get_db() as db:
         alice = add_user(db, "alice")
         bob = add_user(db, "bob")
         pid = add_trip(db, alice, bob)
         add_leg(db, pid, "HKG → NRT", "09:00", "14:00", traveler="alice")
         add_leg(db, pid, "PVG → NRT", "11:00", "14:00", traveler="bob")
-        add_leg(db, pid, "NRT → CTS", "15:00", "16:50")
+        add_leg(db, pid, "NRT → CTS", onward, "16:50")
+        items = [dict(r) for r in db.execute("SELECT * FROM trip_items WHERE project_id=?", (pid,))]
+        project = dict(db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone())
+        assert not travel.compute_trip_convergences(project, items)
     assert trip_notifications.deliver_due(alice, instant("05:00")) == 1
     assert trip_notifications.deliver_due(bob, instant("05:00")) == 1
     assert {r["title"] for r in queued()} == {"Scheduled flight landing"}
+
+
+def test_midnight_tight_connection_does_not_issue_a_meetup_notice():
+    with db_mod.get_db() as db:
+        alice = add_user(db, "alice")
+        bob = add_user(db, "bob")
+        pid = add_trip(db, alice, bob)
+        add_leg(db, pid, "HKG → NRT", "19:00", "23:30", traveler="alice")
+        add_leg(db, pid, "PVG → NRT", "19:50", "23:45", traveler="bob")
+        add_leg(db, pid, "NRT → CTS", "00:25", "02:25", day=2, traveler="alice")
+    assert trip_notifications.deliver_due(alice, instant("14:45")) == 1
+    assert trip_notifications.deliver_due(bob, instant("14:45")) == 1
+    assert [r["title"] for r in queued()] == ["Scheduled flight landing"] * 2
 
 
 def test_reschedule_missing_zones_rail_and_stale_events():
@@ -222,3 +241,28 @@ def test_failed_delivery_leaves_one_in_app_receipt(monkeypatch):
     with db_mod.get_db() as db:
         receipt, = db.execute("SELECT * FROM triage_items WHERE kind='trip_delivery'")
         assert receipt["user_id"] == alice and "unconfirmed" in receipt["title_en"]
+
+
+def test_mixed_case_personal_routes_trigger_local_landing_and_meetup_once():
+    with db_mod.get_db() as db:
+        alice, bob, carol = [add_user(db, name) for name in ("alice", "bob", "carol")]
+        pid = add_trip(db, alice, bob, carol)
+        add_leg(db, pid, "ca123", "09:00", "13:00", badge="", traveler="alice",
+                zones=("Asia/Shanghai", "Asia/Tokyo"))
+        add_leg(db, pid, "hKg → NrT", "09:00", "13:50", badge="", traveler="bob")
+        add_leg(db, pid, "Sfo → nrt", "12:00", "14:10", badge="", traveler="carol", offset=1)
+        add_leg(db, pid, "Pvg → nrt", "09:00", "14:10", badge="", traveler="alice", day=2)
+        add_leg(db, pid, "meet at 10", "09:00", "14:10", badge="", zones=("Asia/Shanghai", "Asia/Shanghai"))
+        add_leg(db, pid, "g1037", "09:00", "14:10", badge="", zones=("Asia/Shanghai", "Asia/Shanghai"))
+        add_leg(db, pid, "shuttle pvg → nrt", "09:00", "14:10", badge="", zones=("Asia/Shanghai", "Asia/Tokyo"))
+    assert trip_notifications.deliver_due(alice, instant("01:00")) == 1
+    assert trip_notifications.deliver_due(bob, instant("01:00")) == 1
+    assert trip_notifications.deliver_due(carol, instant("01:00")) == 0
+    assert trip_notifications.deliver_due(alice, instant("04:00")) == 1
+    assert trip_notifications.deliver_due(bob, instant("04:50")) == 1
+    due = instant("05:10", "2026-12-12")
+    for uid in (alice, carol):
+        assert trip_notifications.deliver_due(uid, due) == 1
+        assert trip_notifications.deliver_due(uid, due) == 0
+    assert not trip_notifications.deliver_due(bob, due)
+    assert [row["title"] for row in queued()][-2:] == ["Scheduled landing and travel meetup"] * 2

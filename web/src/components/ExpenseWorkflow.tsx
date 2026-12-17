@@ -27,12 +27,25 @@ export function DeferShares({ checked, change }: { checked: boolean; change: (va
     onChange={e => change(e.target.checked)} />{t("expenseDefer")}</label>;
 }
 
-export function useExpenseOptions(multiple: boolean) {
+export interface ExpenseOptionDraft {
+  stage: ExpenseStage;
+  defer?: boolean;
+  note: string;
+  expanded: boolean;
+}
+
+export function useExpenseOptions(multiple: boolean, initial?: ExpenseOptionDraft) {
   const { t } = useApp();
-  const [stage, setStage] = useState<ExpenseStage>("posted");
-  const [defer, setDefer] = useState<boolean>();
-  const [note, setNote] = useState("");
-  const [expanded, setExpanded] = useState(false);
+  const [stage, setStage] = useState<ExpenseStage>(initial?.stage ?? "posted");
+  const [defer, setDefer] = useState<boolean | undefined>(initial?.defer);
+  const [note, setNote] = useState(initial?.note ?? "");
+  const [expanded, setExpanded] = useState(initial?.expanded ?? false);
+  function restore(saved: ExpenseOptionDraft) {
+    setStage(saved.stage);
+    setDefer(saved.defer);
+    setNote(saved.note);
+    setExpanded(saved.expanded);
+  }
   const estimate = stage === "estimate";
   const pending = multiple && !estimate && (defer ?? stage === "itemizing");
   function reset() {
@@ -40,7 +53,8 @@ export function useExpenseOptions(multiple: boolean) {
   }
   return {
     stage, estimate, pending, deferred: estimate || pending, multiple, setStage, setDefer,
-    expanded, setExpanded, setNote, note, reset,
+    expanded, setExpanded, setNote, note, reset, restore,
+    snapshot: { stage, defer, note, expanded },
     payload: { stage, allocation_pending: pending, note: note.trim() },
     title: (text: string) => text.trim() || (stage === "posted" ? "" : t("expenseDefaultTitle")),
     action: (key: string) => t(estimate ? "expenseSaveEstimate" : stage === "itemizing" ? "expenseSaveTotal" : key),
@@ -81,7 +95,8 @@ export function matchesFilter(entry: LedgerEntryItem | undefined, filter: EntryF
   return filter === "all" || (filter === "pending" ? !!entry?.allocation_pending : entry?.stage === filter);
 }
 
-export function EntryFilters({ book, value, onChange }: {
+export function EntryFilters({ book, value, onChange, showCounts = true }: {
+  showCounts?: boolean;
   book: LedgerBook; value: EntryFilter; onChange: (filter: EntryFilter) => void;
 }) {
   const { t } = useApp();
@@ -93,21 +108,21 @@ export function EntryFilters({ book, value, onChange }: {
       <button type="button" data-filter="all" aria-pressed={value === "all"} onClick={() => onChange("all")}>{t("expenseAll")}</button>
       {filters.filter(f => f.count || f.filter === value).map(({ filter, count }) =>
         <button type="button" key={filter} data-filter={filter} aria-pressed={value === filter} onClick={() => onChange(filter)}>
-          {t(filter === "pending" ? "expenseUnallocated" : stageKeys[filter])} · {count}
+          {t(filter === "pending" ? "expenseUnallocated" : stageKeys[filter])}{showCounts && " · " + count}
         </button>)}
     </div>
-    {!!book.estimated_base && <small className="tnum">{t("expenseEstimatedTotal")} · {book.base_currency} {book.estimated_base.toFixed(2)}</small>}
+    {showCounts && !!book.estimated_base && <small className="tnum">{t("expenseEstimatedTotal")} · {book.base_currency} {book.estimated_base.toFixed(2)}</small>}
   </div>;
 }
 
-export function ExpenseStatus({ entry }: { entry: LedgerEntryItem }) {
+export function ExpenseStatus({ entry, showNote = true }: { entry: LedgerEntryItem; showNote?: boolean }) {
   const { t } = useApp();
   return <div className="entry-status">
     {entry.stage === "estimate" && <span>{t("expenseEstimate")}</span>}
     {entry.stage === "itemizing" && <span>{t("expenseItemizing")} · {t("expenseRemaining")} {entry.currency} {(entry.remaining ?? entry.amount).toFixed(2)}</span>}
     {entry.stage === "posted" && !!entry.items?.length && <span>{t("expenseItemized")} · {entry.items.length}</span>}
     {entry.allocation_pending && <span>{t("expenseUnallocated")}</span>}
-    {entry.note && <StickyNote size={14} aria-label={t("entryNote")} />}
+    {showNote && entry.note && <StickyNote size={14} aria-label={t("entryNote")} />}
   </div>;
 }
 

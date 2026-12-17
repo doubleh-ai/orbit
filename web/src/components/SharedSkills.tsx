@@ -22,14 +22,19 @@ type Skill = SkillSummary & SkillText;
 type Review = SkillText & { id: string; redacted: boolean };
 type Page = { kind: "library" | "edit" } | { kind: "review"; review: Review } | { kind: "read"; skill: Skill };
 
-export function SharedSkills({ sourceText, onClose, onPublished }: {
-  sourceText?: string; onClose: () => void; onPublished: () => void;
+async function available(id: string) {
+  return (await api<{ available: boolean }>(`${LIBRARY}/${id}/availability`)).available;
+}
+
+export function SharedSkills({ sourceText, answerId, onClose, onPublished }: {
+  sourceText?: string; answerId?: number; onClose: () => void; onPublished: () => void;
 }) {
-  const { t } = useApp();
+  const { t, state } = useApp();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const operation = useRef(false);
-  const [page, setPage] = useState<Page>({ kind: sourceText ? "edit" : "library" });
+  const copyEpoch = useRef(0);
+  const [page, setPage] = useState<Page>({ kind: sourceText || answerId ? "edit" : "library" });
   const [draft, setDraft] = useState<SkillText>({ title: "", body: sourceText ?? "" });
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
@@ -40,18 +45,59 @@ export function SharedSkills({ sourceText, onClose, onPublished }: {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const [source, setSource] = useState<number>();
+  const [preparing, setPreparing] = useState(!!answerId);
+
+  useEffect(() => {
+    if (!answerId) return;
+    let active = true;
+    void api<SkillText>(`${LIBRARY}/from-chat/${answerId}`).then(({ title, body }) => {
+      if (!active) return;
+      setSource(body ? answerId : undefined);
+      setDraft({ title, body });
+      setNotice(body ? "sharedSkillFromMemory" : "sharedSkillNoMemory");
+    }).catch(() => {
+      if (active) setError("sharedSkillError");
+    }).finally(() => { if (active) setPreparing(false); });
+    return () => { active = false; };
+  }, [answerId]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     dialog.showModal();
-    return () => { if (dialog.open) dialog.close(); };
+    return () => { copyEpoch.current++; if (dialog.open) dialog.close(); };
   }, []);
 
   useEffect(() => {
     headingRef.current?.focus();
     if (dialogRef.current) dialogRef.current.scrollTop = 0;
   }, [page.kind]);
+
+  useEffect(() => {
+    if (page.kind !== "library" && page.kind !== "read") return;
+    const recheck = () => setRefresh(value => value + 1);
+    window.addEventListener("focus", recheck);
+    window.addEventListener("pageshow", recheck);
+    window.addEventListener("online", recheck);
+    return () => {
+      window.removeEventListener("focus", recheck);
+      window.removeEventListener("pageshow", recheck);
+      window.removeEventListener("online", recheck);
+    };
+  }, [page.kind]);
+
+  const readingId = page.kind === "read" ? page.skill.id : undefined;
+  useEffect(() => {
+    if (!readingId) return;
+    let active = true;
+    void available(readingId).then(visible => {
+      if (active && !visible) returnToLibrary("sharedSkillWithdrawn");
+    }).catch(() => {
+      if (active) returnToLibrary("sharedSkillNoConnection");
+    });
+    return () => { active = false; };
+  }, [readingId, state.revision, refresh]);
 
   useEffect(() => {
     if (page.kind !== "library") return;
@@ -65,13 +111,34 @@ export function SharedSkills({ sourceText, onClose, onPublished }: {
       if (active) { setResults([]); setError("sharedSkillError"); }
     });
     return () => { active = false; };
-  }, [mine, page.kind, query, refresh]);
+  }, [mine, page.kind, query, refresh, state.revision]);
 
   function move(next: Page) {
+    copyEpoch.current++;
     setError("");
     setNotice("");
     setConfirmRevoke(false);
     setPage(next);
+  }
+
+  function returnToLibrary(message: string) {
+    move({ kind: "library" });
+    setResults(null);
+    setRefresh(value => value + 1);
+    setNotice(message);
+  }
+
+  function leaveReview(edit = false) {
+    if (page.kind !== "review") return onClose();
+    void perform(async () => {
+      try {
+        await api(`${LIBRARY}/preview/${page.review.id}`, "DELETE");
+      } catch (issue) {
+        if (!(issue instanceof ApiError && issue.status === 404)) throw issue;
+      }
+      if (edit) move({ kind: "edit" });
+      else onClose();
+    }, "sharedSkillCancelFailed");
   }
 
   async function perform(action: () => Promise<void>, errorKey = "sharedSkillError") {
@@ -83,7 +150,15 @@ export function SharedSkills({ sourceText, onClose, onPublished }: {
     try {
       await action();
     } catch (issue) {
-      if (issue instanceof ApiError && [404, 409].includes(issue.status) && page.kind === "review") {
+      if (issue instanceof ApiError && issue.message === "skill source unavailable") {
+        setPage({ kind: "edit" });
+        errorKey = "sharedSkillSourceGone";
+      } else if (issue instanceof ApiError && ["skill already published", "skill already confirmed"].includes(issue.message)) {
+        setMine(true);
+        setSearch("");
+        setQuery("");
+        return returnToLibrary("sharedSkillAlreadyPublished");
+      } else if (issue instanceof ApiError && [404, 409].includes(issue.status) && page.kind === "review") {
         setPage({ kind: "edit" });
         errorKey = "sharedSkillReviewExpired";
       }
@@ -95,14 +170,31 @@ export function SharedSkills({ sourceText, onClose, onPublished }: {
   }
 
   function openSkill(id: string) {
-    void perform(async () => move({ kind: "read", skill: await api<Skill>(`${LIBRARY}/${id}`) }), "sharedSkillUnavailable");
+    void perform(async () => {
+      try {
+        move({ kind: "read", skill: await api<Skill>(`${LIBRARY}/${id}`) });
+      } catch (issue) {
+        if (issue instanceof ApiError && issue.status === 404) return returnToLibrary("sharedSkillWithdrawn");
+        throw issue;
+      }
+    }, "sharedSkillUnavailable");
   }
 
   function publish(review: Review) {
     const { id, title, body } = review;
     void perform(async () => {
-      const skill = await api<SkillSummary>(LIBRARY, "POST", { id, title, body, confirmed: true });
-      move({ kind: "read", skill: { ...skill, body } });
+      try {
+        await api<SkillSummary>(LIBRARY, "POST", { id, title, body, confirmed: true });
+      } catch (issue) {
+        if (issue instanceof ApiError && issue.status < 500 && issue.status !== 408) throw issue;
+        // A lost acknowledgement can still mean success. Never create a second review.
+      }
+      const skill = await api<Skill>(`${LIBRARY}/${id}`).catch(() => null);
+      if (!skill?.mine || skill.id !== id || skill.title !== title || skill.body !== body) {
+        setError("sharedSkillPublishUnknown");
+        return;
+      }
+      move({ kind: "read", skill });
       setNotice("sharedSkillPublished");
       onPublished();
     });
@@ -112,10 +204,10 @@ export function SharedSkills({ sourceText, onClose, onPublished }: {
     : page.kind === "review" ? "sharedSkillPreview" : "sharedSkillLibrary";
 
   return <dialog ref={dialogRef} className="shared-skill-dialog" aria-labelledby="shared-skill-heading" aria-busy={busy}
-    onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
+    onCancel={(event) => { event.preventDefault(); if (!busy) leaveReview(); }}>
     <header className="shared-skill-header">
       <h2 id="shared-skill-heading" ref={headingRef} tabIndex={-1}>{t(heading)}</h2>
-      <button type="button" className="icon-btn" aria-label={t("close")} disabled={busy} onClick={onClose}>
+      <button type="button" className="icon-btn" aria-label={t("close")} disabled={busy} onClick={() => leaveReview()}>
         <CloseIcon size={18} />
       </button>
     </header>
@@ -133,6 +225,7 @@ export function SharedSkills({ sourceText, onClose, onPublished }: {
       <div className="shared-skill-actions">
         <button type="button" className="btn sm" aria-pressed={mine} disabled={busy} onClick={() => setMine(!mine)}>{t("sharedSkillMine")}</button>
         <button type="button" className="btn sm" disabled={busy} onClick={() => {
+          setSource(undefined);
           setDraft({ title: "", body: "" });
           move({ kind: "edit" });
         }}>{t("sharedSkillWrite")}</button>
@@ -147,10 +240,10 @@ export function SharedSkills({ sourceText, onClose, onPublished }: {
         </ul> : !error && <p className="small muted">{t("sharedSkillEmpty")}</p>}
     </>}
 
-    {page.kind === "edit" && <form className="shared-skill-editor" onSubmit={(event) => {
+    {page.kind === "edit" && !preparing && <form className="shared-skill-editor" onSubmit={(event) => {
       event.preventDefault();
       void perform(async () => {
-        const review = await api<Review>(`${LIBRARY}/preview`, "POST", draft);
+        const review = await api<Review>(`${LIBRARY}/preview`, "POST", { ...draft, answer_id: source });
         setDraft({ title: review.title, body: review.body });
         move({ kind: "review", review });
       });
@@ -158,7 +251,7 @@ export function SharedSkills({ sourceText, onClose, onPublished }: {
       <p className="small muted">{t("sharedSkillPrivacy")}</p>
       <label>{t("sharedSkillTitle")}<input required maxLength={MAX_TITLE} value={draft.title} disabled={busy}
         onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></label>
-      <label>{t("sharedSkillBody")}<textarea required rows={7} maxLength={MAX_BODY} value={draft.body} disabled={busy}
+      <label>{t("sharedSkillBody")}<textarea className="area" required rows={7} maxLength={MAX_BODY} value={draft.body} disabled={busy}
         onChange={(event) => setDraft({ ...draft, body: event.target.value })} /></label>
       <div className="shared-skill-actions">
         <button type="submit" className="btn primary" disabled={busy || !draft.title.trim() || !draft.body.trim()}>{t("sharedSkillRedactPreview")}</button>
@@ -172,22 +265,27 @@ export function SharedSkills({ sourceText, onClose, onPublished }: {
       <SkillContent text={page.review} />
       <div className="shared-skill-actions">
         <button type="button" className="btn primary" disabled={busy} onClick={() => publish(page.review)}>{t("sharedSkillPublish")}</button>
-        <button type="button" className="btn" disabled={busy} onClick={() => move({ kind: "edit" })}>{t("sharedSkillEdit")}</button>
+        <button type="button" className="btn" disabled={busy} onClick={() => leaveReview(true)}>{t("sharedSkillEdit")}</button>
       </div>
     </>}
 
     {page.kind === "read" && <>
       <SkillContent text={page.skill} />
-      <p className="small muted">{t("sharedSkillReference")}</p>
-      <div className="shared-skill-actions">
+      <p className="small muted">{t(confirmRevoke ? "sharedSkillConfirmHint" : "sharedSkillReference")}</p>
+      {!confirmRevoke && <div className="shared-skill-actions">
         <button type="button" className="btn" disabled={busy} onClick={() => move({ kind: "library" })}>{t("sharedSkillBack")}</button>
         <button type="button" className="btn" disabled={busy} onClick={() => void perform(async () => {
+          // A late positive response must never override a newer withdrawal.
+          const epoch = copyEpoch.current;
+          const visible = await available(page.skill.id).catch(() => null);
+          if (copyEpoch.current !== epoch) return;
+          if (!visible) return returnToLibrary(visible === null ? "sharedSkillNoConnection" : "sharedSkillWithdrawn");
           await navigator.clipboard.writeText(`${page.skill.title}\n\n${page.skill.body}`);
-          setNotice("sharedSkillCopied");
+          if (copyEpoch.current === epoch) setNotice("sharedSkillCopied");
         }, "sharedSkillCopyError")}>{t("sharedSkillCopy")}</button>
-        {page.skill.mine && !confirmRevoke && <button type="button" className="btn" disabled={busy}
+        {page.skill.mine && <button type="button" className="btn" disabled={busy}
           onClick={() => setConfirmRevoke(true)}>{t("sharedSkillRevoke")}</button>}
-      </div>
+      </div>}
       {page.skill.mine && confirmRevoke && <div className="shared-skill-actions">
         <button type="button" className="btn" disabled={busy} onClick={() => void perform(async () => {
           await api(`${LIBRARY}/${page.skill.id}`, "DELETE");
@@ -198,7 +296,7 @@ export function SharedSkills({ sourceText, onClose, onPublished }: {
       </div>}
     </>}
 
-    {busy && <p className="small muted" role="status">{t("sharedSkillLoading")}</p>}
+    {(busy || preparing) && <p className="small muted" role="status">{t("sharedSkillLoading")}</p>}
     {notice && <p className="small" role="status">{t(notice)}</p>}
     {error && <p className="small" role="alert">{t(error)}</p>}
   </dialog>;

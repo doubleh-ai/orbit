@@ -1,0 +1,92 @@
+.meeting-offer, .meeting-compose, .meeting-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.meeting-person, .meeting-submit {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 9px;
+}
+.meeting-person .meeting-calendar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 5px;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--accent);
+  text-align: start;
+  font: inherit;
+}
+.meeting-calendar:enabled:hover strong { text-decoration: underline; }
+.meeting-calendar:disabled { color: inherit; cursor: default; }
+.meeting-calendar:disabled svg { visibility: hidden; }
+@media (max-width: 640px), (pointer: coarse) {
+  .meeting-person .meeting-calendar { min-height: 44px; }
+}
+.meeting-submit { gap: 8px; margin-top: 3px; }
+.meeting-submit small { flex: 1 1 135px; }
+.meeting-submit button { margin-inline-start: auto; }
+.meeting-compose { margin-top: 6px; }
+.meeting-offer small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text2);
+}
+.meeting-columns {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  text-align: center;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.meeting-columns > span small { display: block; }
+.meeting-offer > div.meeting-columns { margin-top: 4px; }
+.meeting-choices { display: grid; gap: 6px; }
+.meeting-choices[data-compact="true"] {
+  grid-template-columns: repeat(auto-fit, minmax(min(88px, 100%), 1fr));
+}
+.meeting-choices button {
+  min-height: 42px;
+  border-radius: 13px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--chat-tint);
+  color: var(--accent);
+  border: 1px solid transparent;
+  padding: 5px 2px;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color .14s, background-color .14s;
+}
+.meeting-choices button > span + span { border-inline-start: 1px solid var(--chat-hairline); }
+.meeting-choices button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  border-color: currentColor;
+}
+.meeting-choices button[data-taken="true"] { color: var(--text2); text-decoration: line-through; }
+.meeting-compose input {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 9px 12px;
+  color: var(--text);
+  font-size: 16px;
+}
+.meeting-compose .btn { justify-self: end; min-height: 40px; max-width: 100%; white-space: normal; }
+.meeting-result > span { font-size: 13px; color: var(--text2); }
+.meeting-offer [role="alert"] { color: var(--danger); }
+@media (hover: hover) {
+  .meeting-choices button:enabled:hover { border-color: var(--accent); }
+}

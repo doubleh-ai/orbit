@@ -16,7 +16,7 @@ from .trip_calendar import ensure_trip_date
 AGENTS = [
     ("navi", "Navi", "devon", "总管秘书", "Chief of Staff", "copilot", "deepseek-v4-flash", "minimax-m4",
      ["Calendar", "Router", "Briefings"], 0.04, 15,
-     "全局入口：把想法拆成待确认的行动卡，主持圆桌。", "Single entry point: turns ideas into confirmable action cards and hosts the roundtable."),
+     "跨舱查资料、排日程、跟进事项，按你的授权执行并回报结果。", "Looks up records, schedules tasks and follows up across Orbit within your permissions."),
     ("tempo", "Tempo", "bluegold", "日程与时区官", "Time & Timezone Steward", "copilot", "deepseek-v4-flash", "minimax-m4",
      ["Calendar ICS", "Timezones", "Reflow"], 0.02, 10,
      "守护每日容量，计算跨国黄金重叠窗，冲突时重排日程。", "Guards daily capacity, finds cross-border overlap windows and reflows conflicts."),
@@ -123,6 +123,13 @@ def add_block(db, uid, day, start, end, zh, en, track, kind, source="", agent=""
 
 
 def add_triage(db, uid, tier, agent, kind, zh, en, bz=(), be=(), payload=None, pid=None, repeat=1) -> int:
+    if kind in ("schedule_proposal", "meeting_proposal", "delegated_schedule"):
+        # Keep the original wall-clock context through snoozes, changes of home
+        # timezone and ON DELETE SET NULL on the project foreign key.
+        payload = dict(payload or {})
+        payload.setdefault("timezone", db.execute("SELECT home_timezone FROM users WHERE id=?", (uid,)).fetchone()[0])
+        if pid is not None:
+            payload["project_id"] = pid
     cur = db.execute(
         "INSERT INTO triage_items(user_id,project_id,tier,source_agent,kind,title_zh,title_en,bullets_json,payload_json,repeat_count,created_at)"
         " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -386,6 +393,9 @@ def seed_demo(db) -> int:
                        end=(today + timedelta(days=9)).isoformat(), dest_zh="京都 · 关西", dest_en="Kyoto · Kansai")
     add_trip_item(db, trip, "transit", "上海浦东 PVG → 大阪关西 KIX", "Shanghai PVG → Osaka KIX", 1, "09:15", "12:50",
                   "Asia/Shanghai", "Asia/Tokyo", 0, "NH960", "经济舱 · 23A / 23B · 行李 23kg", "Economy · 23A / 23B · 23kg bag")
+    add_trip_item(db, trip, "transit", "JR 关西机场 KIX → 京都站", "JR train · Kansai Airport KIX → Kyoto Station",
+                  1, "13:55", "15:15", "Asia/Tokyo", "Asia/Tokyo", 0, "Haruka",
+                  "示例接驳 · 待订票", "Sample transfer · not booked")
     add_trip_item(db, trip, "stay", "柊家旅馆", "Hiiragiya Ryokan", 1, "15:00", "11:00", "", "Asia/Tokyo", 0, "#KY-409",
                   "入住 15:00 · 退房 11:00（日本当地时间）", "Check-in 15:00 · check-out 11:00 (Japan local time)")
     add_trip_item(db, trip, "activity", "祇园傍晚散步", "Evening stroll in Gion", 1, "17:30", "18:30", dest_tz="Asia/Tokyo")
@@ -415,7 +425,7 @@ def seed_demo(db) -> int:
                "为「撰写 Orbit PRD」排入 1.5 小时专注块", "Slot a 1.5h focus block for “Write Orbit PRD”",
                ["结论：建议今天 16:30–18:00", "影响：今日容量增加 1.5 小时，仍在上限内", "风险：已避开 14:00 牙医（Apple 日历）"],
                ["Proposal: today 16:30–18:00", "Impact: +1.5h today, still within capacity", "Risk: avoids 14:00 dentist (Apple Calendar)"],
-               payload={"start": "16:30", "end": "18:00", "title_zh": "撰写 Orbit PRD", "title_en": "Write Orbit PRD"}, pid=launch)
+               payload={"date": day, "start": "16:30", "end": "18:00", "title_zh": "撰写 Orbit PRD", "title_en": "Write Orbit PRD"}, pid=launch)
     lon, _ = convert_hhmm("18:00", "Asia/Shanghai", "Europe/London", today)
     tyo, _ = convert_hhmm("18:00", "Asia/Shanghai", "Asia/Tokyo", today)
     add_triage(db, owner, "action", "tempo", "meeting_proposal",
@@ -423,7 +433,7 @@ def seed_demo(db) -> int:
                [f"结论：18:00–18:45 上海 · {lon} 伦敦 · {tyo} 东京", "影响：三地均在清醒协作时段内（黄金重叠窗）", "风险：无冲突，位于你今日专注块之后"],
                [f"Proposal: 18:00–18:45 Shanghai · {lon} London · {tyo} Tokyo", "Impact: all three are inside awake hours (golden overlap)",
                 "Risk: no conflicts, right after your focus blocks"],
-               payload={"start": "18:00", "end": "18:45", "title_zh": "接口对齐会（Alex · Lin）", "title_en": "Interface sync (Alex · Lin)",
+               payload={"date": day, "start": "18:00", "end": "18:45", "title_zh": "接口对齐会（Alex · Lin）", "title_en": "Interface sync (Alex · Lin)",
                         "block_kind": "meeting"}, pid=launch)
     new_due = (today + timedelta(days=7)).isoformat()
     add_triage(db, owner, "action", "alex", "milestone_approval",

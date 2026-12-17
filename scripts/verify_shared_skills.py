@@ -8,6 +8,7 @@ from unittest.mock import patch
 from playwright.sync_api import expect, sync_playwright
 
 from ui_viewport_gate import _launch_browser, _start_ephemeral_orbit, _stop_ephemeral_orbit
+from verify_assistant_tools import disable_web_search
 
 
 def capture(page, name):
@@ -66,14 +67,52 @@ def search(reader, query, *, visible):
         expect(dialog).to_contain_text("No shared skills match.")
 
 
+def verify_chat_draft(author, reader):
+    dialog = author.locator(".shared-skill-dialog")
+    command = "把上面这个加入到共享skill去，分享给大家"
+    method = "机场换乘指南：先核对订单上的车站，再从西侧入口进入。示例邮箱 fixture@example.test。"
+
+    def send(text):
+        author.locator(".dock-composer textarea").fill(text)
+        with author.expect_request("**/api/chat/stream") as request:
+            author.locator(".dock-send-circle").click()
+        data = request.value.post_data_json
+        assert data["single_agent"] and data["mode"] == "router" and data["target"] == "navi"
+        if text == command:
+            assert data["reply_to_id"] > 0
+
+    send("记住：" + method)
+    expect(author.locator(".dock-body .msg.agent").last).to_contain_text("机场换乘指南")
+    send(command)
+    expect(dialog.get_by_label("标题")).to_have_value("机场换乘指南")
+    body = dialog.get_by_role("textbox", name="方法或步骤")
+    expect(body).to_have_value(method.replace("fixture@example.test", "[…]"))
+    for control in [dialog.get_by_label("标题"), body, dialog.get_by_role("button", name="去敏并预览")]:
+        box, bounds = control.bounding_box(), dialog.bounding_box()
+        assert 0 <= bounds["x"] <= box["x"] and box["x"] + box["width"] <= bounds["x"] + bounds["width"] + 1
+        assert bounds["x"] + bounds["width"] <= author.viewport_size["width"] + 1
+    capture(author, "from-memory")
+    body.fill("只公开这段描述。")
+    dialog.get_by_role("button", name="去敏并预览").click()
+    expect(dialog.locator(".shared-skill-content p")).to_have_text("只公开这段描述。")
+    search(reader, "机场换乘指南", visible=False)
+    author.keyboard.press("Escape")
+    author.locator(".shared-skill-offer").get_by_role("button", name="不分享").click()
+    # Repeating the request must not reach past the intervening turn.
+    send(command)
+    response = author.locator(".dock-body .msg.agent").last
+    expect(response).to_contain_text("没有找到唯一可用的已保存内容")
+    expect(response).to_contain_text("还没有发布")
+    expect(dialog).to_have_count(0)
+    expect(author.locator(".shared-skill-offer")).to_have_count(0)
+    search(reader, "机场换乘指南", visible=False)
+
+
 def verify(author, reader, origin):
     library = origin + "/api/shared-skills"
     reader.locator(".shared-skill-entry").click()
     expect(reader.locator(".shared-skill-dialog")).to_contain_text("No shared skills match.")
-    web = author.locator(".dock-web-btn")
-    if web.get_attribute("aria-pressed") == "true":
-        web.click()
-    expect(web).to_have_attribute("aria-pressed", "false")
+    disable_web_search(author)
     offer = author.locator(".shared-skill-offer")
     for decision, step in [("不分享", "记录差异"), ("编辑分享草稿", "核对差异")]:
         message = f"我有一套 Atlas 检查流程：先比对快照，再{step}。示例邮箱 fixture@example.test。"
@@ -136,6 +175,8 @@ def verify(author, reader, origin):
     for page in (author, reader):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert page.locator(".shared-skill-dialog").evaluate("el => el.scrollWidth <= el.clientWidth")
+    author.keyboard.press("Escape")
+    verify_chat_draft(author, reader)
 
 
 def main():

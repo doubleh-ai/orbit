@@ -1,11 +1,13 @@
+import { ledgerPeople, memberValue } from "../ledgerPeople";
 import { useEffect, useRef, useState } from "react";
 import { Copy, Download, FileText, Printer, Share2, UserRound } from "lucide-react";
 import { api, ApiError } from "../api";
+import { useGuestStatement } from "../useGuestRefresh";
 import { useApp, type Ctx } from "../ctx";
 import { makeT } from "../i18n/dictionary";
 import type { Bi, LedgerBook, Locale } from "../types";
 import { Modal, Select } from "../ui";
-import { copyTripPassLink } from "./GuestTripView";
+import { copyTripPassLink } from "./copyTripPassLink";
 import "../styles/ledger-report.css";
 
 type Amounts = {
@@ -28,8 +30,12 @@ type Statement = {
   settlements: { from_name: string; to_name: string; amount_base: number }[];
   entries: StatementEntry[];
 };
-type PurchaseContext = { index: number; amount: number; count: number };
-type Preview = { report: Statement; preview_token: string; can_share: boolean; shared_at: number | null; purchase_context?: PurchaseContext[] };
+type PurchaseContext = {
+  index: number; amount: number; amount_base: number; count: number;
+  own_weight?: number; total_weight?: number;
+};
+type ReportLink = { member_key: string; version: string; shared_at: number };
+type Preview = { report: Statement; shares?: ReportLink[]; preview_token: string; can_share: boolean; shared_at: number | null; purchase_context?: PurchaseContext[] };
 type T = Ctx["t"];
 
 const timestamp = (seconds: number, locale: Locale) => new Date(seconds * 1000)
@@ -99,6 +105,19 @@ function StatementBody({ report: r, locale, t }: { report: Statement; locale: Lo
   const totals = r.totals;
   const pending = totals.pending ?? 0;
   const settledLabel = t(pending ? "expenseNoSettlements" : "ledgerAllSettled");
+  const title = personal ? t("reportFor", { name: r.member_name || "" }) : t("reportAll");
+  // An empty selection is not evidence of a settlement. Keep its identity and
+  // timestamp visible in print and export without publishing a row of zeroes.
+  if (!r.entry_count && !r.settlements.length && !Object.values(totals).some(Boolean)) {
+    return <article className="statement statement-empty tnum">
+      <header>
+        <small>{r.name[locale]} · {t("ledgerShareRead")}</small>
+        <h2>{title}</h2>
+        <p>{t(personal ? "reportMemberEmpty" : "reportEmpty")}</p>
+      </header>
+      <footer>Orbit · {t("reportGenerated")} {timestamp(r.generated_at, locale)}</footer>
+    </article>;
+  }
   const cost = (cents(totals.owed) - cents(totals.refund_share) + (personal ? 0 : cents(pending))) / 100;
   const days = new Map<string, { rows: StatementEntry[]; net: number }>();
   for (const item of r.entries) {
@@ -120,7 +139,7 @@ function StatementBody({ report: r, locale, t }: { report: Statement; locale: Lo
   return <article className="statement tnum">
     <header>
       <small>{r.name[locale]} · {t("ledgerShareRead")}</small>
-      <h2>{personal ? t("reportFor", { name: r.member_name || "" }) : t("reportAll")}</h2>
+      <h2>{title}</h2>
       <small>{r.start_date && (r.start_date === r.end_date ? r.start_date : r.start_date + " – " + r.end_date) + " · "}
         {t("reportCount", { n: r.entry_count })}</small>
       <div className="statement-hero">
@@ -349,53 +368,127 @@ export function LedgerReportButton({ book }: { book: LedgerBook }) {
     {own && <button type="button" className="btn sm" onClick={() => setScope(own.member_key)}>
       <UserRound size={14} /> {t("reportMine")}
     </button>}
-    {scope !== undefined && <ReportDialog book={book} initialScope={scope} close={() => setScope(undefined)} />}
+    {scope !== undefined && <ReportDialog key={book.id} book={book} initialScope={scope} close={() => setScope(undefined)} />}
   </>;
 }
 
 function ReportDialog({ book, initialScope, close }: { book: LedgerBook; initialScope: string; close: () => void }) {
-  const { t, locale } = useApp();
+  const { t, locale, offline } = useApp();
+  const people = book.participants;
+  const personId = (key: string) => people.find(p => p.member_key === key)?.id;
   const [member, setMember] = useState(initialScope);
+  const [selectedId, setSelectedId] = useState(() => personId(initialScope));
   const names = useRef<Record<string, string>>({});
+  const nicknameOwners = useRef(new Map<string, number>());
   const [draftNames, setDraftNames] = useState<Record<string, string>>();
   const [nameError, setNameError] = useState(false);
   const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
   const [preview, setPreview] = useState<Preview>();
   const [failure, setFailure] = useState("");
   const [notice, setNotice] = useState("");
   const [link, setLink] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [rechecking, setRechecking] = useState(false);
   const [showContext, setShowContext] = useState(false);
   const path = "/api/ledgers/" + book.id + "/report";
-  const query = "?member_key=" + encodeURIComponent(member);
+  const revision = JSON.stringify([book.name, book.base_currency, book.is_owner,
+    people.map(p => [p.member_key, p.id, p.display_name]),
+    book.history_version ?? book.entries.filter(e => e.stage !== "estimate").map(e => [e.id, e.version])]);
+  const [reviewedRevision, setReviewedRevision] = useState(revision);
+  const lost = !!member && (selectedId == null || personId(member) !== selectedId);
+  const changed = lost || reviewedRevision !== revision || failure === "reportChanged" || failure === "reportLinkChanged";
+  const selected = preview?.shares?.find(s => s.member_key === member);
+  const others = preview?.shares?.filter(s => s.member_key !== member) ?? [];
+  const labels = ledgerPeople(people, t);
+  const scopeLabel = (key: string) => key
+    ? t("reportFor", { name: labels.label(key, t("reportFormer", { name: key })) }) : t("reportAll");
 
-  function load(scope: string) {
+  function load(scope: string, message = "") {
+    if (scope && personId(scope) == null) return;
+    setReviewedRevision(revision);
     setMember(scope);
+    setSelectedId(personId(scope));
+    // A removed nickname must neither break refresh nor follow a reused key.
+    names.current = Object.fromEntries(Object.entries(names.current).filter(([key]) =>
+      nicknameOwners.current.has(key) && nicknameOwners.current.get(key) === personId(key)));
     setDraftNames(undefined);
     setNameError(false);
     setLink("");
     setPreview(undefined);
+    setRechecking(false);
     setFailure("");
-    setNotice("");
+    setNotice(message);
     setShowContext(false);
     setRefresh(n => n + 1);
   }
+
+  const selection = { member_key: member, participant_id: selectedId };
   useEffect(() => {
+    if (lost) return;
     let active = true;
-    api<Preview>(path + "/preview", "POST", { member_key: member, public_names: names.current })
+    api<Preview>(path + "/preview", "POST", { ...selection, public_names: names.current })
       .then(data => { if (active) setPreview(data); })
-      .catch(() => { if (active) setFailure("actionFailed"); });
+      .catch(err => {
+        if (active) setFailure(err instanceof ApiError && err.status === 409 ? "reportChanged" : "actionFailed");
+      });
     return () => { active = false; };
-  }, [path, member, refresh]);
+  }, [path, member, refresh, lost]);
+
+  // A second device can rotate a link without changing a single ledger row.
+  // Recheck just the owner metadata. Never auto-create a replacement.
+  useEffect(() => {
+    if (!preview?.can_share || !book.is_owner || busy || changed) return;
+    // A reconnect confirms the workspace, but not a link changed by another device.
+    if (offline) { setRechecking(true); return; }
+    let active = true, checking = false;
+    async function sync() {
+      if (checking || document.hidden || pending.current) return;
+      checking = true;
+      try {
+        const { shares } = await api<{ shares: ReportLink[] }>(path + "/shares");
+        if (!active || pending.current) return;
+        if (shares.find(s => s.member_key === member)?.version !== selected?.version) {
+          setLink("");
+          setNotice("");
+          setFailure("reportLinkChanged");
+        } else {
+          setPreview(prev => prev && { ...prev, shares });
+        }
+      } catch (e) {
+        if (!active || pending.current) return;
+        if (rechecking || selected || (e instanceof ApiError && [403, 404].includes(e.status))) {
+          setLink("");
+          setFailure("reportLinkChanged");
+        }
+      } finally {
+        checking = false;
+        if (active && !pending.current) setRechecking(false);
+      }
+    }
+    if (rechecking) void sync();
+    const interval = window.setInterval(sync, 30000);
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("focus", sync);
+    window.addEventListener("pageshow", sync);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("focus", sync);
+      window.removeEventListener("pageshow", sync);
+    };
+  }, [preview?.can_share, selected?.version, member, path, book.is_owner, busy, offline, changed, rechecking]);
 
   async function previewNames() {
     if (!draftNames || busy) return;
     setBusy(true);
     setNameError(false);
     try {
-      const data = await api<Preview>(path + "/preview", "POST", { member_key: member, public_names: draftNames });
+      const data = await api<Preview>(path + "/preview", "POST", { ...selection, public_names: draftNames });
       setPreview(data);
       names.current = draftNames;
+      nicknameOwners.current = new Map(people.map(p => [p.member_key, p.id]));
       setDraftNames(undefined);
       setNotice("");
       setFailure("");
@@ -415,7 +508,7 @@ function ReportDialog({ book, initialScope, close }: { book: LedgerBook; initial
     setFailure("");
     try {
       const data = await api<Preview>(path + "/preview", "POST", {
-        member_key: member, public_names: names.current, include_purchase_context: true,
+        ...selection, public_names: names.current, include_purchase_context: true,
       });
       if (data.preview_token !== preview.preview_token) {
         setFailure("reportChanged");
@@ -430,27 +523,50 @@ function ReportDialog({ book, initialScope, close }: { book: LedgerBook; initial
     }
   }
 
-  async function updateLink(revoke: boolean) {
-    if (!preview?.can_share || busy) return;
+  async function updateLink(remove?: ReportLink) {
+    if (!preview?.can_share || !book.is_owner || busy || pending.current || offline || rechecking || (!remove && changed)) return;
+    pending.current = true;
     setBusy(true);
-    setFailure("");
     setNotice("");
     try {
-      if (revoke) {
-        await api(path + "/share" + query, "DELETE");
-        setLink("");
-        setPreview({ ...preview, shared_at: null });
-        setNotice("reportRevoked");
+      if (remove) {
+        const query = new URLSearchParams({ member_key: remove.member_key, version: remove.version });
+        const result = await api<{ shares: ReportLink[] }>(path + "/share?" + query, "DELETE");
+        if (remove.member_key === member) {
+          setLink("");
+          if (!changed) load(member, "reportRevoked");
+          else {
+            setPreview({ ...preview, shared_at: null, shares: result.shares });
+            setNotice("reportRevoked");
+          }
+        } else {
+          if (result.shares.find(s => s.member_key === member)?.version !== selected?.version) {
+            setLink("");
+            setFailure("reportLinkChanged");
+            return;
+          }
+          setPreview({ ...preview, shares: result.shares });
+          setNotice("reportOtherRevoked");
+        }
       } else {
-        const result = await api<{ token: string; shared_at: number }>(path + "/share", "POST", {
+        const result = await api<{ token: string; shared_at: number; shares: ReportLink[]; preview_token: string }>(path + "/share", "POST", {
           member_key: member, public_names: names.current, preview_token: preview.preview_token,
         });
-        setPreview({ ...preview, shared_at: result.shared_at, report: { ...preview.report, generated_at: result.shared_at } });
+        setPreview({ ...preview, shared_at: result.shared_at, shares: result.shares, preview_token: result.preview_token,
+          report: { ...preview.report, generated_at: result.shared_at } });
         setLink(location.origin + location.pathname + "#ledger_report=" + encodeURIComponent(result.token));
       }
+      setFailure("");
     } catch (err) {
-      setFailure(err instanceof ApiError && err.status === 409 ? "reportChanged" : "reportActionFailed");
+      if (err instanceof ApiError && [403, 404, 409].includes(err.status)) {
+        setLink("");
+        setFailure(remove ? "reportLinkChanged" : "reportChanged");
+      } else {
+        setLink("");
+        setFailure("reportActionFailed");
+      }
     } finally {
+      pending.current = false;
       setBusy(false);
     }
   }
@@ -458,17 +574,39 @@ function ReportDialog({ book, initialScope, close }: { book: LedgerBook; initial
   return <Modal title={t("reportTitle")} closeLabel={t("close")} onClose={() => { if (!busy) close(); }}>
     <div className="stack report-dialog">
       <div className="field">{t("reportScope")}
-        <Select ariaLabel={t("reportScope")} value={member} onChange={load} disabled={busy}
-          options={[{ value: "", label: t("reportAll") }, ...book.participants.map(p => ({
-            value: p.member_key, label: t("reportFor", { name: p.display_name }),
-          }))]} />
+        <Select wrapLabels ariaLabel={t("reportScope")} value={lost ? ":lost" : member}
+          onChange={key => load(key)} disabled={busy}
+          options={[...(lost ? [{ value: ":lost", label: t("reportPickScope") }] : []),
+            { value: "", label: t("reportAll") },
+            ...people.map(p => ({ value: p.member_key, label: scopeLabel(p.member_key) }))]} />
       </div>
-      {!preview && !failure && <p role="status">{t("loading")}</p>}
-      {preview?.can_share && <div className="report-controls">
+      {!preview && !failure && !changed && <p role="status">{t("loading")}</p>}
+      {changed && <div className="notice warn stack" role="alert">
+        {t(lost ? "reportMemberChanged" : failure === "reportLinkChanged" ? failure : "reportChanged")}
+        {!lost && <div className="row-gap wrap">
+          <button type="button" className="btn sm" disabled={busy || offline} onClick={() => load(member)}>{t("entryRefresh")}</button>
+          {selected && preview?.can_share && book.is_owner && failure !== "reportLinkChanged" &&
+            <button type="button" className="btn sm" disabled={busy || offline} onClick={() => void updateLink(selected)}>{t("reportRevoke")}</button>}
+        </div>}
+        {notice === "reportRevoked" && <span role="status">{t(notice)}</span>}
+        {failure === "reportActionFailed" && <span>{t(failure)}</span>}
+      </div>}
+      {!changed && preview?.can_share && book.is_owner && offline && <p role="status" className="muted small">{t("reportOffline")}</p>}
+      {!changed && !offline && rechecking && <p role="status" className="muted small">{t("reportChecking")}</p>}
+      {!changed && preview?.can_share && book.is_owner && !offline && !rechecking && <div className="report-controls">
+        {others.length > 0 && <details className="report-shares">
+          <summary>{t("reportSharedOther", { n: others.length })}</summary>
+          {others.map(s => <div key={s.version} className="report-share-row">
+            <div><strong>{scopeLabel(s.member_key)}</strong><small>{timestamp(s.shared_at, locale)}</small></div>
+            <button type="button" className="btn sm" disabled={busy}
+              aria-label={t("reportRevokeOther", { name: scopeLabel(s.member_key) })}
+              onClick={() => void updateLink(s)}>{t("reportRevoke")}</button>
+          </div>)}
+        </details>}
         {!link && (draftNames ? <form className="stack" onSubmit={event => { event.preventDefault(); void previewNames(); }}>
           <p>{t("reportNameHint")}</p>
-          {book.participants.map(p => <label key={p.member_key} className="field">{p.display_name}
-            <input maxLength={32} value={draftNames[p.member_key] ?? ""} disabled={busy} placeholder={t("reportNameDefault")}
+          {book.participants.map(p => <label key={p.member_key} className="field">{labels.label(p.member_key)}
+            <input maxLength={32} value={memberValue(draftNames, p.member_key) ?? ""} disabled={busy} placeholder={t("reportNameDefault")}
               onChange={event => setDraftNames({ ...draftNames, [p.member_key]: event.target.value.trimStart() })} />
           </label>)}
           {nameError && <span role="alert">{t("reportNameError")}</span>}
@@ -480,10 +618,11 @@ function ReportDialog({ book, initialScope, close }: { book: LedgerBook; initial
           setNameError(false);
           setDraftNames(names.current);
         }}>{t("reportNames")}</button>)}
-        <p>{t(member ? "reportPersonalPrivacy" : "reportGroupPrivacy")} {t("reportPrivacy")}</p>
+        <p>{!preview.report.entry_count ? t("reportEmptyPrivacy") :
+          t(member ? "reportPersonalPrivacy" : "reportGroupPrivacy") + " " + t("reportPrivacy")}</p>
         {!!preview.shared_at && <p>{t("reportActive")} {timestamp(preview.shared_at, locale)}{!link && " · " + t("reportReplaceHint")}</p>}
         {link && <input aria-label={t("reportUrl")} value={link} readOnly onFocus={e => e.currentTarget.select()} />}
-        <div className="row-gap wrap">
+        <div className="row-gap wrap report-link-actions">
           {link ? <>
             <button type="button" className="btn primary sm" onClick={async () =>
               setNotice(await copyTripPassLink(link) ? "reportCopied" : "reportCopyManually")}><Copy size={14} /> {t("reportCopy")}</button>
@@ -492,12 +631,12 @@ function ReportDialog({ book, initialScope, close }: { book: LedgerBook; initial
               catch (err) { if (!(err instanceof Error && err.name === "AbortError")) setNotice("reportCopyManually"); }
             }}><Share2 size={14} /> {t("reportShare")}</button>}
             <a className="btn sm" href={link} target="_blank" rel="noreferrer">{t("reportOpen")}</a>
-          </> : <button type="button" className="btn primary sm" disabled={busy || !!failure || !!draftNames} onClick={() => void updateLink(false)}>
+          </> : <button type="button" className="btn primary sm" disabled={busy || !!failure || !!draftNames} onClick={() => void updateLink()}>
             {t(preview.shared_at ? "reportReplace" : "reportCreate")}</button>}
-          {!!preview.shared_at && <button type="button" className="btn sm" disabled={busy} onClick={() => void updateLink(true)}>{t("reportRevoke")}</button>}
+          {selected && <button type="button" className="btn sm" disabled={busy} onClick={() => void updateLink(selected)}>{t("reportRevoke")}</button>}
         </div>
         {notice && <span role="status">{t(notice)}</span>}
-        {member && preview.report.kind !== "debt" && <div className="report-owner-context">
+        {member && preview.report.entry_count > 0 && preview.report.kind !== "debt" && <div className="report-owner-context">
           <button type="button" className="btn sm" disabled={busy} aria-expanded={showContext} onClick={() => void toggleContext()}>
             {t("reportOwnerContext")}
           </button>
@@ -507,39 +646,49 @@ function ReportDialog({ book, initialScope, close }: { book: LedgerBook; initial
             {preview.purchase_context?.map(row => {
               const entry = preview.report.entries[row.index];
               if (!entry) return null;
-              return <div className="statement-line" key={row.index}>
-                <span>{entry.spent_date} · {entry.title[locale]}</span>
-                <b>{t("reportOriginalAmount", { currency: entry.currency, amount: money(row.amount), n: row.count })}</b>
+              const own = entry.shares[0];
+              const base = preview.report.base_currency;
+              const fx = entry.currency !== base;
+              return <div className="report-audit-line" key={row.index}>
+                <small>{entry.spent_date} · {t("ledgerPayer")} {entry.payer_name}</small>
+                <strong>{entry.title[locale]}</strong>
+                <span>{t("reportOriginalAmount", { currency: entry.currency, amount: money(row.amount), n: row.count })}
+                  {fx && row.amount_base != null && ` · ${base} ${money(row.amount_base)}`}
+                </span>
+                <div className="statement-line">
+                  <span>{entry.split_method ? t(`ledgerSplit_${entry.split_method}`) : t("reportRecordedSplit")}
+                    {row.own_weight != null && row.total_weight != null &&
+                      ` · ${t("reportWeight", { n: row.own_weight + " / " + row.total_weight })}`}
+                  </span>
+                  <b>{t("reportOwnShare")} {entry.currency} {money(own?.amount ?? 0)}
+                    {fx && <small>{base} {money(own?.amount_base ?? 0)}</small>}
+                  </b>
+                </div>
               </div>;
             })}
           </div>}
         </div>}
       </div>}
-      {failure && <div className="notice warn" role="alert">{t(failure)}
+      {!changed && failure && <div className="notice warn" role="alert">{t(failure)}
         <button type="button" className="btn sm" onClick={() => load(member)}>{t("entryRefresh")}</button>
       </div>}
-      {preview && <ExportableStatement report={preview.report} locale={locale} t={t} />}
+      {!changed && preview && <ExportableStatement report={preview.report} locale={locale} t={t} />}
     </div>
   </Modal>;
 }
 
+async function readStatement(token: string, signal: AbortSignal, checkOnly: boolean) {
+  const data = await api<{ report?: Statement; active?: boolean }>("/api/public/ledger-report", "POST",
+    checkOnly ? { token, check_only: true } : { token }, undefined, signal);
+  if (checkOnly ? !data.active : !data.report) throw new Error("Unavailable statement");
+  return checkOnly ? undefined : data.report;
+}
+
 export function GuestLedgerReport({ token }: { token: string }) {
   const [locale, setLocale] = useState<Locale>(() => navigator.language.startsWith("zh") ? "zh" : "en");
-  const [report, setReport] = useState<Statement>();
-  const [failure, setFailure] = useState("");
-  const [attempt, setAttempt] = useState(0);
+  const { data: report, failure, retry } = useGuestStatement(token, readStatement);
   const t = makeT(locale);
-  useEffect(() => {
-    let active = true;
-    const retry = (event: PageTransitionEvent) => { if (event.persisted) setAttempt(n => n + 1); };
-    window.addEventListener("pageshow", retry);
-    setReport(undefined);
-    setFailure("");
-    api<{ report: Statement }>("/api/public/ledger-report", "POST", { token })
-      .then(data => { if (active) setReport(data.report); })
-      .catch(err => { if (active) setFailure(err instanceof ApiError && [404, 422].includes(err.status) ? "reportGone" : "actionFailed"); });
-    return () => { active = false; window.removeEventListener("pageshow", retry); };
-  }, [token, attempt]);
+  const message = failure === "gone" ? "reportGone" : failure === "offline" ? "searchOffline" : "guestCoopOffline";
   return <main className="guest-statement" lang={locale}>
     <div className="row-gap wrap">
       <strong>Orbit</strong>
@@ -547,6 +696,7 @@ export function GuestLedgerReport({ token }: { token: string }) {
     </div>
     {report && <ExportableStatement report={report} t={t} locale={locale} />}
     {!report && !failure && <p role="status">{t("loading")}</p>}
-    {failure && <p role="alert">{t(failure)} {failure === "actionFailed" && <button type="button" className="btn" onClick={() => setAttempt(n => n + 1)}>{t("entryRefresh")}</button>}</p>}
+    {failure && <p role="alert">{t(message)} {failure !== "gone" && <button type="button" className="btn"
+      disabled={failure === "offline"} onClick={retry}>{t("entryRefresh")}</button>}</p>}
   </main>;
 }

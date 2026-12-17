@@ -50,6 +50,17 @@ export function wallTimeField(seconds: number, tz: string) {
   return dateIn(ms, tz) + "T" + clockIn(ms, tz);
 }
 
+/** All valid instants for a local minute: none in a DST gap, two in a fold. */
+export function localInstants(value: string, tz: string) {
+  const wall = Date.parse(value + "Z");
+  if (!Number.isFinite(wall) || !tz) return [];
+  try {
+    return [...new Set([-1, 1].map(day => offsetMs(wall + day * 86400000, tz)))]
+      .map(difference => wall - difference)
+      .filter(instant => wallTimeField(instant / 1000, tz) === value);
+  } catch { return []; }
+}
+
 export function offsetLabel(ms: number, tz: string): string {
   const total = Math.round(offsetMs(ms, tz) / 60000);
   const sign = total >= 0 ? "+" : "-";
@@ -123,12 +134,14 @@ const IANA_CITY: Record<string, { zh: string; en: string }> = {
   UTC: { zh: "UTC", en: "UTC" },
 };
 
+export function ianaCity(tz: string, locale: "zh" | "en"): string {
+  return IANA_CITY[tz]?.[locale] ?? tz.split("/").pop()!.replace(/_/g, " ");
+}
+
 /** Format an IANA timezone ID (e.g. "Asia/Shanghai") into a human-friendly localized label ("上海 · UTC+8"). */
 export function formatIanaTz(tz: string, locale: "zh" | "en", nowMs: number = Date.now()): string {
   if (!tz) return "";
-  const mapped = IANA_CITY[tz];
-  const fallbackCity = tz.includes("/") ? tz.split("/").pop()!.replace(/_/g, " ") : tz;
-  const city = mapped ? mapped[locale] : fallbackCity;
+  const city = ianaCity(tz, locale);
   try {
     const off = offsetLabel(nowMs, tz);
     return city === "UTC" ? "UTC" : `${city} · ${off}`;

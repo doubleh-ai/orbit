@@ -264,7 +264,8 @@ def test_demo_backfill_keeps_saved_settings(owner):
         assert ops.get_setting(conn, "llm_model") == "existing-model"
 
 
-def test_duty_replaces_a_stale_proposal(member, monkeypatch):
+@pytest.mark.parametrize("decision_time,expected", [("10:14", 200), ("10:15", 409)])
+def test_duty_replaces_a_stale_proposal(member, monkeypatch, decision_time, expected):
     day = member.get("/api/state").json()["today"]
     instant = datetime.fromisoformat(f"{day}T09:00:00+08:00")
 
@@ -274,6 +275,8 @@ def test_duty_replaces_a_stale_proposal(member, monkeypatch):
             return instant.astimezone(tz)
 
     monkeypatch.setattr(heartbeat, "datetime", DutyClock)
+    # Approval rechecks the schedule clock independently of the duty sweep.
+    monkeypatch.setattr(schedule, "datetime", DutyClock)
     duty_url = "/api/agents/run-duty"
     first, = member.post(duty_url, {"agent_key": "navi"}).json()["runs"]
     old_id = first["undo_payload"]["item_id"]
@@ -288,8 +291,14 @@ def test_duty_replaces_a_stale_proposal(member, monkeypatch):
     pending = [item["id"] for item in member.get("/api/state").json()["triage"]]
     assert new_id in pending and old_id not in pending
     assert member.post(duty_url, {"agent_key": "navi"}).json()["runs"] == []
-    assert member.post(f"/api/triage/{new_id}/decide", {"action": "approve"}).status_code == 200
+    instant = datetime.fromisoformat(f"{day}T{decision_time}:00+08:00")
+    result = member.post(f"/api/triage/{new_id}/decide", {"action": "approve"})
+    assert result.status_code == expected, result.text
     blocks = member.get(f"/api/state?schedule_date={day}").json()["schedule"]
+    if expected == 409:
+        assert result.json()["detail"] == "unavailable"
+        assert not any(block["source"] == "navi" for block in blocks)
+        return
     focus, = [block for block in blocks if block["source"] == "navi"]
     assert (focus["start"], focus["end"]) == ("10:15", "11:15")
 

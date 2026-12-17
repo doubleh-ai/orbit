@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from . import config, ledger as ledger_mod, timezones, travel, trip_changes
+from . import action_receipts, config, ledger as ledger_mod, skill_privacy, timezones, travel, trip_calendar, trip_changes, trip_status
 
 AGENT_ALIASES = {
     "orbit": "navi", "atlas": "tempo", "forge": "forge",
@@ -37,7 +37,7 @@ SEAT_PERSONAS = {
 _SEAT_MENTIONS = {alias: slug for slug, seat in SEAT_PERSONAS.items() for alias in (slug, *seat["aliases"])}
 _MENTION = re.compile(
     r"(?<![A-Za-z0-9_.+-])@(?:" + "|".join(
-        f"{re.escape(alias)}(?![A-Za-z0-9_-])" if alias.isascii() else re.escape(alias)
+        f"{re.escape(alias)}(?![A-Za-z0-9_.-])" if alias.isascii() else re.escape(alias)
         for alias in sorted(_SEAT_MENTIONS, key=len, reverse=True)
     ) + ")", re.IGNORECASE,
 )
@@ -57,6 +57,7 @@ _GREETING = re.compile(
     r"哈[啰喽]|嗨|在吗|谢谢(?:你)?|多谢|测试(?:一下)?|早上好|早安|晚安)", re.IGNORECASE,
 )
 _CAPABILITY = re.compile(
+    r"你(?:们)?(?:有|都?有|现在有|具备)(?:哪些|什么)权限|你(?:能|可以)(?:直接)?(?:做|操作)哪些|what permissions do you have|"
     r"(?:支持|能看|能识别|能上传|能读|能发|可以看|可以发|会看|能不能看).{0,4}(?:图|照片)|"
     r"(?:支持|什么|哪个|用的|用什么).{0,5}模型|怎么用|你是谁|你能做什么|有什么功能|"
     r"\b(?:who are you|what can you do|how (?:do i|to) use|which model|what model|"
@@ -70,6 +71,9 @@ _INQUIRY = re.compile(
     re.IGNORECASE,
 )
 _ACTION_REQUEST = re.compile(
+    r"^(?:(?:请你?|麻烦|你?帮我|给我)\s*)*(?:把|将)[^。！？?；;\n]{1,160}?"
+    r"(?:设置?为|标记?为|标成|调整为|移到|推迟到|改到|改成|改为)\s*\S|"
+    r"^(?:please\s+)?(?:set|mark|reschedule)\s+(?:my |the |this |that )?(?:task|event|meeting|habit|status)\b|"
     r"^(?:(?:那|那就|好[的呀]?)[，,\s]*)?(?:(?:请|帮我|你帮我|把|请你|麻烦)\s*)?(?:修复|推进|新建|创建|添加|加入|加进|录入|导入|写入|记入|安排|计划|排期|提醒|更新|移动|删|整理成|完成|准备|拟定|继续)|"
     r"^(?:(?:please|help me|can you please)\s+)?(?:fix|plan|schedule|book|create|add|import|record|set up|send|draft|prepare|"
     r"remind|update|move|finish|organize|review|balance|keep up|launch|ship|continue|proceed)\b",
@@ -475,11 +479,23 @@ def _json_size(value) -> int:
     return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
 
-def build_user_context(db, user_id: int, lang: str, seat: str = "", prompt: str = "", project_id: int | None = None) -> dict:
+def _pending_scope(db, uid):
+    from . import heartbeat
+
+    return uid, json.dumps(heartbeat.obsolete_conflict_ids(db, uid))
+
+
+_PENDING_FILTER = ("WHERE user_id=? AND status='pending' AND tier='action' "
+                   "AND id NOT IN (SELECT value FROM json_each(?)) ")
+
+
+def build_user_context(db, user_id: int, lang: str, seat: str = "", prompt: str = "", project_id: int | None = None,
+                       *, busy_only: bool = False) -> dict:
     """Limit both row count and user-controlled field sizes sent to the gateway."""
     user = db.execute("SELECT home_timezone FROM users WHERE id=?", (user_id,)).fetchone()
     tz = user["home_timezone"] if user else "UTC"
-    today = timezones.today_in(tz)
+    clock = timezones.tz_snapshot(tz)
+    today = clock["date"]
     query_date = requested_day(prompt, date.fromisoformat(today)).isoformat()
     suffix = "en" if lang == "en" else "zh"
 
@@ -489,6 +505,7 @@ def build_user_context(db, user_id: int, lang: str, seat: str = "", prompt: str 
     seat = AGENT_ALIASES.get(seat, seat) or "navi"
     context = {
         "today": today,
+        "local_time": clock["local_time"],
         "query_date": query_date,
         "timezone": tz,
         "memories": [
@@ -516,12 +533,13 @@ def build_user_context(db, user_id: int, lang: str, seat: str = "", prompt: str 
         )),
         "trip_items": rows(
             f"SELECT ti.id,ti.project_id,ti.kind,substr(ti.title_{suffix},1,60) AS title,ti.day_index,ti.start_time,ti.end_time,ti.code_badge AS badge,"
-            "ti.travelers_json AS travelers, "
+            "ti.travelers_json AS travelers,ti.day_offset,ti.origin_tz,ti.dest_tz,p.status AS trip_status, "
             "date(p.start_date,printf('%+d days',ti.day_index-1)) AS date "
             "FROM trip_items ti JOIN projects p ON p.id=ti.project_id "
             "JOIN project_members m ON m.project_id=p.id AND m.user_id=? "
             "WHERE p.domain='trip' AND ti.kind!='checklist' AND (p.end_date='' OR p.end_date>=?) "
-            "ORDER BY p.start_date='',p.start_date,ti.day_index,ti.start_time,ti.id LIMIT 14", (user_id, query_date),
+            "ORDER BY p.id=? DESC,p.start_date='',p.start_date,ti.day_index,ti.start_time,ti.id LIMIT 14",
+            (user_id, query_date, project_id),
         ),
         "vault": rows(
             f"SELECT id,substr(title_{suffix},1,70) AS title,kind,expiry_date,amount,currency,billing_cycle FROM life_vault "
@@ -533,10 +551,10 @@ def build_user_context(db, user_id: int, lang: str, seat: str = "", prompt: str 
             (user_id,),
         ),
         "triage_pending_count": db.execute(
-            "SELECT COUNT(*) FROM triage_items WHERE user_id=? AND status='pending' AND tier='action'", (user_id,),
+            "SELECT COUNT(*) FROM triage_items " + _PENDING_FILTER, _pending_scope(db, user_id),
         ).fetchone()[0],
     }
-    if seat == "tempo":
+    if seat == "tempo" or busy_only:
         # Free/busy is sufficient for scheduling, including when a block came from a private calendar.
         for block in context["schedule"]:
             block["title"] = "Busy" if lang == "en" else "忙碌"
@@ -564,7 +582,11 @@ def resolve_chat_routing(text: str, mode: str, target: str, cabin: str, lead_map
     return lead_map.get(cabin, "navi")
 
 
-_FLIGHT_NUMBER = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z][A-Z0-9]|[0-9][A-Z])\s*\d{2,4}(?![A-Za-z0-9])", re.I)
+_FLIGHT_NUMBER = re.compile(
+    r"(?<![A-Za-z0-9])([A-Z][A-Z0-9]|[0-9][A-Z])([ \t]*[-‐]?[ \t]*)([0-9]{1,4})(?![A-Za-z0-9])", re.I | re.ASCII,
+)
+_FLIGHT_CUE = re.compile(r"(?:\bflight(?: (?:no\.?|number))?|航班号?|便名)[ \t]*[:#]?[ \t]*$", re.I)
+_ENGLISH_GLUE = frozenset("IN ON AT BY TO OF OR IS AS IF AN AM PM UP NO ID BE IT DO MY WE US SO".split())
 _FLIGHT_SUBJECT = re.compile(r"航班|航段|飞机|\b(?:flights?|plane)\b", re.I)
 _FLIGHT_STATUS = re.compile(
     r"动态|状态|晚点|延误|延后|延迟|准点|正点|改时|落地|降落|着陆|起飞|取消|备降|(?:航班|航段).{0,8}时间|"
@@ -582,25 +604,75 @@ _FLIGHT_WEB_OPT_IN = re.compile(
     r"(?:(?:现在)?(?:可以|允许|开启|打开|重新开启|恢复)(?:你)?(?:联网|上网)了?|(?:联网|上网)(?=再?查|核实|刷新|搜索))|"
     r"\b(?:search online|search the web|go online|enable web search)\b", re.I,
 )
+_FLIGHT_MONTH = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+_FLIGHT_CALENDAR_DATE = (
+    r"(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|(?:\d{4}[ \t]*年[ \t]*)?"
+    r"\d{1,2}[ \t]*月[ \t]*\d{1,2}(?:[ \t]*[日号])?|\d{1,2}/\d{1,2})(?!\d)"
+)
+_FLIGHT_DATE = (
+    rf"(?<!\d){_FLIGHT_CALENDAR_DATE}"
+    # Avoid interpreting a flight code, clock range, duration or fare as a new service date.
+    r"|(?<![A-Za-z\d:.$¥€£-])\d{1,2}[-.]\d{1,2}(?![A-Za-z\d:]|[.-]\d)"
+    r"(?![ \t]*(?:[ap]\.?m\b|minutes?\b|mins?\b|hours?\b|hrs?\b|days?\b|分钟|小时|天|[美欧日]?元|英镑|USD\b|JPY\b|CNY\b|EUR\b|GBP\b))"
+    rf"|\b(?:{_FLIGHT_MONTH}\.? +\d{{1,2}}(?:st|nd|rd|th)?|\d{{1,2}} +{_FLIGHT_MONTH}\.?)(?:,? +\d{{4}})?\b"
+    r"|前天|[昨今明][天日早晨晚夜]|大?后天|\b(?:yesterday|today|tonight|(?:day after )?tomorrow)\b"
+    rf"|(?:[上下]一?|本|这|(?:last|next|this) +)?(?:{_WEEKDAY_RE.pattern})"
+    r"|[上下](?:周|月|星期|礼拜)|\b(?:next|last) (?:week|month)\b"
+)
 _FLIGHT_DATE_REPLY = re.compile(
-    r"(?:那就?|换成|改成|换到|改到|(?:what|how) about )?\s*"
-    r"(?:\d{4}-\d\d-\d\d|\d{1,2}月\d{1,2}[日号]|昨天|今天|明天|大?后天|yesterday|today|(?:day after )?tomorrow)"
-    r"(?:的?呢|那班呢)?", re.I,
+    r"(?:那就?|换成|改成|换到|改到|(?:what|how) about |on )?\s*(?:" + _FLIGHT_DATE + r")(?:的?呢|那班呢)?", re.I,
 )
 _PRIVATE_FLIGHT_TOKEN = re.compile(
-    r"(?:订座(?:编号)?|预订(?:人|号|编号)?|票号|订单(?:号|编号)?|验证码|确认号|护照(?:号)?|证件(?:号)?|"
-    r"身份证(?:号)?|出生日期|生日|工号|会员号|手机号|密码|\b(?:pnr|booking(?: reference| ref| code)?|"
+    r"(?:订座(?:编号|号码?|代码|码)?|预订(?:人|号|编号)?|票号|订单(?:号|编号)?|验证码|确认号|护照(?:号)?|证件(?:号)?|"
+    r"身份证(?:号)?|出生日期|生日|工号|会员号|手机号|密码|(?<![A-Za-z])(?:pnr|booking(?: reference| ref| code)?|"
     r"confirmation (?:code|number)|reference number|record locator|passport|ticket (?:no\.?|number)|"
-    r"date of birth|dob|password|secret|token)\b)\s*[:：=#]?\s*[A-Za-z0-9-]+", re.I,
+    r"date of birth|dob|password|secret|token)(?![A-Za-z]))\s*(?:是|为|is\b)?\s*[:：=#]?\s*"
+    # Consume the entire private date before a shorter identifier can leave a month/day behind.
+    rf"(?:{_FLIGHT_CALENDAR_DATE}|[A-Za-z0-9-]+)", re.I,
 )
 
 
 def flight_public_text(text: str) -> str:
-    return _PRIVATE_FLIGHT_TOKEN.sub(" ", text)
+    # Use the same identifier filter as the private intent classifier, then
+    # suppress extra date fields and legacy flight-specific labels.
+    public = skill_privacy.redact(unicodedata.normalize("NFKC", text))
+    return _PRIVATE_FLIGHT_TOKEN.sub(" ", public)
+
+
+def flight_dates(text: str) -> list[str]:
+    return [m[0] for m in re.finditer(_FLIGHT_DATE, flight_public_text(text), re.I)]
+
+
+def is_flight_weekday(value: str) -> bool:
+    return bool(_WEEKDAY_RE.search(value.casefold()))
+
+
+def _flight_matches(public: str):
+    for match in _FLIGHT_NUMBER.finditer(public):
+        carrier, gap, _ = match.groups()
+        # Keep "IN20" and "flight IN 20", never publish filler words, times or durations.
+        if gap:
+            after = public[match.end():match.end() + 24]
+            if re.match(r":\d\d|[-/.]\d{1,2}(?!\d)|[年月日号]|[ \t]*(?:minutes?|mins?|hours?|hrs?|days?|kg|km)\b", after, re.I):
+                continue
+            if gap[0].isspace() and carrier.upper() in _ENGLISH_GLUE and not _FLIGHT_CUE.search(public[:match.start()]):
+                continue
+        yield match
 
 
 def flight_numbers(text: str) -> set[str]:
-    return {re.sub(r"\s+", "", match[0]).upper() for match in _FLIGHT_NUMBER.finditer(flight_public_text(text))}
+    return {m[1].upper() + m[3] for m in _flight_matches(flight_public_text(text))}
+
+
+def _flight_details_reply(text: str) -> bool:
+    public = flight_public_text(text).strip(" ,;。.!?")
+    matches = list(_flight_matches(public))
+    if len(matches) == 1:
+        code = matches[0]
+        public = (public[:code.start()] + " " + public[code.end():]).strip(" ,;。.!?")
+        if not public:
+            return True
+    return bool(_FLIGHT_DATE_REPLY.fullmatch(public))
 
 
 def chat_web_disabled(text: str) -> bool:
@@ -620,36 +692,54 @@ def flight_status_requested(text: str, *, has_context=False) -> bool:
         return not flight_weather_lookup(text)
     followup = _FLIGHT_WEB_OPT_IN.sub("", _WEB_OPT_OUT.sub("", text)).strip(" ，,；;。.!！?？")
     return has_context and bool(_FLIGHT_FOLLOWUP.fullmatch(followup) or status and ask and not subject
-                                or _FLIGHT_DATE_REPLY.fullmatch(followup) or _FLIGHT_NUMBER.fullmatch(followup)
+                                or _flight_details_reply(followup)
                                 or not followup and _FLIGHT_WEB_OPT_IN.search(text))
 
 
-def flight_chat_context(db, uid: int, mode: str, lead: str, text: str, project_id: int | None) -> dict | None:
-    """Carry the most recent user-side flight reference within the current chat and scope."""
+def unbound_lookup(text: str) -> bool:
+    """A bare request to retry has no task title and grants no write authority."""
+    return bool(_FLIGHT_FOLLOWUP.fullmatch(text.strip()) or
+                (flight_numbers(text) and _flight_details_reply(text)))
+
+
+def flight_chat_context(db, uid: int, mode: str, lead: str, text: str, project_id: int | None,
+                        *, reply_to_id=..., semantic=False) -> dict | None:
+    """New clients pin an answer (or explicitly pin nothing). Only old clients scan user text."""
     from . import followups
 
-    if not flight_status_requested(text, has_context=True):
+    if not semantic and not flight_status_requested(text, has_context=True):
         return None
-    recent = db.execute(
-        "SELECT m.content_zh, m.project_id, m.meta_json FROM agent_messages m "
-        "WHERE m.user_id=? AND m.mode=? AND m.sender_kind='user' AND (m.mode!='direct' OR m.speaker_slug=?) "
-        "AND m.created_at>=? ORDER BY m.id DESC LIMIT 5",
-        (uid, mode, lead, int(time.time()) - 12 * 3600),
-    )
+    legacy = reply_to_id is ...
+    sql = ("SELECT m.content_zh, m.project_id, m.meta_json FROM agent_messages m "
+           "WHERE m.user_id=? AND m.mode=? AND (m.mode!='direct' OR m.speaker_slug=?) AND m.created_at>=? ")
+    args = (uid, mode, lead, int(time.time()) - 12 * 3600)
+    if legacy:
+        recent = db.execute(sql + "AND m.sender_kind='user' ORDER BY m.id DESC LIMIT 5", args)
+    elif reply_to_id is None:
+        recent = ()
+    else:
+        recent = db.execute(sql + "AND m.sender_kind='agent' AND m.id=?", (*args, reply_to_id))
     prior = {}
     unresolved = {}
     offline = False
     for row in recent:
-        if project_id is not None and row["project_id"] not in (project_id, None):
-            break
         meta = json.loads(row["meta_json"])
-        if (meta.get("flight_lookup") or {}).get("unavailable") or not followups.readable_chat(db, uid, row):
-            # Don't fall through to an older flight or the generic online planner.
-            if meta.get("flight_lookup") and not flight_status_requested(text):
+        lookup = meta.get("flight_lookup") or {}
+        if not legacy and not lookup:
+            break
+        scope = row["project_id"] or lookup.get("trip_id")
+        if project_id is not None and scope not in (project_id, None) and lookup.get("trip_id") != project_id:
+            if lookup and not flight_status_requested(text):
                 return {"unavailable": True, "project_id": None}
             break
-        previous = chat_instruction(row["content_zh"])
-        prior = meta.get("flight_lookup") or {}
+        if lookup.get("unavailable") or not followups.readable_chat(db, uid, row):
+            # Don't fall through to an older flight or the generic online planner.
+            if lookup and (not flight_numbers(text) or not flight_status_requested(text)):
+                return {"unavailable": True, "project_id": None}
+            break
+        # Never treat assistant prose (including an offline notice) as a user instruction.
+        previous = chat_instruction(row["content_zh"]) if legacy else ""
+        prior = lookup
         if prior:
             prior.update(project_id=row["project_id"])
             offline = offline or prior.get("offline_requested", prior.get("offline")) or chat_web_disabled(previous)
@@ -671,14 +761,22 @@ def flight_chat_context(db, uid: int, mode: str, lead: str, text: str, project_i
             break
         offline = offline or chat_web_disabled(previous)
     prior = prior or unresolved
-    if not flight_status_requested(text, has_context=bool(prior)):
+    if not semantic and not flight_status_requested(text, has_context=bool(prior)):
         return None
     numbers = flight_numbers(text)
+    if semantic and not (prior or numbers or _FLIGHT_SUBJECT.search(text)):
+        return {"unavailable": True, "project_id": None}
     number = next(iter(numbers)) if len(numbers) == 1 else "" if numbers else prior.get("number", "")
-    same_leg = not numbers or (len(numbers) == 1 and number == prior.get("number"))
+    pending_number = not prior.get("number") and not prior.get("item_id") and not prior.get("ambiguous")
+    same_leg = not numbers or (len(numbers) == 1 and (number == prior.get("number") or pending_number))
+    if not same_leg and number and prior.get("item_id") and prior.get("follow_item", True):
+        # A traveler can name the replacement flight before asking us to refresh.
+        current = followups.flight_item(db, uid, prior)
+        same_leg = current is not None and numbers == flight_numbers(current["code_badge"])
     # The browser sends web_search=True by default; only explicit wording lifts a textual opt-out.
     reopen = bool(_FLIGHT_WEB_OPT_IN.search(text))
-    return {"number": number, "ambiguous": len(numbers) > 1, "prior": prior if same_leg else {},
+    return {"number": number, "ambiguous": len(numbers) > 1 or (not numbers and bool(prior.get("ambiguous"))),
+            "prior": prior if same_leg else {},
             "offline": chat_web_disabled(text) or bool(offline and not reopen), "reopen": reopen,
             "project_id": prior.get("project_id") if same_leg else None}
 
@@ -717,6 +815,10 @@ def chat_tool(text: str) -> str:
 def is_read_only_question(text: str) -> bool:
     if _MUTATION_FOLLOWUP_RE.search(text.strip()):
         return False
+    # Instructions often frame a question between context and a constraint.
+    # A follow-up sentence must not turn that question into a task proposal.
+    if not has_write_verb(text) and re.search(r"(?:^|[.!?。！？]\s*)(?:what|how|where|which|when|who|why)\b[^?？]*[?？]", text, re.I):
+        return True
     return bool(text.rstrip().endswith(("?", "？")) or re.search(
         r"吗|哪些|几个|多少|能不能|可不可以|是否|有没有|"
         r"^(?:what|how|where|which|when|who|why|can|could|is|are|do|does|did|should|would)\b",
@@ -732,7 +834,7 @@ CABIN_LABELS: dict[str, dict[str, str]] = {
     "ledger": {"zh": "账本舱", "en": "Ledger"},
     "life": {"zh": "生活舱", "en": "Life"},
     "connections": {"zh": "联络舱", "en": "Connections"},
-    "agents": {"zh": "六席伙伴", "en": "Six Companions"},
+    "agents": {"zh": "伙伴设置", "en": "Assistant settings"},
 }
 _NAV_VERB_RE = re.compile(
     r"^(?:请|帮我|带我|给我|我想|麻烦)?\s*(?:打开|切到|切换(?:到|至)?|跳到|跳转(?:到|至)?|进入|去|回到|看看|看一下|看下|查看|展示|显示)|"
@@ -801,7 +903,7 @@ def detect_navigation_intent(text: str) -> dict | None:
         ("trips", r"出行舱|行程舱|差旅|\b(?:trips?|itinerary|travel)\b"),
         ("life", r"生活舱|生活金库|习惯打卡|\b(?:life\s+cabin|life\s+vault|habits?|life)\b"),
         ("connections", r"联络舱|好友|关系网|同路人|\b(?:connections?|friends?|contacts?|network)\b"),
-        ("agents", r"六席伙伴|伙伴舱|记忆与值守|\b(?:companions?|agents?|memory|duty)\b"),
+        ("agents", r"伙伴设置|六席伙伴|伙伴舱|记忆与值守|\b(?:companions?|agents?|memory|duty)\b"),
         ("triage", r"分诊台|今天页|今天$|首页|总览|\b(?:triage|home|inbox|today)\b"),
     ):
         if re.search(pattern, cleaned, re.IGNORECASE):
@@ -881,10 +983,8 @@ def intents_for_results(results: list[dict]) -> list[dict]:
         "move_task": ("work", "task", "work.focus_task", "定位至任务", "Focus task"),
         "create_block": ("schedule", "block", "schedule.focus_block", "定位至日程", "Focus block"),
         "move_block": ("schedule", "block", "schedule.focus_block", "定位至日程", "Focus block"),
-        "delete_block": ("schedule", "block", "schedule.focus_block", "已移除日程", "Removed block"),
         "create_trip_item": ("trips", "trip_item", "trips.focus_item", "定位至行程", "Focus trip item"),
         "update_trip_item": ("trips", "trip_item", "trips.focus_item", "定位至行程", "Focus trip item"),
-        "delete_trip_item": ("trips", "trip_item", "trips.focus_item", "已删除行程", "Deleted trip item"),
         "add_trip_expense": ("trips", "trip_expense", "trips.focus_expense", "定位至账本", "Focus trip expense"),
         "add_ledger_expense": ("ledger", "ledger_entry", "ledger.focus_entry", "定位至账本舱", "Focus ledger entry"),
         "create_booking": ("trips", "trip_item", "trips.focus_item", "定位至票务", "Focus booking"),
@@ -921,6 +1021,7 @@ def intents_for_results(results: list[dict]) -> list[dict]:
             "cabin": cabin,
             "target_kind": target_kind,
             "target_id": target_id,
+            **({"date": item["focus_date"]} if target_kind == "block" and item.get("focus_date") else {}),
             "label": {
                 "zh": f"{zh_prefix}「{title}」" if title else zh_prefix,
                 "en": f"{en_prefix} “{title}”" if title else en_prefix,
@@ -1126,7 +1227,7 @@ def _briefing_work(db, uid: int, day: str) -> tuple[str, str, list[str], list[st
 
 
 def _briefing_schedule(db, user: dict, day: str, text: str) -> tuple[str, str, list[str], list[str]]:
-    from . import schedule
+    from . import life_calendar, schedule
 
     uid = user["id"]
     planned = schedule.planned_hours(db, uid, day)
@@ -1138,17 +1239,49 @@ def _briefing_schedule(db, user: dict, day: str, text: str) -> tuple[str, str, l
         start, end = "12:00", "18:00"
     elif re.search(r"晚上|明晚|今晚|\b(?:tonight|evening)\b", text, re.I):
         start = "18:00"
-    slots = schedule.upcoming_slots(db, uid, day, 60, day_start=start, day_end=end)
+    slots = schedule.upcoming_slots(db, uid, day, 60, day_start=start, day_end=end, private_calendar=True)
+    unchecked = schedule.unchecked_window(db, uid, day, start, end, user["home_timezone"])
     remaining = max(0.0, limit - planned)
     zh = f"{day} 已排 {planned:.1f}/{limit:g} 小时，还剩 {remaining:.1f} 小时容量。"
     en = f"On {day}, {planned:.1f} of {limit:g} hours are scheduled, leaving {remaining:.1f} hours of capacity."
     if slots:
         window = f"{slots[0]['start']}–{slots[0]['end']}"
-        zh += f" 日历中最早的 60 分钟空档是 {window}。"
-        en += f" The earliest 60-minute opening is {window}."
-    else:
+        zh += f" 已核实的 60 分钟空档是 {window}。" if unchecked else f" 日历中最早的 60 分钟空档是 {window}。"
+        en += f" A verified 60-minute opening is {window}." if unchecked else f" The earliest 60-minute opening is {window}."
+    elif not unchecked:
         zh += " 日历中没有可用的 60 分钟空档。"
         en += " The calendar has no 60-minute opening."
+    if unchecked:
+        zh += " " + life_calendar.UNCHECKED["zh"]
+        en += " " + life_calendar.UNCHECKED["en"]
+    # Only report proposed times. Reviewing them in chat never commits a change.
+    review = schedule.reflow(db, uid, day, dry_run=True)
+    for move in review["changes"][:3]:
+        window = f"{move['old_start']}–{move['old_end']} → {move['new_start']}–{move['new_end']}"
+        zh += f"\n\n「{move['title']['zh']}」有冲突，可顺延至新时段（{window}）。"
+        en += f"\n\n“{move['title']['en']}” overlaps another commitment. Suggested change: {window}."
+    if review["remaining"]:
+        zh += "\n\n以下时段仍有冲突，保留原时间。"
+        en += "\n\nThese conflicts still need your input. The original times are unchanged."
+        for block in review["remaining"][:3]:
+            window = f"{block['start']}–{block['end']}"
+            zh += f"\n- {window}  {block['title']['zh']}"
+            en += f"\n- {window}  {block['title']['en']}"
+        if any(block["reason"] == "choose" for block in review["remaining"]):
+            zh += "\n\n请在日历中选择要调整的安排。"
+            en += "\n\nChoose which event to adjust in the calendar."
+        if any(block["reason"] in ("worked", "unavailable") for block in review["remaining"]):
+            zh += "\n\n已开始专注、已完成或不可用的任务会保留原时间。"
+            en += "\n\nStarted focus blocks and completed or unavailable tasks keep their original times."
+        if not unchecked and any(block["reason"] == "unchecked" for block in review["remaining"]):
+            zh += "\n\n" + life_calendar.UNCHECKED["zh"]
+            en += "\n\n" + life_calendar.UNCHECKED["en"]
+        if any(block["reason"] == "no_slot" for block in review["remaining"]):
+            zh += "\n\n部分安排在 21 点前放不下，可以缩短或改天。"
+            en += "\n\nSome events won’t fit before 21:00. Consider shortening them or choosing another day."
+    if review["changes"]:
+        zh += "\n\n尚未移动日程，可在日历中预览并确认。"
+        en += "\n\nNo events moved. Review and confirm changes in the calendar."
     return zh, en, [f"日程 · {day}"], [f"Schedule · {day}"]
 
 
@@ -1216,12 +1349,11 @@ def build_grounded_briefing(db, user: dict, text: str, cabin: str, lead_slug: st
     elif scope == "life":
         zh, en, sources_zh, sources_en = _briefing_life(db, uid, day.isoformat())
     else:
-        pending = db.execute(
-            "SELECT COUNT(*) FROM triage_items WHERE user_id=? AND status='pending' AND tier='action'", (uid,),
-        ).fetchone()[0]
+        params = _pending_scope(db, uid)
+        pending = db.execute("SELECT COUNT(*) FROM triage_items " + _PENDING_FILTER, params).fetchone()[0]
         rows = db.execute(
             "SELECT id,substr(title_zh,1,65) AS zh,substr(title_en,1,65) AS en FROM triage_items "
-            "WHERE user_id=? AND status='pending' AND tier='action' ORDER BY repeat_count DESC,created_at,id LIMIT 3", (uid,),
+            + _PENDING_FILTER + "ORDER BY repeat_count DESC,created_at,id LIMIT 3", params,
         ).fetchall()
         zh, en = f"「今天」里有 {pending} 项待确认。", f"Today has {pending} pending approvals."
         sources_zh, sources_en = ["今天"], ["Today"]
@@ -1250,6 +1382,55 @@ def explicit_chat_action(text: str, agent_key: str) -> dict | None:
     return None
 
 
+_COMMAND_BREAK = re.compile(r"[。；;，,\n]+\s*(?:然后|顺便|同时|并且|并|再|and (?:then )?)?\s*|\s+and (?:then )?", re.I)
+
+
+def instruction_on_hold(text: str, *, include_questions: bool = True, include_conditions: bool = True) -> bool:
+    """Do not turn a question, dry run or conditional into an immediate change."""
+    if include_questions and re.search(
+        r"(?:会|要|该|能|有)(?:怎样|怎么样|怎么|如何|什么|哪些)|需要什么|能否|可否|会不会|能不能", text,
+    ):
+        return True
+    if include_conditions and re.search(r"如果|假如|假设|\b(?:if|unless)\b", text, re.I):
+        return True
+    return bool(re.search(
+        r"只(?:是|做)?(?:演示|预览|模拟)|(?:先别|不(?:要|用|许)|暂(?:时)?不|禁止)(?:直接)?(?:执行|操作|做|提交|写入)|"
+        r"\b(?:what happens|only after|dry run|preview only|do not execute|don't execute)\b",
+        text, re.I,
+    ))
+
+
+def held_change(text: str) -> bool:
+    if _REMEMBER.match(text):
+        return False  # Conditions can be part of the user's saved rule.
+    if _CREATE_TASK.match(text):
+        return instruction_on_hold(text) or is_read_only_question(text)
+    return bool(_ACTION_REQUEST.match(text) and instruction_on_hold(text))
+
+
+def explicit_task_batch(text: str, agent_key: str) -> list[dict]:
+    """Only split separate, literal commands. Never extract commands from memory content."""
+    if not _CREATE_TASK.match(text) or is_read_only_question(text) or instruction_on_hold(text) or re.search(
+        r"[「」『』“”\"‘’\x60]|例如|比如|不要|先别|暂不|\b(?:example|don't|do not)\b", text, re.I,
+    ):
+        return []
+    actions = []
+    start = 0
+    for sep in _COMMAND_BREAK.finditer(text):
+        rest = text[sep.end():]
+        if not (_CREATE_TASK.match(rest) or _REMEMBER.match(rest)):
+            continue
+        action = explicit_chat_action(text[start:sep.start()].strip(), agent_key)
+        if not action:
+            return []
+        actions.append(action)
+        start = sep.end()
+        if _REMEMBER.match(rest):
+            break
+    last = explicit_chat_action(text[start:], agent_key)
+    return [*actions, last] if actions and last else []
+
+
 _ACTION_TYPES = frozenset((
     "create_trip", "create_task", "update_task", "move_task", "create_block", "move_block", "delete_block",
     "create_trip_item", "update_trip_item", "delete_trip_item", "add_trip_expense", "add_ledger_expense",
@@ -1262,6 +1443,27 @@ _TASK_STATES = {"todo": "backlog", "in_progress": "in_progress", "review": "revi
 _BLOCK_KINDS = {"deep": "focus", "meeting": "meeting", "life": "focus"}
 _TRIP_KINDS = {"flight": "transit", "train": "transit", "transit": "transit", "hotel": "stay", "stay": "stay", "activity": "activity"}
 _VAULT_KINDS = {"document": "document", "warranty": "document", "subscription": "subscription"}
+
+
+def preview_fields(action: dict) -> dict:
+    """Expose the changes being approved, never the full internal action or its access checks."""
+    kind = action["type"]
+    if kind == "update_trip_item" and action.get("_leg_preview"):
+        return dict(action["_leg_preview"])
+    if kind == "create_block" and (action.get("task_id") or action.get("_bind_created")):
+        return {"linked_task": True}
+    if kind in ("create_task", "update_task"):
+        fields = {k: action[k] for k in ("status", "due_date", "estimate_min") if k in action}
+        if action.get("priority") in _PRIORITIES:
+            fields["priority"] = _PRIORITIES[action["priority"]]
+        return fields
+    if kind in ("add_ledger_expense", "add_trip_expense") and not action.get("_debt_entry"):
+        return {k: action[k] for k in ("amount", "currency") if k in action}
+    if kind == "toggle_habit":
+        return {"done": action["done"]}
+    if kind in ("create_vault_item", "update_vault_item"):
+        return {k: action[k] for k in ("expires_on", "expiry_date") if k in action}
+    return {}
 
 
 def _valid_tz(value: str, fallback: str = "") -> str:
@@ -1402,7 +1604,7 @@ def explicit_trip_address(db, uid, trip_id, text, page, lang):
                 continue
         if day_only and (not row["local_date"] or not row["local_date"].endswith(f"-{int(day_only[1]):02d}")):
             continue
-        if page.get("traveler") not in (None, "all") and not travel.item_applies_to_traveler(dict(row), page["traveler"]):
+        if page.get("traveler") and not travel.item_applies_to_traveler(dict(row), page["traveler"]):
             continue
         candidates.append(row)
     if not candidates:
@@ -1428,12 +1630,156 @@ def explicit_trip_address(db, uid, trip_id, text, page, lang):
     return answer("已找到对应行程，地址变更将在下方列出。", "I found the item. Its address change is listed below.", action)
 
 
+def selected_task_focus(text: str, page: dict, today: str) -> dict | None:
+    """A selected task or the last task created in this chat can be scheduled without a provider."""
+    task_id = page.get("task_id")
+    match = re.fullmatch(
+        r"(?:(?:请|帮我|请帮我)?(?:把|将|给)(?:(?:当前|这个|这项|这条|刚才的?)任务|它)(?:安排到|排到|排在|安排在|安排|排进|排入)"
+        r"(?:今天|明天|后天)(?:的)?(?:日程|日历)?[，,\s]*(?:找个空档|预留|留出|留|安排)?\s*"
+        r"(?:(\d{1,3})\s*分钟)?(?:的?专注时间|专注)?|"
+        r"(?:please )?schedule (?:this task|the selected task|it) (?:today|tomorrow)(?: for (\d{1,3}) min(?:ute)?s?)?)[。.!！]?",
+        text, re.I,
+    )
+    if not match:
+        return None
+    day = requested_day(text, date.fromisoformat(today))
+    action = {"type": "create_block", "kind": "deep", "task_id": task_id, "date": day.isoformat(), "find_slot": True}
+    if duration := match[1] or match[2]:
+        action["duration_min"] = int(duration)
+    return action
+
+
+def _task_focus(db, uid, action, day, start, end, approving, pending):
+    """Bind focus to a readable task. Resolve a slot only once, then recheck the exact preview."""
+    from . import heartbeat, schedule
+
+    if not day or action.get("kind") != "deep":
+        return None
+    task = db.execute(
+        "SELECT t.id,t.project_id,t.title_zh,t.title_en,t.estimate_min FROM tasks t "
+        "WHERE t.id=? AND t.status!='done' AND ((t.project_id IS NULL AND t.owner_id=?) OR EXISTS "
+        "(SELECT 1 FROM project_members m WHERE m.project_id=t.project_id AND m.user_id=?))",
+        (_ref(action, "task_id"), uid, uid),
+    ).fetchone()
+    if not task:
+        return None
+    link = {"task_id": task["id"], "title": task["title_zh"], "title_en": task["title_en"],
+            "_task_project": task["project_id"]}
+    if approving and any(action.get(k) != v for k, v in link.items()):
+        return None
+    zone = schedule._user_home_tz(db, uid)
+    if approving and action.get("_timezone", zone) != zone:
+        return None
+    link["_timezone"] = zone
+    version = heartbeat.task_fingerprint(db, task["id"])
+    if approving and action.get("_task_version", version) != version:
+        return None
+    link["_task_version"] = version
+    reserved = [item["action"] for item in pending if item["action"]["type"] == "create_block"
+                and item["action"]["date"] == day]
+    busy = [(schedule.minutes(item["start_time"]), schedule.minutes(item["end_time"])) for item in reserved]
+    if action.get("find_slot") is True:
+        if any(item.get("task_id") == task["id"] for item in reserved) or db.execute(
+            "SELECT 1 FROM schedule_blocks WHERE user_id=? AND task_id=? AND date=? AND track='human'",
+            (uid, task["id"], day),
+        ).fetchone():
+            return None
+        if not approving:
+            duration = action.get("duration_min", task["estimate_min"] or 30)
+            if start or end or type(duration) is not int or not 5 <= duration <= 480:
+                return None
+            capacity = db.execute("SELECT daily_capacity_hours FROM users WHERE id=?", (uid,)).fetchone()[0]
+            slots = schedule.upcoming_slots(db, uid, day, duration, project_id=task["project_id"], extra_busy=busy,
+                                            capacity=capacity - sum(b-a for a, b in busy) / 60, private_calendar=True)
+            if not slots:
+                return None
+            start, end = slots[0]["start"], slots[0]["end"]
+        link["find_slot"] = True
+    if not start or not end:
+        return None
+    return {**link, "start_time": start, "end_time": end}
+
+
+def _transit_update(db, item, project, action, updates):
+    """Validate a complete pair of local endpoints, even on a one-field change."""
+    if "match_date" in action and action["match_date"] != item["local_date"]:
+        return None
+    if any(k in action and k not in updates for k in ("start_time", "end_time", "meta", "day_index", "travelers")):
+        return None
+    if "title" in action and not _text(action, "title", 120):
+        return None
+    if "badge" in action or "code_badge" in action:
+        badge = _text(action, "badge" if "badge" in action else "code_badge", 24)
+        if not badge or travel.is_flight_estimate(badge) or ("code_badge" in action and action["code_badge"] != badge):
+            return None
+        updates["badge"] = badge
+    for key in ("origin_tz", "dest_tz"):
+        if key in action:
+            zone = _text(action, key, 64)
+            if not zone or not timezones.valid_tz(zone):
+                return None
+            updates[key] = zone
+    offset = action.get("day_offset", item["day_offset"])
+    if type(offset) is not int or not -1 <= offset <= 3:
+        return None
+    day = updates.get("date", item["local_date"])
+    try:
+        if "day_index" in updates:
+            if updates["day_index"] > 60:
+                return None
+            if project["start_date"]:
+                day = (date.fromisoformat(project["start_date"]) + timedelta(days=updates.pop("day_index") - 1)).isoformat()
+                if updates.get("date", day) != day:
+                    return None
+                updates["date"] = day
+        if "arrival_date" in action:
+            arrival = _iso_day(_text(action, "arrival_date"))
+            if not day or not arrival:
+                return None
+            delta = (date.fromisoformat(arrival) - date.fromisoformat(day)).days
+            if not -1 <= delta <= 3 or ("day_offset" in action and delta != offset):
+                return None
+            offset = delta
+        if "day_offset" in action or "arrival_date" in action:
+            updates["day_offset"] = offset
+        if not updates:
+            return None
+        # A time-only change is still tied to the same absolute departure date.
+        # Never reinterpret Day N after another ticket extended the group window.
+        if day:
+            trip_calendar.booking_window(db, project, day, duration_days=offset)
+            updates["date"] = day
+        row = {**dict(item), **updates, "day_index": 1, "day_offset": offset}
+        if "new_title" in updates:
+            row["title_zh"] = row["title_en"] = updates["new_title"]
+        if "meta" in updates:
+            row["meta_zh"] = updates["meta"]
+        origin, destination = trip_status.transit_zones(row)
+        departure, arrival = trip_status.scheduled_transit({"start_date": day}, row, validate=True)
+        arrival_day = (date.fromisoformat(day) + timedelta(days=offset)).isoformat() if day else ""
+    except (OverflowError, ValueError):
+        return None
+    return {"kind_item": "transit", "previous_badge": item["code_badge"],
+            "badge": updates.get("badge", item["code_badge"]), "date": day or "", "arrival_date": arrival_day,
+            "start": row["start_time"], "end": row["end_time"], "day_offset": offset,
+            "origin_tz": origin, "dest_tz": destination,
+            "departure_offset": timezones.offset_label(origin, departure) if departure else "",
+            "arrival_offset": timezones.offset_label(destination, arrival) if arrival else ""}
+
+
 def guard_action(db, user_id: int, action, project_id: int | None, *, pending_trip: bool = False,
-                 approving: bool = False) -> dict | None:
+                 approving: bool = False, pending=(), selected_trip_id=None, selected_ledger_id=None) -> dict | None:
     """Validate type, values and writable ownership, then rebuild from allowed fields."""
     if not isinstance(action, dict) or (kind := _text(action, "type")) not in _ACTION_TYPES:
         return None
     clean = {"type": kind}
+    # project_id may just be the chat router's default. Bind only a real page
+    # selection, once, before queuing. Never reinterpret an invalid ID or a
+    # missing target at approval time, or redirect a pending new trip.
+    if (not approving and not pending_trip and selected_trip_id is not None and "trip_id" not in action
+            and kind in ("update_trip_memo", "create_trip_todo", "create_trip_item",
+                         "update_trip_item", "delete_trip_item", "add_trip_expense")):
+        action = {**action, "trip_id": selected_trip_id}
     if kind == "save_memory":
         key, category, content = _text(action, "agent_key"), _text(action, "category"), _text(action, "content", 2000)
         if key in AGENT_KEYS and category in MEMORY_CATEGORIES and content:
@@ -1447,10 +1793,6 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
             "SELECT p.id, p.name_zh, p.name_en FROM projects p JOIN project_members m ON p.id=m.project_id "
             "WHERE p.id=? AND p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor')",
             (trip_id, user_id),
-        ).fetchone() if trip_id else db.execute(
-            "SELECT p.id, p.name_zh, p.name_en FROM projects p JOIN project_members m ON p.id=m.project_id "
-            "WHERE p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor') ORDER BY p.id LIMIT 1",
-            (user_id,),
         ).fetchone()
         if trip_row and memo_text:
             return {
@@ -1497,17 +1839,8 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
             ).fetchone()
             if not ok_trip:
                 return None
-        elif pending_trip and raw_trip in (None, "", "new", "NEW", 0, "0"):
-            trip_id = None
-        else:
-            fallback_trip = db.execute(
-                "SELECT p.id FROM projects p JOIN project_members m ON p.id=m.project_id "
-                "WHERE p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor') ORDER BY p.id LIMIT 1",
-                (user_id,),
-            ).fetchone()
-            if not fallback_trip:
-                return None
-            trip_id = int(fallback_trip["id"])
+        elif not pending_trip or raw_trip not in (None, "", "new", "NEW", 0, "0"):
+            return None
         return {
             **clean, "trip_id": trip_id, "title": todo_title, "stage": stage,
             "assignee": assignee, "due_date": due_date,
@@ -1538,11 +1871,15 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         raw_est = action.get("estimate_min")
         estimate_min = raw_est if type(raw_est) is int and 5 <= raw_est <= 480 else None
         task = db.execute(
-            "SELECT t.title_zh,t.title_en FROM tasks t "
+            "SELECT t.project_id,t.title_zh,t.title_en FROM tasks t "
             "LEFT JOIN project_members m ON m.project_id=t.project_id AND m.user_id=? "
             "WHERE t.id=? AND (m.role IN ('owner','editor') OR (t.project_id IS NULL AND t.owner_id=?))",
             (user_id, task_id, user_id),
         ).fetchone()
+        if "project_id" in action:
+            expected = _ref(action, "project_id")
+            if (expected is None and action["project_id"] is not None) or not task or task["project_id"] != expected:
+                return None
         updates: dict = {}
         if status in _TASK_STATES:
             updates["status"] = status
@@ -1557,11 +1894,8 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         return None
     if kind == "delete_block":
         block_id = _ref(action, "block_id")
-        block = db.execute(
-            "SELECT title_zh,title_en,kind FROM schedule_blocks WHERE id=? AND user_id=? AND track='human'",
-            (block_id, user_id),
-        ).fetchone()
-        if block:
+        block = action_receipts.block_state(db, user_id, block_id)
+        if block and block["track"] == "human" and block["kind"] in ("focus", "meeting") and not block["used"]:
             return {**clean, "block_id": block_id, "title": block["title_zh"], "title_en": block["title_en"]}
         return None
     if kind == "update_trip_item":
@@ -1573,14 +1907,12 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
             "AND (ti.kind!='checklist' OR ti.packing_scope='shared' OR COALESCE(ti.packing_user_id,p.owner_id)=?)",
             (user_id, item_id, user_id),
         ).fetchone()
-        if not item:
+        if not item or ("trip_id" in action and _ref(action, "trip_id") != item["project_id"]):
             return None
         updates = {}
         is_review = "_expected_address" in action
         if item["kind"] == "transit":
-            if "trip_id" in action and _ref(action, "trip_id") != item["project_id"]:
-                return None
-            project = db.execute("SELECT start_date,timezone FROM projects WHERE id=?", (item["project_id"],)).fetchone()
+            project = db.execute("SELECT * FROM projects WHERE id=?", (item["project_id"],)).fetchone()
             item_fields = dict(item)
             del item_fields["local_date"]
             revision = trip_changes.transit_version(item_fields, project)
@@ -1591,8 +1923,7 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         if "address" in action:
             value = action["address"]
             if (not isinstance(value, str) or len(value.strip()) > 400 or item["kind"] not in {"activity", "stay"}
-                    or (project_id is not None and project_id != item["project_id"])
-                    or ("trip_id" in action and _ref(action, "trip_id") != item["project_id"])):
+                    or (project_id is not None and project_id != item["project_id"])):
                 return None
             if is_review and (value.strip() == item["address"] or action["_expected_address"] != item["address"]
                     or action.get("_target_title") != item["title_zh"] or action.get("_target_date") != item["local_date"]):
@@ -1626,16 +1957,20 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
             updates["end_time"] = et
         if isinstance(action.get("meta"), str) and len(action["meta"].strip()) <= 160:
             updates["meta"] = action["meta"].strip()
-        if isinstance(action.get("travelers"), list):
-            roster = trip_roster_keys(db, int(item["project_id"]))
-            requested = travel.normalize_travelers_list(action["travelers"])
-            if item["kind"] == "transit" and any(
-                not isinstance(value, str) or travel.normalize_traveler_id(value) not in roster
-                for value in action["travelers"]
-            ):
+        if "travelers" in action:
+            requested = travel.selected_travelers(action["travelers"], trip_roster_keys(db, int(item["project_id"])))
+            if requested is None:
                 return None
-            picked = [u for u in requested if u in roster]
-            updates["travelers"] = [] if len(picked) >= len(roster) else picked
+            version = db.execute("SELECT members_version FROM projects WHERE id=?", (item["project_id"],)).fetchone()[0]
+            if approving and action.get("_expected_members_version") != version:
+                return None
+            clean["_expected_members_version"] = version
+            updates["travelers"] = requested
+        if item["kind"] == "transit":
+            leg = _transit_update(db, item, project, action, updates)
+            if not leg:
+                return None
+            clean.update(_leg_preview=leg, trip_id=item["project_id"])
         if "address" in updates:
             if updates["address"] == item["address"] and not (set(updates) & {"new_title", "day_index", "date", "start_time", "end_time", "meta", "travelers"}):
                 return None
@@ -1645,13 +1980,13 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
     if kind == "delete_trip_item":
         item_id = _ref(action, "item_id")
         item = db.execute(
-            "SELECT ti.title_zh,ti.title_en FROM trip_items ti "
+            "SELECT ti.project_id,ti.title_zh,ti.title_en FROM trip_items ti "
             "JOIN project_members m ON m.project_id=ti.project_id AND m.user_id=? AND m.role IN ('owner','editor') "
             "JOIN projects p ON p.id=ti.project_id WHERE ti.id=? AND (ti.kind!='checklist' OR ti.packing_scope='shared' "
             "OR COALESCE(ti.packing_user_id,p.owner_id)=?)",
             (user_id, item_id, user_id),
         ).fetchone()
-        if item:
+        if item and ("trip_id" not in action or _ref(action, "trip_id") == item["project_id"]):
             return {**clean, "item_id": item_id, "title": item["title_zh"], "title_en": item["title_en"]}
         return None
     if kind == "add_trip_expense":
@@ -1694,12 +2029,11 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         split_mode = _text(action, "split_mode", 16).lower() or "equal"
         if split_mode not in ("equal", "shares", "exact", "reimburse"):
             split_mode = "equal"
-        if not ledger_id:
-            default = db.execute(
-                f"SELECT l.id FROM ledgers l WHERE l.owner_id=:uid AND ({ledger_mod.MEMBER_ROLE_SQL})='owner' "
-                "ORDER BY l.project_id IS NOT NULL,l.id LIMIT 1", {"uid": user_id},
-            ).fetchone()
-            ledger_id = default[0] if default else None
+        if "ledger_id" not in action and not approving and not pending_trip:
+            ledger_id = selected_ledger_id
+            if ledger_id is None and selected_trip_id is not None:
+                row = db.execute("SELECT id FROM ledgers WHERE project_id=?", (selected_trip_id,)).fetchone()
+                ledger_id = row["id"] if row else None
         lrow = ledger_mod.member_book(db, ledger_id, user_id)
         if not ledger_mod.can_write(lrow):
             return None
@@ -1736,9 +2070,16 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         if not item:
             return None
         updates = {}
-        if new_title := _text(action, "title", 100):
-            updates["new_title"] = new_title
-        if exp := _iso_day(_text(action, "expires_on")):
+        # Queued titles label the preview. Only the normalized patch represents intent.
+        title_key, date_key = ("new_title", "expiry_date") if approving else ("title", "expires_on")
+        if action.get(title_key) not in (None, ""):
+            if not (new_title := _text(action, title_key, 100)):
+                return None
+            if new_title not in (item["title_zh"], item["title_en"]):
+                updates["new_title"] = new_title
+        if action.get(date_key) not in (None, ""):
+            if not (exp := _iso_day(_text(action, date_key))):
+                return None
             updates["expiry_date"] = exp
         if "amount" in action:
             try:
@@ -1755,27 +2096,42 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
             return {**clean, "item_id": item_id, **updates, "title": updates.get("new_title", item["title_zh"]), "title_en": updates.get("new_title", item["title_en"])}
         return None
     if kind in ("create_block", "move_block"):
-        from . import schedule
+        from . import google_link, schedule
 
+        # A time checked against a private calendar cannot silently become
+        # a local-only suggestion on another device or after access changes.
+        # Derive this binding here, never from a model or a client field.
+        revision = google_link.busy_revision(db, user_id)
+        if action.get("_busy_revision") and action["_busy_revision"] != revision:
+            return None
+        if revision:
+            clean["_busy_revision"] = revision
         day = _iso_day(_text(action, "date"))
         start, end = _text(action, "start_time"), _text(action, "end_time")
+        if kind == "create_block" and ("task_id" in action or action.get("find_slot")):
+            link = _task_focus(db, user_id, action, day, start, end, approving, pending)
+            if not link:
+                return None
+            clean.update(link)
+            project_id = link["_task_project"]
+            start, end = link["start_time"], link["end_time"]
         time_pattern = r"(?:[01]\d|2[0-3]):[0-5]\d"
         if not day or not re.fullmatch(time_pattern, start) or not re.fullmatch(time_pattern, end) or end <= start:
             return None
         timing = {"date": day, "start_time": start, "end_time": end}
         if kind == "move_block":
             block_id = _ref(action, "block_id")
-            block = db.execute(
-                "SELECT title_zh,title_en,kind FROM schedule_blocks WHERE id=? AND user_id=? AND track='human'",
-                (block_id, user_id),
-            ).fetchone()
-            if block and not schedule.placement_error(db, user_id, day, start, end, exclude_block_id=block_id,
-                                                       project_id=project_id, focus=block["kind"] == "focus"):
+            block = action_receipts.block_state(db, user_id, block_id)
+            if (block and block["track"] == "human" and block["kind"] in ("focus", "meeting") and not block["used"]
+                    and not schedule.placement_error(db, user_id, day, start, end, exclude_block_id=block_id,
+                                                     project_id=project_id, focus=block["kind"] == "focus",
+                                                     private_calendar=True)):
                 return {**clean, **timing, "block_id": block_id, "title": block["title_zh"], "title_en": block["title_en"]}
             return None
-        title, block_kind = _text(action, "title"), _text(action, "kind")
+        title, block_kind = clean.get("title") or _text(action, "title"), _text(action, "kind")
         if title and block_kind in _BLOCK_KINDS and not schedule.placement_error(
             db, user_id, day, start, end, focus=_BLOCK_KINDS[block_kind] == "focus", project_id=project_id,
+            private_calendar=True,
         ):
             return {**clean, **timing, "title": title, "kind": block_kind}
         return None
@@ -1806,12 +2162,15 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         raw_trip = action.get("trip_id")
         if trip_id is not None:
             trip = db.execute(
-                "SELECT 1 FROM projects p JOIN project_members m ON p.id=m.project_id WHERE p.id=? "
+                "SELECT p.members_version FROM projects p JOIN project_members m ON p.id=m.project_id WHERE p.id=? "
                 "AND p.domain='trip' AND m.user_id=? AND m.role IN ('owner','editor')", (trip_id, user_id),
             ).fetchone()
-            if not trip:
+            if not trip or (approving and action.get("_expected_members_version") != trip["members_version"]):
                 return None
+            clean["_expected_members_version"] = trip["members_version"]
         elif pending_trip and raw_trip in (None, "", "new", "NEW", 0, "0"):
+            if action.get("travelers"):
+                return None
             trip_id = None
         else:
             return None
@@ -1833,10 +2192,11 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
         travelers: list[str] = []
         if trip_id is not None:
             roster = trip_roster_keys(db, trip_id)
-            if isinstance(action.get("travelers"), list):
-                travelers = [u for u in travel.normalize_travelers_list(action["travelers"]) if u in roster]
-                if len(travelers) >= len(roster):
-                    travelers = []
+            if "travelers" in action:
+                selected = travel.selected_travelers(action["travelers"], roster)
+                if selected is None:
+                    return None
+                travelers = selected
             elif _TRIP_KINDS[item_kind] == "transit" and len(roster) >= 2:
                 me = db.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()
                 me_key = travel.normalize_traveler_id(me["username"]) if me else ""
@@ -1855,19 +2215,27 @@ def guard_action(db, user_id: int, action, project_id: int | None, *, pending_tr
             "travelers": travelers,
         }
 
-    project = db.execute(
-        "SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role IN ('owner','editor')", (project_id, user_id),
-    ).fetchone() if project_id is not None else None
-    allow_auto_project = False
-    if not project and project_id is None:
-        has_work = db.execute(
-            "SELECT 1 FROM projects p JOIN project_members m ON p.id=m.project_id "
-            "WHERE m.user_id=? AND p.domain='work' AND m.role IN ('owner','editor') LIMIT 1", (user_id,),
-        ).fetchone()
-        allow_auto_project = has_work is None
+    # Tasks live in Work or Life. Trip checklists use create_trip_todo.
+    if "project_id" in action:
+        project_id = _ref(action, "project_id")
+        if project_id is None:
+            return None
+    if project_id is not None:
+        if not db.execute(
+            "SELECT 1 FROM projects p JOIN project_members m ON m.project_id=p.id "
+            "WHERE p.id=? AND p.domain IN ('work','life') AND m.user_id=? AND m.role IN ('owner','editor')",
+            (project_id, user_id),
+        ).fetchone():
+            return None
+        clean["project_id"] = project_id
+    elif db.execute(
+        "SELECT 1 FROM projects p JOIN project_members m ON p.id=m.project_id "
+        "WHERE m.user_id=? AND p.domain='work' AND m.role IN ('owner','editor') LIMIT 1", (user_id,),
+    ).fetchone():
+        return None
     priority, due = _text(action, "priority"), action.get("due_date")
     due_date = _iso_day(due) if isinstance(due, str) and len(due) == 10 else ""
-    if (project or allow_auto_project) and priority in _PRIORITIES and (due in (None, "") or due_date):
+    if priority in _PRIORITIES and (due in (None, "") or due_date):
         return {**clean, "title": title, "priority": priority, "due_date": due_date}
     return None
 
@@ -1881,7 +2249,9 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
     title = action["title"]
     if kind == "save_memory":
         memory = create_memory(db, user_id, action["agent_key"], action["category"], action["content"], source="chat")
-        return memory["id"], {"kind": "delete_memory", "memory_id": memory["id"]}
+        undo = {"kind": "delete_memory", "memory_id": memory["id"]}
+        return memory["id"], action_receipts.seal(db, user_id, undo, agent_key=action["agent_key"],
+             category=action["category"], content=action["content"], source="chat", active=1)
     if kind == "create_trip":
         start_d, end_d = action.get("start_date", ""), action.get("end_date", "")
         cycle = f"{start_d} – {end_d}".strip(" –") if (start_d or end_d) else ""
@@ -1891,7 +2261,8 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             start=start_d, end=end_d,
             dest_zh=action.get("destination") or title, dest_en=action.get("destination") or title,
         )
-        return ref, {"kind": "delete_trip_project", "project_id": ref}
+        return ref, action_receipts.seal(db, user_id, {"kind": "delete_trip_project", "project_id": ref},
+                                         name_zh=title, start_date=start_d, end_date=end_d)
     if kind == "create_trip_todo":
         target_trip_id = action["trip_id"] if action.get("trip_id") is not None else created_trip_id
         if target_trip_id is None:
@@ -1906,7 +2277,8 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
              action.get("due_date", ""), creator, now_ts, now_ts),
         )
         tid = int(cur.lastrowid)
-        return tid, {"kind": "delete_trip_todo", "todo_id": tid}
+        return tid, action_receipts.seal(db, user_id, {"kind": "delete_trip_todo", "todo_id": tid},
+                                         title=title, project_id=target_trip_id)
     if kind == "update_trip_memo":
         target_trip_id = int(action["trip_id"])
         prev_row = db.execute(
@@ -1925,15 +2297,15 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             "UPDATE projects SET trip_memo_md=?, trip_memo_updated_by=?, trip_memo_updated_at=?, updated_at=? WHERE id=?",
             (next_md[:12000], updater, now_ts, now_ts, target_trip_id),
         )
-        return target_trip_id, {
+        return target_trip_id, action_receipts.seal(db, user_id, {
             "kind": "restore_trip_memo",
             "project_id": target_trip_id,
             "prev_md": prev_md,
             "prev_by": prev_row["trip_memo_updated_by"] if prev_row else "",
             "prev_at": int(prev_row["trip_memo_updated_at"] or 0) if prev_row else 0,
-        }
+        }, trip_memo_md=next_md[:12000])
     if kind == "create_task":
-        target_pid = project_id
+        target_pid = action.get("project_id", project_id)
         if target_pid is None:
             row = db.execute(
                 "SELECT p.id FROM projects p JOIN project_members m ON p.id=m.project_id "
@@ -1943,6 +2315,9 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
                 db, user_id, f"work-{uuid4().hex[:6]}", "工作空间", "Workspace", "", "", "", domain="work",
             )
         ref = seed.add_task(db, target_pid, title, title, prio=_PRIORITIES[action["priority"]], due=action["due_date"])
+        action_receipts.check(db.execute("SELECT * FROM tasks WHERE id=?", (ref,)).fetchone(),
+                              project_id=target_pid, title_zh=title, status="backlog",
+                              priority=_PRIORITIES[action["priority"]], due_date=action["due_date"])
         from .heartbeat import task_fingerprint
         return ref, {"kind": "delete_task", "task_id": ref, "version": task_fingerprint(db, ref)}
     if kind == "move_task":
@@ -1963,13 +2338,18 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             "UPDATE tasks SET status=?,priority=?,due_date=?,estimate_min=?,updated_at=? WHERE id=?",
             (new_status, new_prio, new_due, new_est, int(time.time()), ref),
         )
-        if set(action.keys()) <= {"type", "task_id", "status", "title", "title_en"}:
-            return ref, {"kind": "restore_task_status", "task_id": ref, "prev_status": prev_row["status"], "new_status": new_status}
-        return ref, {"kind": "restore_task_fields", "task_id": ref, "prev": prev_row}
+        values = {"status": new_status, "priority": new_prio, "due_date": new_due, "estimate_min": new_est}
+        written = {k: v for k, v in values.items() if k in action}
+        if written.keys() == {"status"}:
+            undo = {"kind": "restore_task_status", "task_id": ref, "prev_status": prev_row["status"], "new_status": new_status}
+        else:
+            undo = {"kind": "restore_task_fields", "task_id": ref, "prev": {k: prev_row[k] for k in written}}
+        return ref, action_receipts.seal(db, user_id, undo, **written)
     if kind == "delete_block":
         ref = action["block_id"]
         snap = dict(db.execute("SELECT * FROM schedule_blocks WHERE id=? AND user_id=?", (ref, user_id)).fetchone())
-        db.execute("DELETE FROM schedule_blocks WHERE id=? AND user_id=?", (ref, user_id))
+        if db.execute("DELETE FROM schedule_blocks WHERE id=? AND user_id=?", (ref, user_id)).rowcount != 1:
+            raise ValueError("schedule block is no longer available")
         schedule.recompute_conflicts(db, user_id, snap["date"])
         return ref, {"kind": "restore_deleted_block", "snapshot": snap}
     if kind == "update_trip_item":
@@ -1995,7 +2375,7 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
         stay_nights = max(0, prev["end_day"] - prev["day_index"]) if prev["kind"] == "stay" else 0
         day_idx = action.get("day_index", prev["day_index"])
         if action.get("date"):
-            duration = stay_nights if prev["kind"] == "stay" else prev["day_offset"]
+            duration = stay_nights if prev["kind"] == "stay" else action.get("day_offset", prev["day_offset"])
             day_idx = travel.ensure_trip_date(db, prev["project_id"], action["date"], duration_days=duration)
         st = action.get("start_time", prev["start_time"])
         et = action.get("end_time", prev["end_time"])
@@ -2013,14 +2393,22 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             db.execute("UPDATE trip_items SET travelers_json=? WHERE id=?",
                        (json.dumps(action["travelers"] or [], ensure_ascii=False), ref))
         reversal = {"kind": "restore_trip_item", "item_id": ref, "prev": prev}
+        expected = {}
         if prev["kind"] == "transit":
+            expected = {key: action.get(key, prev[key]) for key in ("day_offset", "origin_tz", "dest_tz")}
+            expected["code_badge"] = action.get("badge", prev["code_badge"])
+            db.execute("UPDATE trip_items SET day_offset=?,origin_tz=?,dest_tz=?,code_badge=? WHERE id=?",
+                       (expected["day_offset"], expected["origin_tz"], expected["dest_tz"], expected["code_badge"], ref))
             current = db.execute("SELECT * FROM trip_items WHERE id=?", (ref,)).fetchone()
             project = db.execute("SELECT start_date,timezone FROM projects WHERE id=?", (prev["project_id"],)).fetchone()
+            trip_status.scheduled_transit(project, current, validate=True)
+            if action.get("date"):
+                expected["departure"] = action["date"]
             reversal["applied_transit_version"] = trip_changes.transit_version(current, project)
             trip_changes.after_edit(db, {**prev, "id": ref}, prior_trip)
         if "address" in action:
             reversal.update(address=action["_expected_address"], applied_address=action["address"], project_id=action["trip_id"])
-        return ref, reversal
+        return ref, action_receipts.seal(db, user_id, reversal, title_zh=tz_title, start_time=st, end_time=et, meta_zh=mz, **expected)
     if kind == "delete_trip_item":
         from . import trash
 
@@ -2028,8 +2416,10 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
         item = db.execute("SELECT * FROM trip_items WHERE id=?", (ref,)).fetchone()
         snapshot = trash.snapshot_trip_item(db, item)
         db.execute("DELETE FROM trip_items WHERE id=?", (ref,))
+        trip_changes.after_delete(db, item)
         return ref, {"kind": "restore_deleted_trip_item", "snapshot": snapshot["trip_item"],
-                     "departure_date": snapshot["departure_date"], "_document_links": snapshot["_document_links"]}
+                     "departure_date": snapshot["departure_date"], "_document_links": snapshot["_document_links"],
+                     "_reminders": snapshot["_reminders"]}
     if kind == "add_trip_expense":
         user_row = db.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()
         payer = user_row["username"] if user_row else ""
@@ -2040,6 +2430,7 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
         )
         if action.get("beneficiaries"):
             db.execute("UPDATE trip_expenses SET beneficiaries_json=? WHERE id=?", (ben_json, eid))
+        ledger_mod.sync_trip_expense_to_ledger(db, action["trip_id"], eid, user_id)
         return eid, {"kind": "delete_trip_expense", "expense_id": eid}
     if kind == "add_ledger_expense":
         user_row = db.execute("SELECT username, display_name, home_timezone FROM users WHERE id=?", (user_id,)).fetchone()
@@ -2090,8 +2481,10 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
         else:
             db.execute("INSERT INTO habit_logs(id,habit_id,user_id,log_date,done,created_at) VALUES(?,?,?,?,?,?)",
                        (uuid4().hex, hid, str(user_id), today, done_val, datetime.now(timezone.utc).isoformat()))
-        return hid, {"kind": "restore_habit_log", "habit_id": hid, "log_date": today,
-                     "prev_exists": bool(prev), "prev_done": bool(prev["done"]) if prev else False}
+        return hid, action_receipts.seal(db, user_id, {
+            "kind": "restore_habit_log", "habit_id": hid, "log_date": today,
+            "prev_exists": bool(prev), "prev_done": bool(prev["done"]) if prev else False,
+        }, done=done_val)
     if kind == "update_vault_item":
         ref = action["item_id"]
         prev = dict(db.execute(
@@ -2105,22 +2498,29 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
              action.get("currency", prev["currency"]), action.get("billing_cycle", prev["billing_cycle"]),
              ref, user_id),
         )
-        return ref, {"kind": "restore_vault_item", "item_id": ref, "prev": prev}
+        expected = {k: action[k] for k in ("expiry_date", "amount", "currency", "billing_cycle") if k in action}
+        return ref, action_receipts.seal(db, user_id, {"kind": "restore_vault_item", "item_id": ref, "prev": prev},
+                                         title_zh=action.get("new_title", prev["title_zh"]), **expected)
     if kind == "create_block":
         day = action["date"]
-        ref = seed.add_block(db, user_id, day, action["start_time"], action["end_time"], title, title,
-                             "human", _BLOCK_KINDS[action["kind"]], source=agent_key)
+        ref = seed.add_block(db, user_id, day, action["start_time"], action["end_time"], title, action.get("title_en", title),
+                             "human", _BLOCK_KINDS[action["kind"]], source=agent_key, task_id=action.get("task_id"))
         schedule.recompute_conflicts(db, user_id, day)
-        return ref, {"kind": "delete_block", "block_id": ref, "new_date": day,
-                     "new_start": action["start_time"], "new_end": action["end_time"]}
+        return ref, action_receipts.seal(db, user_id, {
+            "kind": "delete_block", "block_id": ref, "new_date": day,
+            "new_start": action["start_time"], "new_end": action["end_time"],
+        }, date=day, start_time=action["start_time"], end_time=action["end_time"], title_zh=title,
+            kind=_BLOCK_KINDS[action["kind"]], task_id=action.get("task_id"))
     if kind == "move_block":
         ref, day, start, end = action["block_id"], action["date"], action["start_time"], action["end_time"]
         previous = db.execute("SELECT date,start_time,end_time FROM schedule_blocks WHERE id=? AND user_id=?", (ref, user_id)).fetchone()
         db.execute("UPDATE schedule_blocks SET date=?,start_time=?,end_time=? WHERE id=? AND user_id=?", (day, start, end, ref, user_id))
         for touched_day in {previous["date"], day}:
             schedule.recompute_conflicts(db, user_id, touched_day)
-        return ref, {"kind": "restore_block", "block_id": ref, "prev_date": previous["date"], "prev_start": previous["start_time"],
-                     "prev_end": previous["end_time"], "new_date": day, "new_start": start, "new_end": end}
+        return ref, action_receipts.seal(db, user_id, {
+            "kind": "restore_block", "block_id": ref, "prev_date": previous["date"], "prev_start": previous["start_time"],
+            "prev_end": previous["end_time"], "new_date": day, "new_start": start, "new_end": end,
+        }, date=day, start_time=start, end_time=end)
     if kind == "create_trip_item":
         target_trip_id = action["trip_id"] or created_trip_id
         if not target_trip_id:
@@ -2144,10 +2544,12 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             travelers_json=json.dumps(action.get("travelers") or [], ensure_ascii=False),
             departure_date=action.get("date") or "", address=action.get("address", ""),
         )
-        return ref, {"kind": "delete_trip_item", "item_id": ref}
+        return ref, action_receipts.seal(db, user_id, {"kind": "delete_trip_item", "item_id": ref},
+                                         project_id=target_trip_id, title_zh=title, kind=_TRIP_KINDS[action["kind"]])
     if kind == "create_vault_item":
         ref = seed.add_vault_item(db, user_id, _VAULT_KINDS[action["category"]], title, title, action["expires_on"])
-        return ref, {"kind": "delete_vault_item", "item_id": ref}
+        return ref, action_receipts.seal(db, user_id, {"kind": "delete_vault_item", "item_id": ref},
+                                         title_zh=title, expiry_date=action["expires_on"])
     if kind == "create_contact":
         from . import connections as conn_mod
         created = conn_mod.create_external_contact(
@@ -2161,7 +2563,7 @@ def apply_action(db, user_id: int, agent_key: str, action: dict, project_id: int
             preferences=action.get("preferences", ""),
             notes=action.get("notes", ""),
         )
-        return created["id"], {"kind": "delete_contact", "contact_id": created["id"]}
+        return created["id"], action_receipts.seal(db, user_id, {"kind": "delete_contact", "contact_id": created["id"]})
     raise ValueError("unknown companion action")
 
 
@@ -2180,11 +2582,25 @@ def record_chat_observations(db, user_id: int, agent_key: str, lang: str, action
     )
 
 
+def private_task_project(db, uid: int, project_id: int | None = None) -> int | None:
+    """Pick a private workspace for unscoped tasks, or recheck only the original destination."""
+    row = db.execute(
+        "SELECT p.id FROM projects p JOIN project_members m ON m.project_id=p.id "
+        "WHERE p.domain='work' AND p.owner_id=? AND m.user_id=? AND m.role='owner' "
+        "AND p.visibility='private' AND NOT p.share_enabled AND NOT EXISTS "
+        "(SELECT 1 FROM project_members other WHERE other.project_id=p.id AND other.user_id!=?) "
+        "AND (? IS NULL OR p.id=?) ORDER BY p.id LIMIT 1", (uid, uid, uid, project_id, project_id),
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def run_chat_plan(db, user_id: int, agent_key: str, gear: str, lang: str, project_id: int | None,
-                  candidates: list, explicit: dict | None, *, from_documents: bool = False, existing_trip_leg=None) -> dict:
+                  candidates: list, explicit: dict | None, *, from_documents: bool = False, existing_trip_leg=None,
+                  focus_chain: bool = False, selected_trip_id=None, selected_ledger_id=None, implicit_work_id=None) -> dict:
+    from . import task_chain
     from .heartbeat import record_autopilot_run
 
-    outcomes, queued, observed = [], [], []
+    outcomes, queued, observed, runs = [], [], [], {}
     if explicit:
         same_type = [action for action in candidates if isinstance(action, dict) and action.get("type") == explicit["type"]]
         if explicit["type"] == "create_task" and same_type:
@@ -2195,21 +2611,42 @@ def run_chat_plan(db, user_id: int, agent_key: str, gear: str, lang: str, projec
         candidates = [explicit]
     pending_trip = False
     created_trip_id: int | None = None
+    created_trips = []
     for idx, raw in enumerate(candidates[:MAX_PLAN_ACTIONS]):
-        action = guard_action(db, user_id, raw, project_id, pending_trip=pending_trip)
+        if focus_chain:
+            action = task_chain.validate(db, user_id, project_id, raw, outcomes)
+        else:
+            action = guard_action(db, user_id, raw, project_id, pending_trip=pending_trip, pending=queued,
+                                  selected_trip_id=selected_trip_id, selected_ledger_id=selected_ledger_id)
+        # The project may have been shared during inference. Even a model echo of
+        # the default ID is not a page selection. Keep provenance outside model fields.
+        private_task = (implicit_work_id is not None and action and action["type"] == "create_task"
+                        and action.get("project_id") == implicit_work_id)
+        if private_task and private_task_project(db, user_id, implicit_work_id) is None:
+            action = None
         if not action:
             kind = _text(raw, "type") if isinstance(raw, dict) else ""
             outcomes.append({"type": kind if kind in _ACTION_TYPES else "unknown", "status": "skipped"})
+            if focus_chain:
+                outcomes[-1].update(title=raw["title"], task_focus=True)
             continue
         if from_documents:
             action["_source_document_id"] = raw["_source_document_id"]
             action["_source_traveler"] = raw["_source_traveler"]
+            if "_source_members_version" in raw:
+                action["_source_members_version"] = raw["_source_members_version"]
             if raw.get("_source_existing_item_id"):
                 action["_source_existing_item_id"] = raw["_source_existing_item_id"]
             action["travelers"] = [raw["_source_traveler"]]
         if action["type"] == "create_trip":
             pending_trip = True
         result = {"type": action["type"], "title": action["title"]}
+        if focus_chain:
+            result["task_focus"] = True
+        if action["type"] in ("create_block", "move_block") and (action.get("task_id") or focus_chain):
+            result.update(focus_date=action["date"], start=action["start_time"], end=action["end_time"])
+            if focus_chain and action.get("shift"):
+                result["shift_until"] = action["latest"]
         if "address" in action:
             result.update(address=action["address"], target_date=action.get("_target_date") or action.get("date") or "")
         if gear == "shadow":
@@ -2229,15 +2666,38 @@ def run_chat_plan(db, user_id: int, agent_key: str, gear: str, lang: str, projec
             action_type = "auto_memory_note" if gear == "autopilot" and memory else f"{'auto' if gear == 'autopilot' else 'chat'}_{action['type']}"
             title_zh, title_en = ("已保存记忆", "Saved memory") if memory else ("已执行对话操作", "Applied chat action")
             summary_zh, summary_en = action["title"], action.get("title_en", action["title"])
-            record_autopilot_run(
+            run = record_autopilot_run(
                 db, user_id, agent_key, gear, action_type, title_en if lang == "en" else title_zh,
                 summary_en if lang == "en" else summary_zh, undo_payload=reverse,
                 title_zh=title_zh, title_en=title_en, summary_zh=summary_zh, summary_en=summary_en,
             )
+            runs[run["id"]] = idx
+            if action["type"] == "create_trip":
+                created_trips.append((run["id"], reverse))
         else:
             result["status"] = "queued"
-            queued.append({"index": idx, "action": action})
+            item = {"index": idx, "action": action}
+            if private_task:
+                item["private_project_id"] = implicit_work_id
+            if (version := action_receipts.before(db, user_id, action)) is not None:
+                item["before"] = version
+            queued.append(item)
         outcomes.append(result)
     if observed:
         record_chat_observations(db, user_id, agent_key, lang, observed)
-    return {"kind": "structured_plan", "queued": queued, "results": outcomes}
+    # Later legs in this transaction can extend the newly created trip's dates.
+    for run_id, undo in created_trips:
+        action_receipts.seal(db, user_id, undo)
+        db.execute("UPDATE autopilot_runs SET undo_payload=? WHERE id=? AND user_id=?",
+                   (json.dumps(undo), run_id, user_id))
+    plan = {"kind": "structured_plan", "queued": queued, "results": outcomes}
+    if runs:
+        plan["_runs"] = runs
+    if focus_chain:
+        plan["focus_chain"] = {key: candidates[-1].get(key)
+                               for key in ("latest", "date", "earliest", "duration", "task_id", "flexible", "shift")}
+        if candidates[-1].get("_retry"):
+            plan["retry_source"] = candidates[-1]["_retry"]
+        plan["focus_chain"]["timezone"] = candidates[-1]["_timezone"]
+        task_chain.remember_version(db, user_id, plan)
+    return plan

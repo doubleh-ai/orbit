@@ -1,11 +1,14 @@
+import { assistantOf } from "../assistant";
 import { useState } from "react";
+import { ArrowUpRight, Eye, EyeOff, RotateCcw } from "lucide-react";
 import { api, ApiError } from "../api";
+import { expectedSettings } from "../preferenceSync";
 import { useApp } from "../ctx";
 import type { Followup, TriageItem } from "../types";
-import { writeUiCache } from "../uiCache";
+import { ExpenseActions, ExpenseSummary } from "./ExpenseReceipt";
 import { Modal, Select, Switch } from "../ui";
 import { TODAY_BUDGETS } from "../todayFocus";
-import { wallTimeField, wallTimeSeconds } from "../time";
+import { formatIanaTz, wallTimeField, wallTimeSeconds } from "../time";
 
 export function DecisionSheet({ item, edit, close, decide }: {
   item: TriageItem;
@@ -38,7 +41,7 @@ export function DecisionSheet({ item, edit, close, decide }: {
       <strong>{b(item.title)}</strong>
       {edit ? <>
         <p>{t("todayImpact", { from: item.old_due || task?.due_date || "—", to: due || "—" })}</p>
-        {task?.assignee && <p>{t("todayPeople")} · {task.assignee}</p>}
+        {task?.assignee && <p>{t("todayPeople")} · {task.assignee_kind === "agent" ? assistantOf(state.agents)?.name ?? task.assignee : task.assignee}</p>}
         {milestone && <p>{b(milestone.title)} · {milestone.target_date}</p>}
         <ul>{item.bullets[state.user.locale].map((x) => <li key={x}>{x}</li>)}</ul>
         <label className="field">{t("todayDue")}<input type="date" min={state.today} value={due} onChange={(e) => setDue(e.target.value)} required /></label>
@@ -57,66 +60,116 @@ export function DecisionSheet({ item, edit, close, decide }: {
 }
 
 function FollowRow({ row }: { row: Followup }) {
-  const { state, t, b, reload, toast, locale, offline, go, openDock } = useApp();
-  const [options, setOptions] = useState(false);
-  const [query, setQuery] = useState("");
-  const [choice, setChoice] = useState("");
-  const matches = row.choices.filter((option) => b(option.label).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  const [edit, setEdit] = useState(false);
-  const [when, setWhen] = useState("");
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { state, t, b, locale, go, openDock, openRecord } = useApp();
   const tz = state.user.home_timezone;
   const active = row.status === "waiting" || row.status === "failed";
-  const agent = state.agents.find((a) => a.slug === row.agent);
-  const check = row.check_at && new Date(row.check_at * 1000).toLocaleString(locale === "zh" ? "zh-CN" : "en-US", {timeZone: tz, dateStyle:"short",timeStyle:"short"});
-  async function action(choice: string) {
-    if (busy || offline) return;
-    const at = when ? wallTimeSeconds(when, tz) : null;
-    if (choice === "edit" && when && (!at || at <= Date.now()/1000)) { toast(t("todayNextTime")); return; }
-    setBusy(true);
-    try {
-      await api("/api/followups/" + row.id, "POST", {
-        choice, version: row.version,
-        ...(choice === "edit" ? {note: note.trim() || undefined, check_at: at ?? undefined} : {}),
-      });
-      setOptions(false);
-      setEdit(false);
-      await reload();
-    } catch (err) {
-      const conflict = err instanceof ApiError && err.status === 409;
-      toast(t(conflict ? "followConflict" : "actionFailed"));
-      if (conflict) await reload();
-    } finally { setBusy(false); }
-  }
+  const agent = assistantOf(state.agents);
+  const deferred = row.notice_id ? state.snoozed?.find(item => item.id === row.notice_id) : undefined;
+  const stamp = row.check_at ?? deferred?.wake_at;
+  const check = stamp && !deferred?.wake_on_focus ? new Date(stamp * 1000) : null;
   return <article className="today-follow card">
-    <div className="today-decision-head"><span>{agent?.name ?? row.agent}</span><span className="badge">{t(`follow_${row.status}`)}</span></div>
-    <strong>{b(row.title)}</strong>
-    {row.kind === "plan" && !!row.updated_at && <small className="muted">
-      {new Date(row.updated_at * 1000).toLocaleString(locale === "zh" ? "zh-CN" : "en-US", {
-        timeZone: tz, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
-      })} · {tz}
-    </small>}
-    <p>{b(row.detail)}</p>
+    <div className="today-decision-head">
+      <span>{agent?.name ?? row.agent}</span>
+      {row.kind === "plan" && !!row.updated_at && <time dateTime={new Date(row.updated_at * 1000).toISOString()}>
+        {new Date(row.updated_at * 1000).toLocaleString(locale === "zh" ? "zh-CN" : "en-US", {
+          timeZone: tz, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+        })} · {tz}
+      </time>}
+      <span className="badge">{t(row.expense && row.status === "waiting" ? "expenseCardPending" : `follow_${row.status}`)}</span>
+    </div>
+    <h4>{row.expense ? <>{row.expense.label} · <span className="tnum">{row.expense.currency} {row.expense.amount.toFixed(2)}</span></> : b(row.title)}</h4>
+    {row.expense && row.status === "waiting"
+      ? <ExpenseSummary row={row} draft={row.expense} />
+      : <p>{b(row.description ?? row.detail)}</p>}
+    {row.note && <p className="follow-note">{row.note}</p>}
+    {active && (row.summary_only || (deferred && !deferred.wake_at && !deferred.wake_on_focus))
+      && <small>{t("assistantFollowupInTodayOnly")}</small>}
+    {active && deferred?.wake_on_focus && <small>{t("todayAfterFocus")}</small>}
     {row.stale && <p className="today-missed">{t("todayStale")}</p>}
-    {!!check && active && <small>{t("todayCheckAt")} · {check} · {tz}</small>}
-    <div className="row-gap wrap">
+    {check && active && <small>{t(deferred ? "todaySnoozed" : "todayCheckAt")} · <time dateTime={check.toISOString()}>
+      {check.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", {timeZone: tz, dateStyle:"medium",timeStyle:"short"})}
+    </time> · <span className="today-time-group" title={tz}>{formatIanaTz(tz, locale, check.getTime())}</span></small>}
+    <div className="today-follow-actions">
       {row.kind === "plan" && row.message_id && <button className="btn sm" type="button"
         onClick={() => {
           if (row.cabin && row.cabin !== "triage") go(row.cabin);
           openDock(row.mode ?? "router", row.target || undefined, row.message_id);
         }}>{t("followReview")}</button>}
       {row.status === "done" && row.ledger_id && <button type="button" className="btn sm" onClick={() => {
-        writeUiCache(state.user.id,"ledger.activeId",row.ledger_id);
-        go("ledger");
-      }}>{t("followBook")}</button>}
-      {row.kind === "expense" && row.choices.length ? <button type="button" className="btn sm" disabled={offline || busy} onClick={() => setOptions(true)}>{t("followChoose")}</button>
-        : row.choices.map((c) => <button key={c.value} className="btn sm" type="button" disabled={busy || offline} onClick={() => void action(c.value)}>{b(c.label)}</button>)}
-      {active && row.kind !== "plan" && <>
-        <button type="button" className="btn sm ghost" aria-expanded={edit} disabled={busy} onClick={() => setEdit(!edit)}>{t("todayAdjust")}</button>
-        <button type="button" className="btn sm ghost" disabled={busy || offline} onClick={() => void action("cancel")}>{t("todayStopFollow")}</button>
-      </>}
+        openRecord({ cabin: "ledger", id: row.ledger_id!, entryId: row.expense?.entry_id });
+      }}>{t(row.expense?.entry_id ? "expenseOpenEntry" : "followBook")}</button>}
+      {row.status === "waiting" && row.expense && <ExpenseActions item={row} />}
+      <FollowActions row={row} />
     </div>
+  </article>;
+}
+
+export function FollowActions({ row, editOnly = false }: { row: Followup; editOnly?: boolean }) {
+  const { state, t, b, reload, toast, offline } = useApp();
+  const [options, setOptions] = useState(false);
+  const [query, setQuery] = useState("");
+  const [choice, setChoice] = useState("");
+  const matches = row.choices.filter((option) => b(option.label).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const [editor, setEditor] = useState<"edit" | "resume" | "stop" | null>(null);
+  const [error, setError] = useState("");
+  const [when, setWhen] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const tz = state.user.home_timezone;
+  const active = row.status === "waiting" || row.status === "failed";
+  const paused = row.status === "paused";
+  const deferred = row.notice_id ? state.snoozed?.find(item => item.id === row.notice_id) : undefined;
+  const stamp = row.check_at ?? (deferred?.wake_on_focus ? null : deferred?.wake_at);
+  const originalTime = stamp ? wallTimeField(stamp, tz) : "";
+  const changed = note.trim() !== (row.note ?? "") || when !== originalTime;
+  function startEditing() {
+    setNote(row.note ?? "");
+    setWhen(originalTime);
+    setError("");
+    setEditor(paused ? "resume" : "edit");
+  }
+  function closeEditor() {
+    if (busy) return;
+    setError("");
+    setEditor(editor === "stop" && !paused ? "edit" : null);
+  }
+  async function action(choice: string) {
+    if (busy || offline) return;
+    const editing = choice === "edit" || choice === "resume";
+    const changeTime = editing && (when !== originalTime || choice === "resume");
+    const at = changeTime ? wallTimeSeconds(when, tz) : null;
+    if (changeTime && (!at || at <= Date.now()/1000 || at >= Date.now()/1000 + 366 * 86400)) {
+      setError(t("todayFollowTime"));
+      return;
+    }
+    setError("");
+    setBusy(true);
+    try {
+      await api("/api/followups/" + row.id, "POST", {
+        choice, version: row.version,
+        ...(editing ? {note: note.trim(), check_at: at ?? undefined, timezone: tz} : {}),
+      });
+      setOptions(false);
+      setEditor(null);
+      await reload();
+    } catch (err) {
+      const conflict = err instanceof ApiError && err.status === 409;
+      if (conflict) {
+        setOptions(false);
+        setEditor(null);
+        toast(t("followConflict"));
+        await reload();
+      } else if (editor) setError(t("actionFailed"));
+      else toast(t("actionFailed"));
+    } finally { setBusy(false); }
+  }
+  return <>
+      {!editOnly && !row.expense && (row.kind === "expense" && row.choices.length ? <button type="button" className="btn sm" disabled={offline || busy} onClick={() => setOptions(true)}>{t("followChoose")}</button>
+        : row.choices.map((c) => <button key={c.value} className="btn sm" type="button" disabled={busy || offline} onClick={() => void action(c.value)}>{b(c.label)}</button>))}
+      {(active || paused) && row.kind !== "plan" && <button type="button" className="btn sm ghost"
+        aria-haspopup="dialog" disabled={busy} onClick={startEditing}>{t(row.expense ? "expenseDraftFollow" : paused ? "todayResumeFollow" : "todayEditFollow")}</button>}
+      {paused && <button type="button" className="btn sm ghost" aria-haspopup="dialog" disabled={busy || offline}
+        onClick={() => setEditor("stop")}>{t("todayStopFollow")}</button>}
     {options && <Modal title={t("followChoose")} closeLabel={t("close")} onClose={() => setOptions(false)}>
       <form className="modal-bd stack today-form" onSubmit={(event) => {event.preventDefault(); if (choice) void action(choice);}}>
         <strong>{b(row.title)}</strong>
@@ -132,24 +185,56 @@ function FollowRow({ row }: { row: Followup }) {
         <button className="btn sm primary" type="submit" disabled={busy || offline || !choice}>{t("followRecord")}</button>
       </form>
     </Modal>}
-    {active && edit && <form className="today-form stack" onSubmit={(e) => {e.preventDefault(); void action("edit");}}>
-      <label className="field">{t("todayAdjust")}<input maxLength={240} value={note} onChange={(e) => setNote(e.target.value)} /></label>
-      <label className="field">{t("todayCheckAt")} · {tz}<input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} /></label>
-      <button type="submit" className="btn sm primary" disabled={offline || busy || (!note.trim() && !when)}>{t("save")}</button>
-    </form>}
-  </article>;
+    {editor && <Modal title={t(editor === "stop" ? "todayStopFollow" : row.expense ? "expenseDraftFollow" : paused ? "todayResumeFollow" : "todayEditFollow")}
+      closeLabel={t("close")} onClose={closeEditor}>
+      {editor === "stop" ? <div className="modal-bd stack today-form follow-editor">
+        <strong>{b(row.title)}</strong>
+        <p className="muted">{t(paused || row.kind !== "check" ? "todayEndHint" : "todayStopHint")}</p>
+        {error && <p role="alert" className="today-missed">{error}</p>}
+        <div className="follow-editor-actions">
+          <button type="button" autoFocus className="btn" disabled={busy} onClick={closeEditor}>{t("cancel")}</button>
+          <button type="button" className="btn danger" disabled={busy || offline} onClick={() => void action("cancel")}>{t("todayStopFollow")}</button>
+        </div>
+      </div> : <form className="modal-bd stack today-form follow-editor"
+        onSubmit={(event) => { event.preventDefault(); void action(editor); }}>
+        <strong>{b(row.title)}</strong>
+        <label className="field">{t("todayCheckAt")} · {tz}
+          <input type="datetime-local" value={when} required={paused || !!originalTime}
+            onChange={(e) => {setWhen(e.target.value); setError("");}} />
+        </label>
+        <label className="field">{t("todayAdjust")}
+          <input maxLength={240} value={note} onChange={(e) => setNote(e.target.value)} />
+        </label>
+        {error && <p role="alert" className="today-missed">{error}</p>}
+        <div className="follow-editor-actions">
+          <button type="button" className="btn ghost" disabled={busy} onClick={closeEditor}>{t("cancel")}</button>
+          <button type="submit" className="btn primary" disabled={offline || busy || !changed || (paused && !when)}>
+            {t(paused ? "todayResumeFollow" : "save")}
+          </button>
+        </div>
+        {!paused && !row.expense && <div className="follow-editor-actions follow-manage">
+          {row.kind === "check" && <button type="button" className="btn sm ghost" disabled={busy || offline}
+            onClick={() => changed ? setError(t("todayFollowChanged")) : void action("pause")}>{t("todayPauseFollow")}</button>}
+          <button type="button" className="btn sm ghost" disabled={busy || offline}
+            onClick={() => { setError(""); setEditor("stop"); }}>{t("todayStopFollow")}</button>
+        </div>}
+      </form>}
+    </Modal>}
+  </>;
 }
 
-export function TodayFollowups() {
+export function TodayFollowups({ inbox }: { inbox: TriageItem[] }) {
   const { state, t } = useApp();
   const [more, setMore] = useState(false);
-  const rows = state.followups ?? [];
-  const pending = rows.filter((r) => r.status === "waiting" || r.status === "failed");
+  // A due check has its own controls on the inbox card. Never collapse by title.
+  const shown = new Set(inbox.map(item => item.id));
+  const rows = (state.followups ?? []).filter(row => !row.notice_id || !shown.has(row.notice_id));
+  const pending = rows.filter((r) => r.status === "waiting" || r.status === "failed" || r.status === "paused");
   const preview = pending.slice(0, 2);
   if (!rows.length) return null;
   if (!pending.length) return <details className="today-fold">
     <summary>{t("todayFollowupHistory")}</summary>
-    <div className="today-decisions">{rows.slice(0, more ? undefined : 2).map((row) => <FollowRow key={row.id + "-" + row.version} row={row} />)}</div>
+    <div className="today-decisions">{rows.slice(0, more ? undefined : 2).map((row) => <FollowRow key={row.id + "-" + row.version + state.user.home_timezone} row={row} />)}</div>
     {rows.length > 2 && <button type="button" className="today-text-link" aria-expanded={more} onClick={() => setMore(!more)}>
       {t(more ? "todayFewer" : "todayReviewMore")}
     </button>}
@@ -158,7 +243,7 @@ export function TodayFollowups() {
     <div className="today-section-heading"><h3>{t("todayMonitor")}</h3>
       {rows.length > preview.length && <button type="button" className="today-text-link" aria-expanded={more} onClick={() => setMore(!more)}>{t(more ? "todayFewer" : "todayReviewMore")}</button>}
     </div>
-    <div className="today-decisions">{(more ? rows : preview).map((r) => <FollowRow key={r.id + "-" + r.version} row={r} />)}</div>
+    <div className="today-decisions">{(more ? rows : preview).map((r) => <FollowRow key={r.id + "-" + r.version + state.user.home_timezone} row={r} />)}</div>
   </section>;
 }
 
@@ -196,7 +281,7 @@ export function TodayPreferences({ close, budget, defaultBudget, saveToday, save
   async function changePolicy(patch: Partial<NonNullable<typeof policy>>) {
     if (!policy || saving || offline) return;
     setSaving(true);
-    try { await run(() => api("/api/notifications/policy", "PATCH", { ...policy, ...patch })); }
+    try { await run(() => api("/api/notifications/policy", "PATCH", patch, expectedSettings(policy, patch))); }
     finally { setSaving(false); }
   }
   return <Modal title={t("todayPreferences")} closeLabel={t("close")} onClose={close}>
@@ -206,9 +291,9 @@ export function TodayPreferences({ close, budget, defaultBudget, saveToday, save
         <Select ariaLabel={t("todayFocusBudget")} value={String(minutes)} onChange={(value) => setMinutes(Number(value))}
           options={TODAY_BUDGETS.map((value) => ({ value: String(value), label: value ? t("focusMinutes", { n: value }) : t("todayBudgetAutomatic") }))} />
       </div>
-      <div className="row-gap wrap">
-        <button type="button" className="btn sm" onClick={() => { saveToday(minutes); close(); }}>{t("todayBudgetToday")}</button>
-        <button type="button" className="btn sm" disabled={minutes === defaultBudget && budget === defaultBudget}
+      <div className="today-budget-actions">
+        <button type="button" className="btn sm primary" onClick={() => { saveToday(minutes); close(); }}>{t("todayBudgetToday")}</button>
+        <button type="button" className="btn sm ghost" disabled={minutes === defaultBudget && budget === defaultBudget}
           onClick={() => { saveDefault(minutes); close(); }}>{t(minutes ? "todayBudgetDefault" : "todayBudgetForget")}</button>
       </div>
       {policy && <details className="today-fold">
@@ -230,14 +315,18 @@ export function TodayPreferences({ close, budget, defaultBudget, saveToday, save
           </div>
         </div>
       </details>}
-      <div className="row-gap wrap">
-        {resetSuggestions && <button type="button" className="btn sm" onClick={() => { resetSuggestions(); close(); }}>
+      <div className="today-preference-tools">
+        {resetSuggestions && <button type="button" className="btn sm ghost" onClick={() => { resetSuggestions(); close(); }}>
+          <RotateCcw size={15} aria-hidden="true" />
           {t("todayRestoreSuggestions")}
         </button>}
-        {toggleSamples && <button type="button" className="btn sm" onClick={() => { toggleSamples(); close(); }}>
+        {toggleSamples && <button type="button" className="btn sm ghost" onClick={() => { toggleSamples(); close(); }}>
+          {hideSamples ? <Eye size={15} aria-hidden="true" /> : <EyeOff size={15} aria-hidden="true" />}
           {t(hideSamples ? "todayShowDemo" : "todayHideDemo")}
         </button>}
-        <button type="button" className="btn sm" onClick={openRitual}>{t(ritual === "kickoff" ? "morningKickoff" : "eveningShutdown")}</button>
+        <button type="button" className="btn sm ghost" onClick={openRitual}>
+          <ArrowUpRight size={15} aria-hidden="true" />{t(ritual === "kickoff" ? "morningKickoff" : "eveningShutdown")}
+        </button>
       </div>
     </div>
   </Modal>;

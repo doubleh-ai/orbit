@@ -18,6 +18,17 @@ def capture(page, name):
         page.screenshot(animations="disabled", path=str(Path(folder) / (name + ".png")))
 
 
+def visibility(tab, state):
+    # Headless Chrome keeps its pages visible even when another context is active.
+    tab.evaluate("""state => {
+        Object.defineProperties(document, {
+            visibilityState: { configurable: true, value: state },
+            hidden: { configurable: true, value: state !== "visible" },
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+    }""", state)
+
+
 def verify(browser, origin, width, height, mobile):
     opts = {**mobile, "locale": "zh-CN", "viewport": {"width": width, "height": height},
             "reduced_motion": "reduce", "device_scale_factor": 1}
@@ -104,14 +115,44 @@ def verify(browser, origin, width, height, mobile):
     expect(page.locator(".toast:visible")).to_have_count(0)
     expect(statement).not_to_contain_text("仅供自己核对的小票编号 127")
     capture(page, "summary" + str(width))
+    preview_url = f"{origin}/api/ledgers/{book['id']}/report/preview"
     dialog.get_by_role("button", name="报表范围").click()
-    page.get_by_role("option").nth(2).click()
+    with page.expect_response(preview_url) as default:
+        page.get_by_role("option").nth(2).click()
+    assert default.value.ok and "purchase_context" not in default.value.json()
     expect(statement.locator("h2")).to_contain_text("个人报表")
     item = statement.locator(".statement-item", has_text=saved)
     expect(item).to_contain_text("60.00")
     expect(item).not_to_contain_text("96.01")
     expect(item).not_to_contain_text("36.01")
     assert other["member_key"] != payer["member_key"]
+    owner = dialog.locator(".report-owner-context")
+    audit = owner.locator(".report-audit-line", has_text=saved)
+    expect(owner.get_by_role("button")).to_have_attribute("aria-expanded", "false")
+    expect(audit).to_have_count(0)
+    with page.expect_response(preview_url) as detail:
+        owner.get_by_role("button").click()
+    assert detail.value.ok and detail.value.request.post_data_json["include_purchase_context"] is True
+    payload = detail.value.json()
+    assert payload["preview_token"] == default.value.json()["preview_token"]
+    entries = payload["report"]["entries"]
+    purchase, = (row for row in payload["purchase_context"] if entries[row["index"]]["title"]["zh"] == saved)
+    assert purchase["amount"] == 96.01 and purchase["count"] == 2
+    entry = entries[purchase["index"]]
+    assert entry["split_method"] == "exact" and entry["amount"] == 60
+    expect(audit).to_contain_text("96.01")
+    expect(audit).to_contain_text("60.00")
+    expect(audit).not_to_contain_text("36.01")
+    expect(dialog.locator(".statement-export .report-audit-line")).to_have_count(0)
+    expect(item).not_to_contain_text("96.01")
+    audit.scroll_into_view_if_needed()
+    capture(page, "audit" + str(width))
+    page.emulate_media(media="print")
+    expect(audit).to_be_hidden()
+    expect(item).to_be_visible()
+    page.emulate_media(media="screen")
+    expect(audit).to_be_visible()
+    # Share while the private audit stays open, so scope mistakes are observable.
     dialog.get_by_role("button", name="生成只读链接").click()
     url = dialog.get_by_label("报表只读链接").input_value()
     assert url.startswith(origin + "/#ledger_report=")
@@ -120,12 +161,19 @@ def verify(browser, origin, width, height, mobile):
     tab.on("pageerror", lambda e: errors.append(str(e)))
     requests = []
     tab.on("request", lambda req: requests.append(req.url.split("?")[0]) if "/api/" in req.url else None)
-    tab.goto(url)
+    public_url = origin + "/api/public/ledger-report"
+    with tab.expect_response(public_url) as shared:
+        tab.goto(url)
+    assert shared.value.ok and "purchase_context" not in shared.value.text()
     public = tab.locator(".statement")
-    expect(public.locator(".statement-item", has_text=saved)).to_contain_text("60.00")
+    public_item = public.locator(".statement-item", has_text=saved)
+    expect(public_item).to_contain_text("60.00")
+    expect(public_item).not_to_contain_text("96.01")
+    expect(public_item).not_to_contain_text("36.01")
+    expect(tab.locator(".report-owner-context,.report-audit-line")).to_have_count(0)
     expect(public).to_contain_text("阿宁的个人报表")
     expect(public).not_to_contain_text("仅供自己核对的小票编号 127")
-    assert set(requests) == {origin + "/api/public/ledger-report"}
+    assert set(requests) == {public_url}
     assert tab.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     capture(tab, "person" + str(width))
     with tab.expect_download(timeout=10000) as download:
@@ -137,11 +185,19 @@ def verify(browser, origin, width, height, mobile):
         download.value.save_as(Path(os.environ["ORBIT_ACCEPTANCE_DIR"]) / f"shared-{width}.png")
     public.locator("footer").scroll_into_view_if_needed()
     expect(public.locator("footer")).to_be_in_viewport()
+    visibility(tab, "hidden")
     dialog.get_by_role("button", name="撤销链接").click()
     expect(dialog.get_by_label("报表只读链接")).to_have_count(0)
+    with tab.expect_response(public_url, timeout=7000) as revoked:
+        visibility(tab, "visible")
+    assert revoked.value.status == 404
+    expect(tab.get_by_role("alert")).to_contain_text("已失效")
+    expect(tab.locator(".statement-export")).to_have_count(0)
+    expect(tab.locator("body")).not_to_contain_text(saved)
     tab.reload()
     expect(tab.get_by_role("alert")).to_contain_text("已失效")
     expect(public).to_have_count(0)
+    assert set(requests) == {public_url}
     dialog.locator(".modal-hd button").click()
     page.get_by_role("button", name="我的报表", exact=True).click()
     expect(statement.locator("h2")).to_contain_text("个人报表")
@@ -160,6 +216,64 @@ def verify(browser, origin, width, height, mobile):
     assert ctx.request.post(entries, headers=headers, data=sent[0]).json()["id"] == payment.value.json()["id"]
     stale = {**sent[0], "request_id": "different-device-different-id"}
     assert ctx.request.post(entries, headers=headers, data=stale).status == 409
+    # A collaborator edits the live ledger after a snapshot is generated.
+    # Don't offer to export, copy or silently replace the previous statement.
+    page.locator(".ledger-report-button").click()
+    expect(statement).to_contain_text(saved)
+    dialog.get_by_role("button", name="生成只读链接").click()
+    old = dialog.get_by_label("报表只读链接").input_value()
+    another = ctx.request.post(origin + "/api/trips/" + pid + "/expenses", headers=headers, data={
+        "payer": payer["member_key"], "amount": 9, "currency": "CNY", "title": "新增车票",
+    })
+    assert another.ok
+    expect(dialog.get_by_role("alert")).to_contain_text("账目有变", timeout=12000)
+    expect(dialog.locator(".statement-export")).to_have_count(0)
+    expect(dialog.get_by_label("报表只读链接")).to_have_count(0)
+    tab.goto(old)
+    expect(public).to_contain_text(saved)
+    expect(public).not_to_contain_text("新增车票")
+    capture(page, "stale" + str(width))
+    dialog.get_by_role("button", name="重新加载").click()
+    expect(statement).to_contain_text("新增车票")
+    dialog.get_by_role("button", name="替换旧链接").click()
+    expect(dialog.get_by_label("报表只读链接")).not_to_have_value(old)
+    tab.reload()
+    expect(tab.get_by_role("alert")).to_contain_text("已失效")
+    dialog.get_by_role("button", name="撤销链接").click()
+    expect(dialog.get_by_label("报表只读链接")).to_have_count(0)
+    dialog.locator(".modal-hd button").click()
+
+    page.locator('button[data-cabin="trips"]:visible').click()
+    expect(page.locator(".trips-stage")).to_be_visible()
+    if page.locator(".trips-stage").get_attribute("data-subtab") != "ledger":
+        page.get_by_role("tab", name="同行账本", exact=True).click()
+    page.get_by_role("button", name="分享出行支出汇总").click()
+    dialog.get_by_role("button", name="创建汇总链接").click()
+    box = dialog.get_by_label("支出汇总链接")
+    summary = box.input_value()
+    endpoint = origin + "/api/trips/" + pid + "/expense-summary-share"
+    assert ctx.request.delete(endpoint, headers=headers).ok
+    updated = ctx.request.post(endpoint, headers=headers)
+    assert updated.ok
+    replacement = origin + updated.json()["share_path"]
+    assert replacement != summary
+    with page.expect_response(lambda r: r.url.startswith(endpoint + "?version=") and r.request.method == "DELETE") as conflict:
+        dialog.get_by_role("button", name="撤销链接").click()
+    assert conflict.value.status == 409
+    expect(box).to_have_count(0)
+    dialog.get_by_role("alert").get_by_role("button", name="重新加载").click()
+    expect(box).to_have_value(replacement)
+    assert ctx.request.get(origin + "/api/public/trip-expense-summary/" + replacement.split("=")[-1]).ok
+    print(width, "PASS stale trip summary revoke refused, reviewed replacement still readable", flush=True)
+    tab.goto(replacement)
+    expect(tab.locator(".trip-expense-guest h1")).to_be_visible()
+    expect(tab.locator("body")).not_to_contain_text("新增车票")
+    visibility(tab, "hidden")
+    dialog.get_by_role("button", name="撤销链接").click()
+    expect(dialog.get_by_label("支出汇总链接")).to_have_count(0)
+    visibility(tab, "visible")
+    expect(tab.get_by_role("alert")).to_contain_text("已撤销")
+    expect(tab.locator(".trip-expense-guest h1")).to_have_count(0)
     assert not errors, errors
     guest.close()
     ctx.close()

@@ -125,6 +125,57 @@ def test_shared_task_details_isolate_each_members_subtasks_and_comments(owner, m
     assert owner.delete(f"{url}/comments/{member_comment['id']}").status_code == 404
 
 
+def test_project_portal_only_counts_owners_comments(owner, member):
+    project = next(p for p in _ok(owner.get("/api/state"))["projects"] if p["slug"] == "orbit-launch")
+    pid = project["id"]
+    path = f"/api/projects/{pid}/share"
+    _created(owner.post(f"/api/projects/{pid}/members", {"username": "wave2-member", "role": "editor"}))
+    url, task_id = _task(owner, project_id=pid)
+    _ok(owner.patch(url, {"status": "in_progress", "notes_md": "private-inspector-text"}))
+    for user in (owner, member):
+        _created(user.post(f"{url}/subtasks", {"title": "private-checklist"}))
+        _created(user.post(f"{url}/comments", {"body": "private-comment-text"}))
+    assert member.c.put(path, json={"enabled": True}, headers=member.h()).status_code == 403
+
+    for enabled in (True, False):
+        share = _ok(owner.c.put(path, json={"enabled": True, "show_metrics": False, "show_comments": enabled},
+                                headers=owner.h()))
+        public = _ok(owner.get(f"/api/public/project/{share['token']}"))
+        task = next(t for t in public["tasks"] if t["id"] == task_id)
+        assert "comments" not in task and "notes_md" not in task
+        assert "private-" not in json.dumps(public)
+        assert ("comments_count" in task) == enabled
+        if enabled:
+            assert task["comments_count"] == 1
+        assert task["subtasks_total"] == 1
+        assert public["metrics"] is None
+        assert "actual_focus_min" not in task and "estimate_min" not in task
+        shared = next(p for p in _ok(member.get("/api/state"))["projects"] if p["id"] == pid)
+        assert "share" not in shared
+
+
+def test_project_share_closure_retires_url_and_rejects_stale_settings(owner):
+    p = next(p for p in _ok(owner.get("/api/state"))["projects"] if p["slug"] == "orbit-launch")
+
+    def save(old, **settings):
+        return owner.c.put(f"/api/projects/{p['id']}/share", headers=owner.h(),
+                           json={"expected_version": old["version"], **settings})
+
+    active = _ok(save(p["share"], enabled=True))
+    path = f"/api/public/project/{active['token']}"
+    assert not _ok(owner.get(path))["locked"]
+    protected = _ok(save(active, passcode="only-for-test"))
+    assert save(active, clear_passcode=True).status_code == 412
+    assert _ok(owner.get(path))["locked"]
+    closed = _ok(save(protected, enabled=False))
+    assert save(protected, enabled=True).status_code == 412
+    assert owner.get(path).status_code == 404
+    reopened = _ok(save(closed, enabled=True))
+    assert reopened["token"] != active["token"]
+    assert owner.get(path).status_code == 404
+    assert _ok(owner.get(f"/api/public/project/{reopened['token']}"))["locked"]
+
+
 def test_viewer_can_timebox_privately_without_changing_shared_task(owner, member):
     project_id = next(project["id"] for project in _ok(owner.get("/api/state"))["projects"] if project["slug"] == "orbit-launch")
     url, task_id = _task(owner, project_id=project_id)

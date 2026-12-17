@@ -6,19 +6,20 @@ export function ScheduleDateControl({ label, previousLabel, nextLabel, displayDa
   onMove: (offset: number) => void; onToday: () => void; previewLabel: string;
 }) {
   const [preview, setPreview] = useState<number | null>(null);
-  const drag = useRef<{ id: number; start: number; delta: number; held: boolean } | null>(null);
+  const drag = useRef<{ id: number; start: number; delta: number; previewing: boolean } | null>(null);
   const timer = useRef<number>(0);
   const suppressClick = useRef(false);
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   function start(event: PointerEvent<HTMLButtonElement>) {
-    if (event.button !== 0) return;
-    drag.current = { id: event.pointerId, start: event.clientX, delta: 0, held: false };
+    if (event.button !== 0 || !event.isPrimary || drag.current) return;
+    suppressClick.current = false;
+    drag.current = { id: event.pointerId, start: event.clientX, delta: 0, previewing: false };
     event.currentTarget.setPointerCapture(event.pointerId);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       if (!drag.current) return;
-      drag.current.held = true;
+      drag.current.previewing = true;
       setPreview(drag.current.delta);
     }, 350);
   }
@@ -27,14 +28,15 @@ export function ScheduleDateControl({ label, previousLabel, nextLabel, displayDa
     if (!current || current.id !== event.pointerId) return;
     const distance = event.clientX - current.start;
     current.delta = Math.abs(distance) < 12 ? 0 : Math.sign(distance) * Math.min(31, Math.max(1, Math.round(Math.abs(distance) / 36)));
-    if (current.delta || current.held) setPreview(current.delta);
+    if (current.delta) current.previewing = true;
+    if (current.previewing) setPreview(current.delta);
   }
   function finish(event: PointerEvent<HTMLButtonElement>, cancelled = false) {
     const current = drag.current;
     if (!current || current.id !== event.pointerId) return;
     window.clearTimeout(timer.current);
-    suppressClick.current = !cancelled && (current.held || current.delta !== 0);
-    if (suppressClick.current) window.setTimeout(() => { suppressClick.current = false; }, 300);
+    // Only suppress the click synthesized for this gesture, never the next tap.
+    suppressClick.current = cancelled || current.previewing;
     if (!cancelled && current.delta) onMove(current.delta);
     drag.current = null;
     setPreview(null);
@@ -49,7 +51,8 @@ export function ScheduleDateControl({ label, previousLabel, nextLabel, displayDa
         </div>}
         <button type="button" className="btn sm schedule-date-handle" onPointerDown={start} onPointerMove={move}
           onPointerUp={(event) => finish(event)} onPointerCancel={(event) => finish(event, true)}
-          onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } onToday(); }}>
+          onLostPointerCapture={(event) => finish(event, true)}
+          onClick={(event) => { if (!suppressClick.current || event.detail === 0) onToday(); }}>
           <span className="tnum">{label}</span>
         </button>
       </div>

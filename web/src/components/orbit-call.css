@@ -61,8 +61,10 @@
   box-sizing: border-box;
   width: min(560px, calc(100% - 24px));
   max-width: 100%;
+  top: var(--call-top, 0px);
+  bottom: calc(100% - var(--call-height, 100%) - var(--call-top, 0px));
   max-height: calc(100% - 24px);
-  max-height: calc(100dvh - max(24px, var(--safe-top, 0px) + var(--safe-bottom, 0px)));
+  max-height: calc(var(--call-height, 100dvh) - max(24px, var(--safe-top, 0px) + var(--safe-bottom, 0px)));
   margin: auto;
   padding: 0;
   overflow: auto;
@@ -156,6 +158,17 @@
 .orbit-call-caption > span { color: var(--text2); font-size: 12px; }
 .orbit-call-caption { padding: 4px 6px; border-radius: 6px; background: var(--bg2); }
 
+.orbit-call-review {
+  border-inline-start: 3px solid var(--accent);
+  padding-inline-start: 10px;
+  font-size: 13px;
+}
+.orbit-call-review > p + p {
+  margin-top: 4px;
+  color: var(--text2);
+  white-space: pre-wrap;
+}
+.orbit-call-review > button { margin-top: 6px; min-height: 44px; }
 .orbit-call-editor > label { font-weight: 600; }
 .orbit-call-editor > textarea {
   box-sizing: border-box;
@@ -179,3 +192,6 @@
   .orbit-call-button[aria-pressed] { touch-action: none; }
 }
 .orbit-call-editor .orbit-call-actions input { flex: 1 1 160px; width: 0; max-width: 100%; min-width: 0; }
+@media (max-width: 760px), (pointer: coarse) {
+  .orbit-call-editor :is(textarea, input) { font-size: 16px; }
+}

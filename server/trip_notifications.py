@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 from collections import defaultdict
 from dataclasses import dataclass
@@ -12,22 +11,13 @@ from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 
-from . import notify, seed, timezones, travel, trip_changes, trip_status, webpush
+from . import notify, schedule, seed, timezones, travel, trip_changes, trip_status, webpush
 from .db import get_db
 
 logger = logging.getLogger(__name__)
 
 CATCH_UP = timedelta(minutes=30)
 _PUSH_TAG_PREFIX = "orbit-trip-v2-"
-_FLIGHT_NUMBER = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z][A-Z0-9]|[0-9][A-Z])\s?\d{1,4}[A-Z]?(?![A-Za-z0-9])")
-_RAIL_NUMBER = re.compile(r"[GDZTK]\d+", re.I)
-_FLIGHT = re.compile(r"航班|机票|飞机|\bflights?\b", re.I)
-_GROUND_TRANSIT = re.compile(
-    r"高铁|动车|新干线|火车|列车|地铁|巴士|大巴|公交|轮渡|打车|出租车|接送?机|送机|接驳|(?:机场|空港)快[线線]|"
-    r"\b(?:rail|train|bus|ferry|shinkansen|subway|metro|taxi|cab|shuttle|airport (?:express|transfer|pick-?up))\b",
-    re.I,
-)
-
 _COPY = {
     "departure": ("航班计划起飞时间已到", "Scheduled flight departure", "请打开 Orbit 查看行程与最新安排。",
                   "Open Orbit to check your itinerary and any updates."),
@@ -80,18 +70,10 @@ class Reminder:
 
 
 def _flight_leg(row) -> Leg | None:
-    text = f"{row['title_zh']} {row['title_en']}"
-    if travel.is_flight_estimate(row["code_badge"]) or _GROUND_TRANSIT.search(text):
+    endpoints = travel.booked_flight_codes(row)
+    if endpoints is None:
         return None
-    origin, destination = travel.infer_transit_codes(row["title_zh"], row["title_en"], row["meta_zh"])
-    badge = row["code_badge"].strip().upper()
-    airport_codes = set(re.findall(r"\b[A-Z]{3}\b", text))
-    is_flight = (_FLIGHT.search(text) or badge == "FLIGHT"
-                 or any(not _RAIL_NUMBER.fullmatch(code) for code in _FLIGHT_NUMBER.findall(text))
-                 or (origin != destination and {origin, destination} <= airport_codes)
-                 or (_FLIGHT_NUMBER.fullmatch(badge) and not _RAIL_NUMBER.fullmatch(badge)))
-    if not is_flight:
-        return None
+    origin, destination = endpoints
     departure, arrival = trip_status.scheduled_transit(row, row)
     # Stable across trip day rebasing. The project and membership are checked separately.
     fields = {k: row[k] for k in row.keys() if k not in ("start_date", "timezone", "companions_json", "project_id")}
@@ -108,9 +90,8 @@ def _meetups(legs, travelers, username):
             if not leg.destination or leg.arrival is None:
                 continue
             # A later leg that day or a same-airport connection on arrival day supersedes this stop.
-            if any(next_leg.departure is not None and next_leg.departure.astimezone(UTC) >= leg.arrival.astimezone(UTC)
-                   and (next_leg.day == leg.day or (next_leg.origin == leg.destination and
-                       next_leg.departure.astimezone(leg.arrival.tzinfo).date() == leg.arrival.date()))
+            if any(travel.supersedes_arrival(leg.departure, leg.arrival, leg.destination, next_leg.departure,
+                                             next_leg.origin, same_trip_day=next_leg.day == leg.day)
                    for next_leg in itinerary if next_leg != leg):
                 continue
             by_destination[leg.destination, leg.arrival.date()].append((traveler, leg))
@@ -124,8 +105,8 @@ def _meetups(legs, travelers, username):
             yield by_traveler[username], last_arrival, version
 
 
-def _reported_arrivals(db, user_id, now):
-    from .trip_watch import ESTIMATE_MAX_AGE
+def _reported_arrivals(db, user_id, now, *, confirmed=None):
+    from .trip_watch import ESTIMATE_MAX_AGE, _trip_end
 
     now_ts = int(now.timestamp())
     arrivals = {}
@@ -137,19 +118,26 @@ def _reported_arrivals(db, user_id, now):
         project = db.execute("SELECT * FROM projects WHERE id=?", (watch["project_id"],)).fetchone()
         item = db.execute("SELECT * FROM trip_items WHERE id=? AND project_id=?",
                           (watch["arrival_item_id"], watch["project_id"])).fetchone()
-        if item is None or project is None:
+        if item is None or project is None or project["status"].lower() in trip_status.INACTIVE_STATUSES:
+            continue
+        # Match the watch's effective deadline even before its next periodic status update.
+        deadline = _trip_end(project)
+        if deadline is not None and now_ts >= deadline:
             continue
         try:
             report = json.loads(watch["report_json"])
             arrival = report["time"]["at"]
-            if report["source_version"] != trip_changes.item_version(item, project):
+            if not trip_changes.matches_transit_version(report["source_version"], item, project):
                 continue
             if report["kind"] == "estimate" and not report["recorded_at"] <= now_ts < min(
                 report["recorded_at"] + ESTIMATE_MAX_AGE, arrival + 3600,
             ):
                 continue
-            if report["kind"] == "arrived" and arrival > now_ts:
-                continue
+            if report["kind"] == "arrived":
+                if arrival > now_ts:
+                    continue
+                if confirmed is not None:
+                    confirmed.add(item["id"])
             arrivals[item["id"]] = arrival
         except (KeyError, TypeError, ValueError):
             continue
@@ -165,7 +153,7 @@ def _due_reminders(db, user, now):
     for row in db.execute(
         "SELECT i.*,p.start_date,p.timezone,p.companions_json FROM trip_items i JOIN projects p ON p.id=i.project_id "
         "JOIN project_members m ON m.project_id=p.id AND m.user_id=? "
-        "WHERE p.domain='trip' AND p.status NOT IN ('completed','archived','cancelled','canceled') "
+        "WHERE p.domain='trip' AND lower(p.status) NOT IN ('completed','archived','cancelled','canceled') "
         "AND i.kind='transit' AND i.day_index>0 AND "
         "(date(p.start_date, (i.day_index-1)||' days') BETWEEN ? AND ? OR "
         "date(p.start_date, (i.day_index-1+i.day_offset)||' days') BETWEEN ? AND ?) ORDER BY i.id",
@@ -177,10 +165,12 @@ def _due_reminders(db, user, now):
             external_by_project[row["project_id"]] = row["companions_json"]
     if not legs_by_project:
         return
-    reported_arrivals = _reported_arrivals(db, user["id"], now)
+    confirmed = set()
+    reported_arrivals = _reported_arrivals(db, user["id"], now, confirmed=confirmed)
     for pid, legs in legs_by_project.items():
         for leg in legs:
-            if not leg.applies_to(username):
+            # A private arrival confirms this leg, not another traveler's arrival or the meetup.
+            if not leg.applies_to(username) or leg.item_id in confirmed:
                 continue
             for kind, due in (("departure", leg.departure), ("landing", leg.arrival)):
                 if due is not None:
@@ -206,6 +196,73 @@ def current_hold_topics(db, user, now_ts):
     return {event.hold_topic for event in _due_reminders(db, user, datetime.fromtimestamp(now_ts, UTC))}
 
 
+def reconcile_notices(db, uid, *, project_id=None):
+    """Recheck the underlying events before resurfacing a receipt or a released digest."""
+    changed = trip_changes.reconcile_changes(db, uid, project_id=project_id)
+    notices = db.execute(
+        "SELECT id,project_id,kind,payload_json,bullets_json FROM triage_items WHERE user_id=? "
+        "AND status IN ('pending','snoozed') AND (kind='trip_delivery' OR "
+        "(kind='notification_digest' AND json_valid(payload_json) AND json_type(payload_json,'$.trip_topics')='array'))",
+        (uid,),
+    ).fetchall()
+    holds = db.execute("SELECT id,topic FROM notification_holds WHERE user_id=? AND project_id=?",
+                       (uid, project_id)).fetchall() if project_id is not None else []
+    if not notices and not holds:
+        return changed
+    user = _active_user(db, uid)
+    current = current_hold_topics(db, user, int(time.time())) if user else set()
+    db.executemany("DELETE FROM notification_holds WHERE id=?",
+                   [(r["id"],) for r in holds if r["topic"] not in current])
+    for row in notices:
+        payload = json.loads(row["payload_json"])
+        topics = set(payload.get("trip_topics", ()))
+        if (project_id is not None and row["project_id"] != project_id
+                and not any(topic.startswith(f"trip:{project_id}:") for topic in topics)):
+            continue
+        if topics and topics <= current:
+            continue
+        # A combined landing/meetup receipt must still be true as a whole.
+        # A digest can retain its other trips and the independent calendar line.
+        if row["kind"] == "notification_digest":
+            live = topics & current
+            bullets = json.loads(row["bullets_json"])
+            line = notify.trip_digest(live) if live else None
+            if line:
+                payload["trip_topics"] = sorted(live)
+            else:
+                payload.pop("trip_topics", None)
+            for lang in ("zh", "en"):
+                bullets[lang][:1] = [line[lang]] if line else []
+            if bullets["zh"]:
+                changed += db.execute(
+                    "UPDATE triage_items SET bullets_json=?,payload_json=? WHERE id=? AND status IN ('pending','snoozed')",
+                    (json.dumps(bullets, ensure_ascii=False), json.dumps(payload), row["id"]),
+                ).rowcount
+                continue
+        # Older unversioned flight receipts cannot be verified. Preserve the delivery audit.
+        changed += db.execute(
+            "UPDATE triage_items SET status='dismissed',wake_at=NULL,focus_after=NULL,missed=0 "
+            "WHERE id=? AND status IN ('pending','snoozed')", (row["id"],),
+        ).rowcount
+    return changed
+
+
+def itinerary_changed(db, pid, item_id):
+    """A change to one traveler can also invalidate another member's meetup."""
+    from . import trip_watch
+
+    trip_watch.refresh_leg(db, pid, item_id)
+    users = db.execute(
+        "SELECT user_id FROM notification_holds WHERE project_id=? UNION "
+        "SELECT user_id FROM triage_items WHERE status IN ('pending','snoozed') "
+        "AND ((project_id=? AND kind IN ('trip_delivery','trip_change')) OR (kind='notification_digest' AND json_valid(payload_json) "
+        "AND EXISTS(SELECT 1 FROM json_each(payload_json,'$.trip_topics') WHERE value GLOB ?)))",
+        (pid, pid, f"trip:{pid}:*"),
+    ).fetchall()
+    for row in users:
+        reconcile_notices(db, row["user_id"], project_id=pid)
+
+
 def _meeting_overlap(db, user, reminder):
     tz = user["home_timezone"]
     if not timezones.valid_tz(tz):
@@ -224,7 +281,7 @@ def _meeting_overlap(db, user, reminder):
         except ValueError:
             continue
         meeting_start = trip_status.scheduled_local(day, row["start_time"], tz)
-        meeting_end = trip_status.scheduled_local(day, row["end_time"], tz)
+        meeting_end = schedule.block_end(day, row["end_time"], tz)
         if meeting_start and meeting_end and meeting_start.astimezone(UTC) < end and start < meeting_end.astimezone(UTC):
             return True
     return False
@@ -259,29 +316,141 @@ def _tagged_events(user_id, groups):
     return tagged
 
 
+def _notice_copy(db, user, event, kind):
+    title_zh, title_en, body_zh, body_en = _COPY[kind]
+    english = user["locale"] == "en"
+    title, body = (title_en, body_en) if english else (title_zh, body_zh)
+    local_time = event.due.strftime("%m-%d %H:%M UTC%z")
+    body = f"{local_time} · {body}"
+    if _meeting_overlap(db, user, event):
+        body += " This overlaps a calendar commitment." if english else " 此时间与日程安排重叠。"
+    return title, body, local_time
+
+
+def _unknown_web_push(db, uid, subscription, tag, project_id):
+    # A gateway timeout can leave a real wake-up in flight. Require both the
+    # original opaque envelope and its own inconclusive transport receipt.
+    return db.execute(
+        "SELECT 1 FROM direct_notification_queue q JOIN notification_logs l "
+        "ON l.queue_id=q.id AND l.user_id=q.user_id WHERE q.user_id=? AND q.subscription_id=? "
+        "AND q.tag=? AND q.url=? AND q.delivered_at IS NULL AND q.client_id LIKE 'wp.%' "
+        "AND l.provider='PWA Push' AND l.status='delivery_unknown' LIMIT 1",
+        (uid, subscription, tag, f"/?trip_reminder={project_id}#trips"),
+    ).fetchone() is not None
+
+
+def confirm_push(db, uid, row, events):
+    """Resolve only this device's unknown attempt after authenticated pickup, never resend."""
+    key = next((key for key, _, sub in notify.recipients(db, uid)
+                if "endpoint" in sub.keys() and sub["id"] == row["subscription_id"]), None)
+    if not key or not db.execute(
+        "UPDATE trip_notification_targets SET status='attempted' "
+        "WHERE user_id=? AND target=? AND tag=? AND status='failed'", (uid, key, row["tag"]),
+    ).rowcount:
+        return False
+    if db.execute("SELECT 1 FROM trip_notification_targets WHERE user_id=? AND tag=? AND status='failed'",
+                  (uid, row["tag"])).fetchone():
+        return False  # A different channel still needs attention.
+    topics = {event.hold_topic for event in events}
+    notices = db.execute(
+        "SELECT id,payload_json FROM triage_items WHERE user_id=? AND project_id=? "
+        "AND kind='trip_delivery' AND status IN ('pending','snoozed') AND json_valid(payload_json)",
+        (uid, events[0].project_id),
+    ).fetchall()
+    return db.executemany(
+        "UPDATE triage_items SET status='dismissed',wake_at=NULL,focus_after=NULL,missed=0 WHERE id=?",
+        [(r["id"],) for r in notices if set(json.loads(r["payload_json"]).get("trip_topics", ())) == topics],
+    ).rowcount > 0
+
+
+def _narrow_pairs(db, user, tagged, now_ts):
+    """Shrink a combined alert in place. Never create a claim, recipient or transport attempt."""
+    uid = user["id"]
+    pairs = db.execute(
+        "SELECT rowid, * FROM trip_notification_targets WHERE user_id=? AND part_tags!='' "
+        "AND expires_at>?", (uid, now_ts),
+    ).fetchall()
+    subscriptions = None
+    for pair in pairs:
+        if pair["tag"] in tagged or pair["tag"] in pair["part_tags"].split():
+            continue
+        # A stable tag includes the exact revision and instant. The same trip or airport alone
+        # cannot identify a surviving event. Legacy deliveries have no such proof.
+        live = [tag for tag in pair["part_tags"].split() if tag in tagged]
+        if len(live) != 1:
+            continue
+        tag = live[0]
+        event, = tagged[tag]
+        if event.project_id != pair["project_id"] or event.item_id != pair["item_id"]:
+            continue
+        if pair["status"] != "pending":
+            # Only update an existing, unread envelope. Do not initiate another send.
+            if subscriptions is None:
+                subscriptions = {key: sub["id"] for key, _, sub in notify.recipients(db, uid)
+                                 if "endpoint" in sub.keys()}
+            sub_id = subscriptions.get(pair["target"])
+            if sub_id is None or (pair["status"] == "failed" and not _unknown_web_push(
+                    db, uid, sub_id, pair["tag"], pair["project_id"])):
+                continue
+            title, body, _ = _notice_copy(db, user, event, event.kind)
+            if not db.execute(
+                "UPDATE direct_notification_queue SET tag=?,title=?,body=? WHERE user_id=? AND tag=? "
+                "AND subscription_id=? AND delivered_at IS NULL AND url=?",
+                (tag, title, body, uid, pair["tag"], sub_id, f"/?trip_reminder={event.project_id}#trips"),
+            ).rowcount:
+                continue
+        # Preserve provenance. A reduced target must never release the original
+        # claim, even if an already served sibling has since been pruned.
+        db.execute("UPDATE trip_notification_targets SET tag=? WHERE rowid=?", (tag, pair["rowid"]))
+
+
+def refresh_pairs(db, uid, now_ts):
+    if db.execute("SELECT 1 FROM trip_notification_targets WHERE user_id=? AND part_tags!='' "
+                  "AND expires_at>?", (uid, now_ts)).fetchone():
+        user = _active_user(db, uid)
+        if user:
+            groups = _groups(db, user, datetime.fromtimestamp(now_ts, UTC))
+            _narrow_pairs(db, user, _tagged_events(uid, groups), now_ts)
+
+
+def current_push_events(db, user, stamp):
+    """Index the live events once, even when several displayed copies need checking."""
+    uid = user["id"]
+    targets = {key: sub["id"] for key, _, sub in notify.recipients(db, uid) if "endpoint" in sub.keys()}
+    sent = db.execute("SELECT target,tag,project_id,status FROM trip_notification_targets "
+                      "WHERE user_id=? AND status!='pending' AND expires_at>?", (uid, stamp)).fetchall()
+    if not sent or not targets:
+        return {}
+    events = _tagged_events(uid, _groups(db, user, datetime.fromtimestamp(stamp, UTC)))
+    return {(targets[r["target"]], r["tag"], f"/?trip_reminder={r['project_id']}#trips"): events[r["tag"]]
+            for r in sent if r["target"] in targets and r["tag"] in events
+            and r["project_id"] == events[r["tag"]][0].project_id
+            and (r["status"] == "attempted" or _unknown_web_push(
+                db, uid, targets[r["target"]], r["tag"], r["project_id"]))}
+
+
 def prune_direct_queue(db, user_id, client_id, now_ts):
     """Recheck time, itinerary revision, membership and subscription inside the pull transaction."""
+    # A subscription can move its fallback queue to another device without being deleted.
+    db.execute("""
+        DELETE FROM direct_notification_queue AS q WHERE user_id=? AND client_id=? AND delivered_at IS NULL
+        AND subscription_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM push_subscriptions s WHERE s.id=q.subscription_id AND s.user_id=q.user_id
+            AND (s.endpoint=? OR s.direct_client_id=q.client_id))
+    """, (user_id, client_id, f"{webpush.DIRECT_ENDPOINT_PREFIX}{client_id}"))
+    refresh_pairs(db, user_id, now_ts)
     pending = db.execute(
-        "SELECT id,tag,url FROM direct_notification_queue WHERE user_id=? AND client_id=? AND delivered_at IS NULL "
+        "SELECT id,subscription_id,tag,url FROM direct_notification_queue WHERE user_id=? AND client_id=? AND delivered_at IS NULL "
         "AND (tag LIKE 'orbit-trip-%' OR url LIKE '/?trip_reminder=%')",
         (user_id, client_id),
     ).fetchall()
     if not pending:
         return
     user = _active_user(db, user_id)
-    endpoint = f"{webpush.DIRECT_ENDPOINT_PREFIX}{client_id}"
-    target = next((key for key, _, row in notify.recipients(db, user_id)
-                   if "endpoint" in row.keys() and row["endpoint"] == endpoint), None)
-    # A fresh registration with the same client ID cannot inherit the former subscription's queue.
-    sent = {row[0] for row in db.execute(
-        "SELECT tag FROM trip_notification_targets WHERE user_id=? AND target=? AND status='attempted' AND expires_at>?",
-        (user_id, target, now_ts),
-    )}
-    groups = _groups(db, user, datetime.fromtimestamp(now_ts, UTC)) if user and sent else {}
-    valid = {(tag, f"/?trip_reminder={events[0].project_id}#trips")
-             for tag, events in _tagged_events(user_id, groups).items() if tag in sent}
+    valid = current_push_events(db, user, now_ts) if user else {}
     db.executemany("DELETE FROM direct_notification_queue WHERE id=? AND delivered_at IS NULL",
-                   [(r["id"],) for r in pending if (r["tag"], r["url"]) not in valid])
+                   [(r["id"],) for r in pending if (r["subscription_id"], r["tag"], r["url"]) not in valid])
+    return valid
 
 
 def _active_user(db, uid):
@@ -316,9 +485,11 @@ def deliver_due(user_id: int, now: datetime | None = None) -> int:
             db.execute("BEGIN IMMEDIATE")
         groups = _groups(db, user, now)
         tagged = _tagged_events(user_id, groups)
+        if previous:
+            _narrow_pairs(db, user, tagged, int(now.timestamp()))
         if pending:
-            db.executemany("DELETE FROM direct_notification_queue WHERE id=? AND delivered_at IS NULL",
-                           [(r["id"],) for r in pending if r["tag"] not in tagged])
+            db.executemany("DELETE FROM direct_notification_queue WHERE id=? AND tag=? AND delivered_at IS NULL",
+                           [(r["id"], r["tag"]) for r in pending if r["tag"] not in tagged])
         # Keep the event claim on expiry. A legacy claim with no target list must never replay.
         stale = [(user_id, r["tag"]) for r in previous if r["expires_at"] <= now.timestamp()
                  or r["tag"] not in tagged or tagged[r["tag"]][0].project_id != r["project_id"]]
@@ -358,10 +529,11 @@ def deliver_due(user_id: int, now: datetime | None = None) -> int:
                 continue
             tag = _push_tag(user_id, claimed)
             expiry = int(min(event.expires for event in claimed).timestamp())
+            parts = " ".join(_push_tag(user_id, [event]) for event in claimed) if len(claimed) > 1 else ""
             db.executemany(
-                "INSERT INTO trip_notification_targets(user_id,project_id,item_id,tag,target,expires_at) "
-                "VALUES(?,?,?,?,?,?)",
-                [(user_id, claimed[0].project_id, claimed[0].item_id, tag, target, expiry) for target in targets],
+                "INSERT INTO trip_notification_targets(user_id,project_id,item_id,tag,target,expires_at,part_tags) "
+                "VALUES(?,?,?,?,?,?,?)",
+                [(user_id, claimed[0].project_id, claimed[0].item_id, tag, target, expiry, parts) for target in targets],
             )
             work.append(claimed)
     return sum(_deliver_claimed(user_id, events, current_time) for events in work)
@@ -381,89 +553,101 @@ def _deliver_claimed(uid, claimed, current_time):
     kind = "landing_meetup" if len(claimed) > 1 else claimed[0].kind
     accepted = False
     while True:
-        with get_db() as db:
-            db.execute("BEGIN IMMEDIATE")
-            target = db.execute(
-                "SELECT target FROM trip_notification_targets WHERE user_id=? AND tag=? AND status='pending' "
-                "ORDER BY rowid LIMIT 1", (uid, tag),
-            ).fetchone()
-            if not target:
-                return accepted
-            target = target[0]
-            now = current_time()
-            user = _current_delivery(db, uid, claimed, now)
-            if not user:
-                if not db.execute(
-                    "SELECT 1 FROM trip_notification_targets WHERE user_id=? AND tag=? AND status!='pending'",
-                    (uid, tag),
-                ).fetchone():
-                    db.executemany(
-                        "DELETE FROM trip_notification_claims WHERE user_id=? AND item_id=? AND kind=? AND scheduled_at=?",
-                        [(uid, *event.claim_key) for event in claimed],
-                    )
-                db.execute("DELETE FROM trip_notification_targets WHERE user_id=? AND tag=?", (uid, tag))
-                return accepted
-            label = next((name for key, name, _ in notify.recipients(db, uid) if key == target), None)
-            if label is None:
-                db.execute("DELETE FROM trip_notification_targets WHERE user_id=? AND tag=? AND target=?",
-                           (uid, tag, target))
-                continue
-            db.execute("UPDATE trip_notification_targets SET status='attempted' WHERE user_id=? AND tag=? AND target=?",
-                       (uid, tag, target))
-            title = _COPY[kind][int(user["locale"] == "en")]
-            receipt = notify.unknown_receipt(db, uid, label, title, int(now.timestamp()))
-        # Commit before any external I/O. An interruption here leaves only this destination uncertain.
-        sent = _send_target(uid, claimed, kind, current_time, tag, target, receipt)
-        accepted = sent or accepted
+        result = _send_target(uid, claimed, kind, current_time, tag)
+        if result is None:
+            return accepted
+        accepted = result or accepted
 
 
-def _send_target(uid, events, kind, current_time, tag, target, receipt):
+def _send_target(uid, events, kind, current_time, tag):
+    """Process one destination. Stop this tick on an empty queue or a rolled-back claim."""
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
-        user = _current_delivery(db, uid, events, current_time())
+        target = db.execute(
+            "SELECT target FROM trip_notification_targets WHERE user_id=? AND tag=? AND status='pending' "
+            "ORDER BY rowid LIMIT 1", (uid, tag),
+        ).fetchone()
+        if not target:
+            return None
+        target = target[0]
+        now = current_time()
+        user = _current_delivery(db, uid, events, now)
         if not user:
-            db.execute("DELETE FROM notification_logs WHERE id=?", (receipt,))
+            if len(events) > 1:
+                # A different destination may still have an unconsumed push.
+                refresh_pairs(db, uid, int(now.timestamp()))
+            if len(events) == 1 and not db.execute(
+                "SELECT 1 FROM trip_notification_targets WHERE user_id=? AND tag=? "
+                "AND (status!='pending' OR part_tags!='')",
+                (uid, tag),
+            ).fetchone():
+                db.executemany(
+                    "DELETE FROM trip_notification_claims WHERE user_id=? AND item_id=? AND kind=? AND scheduled_at=?",
+                    [(uid, *event.claim_key) for event in events],
+                )
+            db.execute("DELETE FROM trip_notification_targets WHERE user_id=? AND tag=?", (uid, tag))
+            return None
+        label = next((name for key, name, _ in notify.recipients(db, uid) if key == target), None)
+        if label is None:
+            db.execute("DELETE FROM trip_notification_targets WHERE user_id=? AND tag=? AND target=?",
+                       (uid, tag, target))
             return False
+        db.execute("UPDATE trip_notification_targets SET status='attempted' WHERE user_id=? AND tag=? AND target=?",
+                   (uid, tag, target))
+        title = _COPY[kind][int(user["locale"] == "en")]
+        receipt = notify.unknown_receipt(db, uid, label, title, int(now.timestamp()))
         event = events[0]
-        title_zh, title_en, body_zh, body_en = _COPY[kind]
-        english = user["locale"] == "en"
-        title, body = (title_en, body_en) if english else (title_zh, body_zh)
-        local_time = event.due.strftime("%m-%d %H:%M UTC%z")
-        body = f"{local_time} · {body}"
-        if _meeting_overlap(db, user, event):
-            body += " This overlaps a calendar commitment." if english else " 此时间与日程安排重叠。"
+        title_zh, title_en, *_ = _COPY[kind]
+        title, body, local_time = _notice_copy(db, user, event, kind)
 
-        db.execute("SAVEPOINT trip_dispatch")
+        def still_current():
+            return _current_delivery(db, uid, events, current_time()) and db.execute(
+                "SELECT 1 FROM trip_notification_targets WHERE user_id=? AND tag=? AND target=? AND status='attempted'",
+                (uid, tag, target),
+            ).fetchone()
+
         try:
             result = notify.dispatch_notification(
                 db, user, title, body, tier="action", url=f"/?trip_reminder={event.project_id}#trips",
-                tag=tag, now=current_time(), only_target=target,
+                tag=tag, now=current_time(), only_target=target, reserved_receipt=receipt,
                 trip_hold=(event.hold_topic, int(min(e.expires for e in events).timestamp())),
+                revalidate=still_current,
             )
+            if result.get("held") and len(events) > 1:
+                # A quiet-hours digest also needs independent proof for each part.
+                prefs = notify.policy(db, uid)
+                for other in events[1:]:
+                    notify._hold(db, uid, user["home_timezone"], other.project_id, prefs["summary_only"],
+                                 int(current_time().timestamp()), (other.hold_topic, int(other.expires.timestamp())))
         except Exception:
-            db.execute("ROLLBACK TO trip_dispatch")
+            # Only provider_window commits before external I/O. If preparation or
+            # local enqueue failed, rollback restores the pending target. Do not
+            # spin on it or report an external failure that never occurred.
+            # Any committed external attempt already has its unknown receipt.
+            # A concurrent worker may own the target as soon as rollback releases it.
+            db.rollback()
             logger.error("Could not deliver scheduled trip reminder")
-            result = {"dispatched": 0}
-        else:
-            db.execute("DELETE FROM notification_logs WHERE id=?", (receipt,))
-        db.execute("RELEASE trip_dispatch")
+            return None
+        db.execute("DELETE FROM notification_logs WHERE id=?", (receipt,))
         statuses = [r["status"] for r in result.get("results", [])]
         if not result.get("cancelled") and not result.get("held") and (
             (not result["dispatched"] and (not statuses or any(status != "expired" for status in statuses)))
             or any(status.endswith("_error") or status in ("failed", "delivery_unknown") for status in statuses)
-        ):
+        ) and still_current():
             if not db.execute("SELECT 1 FROM trip_notification_targets WHERE user_id=? AND tag=? AND status='failed'",
                               (uid, tag)).fetchone():
-                _failed_delivery(db, uid, event.project_id, title_zh, title_en, local_time)
+                _failed_delivery(db, uid, events, title_zh, title_en, local_time)
             db.execute("UPDATE trip_notification_targets SET status='failed' WHERE user_id=? AND tag=? AND target=?",
                        (uid, tag, target))
-        return any(status in ("accepted", "delivered_webhook", "delivered_webpush", "delivered_direct")
+        return any(status in ("accepted", "delivered_webhook", "delivered_webpush", "delivered_direct", "device_fetched")
                    for status in statuses) if statuses else bool(result["dispatched"])
 
 
-def _failed_delivery(db, uid, project_id, zh, en, local_time):
+def _failed_delivery(db, uid, events, zh, en, local_time):
     # An external timeout does not prove non-delivery. Leave one in-app receipt instead of repeating fan-out.
+    project_id = events[0].project_id
     if db.execute("SELECT 1 FROM project_members WHERE user_id=? AND project_id=?", (uid, project_id)).fetchone():
         seed.add_triage(db, uid, "briefing", "roam", "trip_delivery",
                         f"{zh} · {local_time} 部分通知未确认送达，请检查通知渠道。",
-                        f"{en} · {local_time}. Delivery unconfirmed. Check notification channels.", pid=project_id)
+                        f"{en} · {local_time}. Delivery unconfirmed. Check notification channels.",
+                        payload={"trip_topics": [event.hold_topic for event in events]}, pid=project_id)

@@ -14,8 +14,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 
-from . import config
+from . import config, notification_http
 
 # ---- NIST P-256 (secp256r1) curve parameters ----
 _P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
@@ -386,38 +387,138 @@ def get_or_create_vapid_keys(db) -> tuple[str, str]:
     return priv_b64, pub_b64
 
 
-def send_web_push(db, sub_row: dict, payload_dict: dict) -> tuple[bool, int, str]:
+@contextmanager
+def provider_window(db, detached: bool):
+    """Only a delivery-owned transaction may publish its claim before network I/O."""
+    if not detached:
+        yield
+        return
+    db.commit()
+    try:
+        yield
+    finally:
+        db.execute("BEGIN IMMEDIATE")
+
+
+def device_notifications_enabled(db, uid):
+    # Existing accounts without a seeded switch keep their enrollment behavior.
+    return db.execute(
+        "SELECT 1 FROM notification_channels WHERE user_id=? AND provider='webpush' AND enabled=0",
+        (uid,),
+    ).fetchone() is None
+
+
+def current_subscription(db, sub):
+    # Endpoint keys or fallback routes can rotate in place while the provider
+    # is responding. A late HTTP 410 must not delete the replacement.
+    return device_notifications_enabled(db, sub["user_id"]) and db.execute(
+        "SELECT 1 FROM push_subscriptions s JOIN users u ON u.id=s.user_id "
+        "WHERE s.id=? AND s.user_id=? AND u.is_active=1 AND s.endpoint=? AND s.p256dh=? "
+        "AND s.auth=? AND s.direct_client_id=?",
+        tuple(sub[key] for key in ("id", "user_id", "endpoint", "p256dh", "auth", "direct_client_id")),
+    ).fetchone() is not None
+
+
+def _remaining_ttl(sub_row):
+    ttl = sub_row.get("notification_ttl")
+    return ttl() if callable(ttl) else ttl
+
+
+def send_web_push(db, sub_row: dict, payload_dict: dict, *, detached=False) -> tuple[bool, int, str]:
     priv_b64, pub_b64 = get_or_create_vapid_keys(db)
-    raw = json.dumps(payload_dict, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    # A browser subscription can outlive a login. Even a stale worker must
+    # never receive private text, links or badge counts from the transport.
+    # The dot puts these opaque references outside the direct client alphabet.
+    notice = "wp." + secrets.token_urlsafe(24)
+    raw = json.dumps({"notice": notice}).encode("utf-8")
     body = encrypt_webpush(raw, sub_row["p256dh"], sub_row["auth"])
     headers = build_vapid_headers(sub_row["endpoint"], priv_b64, pub_b64)
-    if "notification_ttl" in sub_row:
-        headers["TTL"] = str(sub_row["notification_ttl"])
+    # Key generation and encryption can straddle the final second of an alert.
+    ttl = _remaining_ttl(sub_row)
+    if ttl is not None:
+        if ttl <= 0:
+            return False, 0, "expired"
+        headers["TTL"] = str(ttl)
     headers["Content-Length"] = str(len(body))
     req = urllib.request.Request(sub_row["endpoint"], data=body, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=4.0) as resp:
-            status = getattr(resp, "status", 201)
-            db.execute("UPDATE push_subscriptions SET last_used_at=? WHERE id=?", (int(time.time()), sub_row["id"]))
-            return 200 <= status < 300, status, f"HTTP {status}"
-    except urllib.error.HTTPError as exc:
-        if exc.code in (404, 410):
-            db.execute("DELETE FROM push_subscriptions WHERE id=?", (sub_row["id"],))
-            return False, exc.code, f"expired ({exc.code}, removed)"
-        return False, exc.code, f"HTTP {exc.code}"
-    except Exception as exc:
-        return False, 0, str(exc)[:100]
+    sub_row["_queue_id"] = enqueue_direct_push(
+        db, sub_row["user_id"], notice, payload_dict, ttl=ttl, subscription_id=sub_row["id"])
+    # Bind the in-flight receipt before the network call commits the claim.
+    # After a process interruption, a late pickup can still settle that exact send.
+    if sub_row.get("_reserved_receipt"):
+        db.execute("UPDATE notification_logs SET queue_id=? WHERE id=? AND user_id=?",
+                   (sub_row["_queue_id"], sub_row["_reserved_receipt"], sub_row["user_id"]))
+    with provider_window(db, detached):
+        try:
+            with notification_http.post(req, timeout=4.0) as resp:
+                status = getattr(resp, "status", 201)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            status = exc.code
+        except Exception:
+            status = 0  # Never retain provider URLs or transport secrets in receipts.
+
+    binding = (sub_row["user_id"], notice, sub_row["id"])
+    if detached and not current_subscription(db, sub_row):
+        db.execute("DELETE FROM direct_notification_queue WHERE user_id=? AND client_id=? AND subscription_id=?", binding)
+        return False, 0, "subscription changed"
+    if 200 <= status < 300:
+        db.execute("UPDATE push_subscriptions SET last_used_at=? WHERE id=?", (int(time.time()), sub_row["id"]))
+        return True, status, f"HTTP {status}"
+    if status or (sub_row.get("direct_client_id") and sub_row.get("allow_fallback", True)):
+        # A service worker can resolve the notice before the gateway times out.
+        # Never follow an already fetched copy with a second direct notification.
+        removed = db.execute(
+            "DELETE FROM direct_notification_queue WHERE user_id=? AND client_id=? AND subscription_id=? "
+            "AND delivered_at IS NULL", binding,
+        ).rowcount
+        if not removed:
+            seen = db.execute("SELECT 1 FROM direct_notification_queue WHERE user_id=? AND client_id=? "
+                              "AND subscription_id=? AND delivered_at IS NOT NULL", binding).fetchone()
+            return (True, 200, "already fetched") if seen else (False, 0, "notice withdrawn")
+    if status in (404, 410):
+        db.execute("DELETE FROM push_subscriptions WHERE id=?", (sub_row["id"],))
+        return False, status, f"expired ({status}, removed)"
+    return False, status, f"HTTP {status}" if status else "outcome unknown"
 
 
 DIRECT_ENDPOINT_PREFIX = "orbit-direct://"
 
 
-def enqueue_direct_push(db, uid: int, client_id: str, payload_dict: dict, *, ttl: int | None = None) -> None:
+def retire_device_routes(db, uid: int, client_id: str, keep_endpoint: str) -> None:
+    """Replace an Android browser's previous primary or fallback, in the enrollment transaction."""
+    if not client_id:
+        return
+    db.execute(
+        "DELETE FROM push_subscriptions WHERE user_id=? AND endpoint<>? "
+        "AND (direct_client_id=? OR endpoint=?)",
+        (uid, keep_endpoint, client_id, DIRECT_ENDPOINT_PREFIX + client_id),
+    )
+
+
+def forget_device(db, uid: int, subscription_id) -> bool:
+    """Also retire duplicate routes kept by older versions on the same account/device."""
+    row = db.execute(
+        "SELECT endpoint,direct_client_id FROM push_subscriptions WHERE id=? AND user_id=?",
+        (subscription_id, uid),
+    ).fetchone()
+    if not row:
+        return False
+    endpoint, client_id = row
+    if endpoint.startswith(DIRECT_ENDPOINT_PREFIX):
+        client_id = endpoint[len(DIRECT_ENDPOINT_PREFIX):]
+    retire_device_routes(db, uid, client_id, endpoint)
+    db.execute("DELETE FROM push_subscriptions WHERE id=? AND user_id=?", (subscription_id, uid))
+    return True
+
+
+def enqueue_direct_push(db, uid: int, client_id: str, payload_dict: dict, *, ttl: int | None = None,
+                        subscription_id: int | None = None) -> int:
     now_ts = int(time.time())
     db.execute("DELETE FROM direct_notification_queue WHERE created_at < ?", (now_ts - 172800,))
-    db.execute(
-        "INSERT INTO direct_notification_queue(user_id,client_id,title,body,url,badge,tag,created_at) "
-        "VALUES(?,?,?,?,?,?,?,?)",
+    queue_id = db.execute(
+        "INSERT INTO direct_notification_queue(user_id,client_id,title,body,url,badge,tag,created_at,subscription_id,test_log_id,"
+        "ingest_user_id,ingest_project_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             uid,
             client_id,
@@ -429,24 +530,81 @@ def enqueue_direct_push(db, uid: int, client_id: str, payload_dict: dict, *, ttl
             # The pull endpoint uses an inclusive 24-hour age filter. Offset the
             # queue timestamp so a time-sensitive item stops matching at its deadline.
             now_ts if ttl is None else now_ts + min(86400, ttl) - 86400 - 1,
+            subscription_id, payload_dict.get("_test_log_id"),
+            payload_dict.get("_ingest_user_id"), payload_dict.get("_ingest_project_id"),
         ),
+    ).lastrowid
+    if payload_dict.get("_test_log_id"):
+        db.execute("UPDATE notification_logs SET queue_id=? WHERE id=? AND user_id=?",
+                   (queue_id, payload_dict["_test_log_id"], uid))
+    return queue_id
+
+
+def record_handoff(db, uid, digest, outcome, now):
+    """Complete a single pickup. Browser acceptance does not prove visibility or a user action."""
+    row = db.execute(
+        "SELECT q.id,q.test_log_id FROM direct_notification_queue q JOIN push_subscriptions s "
+        "ON s.id=q.subscription_id AND s.user_id=q.user_id "
+        "WHERE q.handoff_hash=? AND q.user_id=? AND q.handoff_status IS NULL "
+        "AND (q.client_id LIKE 'wp.%' OR s.direct_client_id=q.client_id OR s.endpoint='orbit-direct://'||q.client_id) "
+        "AND q.delivered_at BETWEEN ? AND ? AND q.created_at>=?",
+        (digest, uid, now - 300, now, now - 86400),
+    ).fetchone()
+    if not row or not device_notifications_enabled(db, uid):
+        return False
+    # A worker can finish before the provider returns and creates the final log.
+    # Keep the outcome on the queue too, and retire any interrupted pickup.
+    db.execute("UPDATE direct_notification_queue SET handoff_status=?,handoff_hash=NULL,pickup_hash=NULL WHERE id=?",
+               (outcome, row["id"]))
+    db.execute(
+        "UPDATE notification_logs SET status=? WHERE user_id=? AND provider='PWA Push' AND status='device_fetched' "
+        "AND (queue_id=? OR (queue_id IS NULL AND id=?))",
+        (outcome, uid, row["id"], row["test_log_id"]),
     )
+    return True
 
 
-def deliver_subscription_push(db, uid: int, sub_row: dict, payload_dict: dict) -> tuple[bool, int, str]:
+def record_pickup(db, uid, rows):
+    """A device requested the content. This says nothing about the lock screen."""
+    updated = db.executemany(
+        "UPDATE notification_logs SET status='device_fetched' WHERE user_id=? AND queue_id=? "
+        "AND provider='PWA Push' AND status IN ('delivery_unknown','delivered_webpush','delivered_direct','accepted')",
+        [(uid, r["id"]) for r in rows],
+    )
+    # Legacy tests enqueued before the history migration only have test_log_id.
+    legacy = db.executemany(
+        "UPDATE notification_logs SET status='device_fetched' WHERE queue_id IS NULL AND user_id=? AND id=? "
+        "AND provider='PWA Push' AND status IN ('delivery_unknown','delivered_webpush','delivered_direct')",
+        [(uid, r["test_log_id"]) for r in rows if r["test_log_id"] and r["tag"] == "orbit-test"],
+    )
+    return updated.rowcount > 0 or legacy.rowcount > 0
+
+
+def deliver_subscription_push(db, uid: int, sub_row: dict, payload_dict: dict, *,
+                              detached=False, fallback_allowed=None) -> tuple[bool, int, str]:
     endpoint = (sub_row.get("endpoint") or "").strip()
     now_ts = int(time.time())
     if endpoint.startswith(DIRECT_ENDPOINT_PREFIX):
         client_id = endpoint[len(DIRECT_ENDPOINT_PREFIX):].strip()
         if not client_id:
             return False, 0, "missing direct client_id"
-        enqueue_direct_push(db, uid, client_id, payload_dict, ttl=sub_row.get("notification_ttl"))
+        ttl = _remaining_ttl(sub_row)
+        if ttl is not None and ttl <= 0:
+            return False, 0, "expired"
+        sub_row["_queue_id"] = enqueue_direct_push(
+            db, uid, client_id, payload_dict, ttl=ttl, subscription_id=sub_row["id"])
         db.execute("UPDATE push_subscriptions SET last_used_at=? WHERE id=?", (now_ts, sub_row["id"]))
         return True, 202, "queued (direct)"
-    ok, code, info = send_web_push(db, sub_row, payload_dict)
+    ok, code, info = (send_web_push(db, sub_row, payload_dict, detached=True) if detached
+                      else send_web_push(db, sub_row, payload_dict))
     fallback_cid = (sub_row.get("direct_client_id") or "").strip()
-    if not ok and fallback_cid:
-        enqueue_direct_push(db, uid, fallback_cid, payload_dict)
+    if (not ok and fallback_cid and sub_row.get("allow_fallback", True)
+            and code not in (404, 410) and info not in ("subscription changed", "notice withdrawn", "expired")
+            and (fallback_allowed is None or fallback_allowed())):
+        ttl = _remaining_ttl(sub_row)
+        if ttl is not None and ttl <= 0:
+            return False, 0, "expired"
+        enqueue_direct_push(db, uid, fallback_cid, payload_dict, ttl=ttl, subscription_id=sub_row["id"])
         db.execute("UPDATE push_subscriptions SET last_used_at=? WHERE id=?", (now_ts, sub_row["id"]))
         return True, 202, f"direct fallback ({info})"
     return ok, code, info

@@ -1,0 +1,56 @@
+.portal-proposal, .portal-weeks { scroll-margin-block-start: max(34px, var(--safe-top)); }
+.portal-proposal:focus, .portal-weeks:focus { outline: none; }
+.portal-proposal:focus-visible, .portal-weeks:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.portal-main .select-btn.inline {
+  max-width: min(100%, 76vw);
+  height: auto;
+  min-height: 32px;
+  padding-block: 4px;
+}
+.portal-main .select-btn.inline .select-label { white-space: normal; overflow-wrap: anywhere; }
+.portal-main .shared-free-wrap { min-width: 0; }
+.portal-main .shared-free-wrap .chips {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(96px, 100%), 1fr));
+  gap: 4px;
+}
+.portal-main .shared-free-wrap .chip.pick {
+  min-height: 36px;
+  justify-content: center;
+  text-align: center;
+  max-width: 100%;
+  padding: 5px 8px;
+}
+.portal-main .shared-free-wrap .chip.pick[aria-pressed="true"] {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.portal-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  align-items: center;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--accent-bg);
+  overflow-wrap: anywhere;
+}
+.portal-choice > div { display: grid; gap: 3px; min-width: 0; }
+.portal-choice span { font-size: 12px; color: var(--text2); }
+.portal-choice strong { font-size: 14px; font-weight: 600; color: var(--text); }
+.portal-choice button { margin-inline-start: auto; }
+@media (max-width: 640px), (pointer: coarse) {
+  .portal-main .shared-free-wrap .chip.pick, .portal-main .portal-weeks .btn,
+  .portal-main .portal-choice button, .portal-main form .btn { min-height: 44px; }
+  .portal-main .portal-weeks .btn { min-width: 44px; }
+  .portal-main form input, .portal-main .seg button, .portal-main [role="alert"] button,
+  .portal-main .select-btn.inline { min-height: 44px; }
+  .portal-main form input { font-size: 16px; }
+  .portal-main .delegation-time-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .portal-main .delegation-time-grid:has([type="time"]) > :first-child { grid-column: 1 / -1; }
+}

@@ -120,6 +120,29 @@ def verify(context, origin, width):
     page.locator(".memory-duty input[type=text]").first.fill(memory)
     page.locator(".memory-add").click()
     expect(page.locator(".memory-entry").filter(has_text=memory)).to_have_count(1)
+
+    # A receipt must open the exact row, even from another tab in Settings.
+    page.locator(".agent-section-list .seg button").first.click()
+    page.locator(".perch-stage").first.click()
+    target = f"报价按人民币核算 {width}"
+    composer.fill("记住：" + target)
+    page.locator(".dock-send-circle").click()
+    locate = page.locator(".msg.agent").filter(has_text=target).locator(".orbit-plan-locate, .orbit-receipt-locate")
+    locate.click()
+    row = page.locator(".memory-entry").filter(has_text=target)
+    expect(row).to_be_in_viewport()
+    assert row.get_attribute("data-memory-id")
+
+    # A stale receipt cannot select an unrelated memory or close the phone drawer.
+    row.locator(".memory-delete").click()
+    expect(row).to_have_count(0)
+    page.locator(".agent-section-list .seg button").first.click()
+    if width < 500:
+        page.locator(".perch-stage").first.click()
+    locate.click()
+    expect(page.locator(".toast")).to_contain_text("这条伙伴记忆已不可用")
+    expect(locate).to_be_visible()
+    expect(page.locator(".memory-duty")).to_have_count(0)
     assert not errors, errors
     print(width, "Today, snooze, private chat, ledger target, receipt, memory OK", flush=True)
 

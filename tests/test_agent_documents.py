@@ -39,7 +39,7 @@ FLIGHT = {"kind": "flight", "badge": "JL123", "date": "2031-04-10", "origin_code
 
 def mock_vision(monkeypatch, response):
     calls = []
-    monkeypatch.setattr(llm, "_live_config", lambda db, uid, agent: ({"test": True}, "stub"))
+    monkeypatch.setattr(llm, "_live_config", lambda db, uid, agent, **kw: ({"test": True}, "stub"))
     def read(config, model, system, payload, images, tokens, **kwargs):
         calls.append((payload, images, kwargs))
         return json.dumps({"bookings": response}), {"model": model, "prompt_tokens": 10, "completion_tokens": 8}

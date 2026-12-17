@@ -11,6 +11,9 @@ def verify(context, origin, mobile):
     page.set_default_timeout(8000)
     page.goto(origin + "/#triage")
     page.locator(".perch-stage").first.click()
+    welcome = page.locator(".chat-welcome")
+    expect(welcome.locator('.mascot-host[data-shape="floating"]')).to_be_visible()
+    expect(page.locator(".dock-hd .mascot-host, .copilot-shell .orbit-mark")).to_have_count(0)
     editor = page.locator(".dock-composer textarea")
     send = page.locator(".dock-send-circle")
     stop = page.locator(".dock-stop-btn")
@@ -42,9 +45,12 @@ def verify(context, origin, mobile):
         return pending.pop()
 
     cancelled = submit()
+    expect(welcome).to_have_count(0)
+    expect(page.locator(".dock-hd .mascot-host")).to_be_visible()
     stop.click()
     expect(editor).to_have_value(message)
     expect(send).to_be_enabled()
+    expect(welcome).to_be_visible()
     cancelled.abort()
     first = submit()
     first.fulfill(status=422, json={"detail": "rejected"})
@@ -64,6 +70,42 @@ def verify(context, origin, mobile):
     expect(editor).to_have_value(message)
     fourth = submit()
     fourth.continue_()
+    expect(stop).to_be_hidden()
+    expect(editor).to_have_value("")
+
+    # Supplements replace only a cancelled request. A separate message may
+    # follow a successful one, and withdrawing it must preserve the draft.
+    original = submit()
+    extra = "先看上午"
+    editor.fill(extra)
+    with page.expect_request("**/api/chat/stream"):
+        page.locator(".chat-supplement").click()
+    original.abort()
+    expect(stop).to_be_visible()
+    merged = pending.pop()
+    assert merged.request.post_data_json["message"] == message + "\n" + extra
+    merged.continue_()
+    expect(stop).to_be_hidden()
+    expect(editor).to_have_value("")
+
+    queued = submit()
+    editor.fill("再看明天")
+    page.locator(".chat-separate").click()
+    page.locator(".chat-steer button").click()
+    queued.continue_()
+    expect(stop).to_be_hidden()
+    expect(editor).to_have_value("再看明天")
+    assert not pending
+
+    queued = submit()
+    editor.fill("再看明天")
+    page.locator(".chat-separate").click()
+    with page.expect_request("**/api/chat/stream"):
+        queued.continue_()
+    expect(stop).to_be_visible()
+    separate = pending.pop()
+    assert separate.request.post_data_json["message"] == "再看明天"
+    separate.continue_()
     expect(stop).to_be_hidden()
     expect(editor).to_have_value("")
     page.reload()
@@ -92,7 +134,7 @@ def verify(context, origin, mobile):
         editor.blur()
         expect(dock).not_to_have_attribute("data-kbd", "true")
         assert dock.bounding_box()["height"] >= 840
-    print(page.viewport_size, "pending, cancelled, rejected, identical next draft, success and reload OK", flush=True)
+    print(page.viewport_size, "pending, cancelled, rejected, identical next draft, supplement, unqueue, separate send and reload OK", flush=True)
 
 
 def main():

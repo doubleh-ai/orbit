@@ -14,9 +14,13 @@ def participants(row, people, payer, *, keep_recorded=False):
     try:
         raw = row.get("beneficiaries")
         if raw is None:
-            raw = json.loads(row.get("beneficiaries_json") or "[]")
+            encoded = row.get("beneficiaries_json")
+            raw = json.loads(encoded) if encoded and encoded != "[]" else []
     except (TypeError, ValueError):
         raw = []
+
+    if not raw and row.get("split_mode") == "equal" and row.get("entry_type") != "settlement":
+        return list(people), {}
 
     def eligible(key):
         return isinstance(key, str) and bool(key) and (keep_recorded or key in people)
@@ -54,8 +58,28 @@ def _divide(total, weights):
 def allocate(amount, targets, weights):
     if not targets:
         return {}
+    if len(targets) == 1:
+        return {next(iter(targets)): cents(amount) / 100}
     units = {k: max(1, int(Decimal(str(weights.get(k, 1))) * 10000)) for k in targets}
     return {k: v / 100 for k, v in _divide(cents(amount), units).items()}
+
+
+def settlements(balances):
+    """Match the largest balances first, independent of roster or display order."""
+    units = {key: cents(value) for key, value in balances.items()}
+    debtors = sorted((value, key) for key, value in units.items() if value < 0)
+    creditors = sorted((-value, key) for key, value in units.items() if value > 0)
+    i = j = 0
+    while i < len(debtors) and j < len(creditors):
+        payer, recipient = debtors[i][1], creditors[j][1]
+        amount = min(-units[payer], units[recipient])
+        yield payer, recipient, amount / 100
+        units[payer] += amount
+        units[recipient] -= amount
+        if not units[payer]:
+            i += 1
+        if not units[recipient]:
+            j += 1
 
 
 def reconcile_refunds(items, *fields, id_key="id"):

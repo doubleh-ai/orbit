@@ -153,6 +153,78 @@ def test_concurrent_repayments_cannot_both_spend_same_balance(people):
     summary(jo, lid, .01, .01, 0)
 
 
+def test_two_devices_repaying_same_partial_balance_check_receipt_first(people):
+    maya, jo = people
+    lid = create(maya)
+    ok(entry(maya, lid, 100))
+    ids = {p["member_key"]: p["id"] for p in book(maya, lid)["participants"]}
+    context = {"payer_id": ids[B], "recipient_id": ids[A], "advanced_base": 100, "repaid_base": 0}
+    barrier = Barrier(2)
+
+    def repay(i):
+        barrier.wait(timeout=5)
+        return entry(people[i], lid, 10, repay=True, debt_context=context, request_id=f"partial-payment-{i}")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(repay, range(2)))
+    statuses = [r.status_code for r in results]
+    assert sorted(statuses) == [201, 409]
+    i = statuses.index(201)
+    replay = entry(people[i], lid, 10, repay=True, debt_context=context, request_id=f"partial-payment-{i}")
+    assert ok(replay)["id"] == results[i].json()["id"]
+    updated = {**context, "repaid_base": 10}
+    assert entry(people[i], lid, 10, repay=True, debt_context=updated, request_id=f"partial-payment-{i}").status_code == 409
+    assert entry(jo, lid, 90.01, repay=True, debt_context=updated).status_code == 422
+    ok(entry(jo, lid, 10, repay=True, debt_context=updated))
+    summary(maya, lid, 100, 20, 80)
+    # Equal net outstanding can hide a new advance and repayment.
+    ok(entry(maya, lid, 20))
+    assert entry(jo, lid, 10, repay=True, debt_context=context).status_code == 409
+    summary(maya, lid, 120, 20, 100)
+
+
+def test_late_settlement_cannot_pay_the_next_equal_amount(people, monkeypatch):
+    from server import app
+    monkeypatch.setattr(app, "_STATE_PREVIEW", 1)
+    maya, jo = people
+    lid = create(maya, kind="shared")
+    ok(entry(maya, lid, 23))
+    ok(entry(maya, lid, 35))
+    before = book(jo, lid)
+    assert len(before["entries"]) == 1
+    action = {"repay": True, "settle_suggestion": True, "fx_rate_to_base": 1,
+              "settlement_version": before["settlement_version"]}
+    original = ok(entry(jo, lid, 58, request_id="paid-first-round", **action))
+    ok(entry(maya, lid, 58))
+    after = book(maya, lid)
+    assert after["settlements"] == before["settlements"]
+    assert after["settlement_version"] != before["settlement_version"]
+    # A lost response may be retried, but a stale click on a second device cannot
+    # pay the new obligation, even though the suggestion looks identical.
+    assert ok(entry(jo, lid, 58, request_id="paid-first-round", **action)) == original
+    assert entry(maya, lid, 58, request_id="late-first-round", **action).status_code == 409
+    assert book(jo, lid)["settlement_version"] == after["settlement_version"]
+    action["settlement_version"] = after["settlement_version"]
+    assert entry(jo, lid, 58, request_id="paid-first-round", **action).status_code == 409
+    ok(entry(maya, lid, 58, request_id="paid-next-round-1", **action))
+    assert not book(maya, lid)["settlements"]
+
+
+def test_debt_checks_are_directional_and_cannot_target_a_different_book_type(people):
+    maya, jo = people
+    lid = create(maya)
+    ids = {p["member_key"]: p["id"] for p in book(maya, lid)["participants"]}
+    context = {"payer_id": ids[A], "recipient_id": ids[B], "advanced_base": 0, "repaid_base": 0}
+    ok(entry(jo, lid, 40, payer_key=B, beneficiaries=[A]))
+    assert entry(maya, lid, 5, debt_context={**context, "payer_id": ids[A] + 10}).status_code == 409
+    ok(entry(maya, lid, 5, debt_context=context))
+    ok(maya.post(f"/api/ledgers/{lid}/shared-conversion"))
+    assert entry(maya, lid, 5, debt_context={**context, "advanced_base": 5}).status_code == 409
+    assert entry(jo, lid, 4, repay=True, debt_context={**context, "payer_id": ids[B],
+                 "recipient_id": ids[A], "advanced_base": 5}).status_code == 409
+    assert len(book(jo, lid)["entries"]) == 2
+
+
 def test_conversion_uses_owner_classifications_and_locked_historical_fx(people):
     maya, jo = people
     lid = create(maya, kind="shared")

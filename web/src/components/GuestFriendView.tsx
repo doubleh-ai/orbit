@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
+import { useGuestRefresh } from "../useGuestRefresh";
 import { ArrowRight, UserCheck } from "lucide-react";
 import { ApiError, api, setCsrf } from "../api";
 import type { Locale, PublicFriendLinkData, Theme, UserInfo } from "../types";
@@ -33,23 +34,39 @@ export function GuestFriendView({
   onExitToConnections,
 }: Props) {
   const [info, setInfo] = useState<PublicFriendLinkData | null>(null);
+  const { attempt, retry } = useGuestRefresh();
   const [missing, setMissing] = useState(false);
+  const [access, setAccess] = useState<"checking" | "verified" | "failed">("checking");
   const [authMode, setAuthMode] = useState<"login" | "register">(inviteCode ? "register" : "login");
   const [invite, setInvite] = useState(inviteCode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [signedIn, setSignedIn] = useState<{ user: UserInfo; csrf: string }>();
+  const activeUser = signedIn?.user ?? viewer;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    let active = true;
+    setAccess("checking");
     const qs = bindToken ? `?bind=${encodeURIComponent(bindToken)}` : "";
     api<PublicFriendLinkData>(`/api/public/friend/${encodeURIComponent(token)}${qs}`)
       .then((res) => {
+        if (!active) return;
+        setMissing(false);
         setInfo(res);
-        if (!inviteCode && res.registration_mode === "open") {
+        setAccess("verified");
+        if (!attempt && !inviteCode && res.registration_mode === "open") {
           setAuthMode("register");
         }
       })
-      .catch(() => setMissing(true));
-  }, [token, bindToken, inviteCode]);
+      .catch(err => {
+        if (!active) return;
+        if (err instanceof ApiError && [403, 404, 410, 422].includes(err.status)) {
+          setInfo(null);
+          setMissing(true);
+        } else setAccess("failed");
+      });
+    return () => { active = false; };
+  }, [token, bindToken, inviteCode, attempt]);
 
   async function connectNow(authed?: { user: UserInfo; csrf: string }) {
     setBusy(true);
@@ -60,8 +77,10 @@ export function GuestFriendView({
       });
       onExitToConnections(authed, true);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 400) {
-        onExitToConnections(authed, false);
+      if (e instanceof ApiError && e.status === 404) {
+        setMissing(true);
+      } else if (e instanceof ApiError && e.status === 422) {
+        setError(t("connAlreadyProfile"));
       } else {
         setError(t("actionFailed"));
       }
@@ -90,6 +109,7 @@ export function GuestFriendView({
       }
       const res = await api<{ user: UserInfo; csrf: string }>(`/api/auth/${authMode}`, "POST", body);
       setCsrf(res.csrf);
+      setSignedIn(res);
       await connectNow(res);
     } catch (e) {
       const status = e instanceof ApiError ? e.status : 0;
@@ -107,7 +127,7 @@ export function GuestFriendView({
   }
 
   const hostCity = info ? (info.host.city_name?.[locale] || info.host.city) : "";
-  const isSelf = Boolean(viewer && info && viewer.username === info.host.username);
+  const isSelf = Boolean(activeUser && info && activeUser.username === info.host.username);
 
   return (
     <div className="guest-friend-shell">
@@ -136,17 +156,20 @@ export function GuestFriendView({
             </span>
           </div>
 
+          {!missing && access === "failed" && <div className="stack" role="alert">
+            <span>{t("guestCoopOffline")}</span>
+            <button type="button" className="btn sm" onClick={retry}>{t("entryRefresh")}</button>
+          </div>}
+          {!missing && access === "checking" && <p className="muted" role="status">{t("loading")}</p>}
           {missing ? (
             <>
               <h2>{t("guestFriendUnavailable")}</h2>
-              <button type="button" className="btn primary" onClick={() => onExitToConnections(undefined, false)}>
+              <button type="button" className="btn primary" onClick={() => onExitToConnections(signedIn, false)}>
                 {t("guestFriendOpenCabin")}
               </button>
             </>
-          ) : !info ? (
-            <p className="muted">{t("loading")}</p>
-          ) : (
-            <>
+          ) : info && (
+            <div style={{ display: access === "verified" ? "contents" : "none" }}>
               <div className="guest-friend-host">
                 <Monogram name={info.host.display_name} size={46} />
                 <div className="guest-friend-host-meta">
@@ -166,17 +189,19 @@ export function GuestFriendView({
                 </div>
               )}
 
-              {viewer ? (
+              {activeUser ? (
                 isSelf ? (
                   <div className="stack">
                     <p className="muted small">{t("guestFriendSelfHint")}</p>
-                    <button type="button" className="btn primary" onClick={() => onExitToConnections(undefined, false)}>
+                    <button type="button" className="btn primary" onClick={() => onExitToConnections(signedIn, false)}>
                       <span>{t("guestFriendOpenCabin")}</span>
                     </button>
                   </div>
                 ) : (
                   <div className="stack">
-                    <button type="button" className="btn primary" disabled={busy} onClick={() => void connectNow()}>
+                    <p className="muted small">@{activeUser.username}</p>
+                    {error && <p className="chat-error" role="alert">{error}</p>}
+                    <button type="button" className="btn primary" disabled={busy} onClick={() => void connectNow(signedIn)}>
                       <UserCheck size={15} strokeWidth={1.85} />
                       <span>{t("guestFriendConnectBtn")}</span>
                     </button>
@@ -246,7 +271,7 @@ export function GuestFriendView({
                   </form>
                 </div>
               )}
-            </>
+            </div>
           )}
         </section>
       </main>

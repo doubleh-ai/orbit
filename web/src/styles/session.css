@@ -1,0 +1,78 @@
+.save-recovery {
+  border-bottom: 1px solid var(--border);
+  padding: 6px clamp(14px, 2vw, 24px);
+  gap: 0 16px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.save-recovery [role=status] {
+  flex: 1 1 280px;
+  min-width: 0;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.save-recovery .booking-note-backup { display: block; overflow-wrap: anywhere; }
+.save-recovery .booking-note-backup summary { cursor: pointer; color: var(--text2); }
+.save-recovery strong { color: var(--muted); margin-right: .55em; }
+.save-recovery .row-gap { margin-left: auto; gap: 0 16px; flex-wrap: wrap; justify-content: end; }
+.save-recovery[data-kind="booking"] .row-gap .today-text-link:first-of-type {
+  font-weight: 600;
+}
+.save-recovery .booking-resume + button { color: var(--text2); }
+.save-remaining { color: var(--muted); font-size: 12px; }
+.save-recovery .today-text-link:last-child { color: var(--muted); }
+@media (max-width: 700px) {
+  .save-recovery { padding: 8px 16px 0; }
+  .save-recovery .today-text-link { min-height: 44px; }
+}
+
+.session-recovery {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  color: var(--text);
+  text-align: center;
+  width: min(90vw, 360px);
+  padding: 24px 8px;
+}
+.session-recovery h1 { font-size: 20px; margin: 18px 0 8px; }
+.session-recovery p, .session-detail {
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.7;
+  margin: 0;
+}
+.session-recovery .btn { margin-top: 20px; min-height: 40px; padding-inline: 20px; }
+.session-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.session-actions .btn { min-height: 40px; }
+.session-actions .btn.danger {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--border));
+}
+
+.page-load-wait, .page-load-error {
+  max-width: min(90vw, 360px);
+  margin: 12vh auto;
+  padding: 16px;
+  font-size: 14px;
+  line-height: 1.6;
+  text-align: center;
+  color: var(--muted);
+}
+.modal :is(.page-load-wait, .page-load-error) { margin: 0 auto; }
+.page-load-wait { animation: show-page-wait 140ms ease-out 160ms backwards; }
+@keyframes show-page-wait { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .page-load-wait { animation: none; } }
+.page-load-error strong { color: var(--text); font-size: 16px; }
+.page-load-error p { margin: 6px 0 16px; }
+.page-load-error .btn { min-height: 44px; }
+.page-load-error > div { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }

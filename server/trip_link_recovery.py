@@ -6,7 +6,7 @@ import re
 from collections import defaultdict
 from datetime import date, timedelta
 
-from . import agent_brain, trip_document_links as links, trip_hub
+from . import agent_brain, trip_document_links as links, trip_hub, trip_status
 
 _DATE = re.compile(r"(?<!\d)(?:(\d{4})[-/.年])?(\d{1,2})[-/.月](\d{1,2})(?!\d)")
 _HEADER = re.compile(r"\s*(?:departure(?: date)?|出发(?:日期)?|起飞(?:日期)?)?\s*[:：]?\s*[\d年月日号/ .-]+\s*", re.I)
@@ -147,7 +147,7 @@ def review_links(db, project_id, *, uid, apply, verified_dates):
     by_code = defaultdict(list)
     for item in db.execute("SELECT * FROM trip_items WHERE project_id=? AND kind='transit'", (project_id,)):
         badge = trip_hub._FLIGHT_NUMBER.fullmatch(item["code_badge"].strip())
-        if badge:
+        if badge and not trip_status.is_rail(item):
             by_code["".join(badge.groups()).upper()].append(item)
     for doc in db.execute(
             "SELECT d.*,u.username FROM trip_documents d JOIN users u ON u.id=d.uploader_user_id AND u.is_active=1 "

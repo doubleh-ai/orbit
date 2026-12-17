@@ -1,0 +1,308 @@
+/* Keep one identity for the conversation. The surface recedes when reading a reply. */
+.copilot-shell {
+  --chat-tint: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  --chat-hairline: color-mix(in srgb, var(--border) 74%, transparent);
+}
+.copilot-shell .dock-hd {
+  min-height: 58px; gap: 6px; padding-inline: 14px;
+  background: transparent; border-color: transparent;
+}
+.copilot-shell .dock-hd :is(.icon-btn,.dock-back-btn):not(:hover) {
+  background: transparent; border-color: transparent; box-shadow: none;
+}
+.copilot-shell .dock-hd .icon-btn { color: var(--text2); width: 36px; height: 36px; }
+.copilot-shell .dock-identity .assistant-subtitle { display: none; }
+.copilot-shell .dock-body { gap: 20px; padding: 16px 20px 24px; }
+.copilot-shell .dock-stream-bar { visibility: hidden; height: 0; }
+/* Orbit greens are strongest on the welcome screen. The top stays solid
+   so the iOS status area and the conversation header share one surface. */
+.app .copilot-shell[data-state] {
+  --sky-top: var(--surface);
+  --sky-left: #e4f1bd;
+  --sky-mid: #b3efc9;
+  --sky-right: #92e2c1;
+  --sky-chip: #ffffffc9;
+  --sky-control: #fffffff2;
+}
+.app .copilot-shell[data-state][data-welcome] {
+  background:
+    radial-gradient(ellipse 84% 42% at 103% 99%, var(--sky-right), transparent),
+    radial-gradient(ellipse 72% 36% at -2% 103%, var(--sky-left), transparent),
+    radial-gradient(ellipse 116% 51% at 54% 108%, var(--sky-mid), transparent),
+    var(--sky-top);
+}
+html.dark .app .copilot-shell[data-state] {
+  --sky-top: #0e1411;
+  --sky-left: #395d32;
+  --sky-mid: #11663e;
+  --sky-right: #06533f;
+  --sky-chip: #202c25ed;
+  --sky-control: #1b2520;
+}
+.app .copilot-shell[data-state]:not([data-welcome]) .dock-composer {
+  background:
+    radial-gradient(ellipse 72% 105px at 4% 115%, color-mix(in srgb,var(--sky-left) 53%,transparent), transparent),
+    radial-gradient(ellipse 86% 100px at 95% 125%, color-mix(in srgb,var(--sky-right) 48%,transparent), transparent);
+}
+.app .copilot-shell[data-state][data-welcome] .dock-hd { background-color: var(--sky-top); }
+html[data-ios-standalone="true"] .app .copilot-shell[data-state][data-welcome] { --sky-top: var(--bg); }
+.copilot-shell[data-welcome] .dock-composer-box:not(:focus-within) {
+  border-color: transparent; background: var(--sky-control);
+  box-shadow: 0 4px 18px #0c362012;
+}
+.copilot-shell[data-welcome] .starter:not(:hover) { background: var(--sky-chip); }
+.app .copilot-shell[data-state][data-welcome] :is(.dock-body,.dock-composer) {
+  border-color: transparent; background: transparent; box-shadow: none;
+}
+.copilot-shell[data-welcome] .dock-body { align-content: stretch; padding-bottom: 12px; }
+.copilot-shell .starters {
+  display: flex; align-items: stretch; flex-direction: column; min-width: 0;
+}
+.chat-welcome { margin: auto 0 auto; padding-block: 20px 38px; text-align: center; }
+.copilot-shell .chat-welcome .mascot-host {
+  display: grid; margin-inline: auto; max-width: 100%; overflow: visible; border-radius: 0; contain: none;
+}
+.chat-welcome-name { font-size: 19px; font-weight: 550; color: var(--accent); }
+@media (max-height: 590px) {
+  .chat-welcome { padding-block: 6px 12px; }
+  .chat-welcome .mascot-host { max-width: 72px; max-height: 72px; }
+}
+.app .copilot-shell .chat-welcome h2 {
+  margin: 14px 0 0; font: inherit; font-size: 26px; font-weight: 400;
+  color: var(--text); letter-spacing: -.02em; line-height: 1.35; text-wrap: balance;
+}
+.starter-pills { display: flex; flex-wrap: wrap; flex-direction: column; align-items: flex-start; gap: 9px; }
+/* Keep the welcome mark still when typing the first character. On a short
+   viewport, return the unused space to the composer and keyboard instead. */
+.starter-pills[aria-hidden="true"] { opacity: 0; visibility: hidden; pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .starter-pills { transition: opacity .16s ease-out, visibility 0s; }
+  .starter-pills[aria-hidden="true"] { transition-delay: 0s, .16s; }
+}
+.copilot-shell[data-kbd] .starter-pills[aria-hidden="true"] { display: none; }
+@media (max-height: 590px) {
+  .starter-pills[aria-hidden="true"] { display: none; }
+}
+.copilot-shell .starter {
+  display: inline-flex; align-items: center; justify-content: flex-start;
+  min-height: 42px; padding: 10px 15px; border: none; border-radius: 22px;
+  color: var(--text); background: color-mix(in srgb,var(--bg2) 78%,var(--surface));
+  font-size: 14px; font-weight: 450; line-height: 1.48; box-shadow: none;
+  max-width: 100%; transition: background .16s;
+}
+.copilot-shell .starter svg { color: var(--text2); flex: none; }
+.copilot-shell .starter:enabled:hover { background: var(--chat-tint); color: var(--accent); }
+.copilot-shell .msg.user {
+  font-size: 14px; line-height: 1.62; background: var(--chat-tint);
+  color: var(--text); box-shadow: none; padding: 10px 15px; border-radius: 19px 19px 5px 19px;
+}
+.copilot-shell .msg.agent .msg-copy { padding: 0; gap: 9px; }
+.copilot-shell .msg-prose, .copilot-shell .msg-list {
+  font-size: 16px; line-height: 1.625; letter-spacing: normal;
+}
+/* The same reading layout is used during streaming, on completion and in history. */
+.copilot-shell .msg-prose {
+  --rank-gutter: 2.65em;
+  gap: .75em;
+  text-wrap: pretty;
+}
+.msg-prose :is(h3, h4) {
+  margin: 8px 0 0;
+  line-height: 1.35;
+  color: var(--text);
+  font-weight: 650;
+  font-size: 1.06em;
+}
+.msg-prose h3 { font-size: 1.17em; }
+.msg-prose > :first-child { margin-top: 0; }
+.msg-prose .reply-priority {
+  display: grid;
+  grid-template-columns: var(--rank-gutter) minmax(0, 1fr);
+  margin-bottom: -.4em;
+  align-items: start;
+  font-size: inherit;
+  line-height: 1.6;
+}
+.reply-priority > :last-child { font-size: 1.06em; line-height: 1.5; }
+.reply-rank {
+  width: 2.55em;
+  margin-top: .12em;
+  line-height: 1.8;
+  font-size: .78em;
+  font-weight: 680;
+  border-radius: 6px;
+  text-align: center;
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+.reply-rank:is([data-rank="P0"],[data-rank="P1"]) { color: var(--danger); background: var(--danger-bg); }
+.reply-rank[data-rank="P2"] { color: var(--amber); background: var(--amber-bg); }
+.reply-priority + .msg-p {
+  padding-inline-start: var(--rank-gutter);
+  color: color-mix(in srgb, var(--text) 78%, var(--text2));
+}
+.msg-prose .msg-time { font-family: inherit; font-weight: 600; font-size: inherit; color: var(--text); }
+.msg-prose:has(> .reply-priority ~ .reply-priority) > .reply-priority + p + p:last-child {
+  margin-block-start: .35em;
+  padding-block-start: .9em;
+  border-top: 1px solid var(--chat-hairline);
+}
+.msg-prose blockquote {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .45em;
+  margin: .15em 0;
+  padding: .15em 0 .15em .9em;
+  border-inline-start: 3px solid color-mix(in srgb, var(--accent) 48%, transparent);
+  color: var(--text2);
+}
+.msg-prose hr { width: 100%; margin: .5em 0; border: 0; border-top: 1px solid var(--chat-hairline); }
+.msg-prose :is(.reply-table,.reply-code) {
+  min-width: 0; max-width: 100%;
+  margin: .2em 0; border-radius: 12px;
+  border: 1px solid var(--chat-hairline);
+}
+.msg-prose :is(.reply-table,pre) { overflow-x: auto; overscroll-behavior-inline: contain; }
+.reply-code { background: var(--bg2); }
+.reply-code > div {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 3px 6px 0 14px;
+  color: var(--text2); font-size: 12px; font-weight: 550;
+}
+.reply-code .icon-btn { width: 34px; height: 34px; flex: none; }
+.reply-code pre {
+  padding: .2em 1em 1em; margin: 0; tab-size: 2; font: .87em/1.65 var(--mono);
+}
+.reply-table table {
+  border-collapse: collapse; width: 100%; font-size: .92em;
+  line-height: 1.55; font-variant-numeric: tabular-nums;
+}
+.reply-table :is(th,td) {
+  text-align: start;
+  vertical-align: top;
+  padding: .6em .8em;
+  min-width: 5em;
+  border-bottom: 1px solid var(--chat-hairline);
+}
+.reply-table th { color: var(--text2); background: var(--bg2); font-weight: 600; }
+.reply-table tr:last-child td { border-bottom: none; }
+.copilot-shell .msg-prose .msg-list { gap: .4em; padding-inline-start: 1.45em; }
+.msg-prose li::marker { font-weight: 600; }
+.msg-prose li > :not(:first-child) { margin-block-start: .35em; }
+.msg-prose .reply-check { list-style: none; position: relative; }
+.reply-check > input { position: absolute; inset: .35em auto auto -1.55em; margin: 0; accent-color: var(--accent); }
+.msg-prose li:has(> .reply-priority:first-child) { list-style: none; margin-inline-start: -1.45em; }
+
+.copilot-shell .msg.agent { position: relative; }
+.copilot-shell .msg.agent:focus { outline: none; }
+.copilot-shell .msg.agent:focus-visible { border-radius: 4px; box-shadow: -3px 0 0 var(--accent); }
+.copilot-shell .chat-entry-field .btn { background: transparent; color: var(--text2); border-color: transparent; }
+.copilot-shell .chat-entry-field .btn:hover { background: var(--bg2); }
+.copilot-shell .chat-entry-field .btn { gap: 0; width: 36px; height: 36px; }
+.copilot-shell .chat-entry-field .btn svg { width: 16px; height: 16px; }
+.copilot-shell .receipt-actions :is(.orbit-plan-locate,.orbit-plan-undo) {
+  background: transparent; border: 0; font-size: 12px; min-height: 34px; padding: 5px 7px;
+}
+.copilot-shell .receipt-actions :is(.orbit-plan-locate,.orbit-plan-undo):hover { background: var(--bg2); }
+.copilot-shell .chat-evidence { border: 0; padding: 0; margin: 0; }
+.copilot-shell .chat-evidence summary { color: var(--text2); padding-block: 4px; }
+.copilot-shell .chat-evidence[open] summary { margin-bottom: 6px; }
+.answer-copy, .background-chat, .chat-steer button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  background: transparent; border: 0; color: var(--text2); font-size: 12px;
+  min-height: 32px; padding: 4px 8px; border-radius: 10px;
+}
+.answer-copy { justify-self: start; color: var(--text3); margin: -6px 0 -6px -8px; }
+.copilot-shell :is(.answer-copy,.background-chat,.chat-steer button):enabled:hover {
+  color: var(--text); background: var(--bg2);
+}
+.copilot-shell .dock-thinking { min-height: 36px; gap: 10px; padding-left: 3px; font-size: 13px; }
+.background-chat { flex: none; margin-left: auto; color: var(--accent); }
+.job-dot { display: inline-block; width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .job-dot[data-running="true"] { animation: orbit-breathe 1.7s ease-in-out infinite; }
+  @keyframes orbit-breathe {
+    0%, 100% { opacity: .62; transform: scale(.86); }
+    50% { box-shadow: 0 0 0 4px var(--accent-bg); opacity: 1; }
+  }
+}
+.copilot-shell .orbit-plan-card {
+  background: var(--surface-raised); border: 1px solid var(--border);
+  margin-top: 2px; border-radius: 18px; box-shadow: none;
+}
+.copilot-shell .orbit-plan-hd {
+  padding: 13px 15px 5px; background: transparent; border: 0;
+}
+.copilot-shell .orbit-plan-status { font-size: 12px; color: var(--accent); }
+.copilot-shell .orbit-plan-row { padding: 11px 15px; gap: 10px; border-color: var(--chat-hairline); }
+.copilot-shell .orbit-plan-ic { background: transparent; color: var(--text2); width: 18px; height: 20px; }
+.copilot-shell .orbit-plan-title { font-size: 14.5px; color: var(--text); line-height: 1.5; font-weight: 600; }
+.orbit-plan-leg {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, auto) minmax(0, max-content);
+  align-items: baseline;
+  justify-content: start;
+  gap: 2px 8px;
+  margin-block: 5px 2px;
+  font-size: 12px;
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+.orbit-plan-leg strong { color: var(--text); font-weight: 550; }
+.orbit-plan-leg span:nth-child(3n) { font-size: 11px; color: var(--muted); }
+.orbit-connection-warning {
+  display: grid;
+  margin-top: 8px;
+  padding-inline-start: 9px;
+  border-inline-start: 2px solid var(--amber);
+  color: var(--text2);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.orbit-connection-warning strong { font-size: 13px; color: var(--text); font-weight: 600; }
+.copilot-shell .orbit-plan-leg + .orbit-plan-sub { margin-top: 2px; }
+.copilot-shell .orbit-plan-sub { line-height: 1.6; font-size: 12px; color: var(--text2); }
+.receipt-when { color: var(--text); font-size: 14px; margin: 3px 0 5px; }
+.copilot-shell .receipt-actions, .copilot-shell .expense-receipt .orbit-plan-ft {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  margin: 0 13px; padding: 10px 0; background: transparent; border-top: 1px solid var(--chat-hairline);
+}
+.receipt-actions .schedule-receipt-toggle.btn { margin: 0; }
+.receipt-actions .schedule-receipt-editor { width: 100%; border: 0; padding: 4px 0; }
+.copilot-shell .receipt-actions .orbit-plan-ft {
+  flex: 1 0 auto; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; gap: 6px;
+  padding: 0; background: transparent; border: 0;
+}
+.copilot-shell .orbit-plan-card .btn { border-radius: 12px; min-height: 36px; box-shadow: none; }
+.copilot-shell .orbit-plan-card .btn.primary { background: var(--accent); color: var(--accent-ink); }
+.copilot-shell .orbit-plan-card[data-schedule] .orbit-plan-cta { width: auto; flex: none; }
+.copilot-shell .orbit-plan-card[data-state="undone"] .receipt-actions { display: none; }
+.copilot-shell .orbit-plan-card .btn.primary::before { display: none; }
+.copilot-shell .orbit-receipt-replay { border: 0; background: transparent; color: var(--text2); }
+.copilot-shell .expense-receipt .expense-receipt-body { line-height: 1.65; font-size: 13px; }
+.chat-steer {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  color: var(--text2); padding: 2px 8px; font-size: 12px; line-height: 1.5;
+}
+.chat-steer button { color: var(--accent); font-weight: 550; }
+.chat-steer button:first-child { background: var(--accent-bg); }
+.today-chat-jobs { display: grid; gap: 5px; min-width: 0; }
+.today-chat-job { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.today-chat-job > button:first-child {
+  display: flex; align-items: center; gap: 12px; min-height: 44px; flex: 1; min-width: 0;
+  padding: 7px 12px; text-align: start; color: var(--text); background: var(--chat-tint,var(--bg2)); border: 0; border-radius: 13px;
+}
+.job-label { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.job-label strong { font-size: 13px; font-weight: 560; }
+.job-label small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text2); }
+.job-open { display: flex; align-items: center; gap: 4px; color: var(--accent); font-size: 12px; }
+@media (max-width: 700px) {
+  .app .copilot-shell .dock-back-btn { width: 34px; justify-content: center; padding-inline: 0; }
+  .app .copilot-shell .dock-back-btn span { display: none; }
+  .app .copilot-shell .dock-back-btn svg { width: 20px; height: 20px; }
+  .app .copilot-shell .dock-body { padding-inline: 16px; gap: 19px; }
+  .copilot-shell .msg.user { font-size: 15px; }
+  .copilot-shell .orbit-plan-card .btn { min-height: 40px; }
+  .copilot-shell .dock-hd { gap: 3px; }
+}

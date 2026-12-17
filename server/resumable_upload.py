@@ -3,11 +3,12 @@
 import hashlib
 import logging
 import re
+import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from fcntl import LOCK_EX, flock
+from fcntl import LOCK_EX, LOCK_NB, LOCK_SH, flock
 
 from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
@@ -34,6 +35,12 @@ CREATE TABLE IF NOT EXISTS stages (
     PRIMARY KEY(user_id, scope_id, request_id)
 );
 CREATE INDEX IF NOT EXISTS stages_expiry ON stages(expires_at);
+CREATE TABLE IF NOT EXISTS booking_reviews (
+    user_id INTEGER NOT NULL, scope_id INTEGER NOT NULL, request_id TEXT NOT NULL,
+    stage_id TEXT NOT NULL UNIQUE, filename TEXT NOT NULL, mime TEXT NOT NULL, trip_version TEXT NOT NULL,
+    PRIMARY KEY(user_id, scope_id, request_id),
+    FOREIGN KEY(user_id, scope_id, request_id) REFERENCES stages ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS chunks (
     user_id INTEGER NOT NULL,
     scope_id INTEGER NOT NULL,
@@ -63,10 +70,10 @@ class UploadBinding:
         return cls.from_metadata(request_id, len(raw), hashlib.sha256(raw).hexdigest(), metadata)
 
     @classmethod
-    def from_request(cls, request, request_id, metadata, size_limit):
+    def from_request(cls, request, request_id, metadata, size_limit, *, min_size=CHUNK_BYTES + 1):
         size = _number_header(request, "X-Orbit-Upload-Size")
         sha256 = request.headers.get("X-Orbit-Upload-SHA256", "")
-        if size <= CHUNK_BYTES or not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        if size < min_size or not re.fullmatch(r"[0-9a-f]{64}", sha256):
             raise HTTPException(422, "invalid upload size or digest")
         if size > size_limit:
             raise HTTPException(413, "file exceeds upload limit")
@@ -217,21 +224,39 @@ def _forget_stage(root, key):
         logger.warning("Could not remove upload staging", exc_info=True)
 
 
-@contextmanager
-def _upload_lock(key):
-    root = _staging_dir()
-    root.mkdir(mode=0o700, exist_ok=True)
+def _lock_path(key):
     # Fixed-size lock set serializes a transfer across server threads and processes without
     # adding per-request lock files or holding a SQLite writer lock during final processing.
     stripe = hashlib.sha256(repr(key).encode()).digest()[0]
-    with (root / f"lock-{stripe:02x}").open("ab") as lock:
+    return _staging_dir() / f"lock-{stripe:02x}"
+
+
+@contextmanager
+def upload_lock(key):
+    root = _staging_dir()
+    root.mkdir(mode=0o700, exist_ok=True)
+    with _lock_path(key).open("ab") as lock:
         flock(lock.fileno(), LOCK_EX)
         yield root
 
 
+def direct_receipt(key, lookup):
+    """A writer may still be recognising the file. Don't tie up a worker or request another PUT."""
+    try:
+        handle = _lock_path(key).open("rb")
+    except FileNotFoundError:
+        return {"result": lookup()}
+    with handle:
+        try:
+            flock(handle.fileno(), LOCK_SH | LOCK_NB)
+        except BlockingIOError:
+            return {"result": None, "processing": True}
+        return {"result": lookup()}
+
+
 def direct_upload(uid, scope_id, binding, save):
     key = (uid, scope_id, binding.request_id)
-    with _upload_lock(key) as root:
+    with upload_lock(key) as root:
         if (root / "staging.sqlite3").is_file():
             with _staging_db(root) as db:
                 pending = _stage(db, key, binding, int(time.time()))
@@ -244,11 +269,12 @@ def direct_upload(uid, scope_id, binding, save):
         return save()
 
 
-def _transfer(key, binding, action, offset, raw, lookup, save, validate_prefix):
-    with _upload_lock(key) as root:
+def _transfer(key, binding, action, offset, raw, lookup, save, validate_prefix, keep=False):
+    with upload_lock(key) as root:
         result, visibility = lookup()
         if result is not None:
-            _forget_stage(root, key)
+            if not keep:
+                _forget_stage(root, key)
             return {"offset": binding.size, "result": result}
 
         try:
@@ -278,11 +304,12 @@ def _transfer(key, binding, action, offset, raw, lookup, save, validate_prefix):
             if exc.status_code in (413, 415, 422):
                 _forget_stage(root, key)
             raise
-        _forget_stage(root, key)
+        if not keep:
+            _forget_stage(root, key)
         return {"offset": binding.size, "result": result}
 
 
-async def transfer(request, uid, scope_id, binding, lookup, save, validate_prefix):
+async def transfer(request, uid, scope_id, binding, lookup, save, validate_prefix, *, keep=False):
     offset = None
     raw = None
     if request.method == "PUT":
@@ -297,5 +324,68 @@ async def transfer(request, uid, scope_id, binding, lookup, save, validate_prefi
     else:
         action = "complete" if request.url.path.endswith("/complete") else "open"
     return await run_in_threadpool(
-        _transfer, (uid, scope_id, binding.request_id), binding, action, offset, raw, lookup, save, validate_prefix,
+        _transfer, (uid, scope_id, binding.request_id), binding, action, offset, raw, lookup, save, validate_prefix, keep,
     )
+
+
+# Negative trip IDs isolate unconfirmed bookings from vault uploads and chat.
+# Metadata and bytes share the same quota, expiration and cascading deletion.
+def booking_status(key, binding):
+    root = _staging_dir()
+    if not (root / "staging.sqlite3").is_file():
+        return None
+    with _staging_db(root) as db:
+        if not _stage(db, key, binding, int(time.time())):
+            return None
+        review = db.execute("SELECT stage_id FROM booking_reviews WHERE user_id=? AND scope_id=? AND request_id=?",
+                            key).fetchone()
+        return {"stage_id": review[0]} if review else None
+
+
+def stage_booking(key, binding, filename, mime, visibility, trip_version, raw=None):
+    now = int(time.time())
+    with _staging_db(_staging_dir()) as db:
+        if raw is not None:
+            # Direct retry supplied all the verified bytes. An interrupted
+            # resumable upload hasn't necessarily passed its final digest yet.
+            if _stage(db, key, binding, now):
+                db.execute("DELETE FROM stages WHERE user_id=? AND scope_id=? AND request_id=?", key)
+            _open_stage(db, key, binding, visibility, now)
+        row = _stage(db, key, binding, now)
+        if not row:
+            raise HTTPException(410, "booking upload expired")
+        if raw is not None:
+            _append_chunk(db, row, key, 0, raw, now)
+        elif row["received"] != binding.size:
+            raise HTTPException(409, "resume the incomplete upload")
+        stage_id = secrets.token_hex(16)
+        db.execute("INSERT INTO booking_reviews VALUES(?,?,?,?,?,?,?)",
+                   (*key, stage_id, filename, mime, trip_version))
+    return {"stage_id": stage_id}
+
+
+def booking_review(uid, pid, stage_id, *, include_bytes=False):
+    if not (_staging_dir() / "staging.sqlite3").is_file():
+        raise HTTPException(410, "booking upload unavailable")
+    with _staging_db(_staging_dir()) as db:
+        row = db.execute(
+            "SELECT r.*,s.visibility,s.fingerprint FROM booking_reviews r JOIN stages s USING(user_id,scope_id,request_id) "
+            "WHERE r.user_id=? AND r.scope_id=? AND r.stage_id=? AND s.expires_at>?",
+            (uid, -pid, stage_id, int(time.time())),
+        ).fetchone()
+        if not row:
+            raise HTTPException(410, "booking upload unavailable")
+        result = dict(row)
+        if include_bytes:
+            result["raw"] = b"".join(part[0] for part in db.execute(
+                "SELECT bytes FROM chunks WHERE user_id=? AND scope_id=? AND request_id=? ORDER BY offset",
+                (uid, -pid, row["request_id"]),
+            ))
+        return result
+
+
+def discard_booking(uid, pid, stage_id):
+    with _staging_db(_staging_dir()) as db:
+        db.execute("DELETE FROM stages WHERE user_id=? AND scope_id=? AND request_id IN "
+                   "(SELECT request_id FROM booking_reviews WHERE user_id=? AND scope_id=? AND stage_id=?)",
+                   (uid, -pid, uid, -pid, stage_id))

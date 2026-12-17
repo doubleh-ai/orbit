@@ -89,12 +89,13 @@ def journey(browser, width, height, locale="zh", theme="light", interrupt=False)
         pane.locator(".primary").click()
         pane.locator(".og-row").wait_for()
         pane.locator(".primary").click()
-        pane.locator(".og-mail").click()
+        pane.locator(".og-mail").filter(has_text="QA812").click()
         expect(pane.locator("textarea")).to_have_value(re.compile("QA812"))
         expect(pane.locator(".og-banner")).to_contain_text("QA Japan")
         expect(pane.locator(".og-banner")).to_contain_text("15:40 → 17:10")
-        pane.locator("button", has_text=re.compile("暂存到私人|Save to private|Save to my private",re.I)).click()
-        pane.locator(".og-banner button").click()
+        pane.locator(f'.og-mail-options input[value="{flight["id"]}"]').check()
+        pane.get_by_role("button", name="Confirm and save" if locale == "en" else "确认并暂存").click()
+        pane.locator(".og-banner .mail-original-flight").click()
         expect(page.locator('[data-trip-item-id="'+str(flight["id"])+'"]').first).to_be_visible()
         page.locator(".trip-watch summary").click()
         expect(page.locator(".trip-watch-body")).to_be_visible()
@@ -111,23 +112,26 @@ def journey(browser, width, height, locale="zh", theme="light", interrupt=False)
         dialog.locator("textarea").fill(sample)
         if interrupt:
             context.set_offline(True)
-            page.wait_for_function("!navigator.onLine")
+            expect(page.locator(".topbar .badge.pin")).to_be_visible()
+            assert not page.evaluate("navigator.onLine")
         dialog.locator(".orbit-call-editor input").fill(correction)
         dialog.locator(".orbit-call-editor input + button").click()
-        expect(dialog.locator("textarea")).to_have_value(re.compile("1300"))
+        expect(dialog).to_contain_text("1,500 → 1,300 JPY")
+        expect(dialog).to_contain_text("Removed the request to send a message from the draft" if english else "已从草稿移除发消息的要求")
+        # Removing the notification joins the remaining comma-separated
+        # clauses with newlines. The English period stays inside one clause.
+        expected = ("I arrived in Osaka. Log the airport bus fare at 1300 JPY"
+                    if english else "我到大阪了\n帮我记一下机场大巴1300日元")
         draft = dialog.locator("textarea").input_value()
-        if english:
-            assert "airport bus" in draft and "Osaka" in draft and "JPY" in draft
-            assert not re.search(r"companion|tell|1,?500", draft, re.I)
-        else:
-            assert draft == "我到大阪了，帮我记一下机场大巴1300日元"
+        assert draft == expected
         dialog.locator(".orbit-call-editor button.primary").click()
         composer = page.locator(".dock-composer textarea:visible")
         expect(composer).to_have_value(draft)
         if interrupt:
             with page.expect_response(lambda r: urlsplit(r.url).path == "/api/state" and r.ok):
                 context.set_offline(False)
-            page.wait_for_function("navigator.onLine")
+            expect(page.locator(".topbar .badge.pin")).to_have_count(0)
+            assert page.evaluate("navigator.onLine")
             expect(composer).to_have_value(draft)
         assert not errors and not effects, (errors,effects)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")

@@ -39,7 +39,8 @@ def test_ops_console_copy_matches_bilingual_dictionary():
 def test_release_catalog_matches_package_version():
     pkg = json.loads((ROOT / "web/package.json").read_text(encoding="utf-8"))
     releases_src = (ROOT / "web/src/releases.ts").read_text(encoding="utf-8")
-    m = re.search(r'export const CURRENT_VERSION = "([^"]+)";', releases_src)
+    version_src = (ROOT / "web/src/releaseVersion.ts").read_text(encoding="utf-8")
+    m = re.search(r'export const CURRENT_VERSION = "([^"]+)";', version_src)
     assert m is not None
     assert m.group(1) == f"v{pkg['version']}"
     assert f'version: "{m.group(1)}"' in releases_src

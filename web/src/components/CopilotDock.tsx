@@ -1,47 +1,67 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, ArrowUpRight, BookOpen, Camera, Check, ChevronLeft, Download, FileText, FolderArchive, Globe, Paperclip, ChevronDown, Play, Square, TriangleAlert } from "lucide-react";
-import { ApiError, api, apiStream, uploadFile, newUploadId, hasPendingUpload, sha256 } from "../api";
+import { ArrowUp, ArrowUpRight, BookOpen, ListChecks, WandSparkles, Camera, Check, ChevronLeft, Copy, Download, FileText, FolderArchive, Globe, Paperclip, Plus, ChevronDown, Play, Square, TriangleAlert } from "lucide-react";
+import { ApiError, api, apiStream, uploadFile, newUploadId, dismissPendingUpload, hasPendingUpload, sha256 } from "../api";
+import { AttachmentUploadQueue, matchPickedFiles, type RunningUpload } from "../attachmentUploadQueue";
+import { AttachmentTile } from "./AttachmentTile";
 import { uploadFailureReason, uploadStatusLabel, type UploadStatus } from "../uploadUi";
+import { ASSISTANT_CHAT, ASSISTANT_SLUG, assistantOf, latestReplyId, mainReply } from "../assistant";
+import { travelerName } from "../tripTracks";
 import { useApp, useChatSelection } from "../ctx";
+import { cycleModalTab } from "../ui";
+import { cleanExternalUrl, renderInlineRich, RichChatText } from "./RichChatText";
+import { GoogleDayReply } from "./GoogleDayReply";
 import { isTemporaryDevice } from "../devicePrivacy";
-import { chatDraftKey, requestDraftReview, useInputDraft } from "../chatDraft";
+import { chatDraftKey, requestDraftReview, useHasSharedDraft, useInputDraft } from "../chatDraft";
 import { cacheBlobDirect, currentOfflineEpoch, readOrFetchFileBlob } from "../offlineVault";
 import { useSwipeDismiss } from "../swipeBack";
-import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, TripArchiveCandidate, ChatStreamPacket, ManifestStep, Message, OrbitUiIntent } from "../types";
+import type { Bi, Cabin, ChatAttachment, ChatEngineMeta, TripArchiveCandidate, ChatStreamPacket, ManifestStep, Message } from "../types";
+import { MeetingOfferReply } from "./MeetingOfferReply";
+import { ScheduleReceiptEditor, scheduleSlot } from "./ScheduleReceiptEditor";
+import { useChatDecision } from "./useChatDecision";
+import "./ChatDecision.css";
+import { ExpenseReceipt, ExpenseDraftList } from "./ExpenseReceipt";
 import "./ConversationPicker.css";
 import "../styles/assistant-intake.css";
 import { readUiCache, writeUiCache } from "../uiCache";
 import { MascotAvatar } from "./MascotAvatar";
 import { useActionBus } from "./OrbitActionBus";
+import { IMAGE_TYPES, normalizeImage } from "../normalizeImage";
 import { VoiceMicButton } from "./VoiceMicButton";
 import { OrbitCall } from "./OrbitCall";
 import { offersReusableSkill, SharedSkills } from "./SharedSkills";
-import { AgentsIcon, ArrowRightIcon, CloseIcon, ConnectionsIcon, LedgerIcon, LifeIcon, ScheduleIcon, TripIcon, UndoIcon, WorkIcon } from "./Icons";
+import { AgentsIcon, CloseIcon, ConnectionsIcon, LedgerIcon, LifeIcon, ScheduleIcon, TripIcon, UndoIcon, WorkIcon } from "./Icons";
 
 type CancelStatus = "cancelled" | "committed" | "unknown";
+type NextMessage = {
+  kind: "supplement" | "separate"; version: string; scope: string; message: string;
+};
 type ActiveChat = {
+  scope: string;
+  draftKey: string;
+  next?: NextMessage;
   id: string;
   controller: AbortController;
+  background?: boolean;
   cancellation?: Promise<CancelStatus>;
 };
 
-// Only a digest and random request ID survive a reload. Never duplicate prompts or attachment metadata in storage.
-function retryId(key: string, digest: string | null, inMemoryId?: string) {
+// Keep only opaque identifiers. An identical caption can be a newer edit.
+function retryId(key: string, digest: string | null, version: string, inMemoryId?: string) {
   if (isTemporaryDevice() || !digest) return inMemoryId ?? newUploadId();
   try {
     const [savedDigest, savedId] = (sessionStorage.getItem(key) || "").split(":");
     if (savedDigest === digest && /^[0-9a-f]{32}$/.test(savedId)) return savedId;
   } catch { /* Same-page retry remains available with storage disabled. */ }
   const id = inMemoryId ?? newUploadId();
-  try { sessionStorage.setItem(key, digest + ":" + id); } catch { /* in-memory fallback */ }
+  try { sessionStorage.setItem(key, [digest, id, version].join(":")); } catch { /* in-memory fallback */ }
   return id;
 }
 
-function pendingId(scope: string): string | undefined {
+function pendingReceipt(scope: string) {
   if (isTemporaryDevice()) return;
   try {
-    const id = sessionStorage.getItem("orbit.chat.retry." + scope)?.split(":")[1];
-    if (id && /^[0-9a-f]{32}$/.test(id)) return id;
+    const [, id, version] = (sessionStorage.getItem("orbit.chat.retry." + scope) || "").split(":");
+    if (id && /^[0-9a-f]{32}$/.test(id)) return { id, version };
   } catch { /* use memory only */ }
 }
 
@@ -51,28 +71,9 @@ type ChatUploadJob = {
   epoch: string;
   progress: number;
   status: UploadStatus;
+  retrying?: boolean;
   reason?: string;
 };
-
-function UploadJobThumb({ job }: { job: ChatUploadJob }) {
-  const [url, setUrl] = useState("");
-  useEffect(() => {
-    if (isPdfFile(job.file)) return;
-    const next = URL.createObjectURL(job.file);
-    setUrl(next);
-    return () => URL.revokeObjectURL(next);
-  }, [job.file]);
-  const progress = Math.max(0, Math.min(100, job.progress));
-  return <span className="upload-job-thumb" data-failed={job.status === "failed" || undefined}>
-    {url ? <img src={url} alt="" /> : <FileText size={22} aria-hidden="true" />}
-    {(job.status === "uploading" || job.status === "processing") && <svg className="upload-ring" viewBox="0 0 48 48" aria-hidden="true">
-      <circle className="upload-ring-track" cx="24" cy="24" r="21" />
-      <circle className="upload-ring-value" cx="24" cy="24" r="21" pathLength="100" strokeDasharray={`${progress} 100`} />
-    </svg>}
-  </span>;
-}
-
-export const LEAD: Record<Cabin, string> = { triage: "navi", schedule: "tempo", work: "forge", trips: "roam", ledger: "iggy", life: "iggy", connections: "navi", agents: "navi" };
 
 const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
   triage: [
@@ -91,14 +92,14 @@ const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
     { title: { zh: "找回聊天里的凭证", en: "Recover chat vouchers" }, body: { zh: "按原来的可见性补入本次行程", en: "Keep the original sharing choice" }, prompt: { zh: "把我之前聊天里的凭证补到这趟行程", en: "Recover my previous chat vouchers for this trip" } },
     { title: { zh: "查大阪飞上海返程航班", en: "Search KIX → PVG return flights" }, body: { zh: "双时区班次比选 + 一键入舱", en: "Dual-zone options + 1-click add" }, prompt: { zh: "帮我查大阪 KIX 飞上海 PVG 的返程航班", en: "Search return flights from Osaka KIX to Shanghai PVG" } },
     { title: { zh: "粘贴订单一键入舱", en: "Import a booking confirmation" }, body: { zh: "自动识别航班号与时区", en: "Auto-parses flight & timezones" }, prompt: { zh: "返程预订确认：NH959 KIX 14:10 → PVG 16:00 经济舱 23A 行李 23kg", en: "Booking confirmed: NH959 KIX 14:10 -> PVG 16:00 Economy 23A 23kg" } },
-    { title: { zh: "天气与动线排雷", en: "Weather & itinerary audit" }, body: { zh: "Scout 检查降温与店休风险", en: "Scout checks weather & pacing" }, prompt: { zh: "查一下京都这几天天气和行程动线有没有坑", en: "Check Kyoto weather and audit our itinerary" } },
+    { title: { zh: "天气与动线排雷", en: "Weather & itinerary audit" }, body: { zh: "检查降温与店休风险", en: "Check weather and closures" }, prompt: { zh: "查一下京都这几天天气和行程动线有没有坑", en: "Check Kyoto weather and audit our itinerary" } },
   ],
   ledger: [
     { title: { zh: "语音或一句话记一笔", en: "Log an expense in one line" }, body: { zh: "自动识别币种与分摊人", en: "Auto-detects currency & split" }, prompt: { zh: "帮我记一笔：札幌拉面晚餐 6800 日元，我和同行人均摊", en: "Log an expense: Sapporo ramen dinner 6800 JPY, split equally" } },
     { title: { zh: "核对多币种结清方案", en: "Review multi-currency settlements" }, body: { zh: "汇总原币种与折算净额", en: "Summarize native & base balances" }, prompt: { zh: "帮我看看当前账本的支出构成和待结清金额", en: "Summarize current ledger spending and pending settlements" } },
   ],
   life: [
-    { title: { zh: "开启专注冲刺与打卡", en: "Focus sprint & habit check" }, body: { zh: "Iggy 陪跑今日节律与习惯", en: "Iggy coaches focus & streaks" }, prompt: { zh: "帮我看看今天还有哪些习惯没打卡，顺便安排一段专注时间", en: "Check today's remaining habits and suggest a focus block" } },
+    { title: { zh: "开启专注冲刺与打卡", en: "Focus sprint & habit check" }, body: { zh: "查看今天的习惯和可用时间", en: "Review habits and available time" }, prompt: { zh: "帮我看看今天还有哪些习惯没打卡，顺便安排一段专注时间", en: "Check today's remaining habits and suggest a focus block" } },
     { title: { zh: "整理证照效期", en: "Review document expiry" }, body: { zh: "提前提醒续期", en: "Renewal reminders ahead" }, prompt: { zh: "检查护照与签证的有效期", en: "Check passport and visa expiry" } },
   ],
   connections: [
@@ -106,18 +107,18 @@ const STARTERS: Record<Cabin, { title: Bi; body: Bi; prompt: Bi }[]> = {
     { title: { zh: "梳理同行旅伴与时区重叠", en: "Review travel circle & timezones" }, body: { zh: "看看谁和我的工作时段重叠", en: "Check overlap across friends" }, prompt: { zh: "帮我看看联络舱里的好友和旅伴分别在什么时区", en: "Summarize my Connections friends and travel contacts by timezone" } },
   ],
   agents: [
-    { title: { zh: "召开圆桌会诊", en: "Hold a roundtable" }, body: { zh: "多位伙伴给出不同视角", en: "Several companions weigh in" }, prompt: { zh: "元旦能不能把出行和发布都排下？", en: "Can we fit both the trip and the launch around New Year?" } },
+    { title: { zh: "检查行程和工作冲突", en: "Check for conflicts" }, body: { zh: "一起核对出行日期与发布日", en: "Compare travel dates with a launch" }, prompt: { zh: "元旦能不能把出行和发布都排下？", en: "Can we fit both the trip and the launch around New Year?" } },
   ],
 };
 
 interface Props {
+  onReady: (ready: boolean) => void;
   focusMessage?: number;
   open: boolean; onClose: () => void;
   mode: "router" | "direct" | "roundtable"; setMode: (m: "router" | "direct" | "roundtable") => void;
   target: string; setTarget: (slug: string) => void;
 }
 
-const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
 const PDF_TYPE = "application/pdf";
 const IMAGE_LIMIT = 4 * 1024 * 1024;
 const PDF_LIMIT = 12 * 1024 * 1024;
@@ -126,41 +127,6 @@ const MAX_IMAGES = 3;
 
 function isPdfFile(file: File): boolean {
   return file.type === PDF_TYPE || /\.pdf$/i.test(file.name || "");
-}
-
-async function normalizeChatImage(file: File): Promise<File> {
-  if (IMAGE_TYPES.includes(file.type) && file.size > 0 && file.size <= IMAGE_LIMIT) {
-    return file;
-  }
-  const looksImage = file.type.startsWith("image/") || /\.(heic|heif|jpg|jpeg|png|webp|gif|bmp)$/i.test(file.name);
-  if (!looksImage || typeof document === "undefined") return file;
-  const objUrl = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("decode"));
-      el.src = objUrl;
-    });
-    const maxSide = 2048;
-    const w0 = img.naturalWidth || 1;
-    const h0 = img.naturalHeight || 1;
-    const scale = Math.min(1, maxSide / Math.max(w0, h0));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(w0 * scale));
-    canvas.height = Math.max(1, Math.round(h0 * scale));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return file;
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.86));
-    if (!blob || blob.size === 0) return file;
-    const baseName = (file.name || "photo").replace(/\.[^.]+$/, "");
-    return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
-  } catch {
-    return file;
-  } finally {
-    URL.revokeObjectURL(objUrl);
-  }
 }
 
 function AttachmentThumb({ image, onOpen }: { image: ChatAttachment; onOpen: () => void }) {
@@ -195,18 +161,6 @@ function AttachmentThumb({ image, onOpen }: { image: ChatAttachment; onOpen: () 
   );
 }
 
-const INLINE_TOKEN_RE = /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*\n]+\*\*|`[^`\n]+`|\b(?:[A-Z]{2}\d{2,4}|[GD]\d{2,4})\b|\b\d{1,2}:\d{2}(?:\s*[–—~-]\s*\d{1,2}:\d{2})?\b)/g;
-
-function cleanExternalUrl(raw: string): string {
-  try {
-    const u = new URL(raw);
-    u.searchParams.delete("utm_source");
-    return u.toString();
-  } catch {
-    return raw;
-  }
-}
-
 function parseCitationSource(raw: string): { label: string; url: string } | null {
   const m = raw.match(/^(.*?)\s*\|\s*(https?:\/\/\S+)$/);
   if (m) {
@@ -223,10 +177,22 @@ function parseCitationSource(raw: string): { label: string; url: string } | null
   return null;
 }
 
-function ChatSources({ meta }: { meta?: Message["meta"] }) {
+function flightSource(meta: Message["meta"]) {
+  const board = meta?.flight_board;
+  if (!board || !meta?.citations?.[0] || !board.scheduled) return null;
+  const source = parseCitationSource(meta.citations[0]);
+  if (!source) return null;
+  try {
+    const url = new URL(source.url);
+    if (url.username || url.password || !url.hostname) return null;
+    return { ...board, domain: url.hostname, url: source.url };
+  } catch { return null; }
+}
+
+function ChatSources({ meta, skipFirst }: { meta?: Message["meta"]; skipFirst: boolean }) {
   const { t } = useApp();
   const records = new Set((meta?.evidence ?? []).flatMap((source) => typeof source?.label === "string" && source.label.trim() ? [source.label.trim()] : []));
-  const citations = [...new Set(meta?.citations)].filter((source) => !records.has(source.trim()));
+  const citations = [...new Set(meta?.citations)].slice(skipFirst ? 1 : 0).filter((source) => !records.has(source.trim()));
   return (
     <>
       {records.size > 0 && (
@@ -257,104 +223,15 @@ function ChatSources({ meta }: { meta?: Message["meta"] }) {
   );
 }
 
-function renderInlineRich(line: string, keyPrefix: string): ReactNode[] {
-  const parts = line.split(INLINE_TOKEN_RE);
-  return parts.map((part, idx) => {
-    if (!part) return null;
-    const key = `${keyPrefix}-${idx}`;
-    const linkMatch = part.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/);
-    if (linkMatch) {
-      return (
-        <a key={key} className="msg-ext-link" href={cleanExternalUrl(linkMatch[2])} target="_blank" rel="noopener noreferrer">
-          {linkMatch[1]}
-        </a>
-      );
-    }
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return <strong key={key} className="msg-strong">{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return <code key={key} className="msg-code">{part.slice(1, -1)}</code>;
-    }
-    if (/^(?:[A-Z]{2}\d{2,4}|[GD]\d{2,4})$/.test(part)) {
-      return <span key={key} className="msg-code-pill tnum">{part}</span>;
-    }
-    if (/^\d{1,2}:\d{2}/.test(part)) {
-      return <span key={key} className="msg-time tnum">{part}</span>;
-    }
-    return <Fragment key={key}>{part}</Fragment>;
-  });
-}
-
-function RichChatText({ text, caret = false }: { text: string; caret?: boolean }) {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const blocks: { kind: "p" | "ul" | "ol"; items: string[] }[] = [];
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
-    const ulMatch = line.match(/^(?:[•·\-*])\s+(.+)$/);
-    const olMatch = line.match(/^\d+[.)、]\s+(.+)$/);
-    if (ulMatch) {
-      const prev = blocks[blocks.length - 1];
-      if (prev && prev.kind === "ul") prev.items.push(ulMatch[1]);
-      else blocks.push({ kind: "ul", items: [ulMatch[1]] });
-    } else if (olMatch) {
-      const prev = blocks[blocks.length - 1];
-      if (prev && prev.kind === "ol") prev.items.push(olMatch[1]);
-      else blocks.push({ kind: "ol", items: [olMatch[1]] });
-    } else {
-      blocks.push({ kind: "p", items: [line] });
-    }
-  }
-  if (!blocks.length) return caret ? <p className="msg-p"><span className="msg-stream-caret" aria-hidden="true" /></p> : null;
-  return (
-    <div className="msg-prose">
-      {blocks.map((blk, bIdx) => {
-        const isLastBlock = bIdx === blocks.length - 1;
-        if (blk.kind === "ul") {
-          return (
-            <ul key={bIdx} className="msg-list">
-              {blk.items.map((item, iIdx) => (
-                <li key={iIdx}>
-                  {renderInlineRich(item, `${bIdx}-u-${iIdx}`)}
-                  {caret && isLastBlock && iIdx === blk.items.length - 1 && <span className="msg-stream-caret" aria-hidden="true" />}
-                </li>
-              ))}
-            </ul>
-          );
-        }
-        if (blk.kind === "ol") {
-          return (
-            <ol key={bIdx} className="msg-list is-num">
-              {blk.items.map((item, iIdx) => (
-                <li key={iIdx}>
-                  {renderInlineRich(item, `${bIdx}-o-${iIdx}`)}
-                  {caret && isLastBlock && iIdx === blk.items.length - 1 && <span className="msg-stream-caret" aria-hidden="true" />}
-                </li>
-              ))}
-            </ol>
-          );
-        }
-        return (
-          <p key={bIdx} className="msg-p">
-            {renderInlineRich(blk.items[0], `${bIdx}-p`)}
-            {caret && isLastBlock && <span className="msg-stream-caret" aria-hidden="true" />}
-          </p>
-        );
-      })}
-    </div>
-  );
-}
-
 function StepIcon({ kind }: { kind: string }) {
   switch (kind) {
+    case "add_trip_expense":
+    case "add_ledger_expense":
+      return <LedgerIcon size={13} />;
     case "create_trip":
     case "create_trip_item":
     case "update_trip_item":
     case "delete_trip_item":
-    case "add_trip_expense":
-    case "add_ledger_expense":
-      return <LedgerIcon size={13} />;
     case "create_booking":
     case "create_trip_todo":
     case "update_trip_memo":
@@ -390,7 +267,7 @@ function ActionResults({ message }: { message: Message }) {
     { count: counts.applied, label: t("chatActionsApplied", { n: counts.applied }), confirmed: true },
     { count: message.action ? 0 : counts.queued, label: t("chatActionsQueued", { n: counts.queued }) },
     { count: counts.observed, label: t("chatActionsObserved", { n: counts.observed }) },
-    { count: counts.skipped, label: t("chatActionsSkipped", { n: counts.skipped }) },
+    { count: message.schedule_retry ? 0 : counts.skipped, label: t("chatActionsSkipped", { n: counts.skipped }) },
     { count: message.action ? 0 : counts.undone, label: t("undone") },
   ].filter((status) => status.count);
   if (!badgeLabels.length) return null;
@@ -424,20 +301,15 @@ function chatTurns(messages: Message[]) {
   for (const message of messages) {
     if (message.sender === "user") turns.push({ user: message, replies: [] });
     else {
-      if (!turns.length) turns.push({ replies: [] });
+      if (!turns.length || message.meta?.schedule_continuation) turns.push({ replies: [] });
       turns[turns.length - 1].replies.push(message);
     }
   }
   return turns;
 }
 
-function leadReply(replies: Message[]) {
-  return [...replies].reverse().find((message) => message.action || message.meta?.ui_intents?.length
-    || message.meta?.trip_archive_candidates?.length || message.action_results?.length) ?? replies[replies.length - 1];
-}
-
 function TripArchivePrompt({ candidate, messageId, onCloseDock }: { candidate: TripArchiveCandidate; messageId: number; onCloseDock: () => void }) {
-  const { state, t, locale, go } = useApp();
+  const { state, t, locale, openRecord } = useApp();
   const cacheKey = `chat.archive.${candidate.attachment_id}.${candidate.project_id}`;
   const [status, setStatus] = useState<"pending" | "saved" | "dismissed">(() => readUiCache(state.user.id, cacheKey, "pending"));
   const [visibility, setVisibility] = useState<"private" | "shared">("private");
@@ -448,9 +320,7 @@ function TripArchivePrompt({ candidate, messageId, onCloseDock }: { candidate: T
     setStatus(next);
   }
   function openVault() {
-    writeUiCache(state.user.id, "trips.pid", candidate.project_id);
-    writeUiCache(state.user.id, "trips.subTab", "vault");
-    go("trips");
+    openRecord({ cabin: "trips", id: candidate.project_id, vault: true });
     if (window.innerWidth <= 900) onCloseDock();
   }
   if (status === "dismissed" && !candidate.archived_doc) return null;
@@ -476,39 +346,55 @@ function TripArchivePrompt({ candidate, messageId, onCloseDock }: { candidate: T
   </section>;
 }
 
-export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target, setTarget }: Props) {
-  const { agentPage, state, t, b, locale, cabin, go, run, reload, toast, offline, openQuickImport } = useApp();
+export function CopilotDock({ open, onReady, focusMessage, onClose, mode, setMode, target, setTarget }: Props) {
+  useEffect(() => { onReady(true); }, [onReady]);
+  const { chatJobs, agentPage, state, t, b, locale, skin, cabin, go, openRecord, reload, toast, offline, openQuickImport } = useApp();
   const actionBus = useActionBus();
   const [temporary, setTemporary] = useState(false);
-  const [skills, setSkills] = useState<{ uid: number; source?: { id: number; text: string } } | null>(null);
+  const [dictating,setDictating] = useState(false);
+  const [skills, setSkills] = useState<{ uid: number; source?: { id: number; scope: string; text?: string; answerId?: number } } | null>(null);
   const [declinedSkill, setDeclinedSkill] = useState("");
   useEffect(() => { if (!open || temporary) setSkills(null); }, [open, temporary]);
   const [archived, setArchived] = useState<{message:Message; scope:string}>();
   const [sessionMessages, setSessionMessages] = useState<Message[]>([]);
   const selection = useChatSelection();
+  const selectedTask = state.tasks.find((task) => task.id === selection.task_id);
   const ledger = state.ledgers?.find((l) => l.id === selection.ledger_id);
   const selectedProject = state.projects.find((p) => p.id === selection.project_id);
   const destination = temporary ? ".temporary" : selection.ledger_id ? ".ledger." + selection.ledger_id
     : selection.project_id ? ".project." + selection.project_id : cabin === "triage" ? "" : "." + cabin;
-  const key = chatDraftKey(state.user.id, mode, target, destination, temporary);
+  // History and the live call stay in the same project. Each task keeps its
+  // own unsent text, files, in-flight uploads and delivery receipt.
+  const conversationKey = chatDraftKey(state.user.id, mode, target, destination, temporary);
+  const taskScope = !temporary && selection.task_id ? ".task." + selection.task_id : "";
+  const key = conversationKey + taskScope;
   const expenses = (state.followups ?? []).filter(item => {
     const scope = item.expense_scope;
     return item.kind === "expense" && item.status === "waiting" && scope?.mode === mode &&
       scope.target === (mode === "direct" ? target : "") && scope.cabin === cabin &&
       scope.project_id === (selection.project_id ?? null) && scope.ledger_id === (selection.ledger_id ?? null);
   });
+  const receiptsByTurn = new Map((temporary || mode !== "router" ? [] : state.followups ?? [])
+    .filter(item => item.expense && item.expense_scope?.mode === mode)
+    .map(item => [item.expense!.last_message_id, item]));
   const expense = !temporary && expenses.length === 1 ? expenses[0] : undefined;
-  const draft = useInputDraft(key, expense && { id: expense.id, version: expense.version });
+  const [delivered, setDelivered] = useState<Message[]>([]);
+  const persistedId = state.messages[state.messages.length - 1]?.id ?? 0;
+  const allMessages = [...state.messages, ...delivered.filter((message) => message.id > persistedId)];
+  const history = mode !== "router";
+  const replyId = temporary || history ? undefined : latestReplyId(allMessages);
+  const draft = useInputDraft(key, expense && { id: expense.id, version: expense.version }, replyId);
   const { text, setText, snapshot: draftSnapshot, clearSent: clearSentDraft } = draft;
   const capture = useInputDraft(chatDraftKey(state.user.id));
-  const captureWaiting = capture.key !== key && (capture.text.trim() || capture.info.files.length || capture.info.shares?.length);
+  const hasShares = useHasSharedDraft(capture.key);
+  const captureWaiting = hasShares || (capture.key !== key && Boolean(capture.text.trim() || capture.info.files.length));
   const reviewRequired = !!draft.info.route;
   const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickerToggle = useRef<HTMLButtonElement>(null);
   const conversationScope = `${state.user.id}:${mode}:${mode === "direct" ? target : ""}`;
-  const attachmentScope = conversationScope + destination;
+  const attachmentScope = conversationScope + destination + taskScope;
   const files = draft.info.files;
   const attachments = files.flatMap((entry) => entry.uploaded ? [entry.uploaded] : []);
   const pendingFiles = files.filter((entry) => !entry.uploaded);
@@ -516,7 +402,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
   const uploading = !!uploadingByScope[key];
   const setUploading = (value: boolean) => setUploadingByScope((all) => ({ ...all, [key]: value }));
   const [jobsByScope, setJobsByScope] = useState<Record<string, ChatUploadJob[]>>({});
-  const uploadJobs = pendingFiles.map((entry) => jobsByScope[key]?.find((job) => job.id === entry.id)
+  const uploadJobs: ChatUploadJob[] = pendingFiles.map((entry) => jobsByScope[key]?.find((job) => job.id === entry.id)
     ?? { file: entry.file, id: entry.id, epoch: currentOfflineEpoch(), progress: 0, status: "queued" as const });
   const setUploadJobs = (change: (current: ChatUploadJob[]) => ChatUploadJob[]) => {
     setJobsByScope((all) => ({ ...all, [key]: change(all[key] || []) }));
@@ -536,16 +422,11 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
   const error = errorsByScope[attachmentScope] || "";
   const setError = (value: string) => setErrorsByScope((all) => ({ ...all, [attachmentScope]: value }));
   const [preview, setPreview] = useState<ChatAttachment | null>(null);
-  const [delivered, setDelivered] = useState<Message[]>([]);
   const [optimisticUser, setOptimisticUser] = useState<{ id: number; text: string; attachments: ChatAttachment[] } | null>(null);
-  const [appliedIntents, setAppliedIntents] = useState<Record<number, OrbitUiIntent[]>>({});
   const [lastEngine, setLastEngine] = useState<ChatEngineMeta | null>(null);
   const [stage, setStage] = useState("seat_thinking");
-  const [routedSeat, setRoutedSeat] = useState("");
-  const [thinkingSeats, setThinkingSeats] = useState<string[]>([]);
   const [shownDelta, setShownDelta] = useState("");
-  const [deciding, setDeciding] = useState<number | null>(null);
-  const [flash, setFlash] = useState<{ id: number; state: string } | null>(null);
+  const { decide, deciding, flash, checkFor, forget } = useChatDecision(onClose);
   const [kbdOpen, setKbdOpen] = useState(false);
   const [closing, setClosing] = useState(false);
   const prevOpenRef = useRef(open);
@@ -555,30 +436,50 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
     try { return localStorage.getItem("orbit.chat_web_search") !== "0"; } catch { return true; }
   });
   const sending = useRef(false);
-  const uploadActive = useRef(new Set<string>());
+  const uploadActive = useRef(new Map<string, AttachmentUploadQueue>());
   const activeRequest = useRef<ActiveChat | null>(null);
+  const sendScope = JSON.stringify([attachmentScope, cabin, selection, webSearch]);
+  const [next, setNext] = useState<NextMessage>();
+  const dispatch = useRef<NextMessage>();
+  const currentScope = activeRequest.current?.scope === sendScope;
+  const sameDraft = activeRequest.current?.draftKey === key;
+  const waitingElsewhere = busy && !sameDraft;
+  const combined = [optimisticUser?.text, text.trim()].filter(Boolean).join("\n");
   // Keep only the latest unanswered payload per thread, in memory, never a second stored copy of the chat.
-  const retryRequests = useRef(new Map<string, { payload: string; id: string; draftVersion: string }>());
-  const receipt = !temporary && !busy && (retryRequests.current.get(attachmentScope)?.id ?? pendingId(attachmentScope));
+  const retryRequests = useRef(new Map<string, {
+    payload: string; id: string; draftVersion: string;
+    delivered?: { fileIds: string[]; clearText: boolean };
+  }>());
+  const receipt = !temporary && !busy && (retryRequests.current.get(attachmentScope)?.id ?? pendingReceipt(attachmentScope)?.id);
+  const restoredJob = !busy && !temporary && mode === "router" ? chatJobs.jobs.find(j =>
+    j.status === "running" && (j.request_id === receipt || j.background)) : undefined;
+  const restoring = !!receipt && (!chatJobs.ready || restoredJob?.request_id === receipt);
   const [checking, setChecking] = useState(false);
   const rawDeltaRef = useRef("");
   const shownLenRef = useRef(0);
   const twFrameRef = useRef<number | null>(null);
   const userScrolledUp = useRef(false);
+  const lastAutoScroll = useRef<number | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [callSlot, setCallSlot] = useState<HTMLDivElement | null>(null);
+  const toolsRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const hasDraft = !!text.trim() || files.length > 0;
+
   const previewRef = useRef<HTMLDialogElement>(null);
   const dockRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
-  const leadSlug = routedSeat || (mode === "direct" ? target : LEAD[cabin]);
-  const lead = state.agents.find((a) => a.slug === leadSlug) ?? state.agents[0];
-  const persistedId = state.messages[state.messages.length - 1]?.id ?? 0;
-  const allMessages = [...state.messages, ...delivered.filter((message) => message.id > persistedId)];
+  const lead = assistantOf(state.agents);
+  const pastConversations = new Set<string>();
+  let hasRoundtable = false;
   let directRecipient = "";
   const messages = temporary ? sessionMessages : allMessages.filter((message) => {
     if (message.sender === "user") directRecipient = message.mode === "direct" ? (message.meta?.direct_target || message.speaker) : "";
     const recipient = message.meta?.direct_target || directRecipient;
+    if (message.mode === "direct" && recipient) pastConversations.add(recipient);
+    if (message.mode === "roundtable") hasRoundtable = true;
     return message.mode === mode && (mode !== "direct" || recipient === target);
   });
   const foundFocus = !!focusMessage && messages.some((m) => m.id === focusMessage);
@@ -590,9 +491,14 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
   const latestTurn = turns[turns.length - 1];
   const skillMessage = latestTurn?.replies.length ? latestTurn.user : undefined;
   const skillText = skillMessage?.content[locale] || "";
+  const skillReply = latestTurn?.replies[latestTurn.replies.length - 1];
+  const skillScope = attachmentScope + ":" + cabin;
+  const previousMemory = skillReply?.meta?.shared_skill_request === "previous_memory"
+    && skillReply.meta.cabin === cabin && skillReply.meta.ledger_id === selection.ledger_id
+    && (selection.project_id === undefined || selection.project_id === skillReply.meta.scope_project);
   const skillDecision = readUiCache(state.user.id, "sharedSkills.lastDecision", 0);
-  const offerSkill = !temporary && !offline && !busy && skillMessage && skillMessage.id > skillDecision
-    && declinedSkill !== `${state.user.id}:${skillMessage.id}` && offersReusableSkill(skillText);
+  const offerSkill = !history && !temporary && !offline && !busy && skillMessage && skillMessage.id > skillDecision
+    && declinedSkill !== `${state.user.id}:${skillMessage.id}` && (previousMemory || offersReusableSkill(skillText));
 
   function dismissSkill(id: number) {
     setDeclinedSkill(`${state.user.id}:${id}`);
@@ -600,15 +506,103 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
   }
   const engine = lastEngine ?? state.llm_gateway;
   const engineDetail = engine.reason ? t(`chatReason_${engine.reason}`) : b(engine.label);
-  const recipient = temporary ? t("chatEphemeral") : mode === "roundtable" ? t("modeRound") : lead?.name;
-  const mention = text === "@" || text === "＠";
+  const welcome = !restoredJob && !temporary && !history && !messages.length && !optimisticUser && !busy;
+  const recipient = temporary ? t("chatEphemeral") : history ? t("chatArchive") : lead?.name;
+  const archiveName = mode === "roundtable" ? t("modeRound") : state.agents.find((agent) => agent.slug === target)?.name || target;
   // Uploads belong to their original conversation. Only a turn in progress
   // or a pending receipt lookup needs to keep the conversation selected.
   const conversationLocked = busy || checking;
   const disabled = conversationLocked || uploading;
-  const sendBlocked = draft.busy || !draft.restored || reviewRequired || uploading || pendingFiles.length > 0 || text.length > 2000;
+  // A reply reserves its own draft, not the next task's editor.
+  const filesBlocked = (conversationLocked && !waitingElsewhere) || draft.busy || !draft.restored ||
+    history || temporary || isTemporaryDevice();
+  const reviewBlocked = disabled || dictating || !draft.restored;
+  const hasContext = !!(ledger || selectedProject || selectedTask);
+  const savedQuietly = !offline && (draft.saveLabel === "inputSaving" || draft.saveLabel === "inputAutosaved");
+  const quietSave = savedQuietly && !captureWaiting && !hasContext;
+  const sendUnavailable = offline || dictating || history || restoring || draft.busy || !draft.restored || reviewRequired || text.length > 2000;
+  const sendBlocked = sendUnavailable || uploading || pendingFiles.length > 0;
+  const [sendWhenReady, setSendWhenReady] = useState<string>();
+  const retryOnSend = useRef(new Set<string>());
+  const photoQueue = uploadActive.current.get(key);
+  const failedPhotos = uploadJobs.filter(job => job.status === "failed");
+  const retryable = (job: ChatUploadJob) => job.status === "failed" &&
+    (job.reason === "uploadErrorNetwork" || job.reason === "uploadErrorServer");
+  const canWaitForPhotos = !!pendingFiles.length && !conversationLocked && !temporary &&
+    !sendUnavailable && !receipt && !error && !photoQueue?.selecting &&
+    files.every(entry => !isPdfFile(entry.file)) && uploadJobs.every(job =>
+      job.status === "queued" || retryable(job) || (job.status !== "failed" && photoQueue?.has(job.id)));
+
+  // A press of Send authorizes exactly this caption and these photos in this
+  // conversation. Only receipt changes are allowed while waiting. Never persist
+  // this intent, or replay it after a failed attempt, navigation or reconnection.
+  function submissionKey() {
+    const current = draftSnapshot();
+    return JSON.stringify([sendScope, currentOfflineEpoch(), current.version, current.text,
+      current.details.replyToId, current.details.files.map(entry => entry.id)]);
+  }
+  function submitDraft() {
+    if (busy || sendWhenReady || offline || navigator.onLine === false) return;
+    if (!canWaitForPhotos) { void send(text); return; }
+    const current = draftSnapshot();
+    if (current.text !== text || current.details.version !== draft.info.version || isTemporaryDevice()) return;
+    // A fresh Send can retry transient failures once. Paused or rejected
+    // files still require attention, and retrying one tile never sends a draft.
+    retryOnSend.current = new Set(failedPhotos.map(job => job.id));
+    setSendWhenReady(submissionKey());
+  }
+  useEffect(() => {
+    if (!sendWhenReady) return;
+    const disarm = () => setSendWhenReady(undefined);
+    window.addEventListener("pagehide", disarm);
+    window.addEventListener("offline", disarm);
+    return () => {
+      window.removeEventListener("pagehide", disarm);
+      window.removeEventListener("offline", disarm);
+    };
+  }, [sendWhenReady]);
+  useEffect(() => {
+    if (!sendWhenReady) return;
+    const failedAgain = failedPhotos.some(job => !retryOnSend.current.has(job.id));
+    if (open && sendWhenReady === submissionKey() && failedAgain && failedPhotos.some(job => job.reason !== "uploadPaused")) {
+      toast(t("chatPhotoHeld"));
+    }
+    if (!open || offline || temporary || isTemporaryDevice() || conversationLocked || sendUnavailable || receipt ||
+        sendWhenReady !== submissionKey() || failedAgain ||
+        (pendingFiles.length && !canWaitForPhotos && !photoQueue?.selecting)) {
+      setSendWhenReady(undefined);
+      return;
+    }
+    // Keep the request on hold until duplicate detection finishes. A
+    // duplicate is a no-op; adding a distinct file revokes the send below.
+    if (photoQueue?.selecting) return;
+    // Only this explicit press may start offline or restored photos. A
+    // reconnect, reopening a draft, or tapping one tile never starts the rest.
+    const missing = uploadJobs.filter(job => (job.status === "queued" || retryable(job)) && !photoQueue?.has(job.id));
+    if (!files.length || (!missing.length && (uploading || pendingFiles.length))) return;
+    let active = true;
+    void draft.refreshStored().then(result => {
+      if (!active || uploadActive.current.get(key)?.selecting) return;
+      if (result !== "current" || navigator.onLine === false || sendWhenReady !== submissionKey()) {
+        setSendWhenReady(undefined);
+        if (result === "changed") toast(t("inputMoveChanged"));
+        if (result === "unavailable") toast(t("chatPhotoCheckFailed"));
+        return;
+      }
+      if (missing.length) {
+        retryOnSend.current.clear();
+        addImages(missing, missing.some(retryable));
+        return;
+      }
+      setSendWhenReady(undefined);
+      void send(text);
+    });
+    return () => { active = false; };
+  });
+
 
   function reviewInput(captured = false) {
+    if (reviewBlocked) return;
     if (!captured) requestDraftReview(state.user.id, key);
     openQuickImport();
   }
@@ -616,7 +610,10 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
   const scrollToEnd = (force = false) => {
     if (!force && userScrolledUp.current) return;
     const body = bodyRef.current;
-    if (body) body.scrollTop = body.scrollHeight;
+    if (body) {
+      body.scrollTop = body.scrollHeight;
+      lastAutoScroll.current = body.scrollTop;
+    }
   };
 
   useLayoutEffect(() => {
@@ -634,6 +631,16 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
   useEffect(() => {
     if (open) scrollToEnd(false);
   }, [latestId, open, stage, shownDelta, optimisticUser?.id]);
+
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!open || !body || typeof ResizeObserver === "undefined") return;
+    // Follow the last message as the composer/keyboard grows. Never move a
+    // reader who scrolled back to an earlier message or opened a receipt.
+    const observer = new ResizeObserver(() => scrollToEnd());
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [open]);
 
   useEffect(() => {
     setArchived(undefined);
@@ -681,10 +688,13 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
       if (shownLenRef.current < full.length) {
         const backlog = full.length - shownLenRef.current;
         const step = reduced ? backlog : backlog > 40 ? Math.ceil(backlog / 6) : 3;
-        shownLenRef.current = Math.min(full.length, shownLenRef.current + step);
+        // The animation can split a surrogate pair even when transport chunks are intact.
+        let end = Math.min(full.length, shownLenRef.current + step);
+        if (end < full.length && full.codePointAt(end - 1)! > 0xffff) end += 1;
+        shownLenRef.current = end;
         setShownDelta(full.slice(0, shownLenRef.current));
       }
-      if (sending.current || shownLenRef.current < rawDeltaRef.current.length) {
+      if (shownLenRef.current < rawDeltaRef.current.length) {
         twFrameRef.current = window.requestAnimationFrame(tick);
       } else {
         twFrameRef.current = null;
@@ -729,7 +739,8 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
       setKbdOpen(false);
     };
     const syncViewport = () => {
-      if (document.hidden || window.innerWidth > 1080 || (vv && Math.abs(vv.scale - 1) > 0.02)) {
+      if (document.hidden || (vv && Math.abs(vv.scale - 1) > 0.02) ||
+          (window.innerWidth > 1080 && (!vv || window.innerHeight - vv.height <= 100))) {
         clearKeyboard();
         return;
       }
@@ -747,10 +758,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
       if (!editing || vh <= 0 || baseVvHeight - vh <= 100) return clearKeyboard();
       el.style.setProperty("--vv-height", `${vh}px`);
       el.style.setProperty("--vv-top", `${Math.max(0, vt)}px`);
-      setKbdOpen((prev) => {
-        if (!prev) window.requestAnimationFrame(() => scrollToEnd(true));
-        return true;
-      });
+      setKbdOpen(true);
     };
     const onBlur = () => {
       window.clearTimeout(blurTimer);
@@ -856,20 +864,53 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
 
   useEffect(() => {
     if (!open) return;
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape" && !event.defaultPrevented && !previewRef.current?.open && !document.querySelector("dialog.orbit-call[open]")) {
+    function onKey(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      const dock = dockRef.current;
+      if (!dock || (event.key !== "Escape" && event.key !== "Tab")) return;
+      // Search and other dialogs own Escape before the dock, even when
+      // their key handler is registered on window rather than document.
+      if (document.querySelector('dialog[open], .scrim, [aria-modal="true"]')) return;
+      if (event.key === "Tab") {
+        if (window.matchMedia("(max-width: 639px)").matches) cycleModalTab(dock, event);
+        return;
+      }
+      if (event.key === "Escape") {
         event.preventDefault();
-        if (pickerOpen) {
+        if (toolsOpen) {
+          closeTools();
+        } else if (pickerOpen) {
           setPickerOpen(false);
           pickerToggle.current?.focus();
+        } else if (sendWhenReady) {
+          setSendWhenReady(undefined);
         } else {
           onClose();
         }
       }
     }
-    document.addEventListener("keydown", closeOnEscape);
-    return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [open, onClose, pickerOpen]);
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, onClose, pickerOpen, toolsOpen, sendWhenReady]);
+
+  function closeTools() {
+    setToolsOpen(false);
+    moreRef.current?.focus({ preventScroll: true });
+  }
+
+  useEffect(() => { setToolsOpen(false); }, [open, key, busy, cabin]);
+  useEffect(() => {
+    if (!toolsOpen) return;
+    function outside(event: Event) {
+      if (!toolsRef.current?.contains(event.target as Node)) setToolsOpen(false);
+    }
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside, true);
+    };
+  }, [toolsOpen]);
 
   function endTemporary() {
     setSessionMessages([]);
@@ -883,109 +924,229 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
   function chooseConversation(next: Props["mode"], slug?: string) {
     if (conversationLocked) return;
     if (temporary) endTemporary();
-    if (mention) setText("");
     setPickerOpen(false);
-    if (slug) setTarget(slug);
+    setTarget(slug ?? ASSISTANT_SLUG);
     setMode(next);
     userScrolledUp.current = false;
     textareaRef.current?.focus();
     window.requestAnimationFrame(() => scrollToEnd(true));
   }
 
-  async function pickChatFiles(files: File[]) {
-    if (temporary || isTemporaryDevice() || !draft.restored || sending.current || uploadActive.current.has(key) || !files.length) return;
-    const epoch = currentOfflineEpoch();
-    const before = draft.snapshot().details;
-    const entries = [...before.files];
-    const jobs: Pick<ChatUploadJob, "file" | "id" | "epoch">[] = [];
-    // Restored drafts already contain the original File. Reuse its slot on
-    // re-selection, but keep different revisions with identical filenames.
-    const hashes = new Map<File, Promise<string>>();
-    function digest(file: File) {
-      const cached = hashes.get(file) ?? file.arrayBuffer().then(sha256);
-      hashes.set(file, cached);
-      return cached;
-    }
-    uploadActive.current.add(key);
+  function uploadQueue() {
+    const existing = uploadActive.current.get(key);
+    if (existing) return existing;
+    const queue = new AttachmentUploadQueue(() => {
+      uploadActive.current.delete(key);
+      setUploading(false);
+    });
+    uploadActive.current.set(key, queue);
     setUploading(true);
-    try {
-      let overflow = false;
-      for (const file of files.slice(0, MAX_IMAGES)) {
-        let match: typeof entries[number] | undefined;
-        for (const entry of entries) {
-          if (file.size > PDF_LIMIT || file.name !== entry.file.name || file.size !== entry.file.size) continue;
-          try {
-            if (await digest(file) === await digest(entry.file)) { match = entry; break; }
-          } catch { /* Don't discard a selection if the original cannot be compared. */ }
-        }
+    return queue;
+  }
+
+  function pickChatFiles(files: File[]) {
+    if (filesBlocked || (sending.current && !waitingElsewhere) || !files.length) return;
+    // Reject an excess batch before it can cancel an already requested send.
+    // Pasting, dragging and the native picker all enter here.
+    const count = draft.snapshot().details.files.length;
+    if (files.length > MAX_IMAGES || (sendWhenReady && count + files.length > MAX_IMAGES)) {
+      toast(t(sendWhenReady ? "chatPhotosUnchanged" : "chatImageCount"));
+      return;
+    }
+    const epoch = currentOfflineEpoch();
+    const queue = uploadQueue();
+    void queue.select(async () => {
+      if (epoch !== currentOfflineEpoch() || isTemporaryDevice()) return;
+      const before = draft.snapshot().details;
+      // A duplicate in a new selection is not a resume request. Snapshot active
+      // transfers too: the user may pause one while we compare large originals.
+      const preserve = new Set(before.files.filter(entry => queue.has(entry.id) ||
+        uploadJobs.some(job => job.id === entry.id && job.reason === "uploadPaused")).map(entry => entry.id));
+      const picked = files;
+      const jobs: Pick<ChatUploadJob, "file" | "id" | "epoch">[] = [];
+      // Apply to the latest list: uploads and removals can finish while comparing.
+      const matches = await matchPickedFiles(before.files.map(entry => entry.file), picked);
+      const sync = await draft.refreshStored();
+      if (epoch !== currentOfflineEpoch() || isTemporaryDevice()) return;
+      if (sync === "unavailable") { toast(t("chatPhotoCheckFailed")); return; }
+      const latest = draft.snapshot().details;
+      if (before.route !== latest.route || latest.files.some(item => !before.files.some(old => old.id === item.id))) {
+        toast(t("chatScopeMove"));
+        return;
+      }
+      const entries = [...latest.files];
+      for (const file of picked) {
+        const original = matches.get(file) ?? file;
+        const same = (entry: typeof entries[number]) => entry.file === original;
+        let match = entries.find(same);
         if (!match) {
-          if (entries.length >= MAX_IMAGES) { overflow = true; continue; }
+          if (before.files.some(same)) continue; // Explicitly removed during the comparison.
+          // Deduplicate before checking the available space. Nothing has
+          // touched the draft or started uploading until the whole batch fits.
+          if (entries.length >= MAX_IMAGES) { toast(t("chatImageCount")); return; }
           match = { id: newUploadId(), file };
           entries.push(match);
         }
         const { id, uploaded } = match;
-        if (!uploaded && !jobs.some((job) => job.id === id)) jobs.push({ file, id, epoch });
+        if (!uploaded && !preserve.has(id) && !jobs.some(job => job.id === id)) jobs.push({ file, id, epoch });
       }
-      if (epoch !== currentOfflineEpoch() || before.version !== draft.snapshot().details.version) return;
-      setError(overflow || files.length > MAX_IMAGES ? "chatImageCount" : "");
-      if (entries.length !== before.files.length) draft.update((current) => ({ ...current, files: entries }));
-    } finally {
-      uploadActive.current.delete(key);
-      setUploading(false);
-    }
-    if (!reviewRequired && !offline) void addImages(jobs);
+      setError("");
+      const additions = entries.slice(latest.files.length);
+      if (additions.length) {
+        setSendWhenReady(undefined);
+        draft.update(current => ({ ...current, files: [...current.files, ...additions] }));
+      }
+      addImages(jobs);
+    });
   }
-  async function addImages(jobs: Array<Pick<ChatUploadJob, "file" | "id" | "epoch">>) {
-    if (temporary || isTemporaryDevice() || offline || reviewRequired || sending.current || uploadActive.current.has(key) || !jobs.length) return;
-    uploadActive.current.add(key); setUploading(true);
-    setUploadJobs((current) => [...current.filter((entry) => !jobs.some((job) => job.id === entry.id)),
-      ...jobs.map((job) => ({ ...job, progress: 0, status: "queued" as const }))]);
-    let count = attachments.length;
-    let total = attachments.reduce((sum, image) => sum + image.byte_size, 0);
+  async function removeAttachment(id: string) {
+    // The server may already have the bytes. Discard only this draft slot,
+    // and don't let a late receipt add it back or stop the rest of the batch.
+    setSendWhenReady(undefined);
+    const epoch = currentOfflineEpoch();
+    uploadActive.current.get(key)?.stop(id);
+    const sync = await draft.refreshStored();
+    if (epoch !== currentOfflineEpoch() || isTemporaryDevice()) return;
+    if (sync === "unavailable") { toast(t("chatPhotoCheckFailed")); return; }
+    draft.update(current => current.files.some(item => item.id === id)
+      ? { ...current, files: current.files.filter(item => item.id !== id) } : current);
+    setUploadJobs(all => all.filter(item => item.id !== id));
+    setPendingUpload({ scope: attachmentScope, value: false });
+    void dismissPendingUpload(attachmentScope, id);
+    setError("");
+  }
+
+  function pauseImage(job: ChatUploadJob) {
+    setSendWhenReady(undefined);
+    uploadActive.current.get(key)?.stop(job.id);
+    // A first-time queued tile exists only in the draft until a slot opens.
+    if (job.status === "queued") setUploadJobs(all => [...all.filter(item => item.id !== job.id),
+      { ...job, status: "failed", retrying: false, reason: "uploadPaused" }]);
+  }
+
+  function retryImage(job: ChatUploadJob) {
+    if (job.reason && ["uploadAttachmentExpired", "chatFileFormat", "chatImageSize", "chatPdfSize"].includes(job.reason)) {
+      toast(t(job.reason));
+      return;
+    }
+    addImages([job], job.status === "failed");
+  }
+
+  function addImages(jobs: Pick<ChatUploadJob, "file" | "id" | "epoch">[], retry = false) {
+    if (temporary || isTemporaryDevice() || offline || navigator.onLine === false || reviewRequired || !jobs.length) return;
+    const queue = uploadQueue();
+    // Give immediate feedback even if both photo slots are still occupied.
+    if (retry) setUploadJobs(all => all.map(item => jobs.some(job => job.id === item.id)
+      ? { ...item, status: "queued", progress: 0, retrying: true, reason: "" } : item));
+    queue.add(jobs.map(job => ({
+      id: job.id,
+      exclusive: isPdfFile(job.file),
+      run: slot => uploadImage(job, slot, queue, retry),
+    })));
+  }
+
+  async function uploadImage(job: Pick<ChatUploadJob, "file" | "id" | "epoch">, slot: RunningUpload, queue: AttachmentUploadQueue, retry: boolean) {
+    const { controller } = slot;
+    const pdf = isPdfFile(job.file);
+    const pending = () => draft.snapshot().details.files.some(entry => entry.id === job.id && !entry.uploaded);
+    if (!pending()) return;
+    const update = (patch: Partial<ChatUploadJob>) => {
+      setUploadJobs(all => all.map(item => item.id === job.id ? { ...item, ...patch } : item));
+    };
+    if (job.epoch !== currentOfflineEpoch() || navigator.onLine === false || isTemporaryDevice()) {
+      if (retry) update({ status: "failed", retrying: false,
+        reason: navigator.onLine === false ? "uploadErrorNetwork" : "uploadErrorSession" });
+      return;
+    }
+    setUploadJobs(all => [...all.filter(item => item.id !== job.id),
+      { ...job, status: "uploading", progress: 0, retrying: retry, reason: "" }]);
     try {
-      for (const job of jobs) {
-        if (job.epoch !== currentOfflineEpoch()) break;
-        const update = (patch: Partial<ChatUploadJob>) => {
-          setUploadJobs((all) => all.map((item) => item.id === job.id ? { ...item, ...patch } : item));
-        };
-        update({ status: "uploading", progress: 0, reason: "" });
-        try {
-          const pdf = isPdfFile(job.file);
-          const file = pdf ? job.file : await normalizeChatImage(job.file);
-          const mime = pdf ? PDF_TYPE : file.type;
-          if (!pdf && !IMAGE_TYPES.includes(mime)) throw new Error("chatFileFormat");
-          if (file.size > (pdf ? PDF_LIMIT : IMAGE_LIMIT) || !file.size) throw new Error(pdf ? "chatPdfSize" : "chatImageSize");
-          if (count >= MAX_IMAGES) throw new Error("chatImageCount");
-          if (total + file.size > TOTAL_ATTACHMENT_LIMIT) throw new Error("chatFileTotal");
-          if (isTemporaryDevice() || job.epoch !== currentOfflineEpoch()) break;
-          const image = await uploadFile<ChatAttachment>("/api/chat/attachments", file, { filename: file.name, mime_type: mime, visibility: "private" }, job.id,
-            (progress: number) => update({ progress, status: progress >= 100 ? "processing" : "uploading" }), attachmentScope, job.epoch);
-          if (job.epoch !== currentOfflineEpoch()) break;
-          void cacheBlobDirect(image.url, file, mime, job.epoch);
-          draft.update((current) => ({
-            ...current, files: current.files.map((entry) => entry.id === job.id ? { ...entry, uploaded: image } : entry),
-          }));
-          setUploadJobs((current) => current.filter((item) => item.id !== job.id));
-          count++; total += image.byte_size;
-        } catch (issue) {
-          const reason = issue instanceof Error && issue.message.startsWith("chat") ? issue.message : uploadFailureReason(issue);
-          update({ status: "failed", reason });
-        }
-      }
+      const file = pdf ? job.file : await normalizeImage(job.file, IMAGE_LIMIT);
+      if (controller.signal.aborted) throw controller.signal.reason;
+      if (!pending()) return;
+      const mime = pdf ? PDF_TYPE : file.type;
+      if (!pdf && !IMAGE_TYPES.includes(mime)) throw new Error("chatFileFormat");
+      if (file.size > (pdf ? PDF_LIMIT : IMAGE_LIMIT) || !file.size) throw new Error(pdf ? "chatPdfSize" : "chatImageSize");
+      const uploaded = draft.snapshot().details.files.flatMap(entry => entry.uploaded ? [entry.uploaded] : []);
+      if (uploaded.length >= MAX_IMAGES) throw new Error("chatImageCount");
+      const total = uploaded.reduce((sum, image) => sum + image.byte_size, queue.reservedBytes);
+      if (total + file.size > TOTAL_ATTACHMENT_LIMIT) throw new Error("chatFileTotal");
+      slot.bytes = file.size;
+      if (isTemporaryDevice() || job.epoch !== currentOfflineEpoch()) throw new Error("uploadErrorSession");
+      const image = await uploadFile<ChatAttachment>("/api/chat/attachments", file,
+        { filename: file.name, mime_type: mime, visibility: "private" }, job.id,
+        progress => update({ progress, status: progress >= 100 ? "processing" : "uploading",
+          ...(progress > 0 && { retrying: false }) }), attachmentScope, job.epoch, controller.signal,
+        () => update({ retrying: true }));
+      if (controller.signal.aborted) throw controller.signal.reason;
+      const result = await draft.refreshStored();
+      if (result === "unavailable") throw new Error("chatPhotoCheckFailed");
+      if (controller.signal.aborted) throw controller.signal.reason;
+      if (job.epoch !== currentOfflineEpoch() || !pending()) return;
+      void cacheBlobDirect(image.url, file, mime, job.epoch);
+      draft.update(current => ({
+        ...current, files: current.files.map(entry => entry.id === job.id ? { ...entry, uploaded: image } : entry),
+      }));
+      setUploadJobs(all => all.filter(item => item.id !== job.id));
+    } catch (issue) {
+      if (!pending()) return;
+      const reason = controller.signal.aborted ? "uploadPaused"
+        : job.epoch !== currentOfflineEpoch() ? "uploadErrorSession"
+        : issue instanceof Error && issue.message.startsWith("chat") ? issue.message : uploadFailureReason(issue);
+      update({ status: "failed", reason, retrying: false });
+      if (retry && !controller.signal.aborted && job.epoch === currentOfflineEpoch()) toast(t(reason));
     } finally {
-      const epoch = currentOfflineEpoch();
-      if (jobs.some((job) => job.epoch !== epoch)) {
-        setUploadJobs((all) => all.map((item) => item.epoch !== epoch
-          ? { ...item, status: "failed", reason: "uploadErrorSession" } : item));
-      }
-      uploadActive.current.delete(key);
-      setUploading(false);
+      slot.bytes = 0;
     }
   }
 
+  useEffect(() => {
+    const request = activeRequest.current;
+    if ((open && sameDraft) || !busy || temporary || !request || request.background || request.cancellation) return;
+    request.background = true;
+    void chatJobs.background(request.id).then(() => { if (!open) toast(t("chatJobSent")); })
+      .catch(() => toast(t("chatJobUnconfirmed")));
+  }, [open, busy, sameDraft, temporary, chatJobs.background]);
+
+  // Acknowledge only when the requested reply can actually be displayed.
+  const focusedJob = open && (foundFocus || archived?.message.id === focusMessage) && focusMessage && !temporary &&
+    chatJobs.jobs.find(job => job.message_id === focusMessage);
+  useEffect(() => {
+    if (focusedJob) void chatJobs.acknowledge(focusedJob.request_id).catch(() => undefined);
+  }, [focusedJob && focusedJob.request_id, chatJobs.acknowledge]);
+
+  function steer(kind: NextMessage["kind"]) {
+    const request = activeRequest.current;
+    if (!request || request.scope !== sendScope || request.next || request.cancellation ||
+        !text.trim() || !optimisticUser || temporary || offline) return;
+    const message = kind === "separate" ? text.trim() : combined;
+    if (message.length > 2000) { toast(t("chatTooLongTogether")); return; }
+    request.next = {kind, message, scope:sendScope, version:draftSnapshot().version};
+    setNext(request.next);
+    if (kind === "supplement") stopStream();
+  }
+  function unqueue() {
+    if (activeRequest.current) activeRequest.current.next = undefined;
+    setNext(undefined);
+  }
+  // Explicit intent only. A cancelled request can be replaced. A committed
+  // request can be followed by a separate message. Neither may do both.
+  useEffect(() => {
+    if (busy || !dispatch.current) return;
+    const job = dispatch.current;
+    dispatch.current = undefined;
+    const pending = draftSnapshot();
+    if (sendBlocked || checking || offline || job.scope !== sendScope || pending.version !== job.version ||
+        pending.text !== job.message || (job.kind === "separate" && pending.details.files.length)) {
+      toast(t("chatNextHeld"));
+      return;
+    }
+    void send(job.message);
+  }, [busy]);
+
   function stopStream() {
     const request = activeRequest.current;
-    if (!request || request.cancellation) return;
+    if (!request || request.draftKey !== key || request.cancellation) return;
     if (temporary) {
       request.cancellation = Promise.resolve("cancelled");
       request.controller.abort();
@@ -1004,6 +1165,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
     }).catch(() => {
       if (activeRequest.current === request) {
         toast(t("chatStopFailed"));
+        unqueue();
         request.cancellation = undefined;
         setStopping(false);
       }
@@ -1015,25 +1177,40 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
     if (!draft.restored || checking || !receipt || sending.current) return;
     const pendingDraft = draftSnapshot();
     const attempt = retryRequests.current.get(attachmentScope);
+    const stored = pendingReceipt(attachmentScope);
+    const submittedVersion = attempt?.id === receipt ? attempt.draftVersion
+      : stored?.id === receipt ? stored.version : undefined;
     const epoch = currentOfflineEpoch();
     setChecking(true);
     try {
-      const delivered = await api<{status:"done"|"cancelled"|"missing"; messages?:Message[]}>("/api/chat/requests/" + receipt);
+      // A confirmed send needs only a local reconciliation. Never issue a
+      // second chat request because a browser storage transaction failed.
+      const delivered = attempt?.delivered ? undefined :
+        await api<{status:"done"|"cancelled"|"missing"; messages?:Message[]}>("/api/chat/requests/" + receipt);
       if (epoch !== currentOfflineEpoch()) return;
-      if (delivered.status === "missing") { setError("chatNotFound"); return; }
+      if (delivered?.status === "missing") { setError("chatNotFound"); return; }
+      const sent = delivered?.messages?.find((m) => m.sender === "user");
+      let cleanup = attempt?.delivered;
+      if (sent && delivered?.status === "done") {
+        const ids = new Set(sent.attachments?.map((a) => a.id));
+        cleanup = {
+          fileIds: pendingDraft.details.files.filter(file => file.uploaded && ids.has(file.uploaded.id)).map(file => file.id),
+          clearText: b(sent.content) === pendingDraft.text.trim(),
+        };
+      }
+      if (cleanup && !await clearSentDraft(pendingDraft, cleanup.fileIds,
+          cleanup.clearText && submittedVersion === pendingDraft.version)) {
+        if (attempt) attempt.delivered = cleanup;
+        if (epoch === currentOfflineEpoch()) setError("chatCleanupPending");
+        return;
+      }
       const key = "orbit.chat.retry." + attachmentScope;
       if (retryRequests.current.get(attachmentScope)?.id === receipt) retryRequests.current.delete(attachmentScope);
-      try { if (pendingId(attachmentScope) === receipt) sessionStorage.removeItem(key); } catch { /* memory only */ }
+      try { if (pendingReceipt(attachmentScope)?.id === receipt) sessionStorage.removeItem(key); } catch { /* memory only */ }
       setError("");
-      if (delivered.status === "cancelled") { toast(t("chatStopped")); return; }
-      const sent = delivered.messages?.find((m) => m.sender === "user");
-      if (sent) {
-        const ids = new Set(sent.attachments?.map((a) => a.id));
-        clearSentDraft(pendingDraft, pendingDraft.details.files.filter((file) => file.uploaded && ids.has(file.uploaded.id)).map((file) => file.id),
-          (!attempt || attempt.draftVersion === pendingDraft.version) && b(sent.content) === pendingDraft.text.trim());
-      }
+      if (delivered?.status === "cancelled") { toast(t("chatStopped")); return; }
       await reload();
-      toast(t("chatFound"));
+      if (!chatJobs.jobs.some(job => job.request_id === receipt)) toast(t("chatFound"));
     } catch { toast(t("actionFailed")); }
     finally { setChecking(false); }
   }
@@ -1042,28 +1219,31 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
   // Only query status here. A missing request is never resubmitted automatically.
   const lookedUp = useRef<string>();
   useEffect(() => {
-    if (!receipt || offline) { lookedUp.current = undefined; return; }
+    if (!receipt || offline || restoring) { lookedUp.current = undefined; return; }
     if (!draft.restored || checking || lookedUp.current === receipt) return;
     lookedUp.current = receipt;
     void checkDelivery();
-  }, [receipt, offline, checking, draft.restored]);
+  }, [receipt, offline, checking, draft.restored, restoring]);
 
   async function send(message: string) {
     const body = message.trim();
-    if (sendBlocked || checking || sending.current || (!body && !attachments.length)) return;
-    if (pickerOpen && mention && message === text) return;
+    if (sendBlocked || checking || navigator.onLine === false || sending.current || uploadActive.current.has(draft.key) || (!body && !attachments.length)) return;
+    if (!temporary && retryRequests.current.get(attachmentScope)?.delivered) return checkDelivery();
     setPickerOpen(false);
     const sentDraft = draftSnapshot();
-    const sentFiles = sentDraft.details.files.filter((entry) => entry.uploaded);
+    if (sentDraft.details.version !== draft.info.version || sentDraft.details.files.some(entry => !entry.uploaded)) return;
+    const sentFiles = sentDraft.details.files;
     const draftAttachments = sentFiles.flatMap((entry) => entry.uploaded ? [entry.uploaded] : []);
     const page = agentPage.current;
     const active = page?.userId === state.user.id && page.cabin === cabin ? page.selection : {};
-    if (!temporary && (active.project_id !== selection.project_id || active.ledger_id !== selection.ledger_id)) {
+    if (!temporary && (active.project_id !== selection.project_id || active.ledger_id !== selection.ledger_id
+      || active.task_id !== selection.task_id || (selection.task_id && !selectedTask))) {
       toast(t("chatScopeMove"));
       return;
     }
     const payload = temporary ? {message:body, temporary:true, web_search:false} : {
-      message: body, mode, cabin, target,
+      ...ASSISTANT_CHAT, message: body, cabin,
+      reply_to_id: (sentDraft.text !== message ? replyId : body ? sentDraft.replyToId : sentDraft.details.replyToId) ?? null,
       expense_ref: sentDraft.text === message ? sentDraft.expenseRef : undefined,
       project_id: selection.project_id,
       page_context: selection,
@@ -1075,16 +1255,22 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
     sending.current = true;
     const epoch = currentOfflineEpoch();
     const serialized = JSON.stringify(payload);
-    const digest = await sha256(new TextEncoder().encode(serialized).buffer).catch(() => null);
-    if (epoch !== currentOfflineEpoch()) {
+    // Even a row of completed photos can be stale. Check the exact version
+    // the user saw before allocating a request ID or sending any message.
+    const [digest, conflict] = await Promise.all([
+      sha256(new TextEncoder().encode(serialized).buffer).catch(() => null),
+      draft.checkSubmission(sentDraft),
+    ]);
+    if (conflict || epoch !== currentOfflineEpoch() || !navigator.onLine) {
       sending.current = false;
       releaseDraft();
+      if (conflict && epoch === currentOfflineEpoch()) toast(t(conflict));
       return;
     }
     const key = "orbit.chat.retry." + attachmentScope;
     const previous = retryRequests.current.get(attachmentScope);
-    const id = temporary ? newUploadId() : retryId(key, digest, previous?.payload === serialized ? previous.id : undefined);
-    const request: ActiveChat = { id, controller: new AbortController() };
+    const id = temporary ? newUploadId() : retryId(key, digest, sentDraft.version, previous?.payload === serialized ? previous.id : undefined);
+    const request: ActiveChat = { id, draftKey: draft.key, scope: sendScope, controller: new AbortController() };
     activeRequest.current = request;
     if (!temporary) retryRequests.current.set(attachmentScope, { payload: serialized, id, draftVersion:sentDraft.version });
     setBusy(true);
@@ -1096,30 +1282,46 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
     setOptimisticUser({ id: -Date.now(), text: body, attachments: draftAttachments });
     userScrolledUp.current = false;
     window.requestAnimationFrame(() => scrollToEnd(true));
-    startTypewriter();
     function clearRetry() {
       retryRequests.current.delete(attachmentScope);
       try {
-        if (sessionStorage.getItem(key) === digest + ":" + id) sessionStorage.removeItem(key);
+        if (pendingReceipt(attachmentScope)?.id === id) sessionStorage.removeItem(key);
       } catch { /* in-memory record already cleared */ }
     }
-    function acknowledge() {
-      clearRetry();
-      if (epoch === currentOfflineEpoch()) clearSentDraft(sentDraft, sentFiles.map((file) => file.id), sentDraft.text === message);
-      if (request.cancellation) toast(t("chatStopCommitted"));
+    function scheduleNext(kind: NextMessage["kind"]) {
+      const job = request.next;
+      if (!job || job.kind !== kind || epoch !== currentOfflineEpoch()) return;
+      const version = draft.revise(job.version, job.message, kind === "supplement" ? sentDraft : undefined);
+      if (version) dispatch.current = { ...job, version };
+    }
+    async function acknowledge() {
+      const cleanup = { fileIds: sentFiles.map(file => file.id), clearText: sentDraft.text === message };
+      if (epoch === currentOfflineEpoch() && !await clearSentDraft(sentDraft, cleanup.fileIds, cleanup.clearText)) {
+        const attempt = retryRequests.current.get(attachmentScope);
+        if (attempt?.id === id) attempt.delivered = cleanup;
+        if (epoch === currentOfflineEpoch()) setError("chatCleanupPending");
+      } else clearRetry();
+      if (request.cancellation && !request.next) toast(t("chatStopCommitted"));
       if (!temporary) void reload();
     }
     try {
       const result = await apiStream("/api/chat/stream", { ...payload, request_id: id }, onPacket, request.controller.signal);
-      acknowledge();
+      await acknowledge();
       stopTypewriter();
       if (temporary) { setSessionMessages(result.messages); setOptimisticUser(null); return; }
+      if (!request.cancellation && result.engine.mode !== "gateway_error") scheduleNext("separate");
       setLastEngine(result.engine);
       setDelivered(result.messages);
       setOptimisticUser(null);
       const newest = result.messages[result.messages.length - 1];
+      const sent = result.messages[result.messages.length - 2];
+      if (!request.background && !request.next && newest?.sender === "agent" && newest.meta?.shared_skill_request === "previous_memory"
+        && sent?.sender === "user" && sent.content[locale] === body && !request.cancellation
+        && !("replayed" in result && result.replayed) && epoch === currentOfflineEpoch()) {
+        setSkills({ uid: state.user.id, source: { id: sent.id, scope: skillScope, answerId: newest.id } });
+      }
       const intents = newest?.meta?.ui_intents;
-      if (intents?.length && !request.cancellation && !("replayed" in result && result.replayed)) {
+      if (intents?.length && !request.next && !request.background && !request.cancellation && !("replayed" in result && result.replayed)) {
         const speakerAgent = state.agents.find((a) => a.slug === newest.speaker);
         actionBus.enqueue(intents, { speaker: speakerAgent?.name || b(newest.speaker_name), onBeforeMobileJump: onClose });
       }
@@ -1129,17 +1331,18 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
       // The server may send a terminal stream error before the cancel response arrives.
       const status = request.cancellation && await request.cancellation;
       if (status === "committed") {
-        acknowledge();
+        await acknowledge();
         return;
       }
       if (issue instanceof ApiError && issue.status === 409 && issue.message === "chat already committed, reply no longer available") {
-        acknowledge();
+        await acknowledge();
         toast(t("chatReceiptExpired"));
         return;
       }
       if (status === "cancelled" || (issue instanceof ApiError && issue.status === 409 && issue.message === "chat request cancelled")) {
         clearRetry();
-        toast(t("chatStopped"));
+        if (status === "cancelled") scheduleNext("supplement");
+        if (!request.next) toast(t("chatStopped"));
       } else if (issue instanceof ApiError && issue.status === 409 && issue.message === "chat request id already used") {
         clearRetry();
         setError("chatSendFailed");
@@ -1154,38 +1357,29 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
         } else setError("chatRequestUncertain");
       }
     } finally {
+      if (request.next && !dispatch.current) toast(t(request.next.kind === "supplement" ? "chatKeepDraft" : "chatNextHeld"));
+      setNext(undefined);
+      if (request.background) chatJobs.refresh();
       activeRequest.current = null;
       releaseDraft();
       setStopping(false);
       sending.current = false;
       setBusy(false);
-      setRoutedSeat("");
-      setThinkingSeats([]);
     }
   }
 
   function onPacket(packet: ChatStreamPacket) {
     switch (packet.type) {
       case "routed":
-        setRoutedSeat(packet.seat);
-        setThinkingSeats(packet.seats);
-        setStage(packet.type);
-        break;
       case "grounded":
-        setStage(packet.type);
-        break;
       case "seat_thinking":
-        setThinkingSeats(packet.seats);
-        setStage(packet.type);
-        break;
+      case "understanding":
+      case "checking_records":
       case "workspace_read":
       case "web_searching":
-        setRoutedSeat(packet.seat);
-        setThinkingSeats([packet.seat]);
         setStage(packet.type);
         break;
       case "delta":
-        setRoutedSeat(packet.seat);
         rawDeltaRef.current += packet.text;
         startTypewriter();
         break;
@@ -1195,35 +1389,12 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
     }
   }
 
-  const decide = async (m: Message, action: "approve" | "dismiss") => {
-    if (deciding !== null) return;
-    setDeciding(m.id);
-    try {
-      const result = await run(() => api<{ action_state: string; ui_intents?: OrbitUiIntent[] }>(
-        `/api/chat/messages/${m.id}/action`, "POST", { action },
-      ));
-      if (result && archived?.message.id === m.id) {
-        setArchived(undefined);
-        void api<Message>("/api/chat/messages/" + m.id).then((message) => setArchived({message,scope:conversationScope})).catch(() => undefined);
-      }
-      if (result?.action_state === "applied" || result?.action_state === "undone") {
-        setFlash({ id: m.id, state: result.action_state });
-      }
-      if (action === "approve" && result?.ui_intents?.length) {
-        setAppliedIntents((prev) => ({ ...prev, [m.id]: result.ui_intents! }));
-        const speakerAgent = state.agents.find((a) => a.slug === m.speaker);
-        actionBus.enqueue(result.ui_intents, { speaker: speakerAgent?.name || b(m.speaker_name), onBeforeMobileJump: onClose });
-      }
-    } finally {
-      setDeciding(null);
-    }
-  };
   const formatStep = (step: ManifestStep): { kindLabel: string; code: string; title: string; meta: string } => {
     const title = String(step[`title_${locale}`] ?? step.title ?? "").trim();
     const badge = String(step.badge ?? "").trim();
     const day = String(step.date ?? "").trim();
-    const start = String(step.start ?? "").trim();
-    const end = String(step.end ?? "").trim();
+    const start = String(step.start ?? step.start_time ?? "").trim();
+    const end = String(step.end ?? step.end_time ?? "").trim();
     switch (step.kind) {
       case "create_trip": {
         const sd = String(step.start_date ?? "").trim();
@@ -1236,25 +1407,37 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
       case "update_trip_item":
       case "delete_trip_item":
       case "create_booking": {
-        const travelers = Array.isArray(step.travelers) ? step.travelers.filter((name) => typeof name === "string").join(", ") : "";
+        const travelers = Array.isArray(step.travelers) ? step.travelers.filter((name) => typeof name === "string").map(key => travelerName(key, t)).join(", ") : "";
         const address = typeof step.address === "string" ? (step.address.trim() ? t("stepAddress", { address: step.address }) : t("stepClearAddress")) : "";
-        const when = [!title.startsWith(day) && day, start && end ? `${start}–${end}` : start, travelers && t("stepTravelers", { names: travelers }), address].filter(Boolean).join(" · ");
+        if (step.kind === "update_trip_item" && step.kind_item === "transit") {
+          const old = String(step.previous_badge ?? "");
+          return { kindLabel: "", code: old && badge && old !== badge ? `${old} → ${badge}` : badge,
+            title, meta: [travelers && t("stepTravelers", { names: travelers }), address].filter(Boolean).join(" · ") };
+        }
+        const booking = step.kind === "create_booking";
+        const offset = step.kind_item === "stay" && step.end_day
+          ? Number(step.end_day) - Number(step.day_index) : Number(step.day_offset);
+        const suffix = booking && Number.isInteger(offset) && offset ? ` (${offset > 0 ? "+" : ""}${offset}d)` : "";
+        const hours = start && end ? `${start}–${end}${suffix}` : start;
+        const when = [!title.startsWith(day) && day, hours, travelers && t("stepTravelers", { names: travelers }), address].filter(Boolean).join(" · ");
         return {
-          kindLabel: step.kind === "create_booking" ? t("stepKindBooking") : t("stepKindTripItem"),
-          code: badge,
+          kindLabel: booking ? (day && start ? "" : t("stepKindBooking")) : t("stepKindTripItem"),
+          code: booking && ["FLIGHT", "#STAY"].includes(badge) ? "" : badge,
           title,
           meta: when,
         };
       }
+      case "add_ledger_expense":
       case "add_trip_expense": {
         const amt = step.amount ? `${step.currency || "CNY"} ${step.amount}` : "";
-        return { kindLabel: t("stepKindExpense"), code: amt, title, meta: String(step.category ?? "").trim() };
+        const kindLabel = t(step.kind === "add_trip_expense" ? "stepKindExpense" : "stepKindLedgerExpense");
+        return { kindLabel, code: amt, title, meta: String(step.category ?? "").trim() };
       }
       case "create_block":
       case "move_block":
       case "delete_block": {
         const when = [day, start && end ? `${start}–${end}` : start].filter(Boolean).join(" · ");
-        return { kindLabel: t("stepKindBlock"), code: "", title, meta: when };
+        return { kindLabel: t(step.linked_task ? "stepTaskFocus" : "stepKindBlock"), code: "", title, meta: when };
       }
       case "create_task":
         return { kindLabel: t("stepKindTask"), code: String(step.priority ?? "").trim(), title, meta: String(step.due_date ?? "").trim() };
@@ -1263,7 +1446,9 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
       case "update_task": {
         const st = step.status ? t(`chatTaskStatus_${String(step.status)}`) : "";
         const pr = step.priority ? String(step.priority).toUpperCase() : "";
-        return { kindLabel: t("stepKindTask"), code: pr, title, meta: [st, String(step.due_date ?? "").trim()].filter(Boolean).join(" · ") };
+        const due = step.due_date === "" ? t("stepClearDue") : String(step.due_date ?? "").trim();
+        const estimate = typeof step.estimate_min === "number" ? t("focusMinutes", { n: step.estimate_min }) : "";
+        return { kindLabel: t("stepKindTask"), code: pr, title, meta: [st, due, estimate].filter(Boolean).join(" · ") };
       }
       case "toggle_habit":
         return { kindLabel: t("stepKindHabit"), code: "", title, meta: step.done === false ? t("undone") : t("colDone") };
@@ -1285,12 +1470,14 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
 
   return (
     <aside ref={dockRef} className="copilot-shell" data-state={open ? "open" : "closed"} data-rendered={isRendered ? "true" : "false"}
+      data-welcome={welcome || undefined}
       data-mode={mode} data-dragging={dragging} data-kbd={kbdOpen || undefined} aria-label={t("agentDock")} aria-hidden={!open}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
-        event.dataTransfer.dropEffect = disabled ? "none" : "copy";
-        setDragging(!disabled);
+        const acceptsFiles = !filesBlocked && files.length < MAX_IMAGES;
+        event.dataTransfer.dropEffect = acceptsFiles ? "copy" : "none";
+        setDragging(acceptsFiles);
       }}
       onDragLeave={(event) => {
         if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false);
@@ -1309,24 +1496,24 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
         <button type="button" className="grow conversation-choice" ref={pickerToggle} aria-expanded={pickerOpen}
           aria-controls="conversation-picker" aria-label={`${recipient} · ${t("chatChooseMode")}`}
           disabled={conversationLocked} onClick={() => setPickerOpen(!pickerOpen)}>
-          {isRendered && lead && <MascotAvatar
+          {isRendered && (!welcome || skin === "minimal") && lead && <MascotAvatar
             url={lead.avatar_url} animal={lead.animal_id} artStyle="cel" variant="bust"
             pose={busy ? "work" : "sit"} shape="medallion" name={lead.name}
             size={32} ring={false} status={busy ? "working" : "idle"}
           />}
           <span className="dock-identity">
             <strong>{recipient}</strong>
-            {!temporary && mode !== "roundtable" && <small>{t(mode === "direct" ? "modeDirect" : "chatAutoMode")}</small>}
+            {!temporary && (history ? <small>{archiveName}</small> : <small className="assistant-subtitle">{t("assistantRole")}</small>)}
           </span>
           <ChevronDown size={15} strokeWidth={1.65} aria-hidden="true" />
         </button>
-        {!temporary && engine.mode !== "live_gateway" && (
+        {!history && !temporary && engine.mode !== "live_gateway" && (
           <span className="conversation-local" title={engineDetail} aria-label={engineDetail}>
             {engine.mode === "gateway_error" && <TriangleAlert size={13} strokeWidth={1.65} aria-hidden="true" />}
             <span>{engine.mode === "gateway_error" ? t("chatDegraded") : b(engine.label)}</span>
           </span>
         )}
-        {!temporary && <button type="button" className="icon-btn shared-skill-entry" aria-label={t("sharedSkillLibrary")} aria-haspopup="dialog"
+        {!history && !temporary && <button type="button" className="icon-btn shared-skill-entry" aria-label={t("sharedSkillLibrary")} aria-haspopup="dialog"
           title={t("sharedSkillLibrary")} disabled={offline} onClick={() => {
             setPickerOpen(false);
             setSkills({ uid: state.user.id });
@@ -1338,23 +1525,35 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
       <div className="dock-stream-bar" data-active={busy} aria-hidden="true" />
       <div id="conversation-picker" className="conversation-picker" role="group" aria-label={t("chatChooseMode")} hidden={!pickerOpen}>
         {pickerOpen && <>
-          <button type="button" aria-pressed={temporary} onClick={() => {
-            if (temporary) endTemporary();
-            else { setTemporary(true); setSessionMessages([]); }
+          {history ? <button type="button" onClick={() => chooseConversation("router")}>{t("chatReturn")}</button>
+            : <button type="button" aria-pressed={temporary} onClick={() => {
+              if (temporary) endTemporary();
+              else { setTemporary(true); setSessionMessages([]); }
+              setPickerOpen(false);
+            }}><span><strong>{t(temporary ? "chatEphemeralExit" : "chatEphemeral")}</strong><small>{t("chatEphemeralInfo")}</small></span></button>}
+          <button type="button" onClick={() => {
             setPickerOpen(false);
-          }}><span><strong>{t(temporary ? "chatEphemeralExit" : "chatEphemeral")}</strong><small>{t("chatEphemeralInfo")}</small></span></button>
-          <button type="button" aria-pressed={!temporary && mode === "router"} onClick={() => chooseConversation("router")}>
-            <AgentsIcon size={18} /><span><strong>{t("chatAutoMode")}</strong><small>{t("chatAutoHint")}</small></span>
+            onClose();
+            if (cabin === "agents") window.dispatchEvent(new Event("orbit:focus-assistant"));
+            else {
+              try { sessionStorage.setItem("orbit.focus_agents_tab", "seats"); } catch { /* Storage unavailable. */ }
+              go("agents");
+            }
+          }}>
+            <AgentsIcon size={18} /><span><strong>{t("assistantSettings")}</strong><small>{t("assistantSettingsHint")}</small></span>
           </button>
-          {state.agents.map((a) => (
-            <button type="button" key={a.slug} aria-pressed={!temporary && mode === "direct" && target === a.slug} onClick={() => chooseConversation("direct", a.slug)}>
-              <MascotAvatar name={a.name} url={a.avatar_url} animal={a.animal_id} size={26} variant="bust" motionMode="still" ring={false} />
-              <span><strong>{a.name}</strong><small>{b(a.role)}</small></span>
-            </button>
-          ))}
-          <button type="button" aria-pressed={!temporary && mode === "roundtable"} onClick={() => chooseConversation("roundtable")}>
-            <ConnectionsIcon size={18} /><span><strong>{t("modeRound")}</strong><small>{t("chatRoundHint")}</small></span>
-          </button>
+          {!temporary && (!!pastConversations.size || hasRoundtable) && (
+            <details className="conversation-archive">
+              <summary>{t("chatArchive")}</summary>
+              <p className="small muted">{t("chatArchiveHint")}</p>
+              {[...pastConversations].map((slug) => (
+                <button type="button" key={slug} aria-pressed={mode === "direct" && target === slug} onClick={() => chooseConversation("direct", slug)}>
+                  {state.agents.find((agent) => agent.slug === slug)?.name || slug}
+                </button>
+              ))}
+              {hasRoundtable && <button type="button" aria-pressed={mode === "roundtable"} onClick={() => chooseConversation("roundtable")}>{t("modeRound")}</button>}
+            </details>
+          )}
         </>}
       </div>
       <div
@@ -1363,25 +1562,83 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
         onScroll={() => {
           const el = bodyRef.current;
           if (!el) return;
+          // A queued auto-scroll can fire after the keyboard shrinks the
+          // available height. It does not mean the reader scrolled away.
+          if (lastAutoScroll.current === el.scrollTop) return;
+          lastAutoScroll.current = null;
           userScrolledUp.current = el.scrollHeight - el.scrollTop - el.clientHeight > 80;
         }}
       >
         {temporary && !messages.length && <p className="small muted">{t("chatEphemeralInfo")}</p>}
-        {!temporary && messages.length === 0 && !optimisticUser && (
+        {welcome && (
           <div className="starters">
-            <p className="muted">{t("dockIntro", { name: lead?.name ?? "" })}</p>
-            {STARTERS[cabin].map((s) => (
-              <button type="button" key={s.title.en} className="starter" disabled={disabled || sendBlocked || !!text.trim() || !!files.length} onClick={() => void send(s.prompt[locale])}>
-                <span><strong>{s.title[locale]}</strong><small>{s.body[locale]}</small></span><ArrowRightIcon size={16} />
-              </button>
-            ))}
+            <div className="chat-welcome">
+              {isRendered && lead && skin !== "minimal" && (!lead.animal_id
+                ? <span className="chat-welcome-name">{lead.name}</span>
+                : <MascotAvatar animal={lead.animal_id} name={lead.name} variant="full" shape="floating"
+                    pose="sit" engine="rig" motionMode={open ? "daily" : "still"} size={108} ring={false} />
+              )}
+              <h2>{t("chatWelcome")}</h2>
+            </div>
+            <div className="starter-pills" aria-hidden={hasDraft || undefined}>
+              {STARTERS[cabin].map((s, idx) => (
+                <button type="button" key={s.title.en} className="starter" title={s.body[locale]}
+                  disabled={disabled || sendBlocked || hasDraft} onClick={() => {
+                    setText(s.prompt[locale]);
+                    textareaRef.current?.focus();
+                  }}>
+                  {idx ? <WandSparkles size={16} strokeWidth={1.65} /> : <ListChecks size={16} strokeWidth={1.65} />}
+                  <span>{s.title[locale]}</span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {turns.map(({ user, replies }) => {
-          const answer = leadReply(replies);
+          const answer = mainReply(replies);
           const specialists = replies.filter((reply) => reply !== answer);
-          function renderMessage(m: Message): ReactNode {
+          function renderMessage(original: Message): ReactNode {
+            const check = checkFor(original);
+            const m = check?.latest ?? original;
+            const board = flightSource(m.meta);
+            const notice = check?.notice;
+            if (notice === "planUnavailable") {
+              return <div key={m.id} className="msg agent" data-message-id={m.id}>
+                <p role="alert" className="orbit-plan-notice">{t(notice)}</p>
+              </div>;
+            }
+            const uncertain = notice === "planCheckFailed";
             const agent = state.agents.find((a) => a.slug === m.speaker);
+            const bill = user && answer === original ? receiptsByTurn.get(user.id) : undefined;
+            // The live receipt supersedes the historical amount, even for offline draft replies.
+            const pureExpense = bill && (bill.version > 1 || m.meta?.delegation === "expense" || m.meta?.delegation === "expense_edit");
+            const candidate = scheduleSlot(m);
+            const slot = m.meta?.single_agent && m.action && candidate &&
+              m.action_results?.every(r => r.status === (m.action_state || "queued")) &&
+              m.action_results.length <= 2 && (m.action_results.length === 1 || m.action_results[0].type === "create_task")
+              ? candidate : undefined;
+            const bookingTrip = !uncertain && m.action?.booking_trip && b(m.action.booking_trip);
+            const retry = m.schedule_retry;
+            const editTime = (slot || (retry && !retry.scheduled)) && !uncertain && notice !== "planReselectProject"
+              ? <ScheduleReceiptEditor message={m} disabled={deciding !== null} onSaved={updated => {
+                  forget(m.id);
+                  if (archived?.message.id === updated.id) setArchived({message:updated,scope:conversationScope});
+                  setDelivered(list => list.map(old => old.id === updated.id ? updated : old));
+                }} /> : null;
+            const meeting = !temporary && !history && !m.action && m.meta?.meeting_offer;
+            const prose = slot || (retry && m.action) || uncertain || (m.action_state === "undone" && !m.action_results?.length)
+              ? String(m.action?.findings ?? "") : b(m.content);
+            // Keep the model attribution with this reply, even after the primary recovers.
+            const replyEngine = m.meta?.engine;
+            let fallback = "";
+            if (replyEngine?.mode === "gateway_error") {
+              fallback = t("chatFallback", { reason: t(`chatReason_${replyEngine.reason || "upstream_error"}`) });
+            } else if (replyEngine?.mode === "live_gateway" && replyEngine.reason === "fallback_model") {
+              const model = replyEngine.model?.trim();
+              fallback = model && replyEngine.model_source === "requested"
+                ? t("chatBackupRequested", { model })
+                : [t("chatReason_fallback_model"), model].filter(Boolean).join(" · ");
+            }
             return m.sender === "user" ? (
             <div key={m.id} className="msg-user-turn">
               {!!m.attachments?.length && (
@@ -1399,27 +1656,48 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
             </div>
           ) : (
             <div key={m.id} className="msg agent" data-message-id={m.id} tabIndex={-1}>
-              <div className="msg-head">
-                {agent && <MascotAvatar url={agent.avatar_url} name={agent.name} size={24} ring={false} />}
+              {(history || original !== answer) && <div className="msg-head">
+                {agent && (history || agent.slug === ASSISTANT_SLUG) && <MascotAvatar url={agent.avatar_url} animal={agent.animal_id} name={agent.name} size={24} ring={false} />}
                 <strong>{agent?.name || b(m.speaker_name)}</strong>
-                {agent && <span className="msg-role">{b(agent.role)}</span>}
-              </div>
+                {agent && <span className="msg-role">{agent.slug === ASSISTANT_SLUG ? t("assistantRole") : t("chatArchive")}</span>}
+              </div>}
               <div className="msg-copy">
-                <RichChatText text={b(m.content)} />
-                {((m === answer && specialists.length) || m.meta?.bullets?.length || m.meta?.citations?.length || m.meta?.evidence?.length) ? (
+                {bookingTrip ? <p>{bookingTrip} · {t("localTimes")}</p> : meeting ? (
+                  <MeetingOfferReply key={attachmentScope + ":" + m.id} messageId={m.id} offer={meeting} onOpen={onClose}
+                    onSent={sent => {
+                      const updated = { ...m, meta: { ...m.meta, meeting_offer: { ...meeting, sent } } };
+                      if (archived?.message.id === m.id) setArchived({ message: updated, scope: conversationScope });
+                      setDelivered(list => list.map(old => old.id === m.id ? updated : old));
+                    }} />
+                ) : !pureExpense && <RichChatText text={prose} />}
+                {open && m.meta?.google_day && <GoogleDayReply
+                  key={JSON.stringify([attachmentScope, m.id, m.meta.google_day, offline])}
+                  query={m.meta.google_day} onCloseDock={onClose} />}
+                {bill && <ExpenseReceipt key={bill.id} item={bill} onCloseDock={onClose} />}
+                {pureExpense && <details className="chat-evidence"><summary>{t("chatOriginalReply")}</summary><RichChatText text={prose} /></details>}
+                {board && <a className="chat-citation-link flight-source" href={board.url} target="_blank" rel="noopener noreferrer">
+                  <Globe size={15} strokeWidth={1.65} aria-hidden="true" />
+                  <span>
+                    <strong>{board.airport} {t(board.direction === "arrival" ? "flightBoardArrivals" : "flightBoardDepartures")} · {board.number} · {board.scheduled.slice(0, 10)}</strong>
+                    <small>{board.domain}</small>
+                  </span>
+                  <ArrowUpRight size={14} strokeWidth={1.65} aria-hidden="true" />
+                </a>}
+                {(meeting || (original === answer && specialists.length) || m.meta?.bullets?.length || (m.meta?.citations?.length ?? 0) > (board ? 1 : 0) || m.meta?.evidence?.length) ? (
                   <details className="chat-evidence">
-                    <summary>{t(m === answer && specialists.length ? "chatSpecialistEvidence" : "chatAnswerEvidence")}</summary>
+                    <summary>{t(meeting ? "chatOriginalReply" : original === answer && specialists.length ? "chatSpecialistEvidence" : "chatAnswerEvidence")}</summary>
+                    {meeting && <RichChatText text={prose} />}
                     {!!m.meta?.bullets?.length && (
-                      <ul className="msg-list">{m.meta.bullets.map((bullet, index) => <li key={index}>{renderInlineRich(bullet, `b-${m.id}-${index}`)}</li>)}</ul>
+                      <ul className="msg-list">{m.meta.bullets.map((bullet, index) => <li key={index}>{renderInlineRich(bullet)}</li>)}</ul>
                     )}
-                    <ChatSources meta={m.meta} />
-                    {m === answer && specialists.map(renderMessage)}
+                    <ChatSources meta={m.meta} skipFirst={!!board} />
+                    {original === answer && specialists.map(renderMessage)}
                   </details>
                 ) : null}
-                {m.meta?.engine?.mode === "gateway_error" && (
-                  <p className="chat-fallback">
+                {fallback && (
+                  <p className="chat-fallback" role="note">
                     <TriangleAlert size={13} strokeWidth={1.65} aria-hidden="true" />
-                    {t("chatFallback", { reason: t(`chatReason_${m.meta.engine.reason || "upstream_error"}`) })}
+                    <span>{fallback}</span>
                   </p>
                 )}
                 {!!m.meta?.archived_trip_docs?.length && (
@@ -1430,9 +1708,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
                         type="button"
                         className="chat-stub-pill"
                         onClick={() => {
-                          writeUiCache(state.user.id, "trips.pid", doc.project_id);
-                          writeUiCache(state.user.id, "trips.subTab", "vault");
-                          go("trips");
+                          openRecord({ cabin: "trips", id: doc.project_id, vault: true });
                           if (typeof window !== "undefined" && window.innerWidth <= 900) onClose();
                         }}
                       >
@@ -1447,7 +1723,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
                   <TripArchivePrompt key={`${state.user.id}:${candidate.attachment_id}:${candidate.project_id}`} candidate={candidate} messageId={m.id} onCloseDock={onClose} />
                 ))}
                 {(() => {
-                  const originalReceipts = m.meta?.ui_intents?.length ? m.meta.ui_intents : appliedIntents[m.id];
+                  const originalReceipts = uncertain || m.action_state === "undone" ? undefined : m.meta?.ui_intents;
                   const addressIds = new Set((m.action?.steps ?? (m.action ? [m.action] : []))
                     .filter((step) => typeof step.address === "string" && step.item_id != null).map((step) => String(step.item_id)));
                   const receipts = originalReceipts?.map((intent) => intent.target_kind === "trip_item" && addressIds.has(String(intent.target_id))
@@ -1459,18 +1735,25 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
                       : [m.action];
                     const planState = m.action_state || "pending";
                     const isApplying = deciding === m.id;
+                    const skippedSteps = m.action_results?.filter(r => r.status === "skipped") ?? [];
+                    const skipped = skippedSteps.length;
                     return (
-                      <section className="orbit-plan-card" data-state={planState} aria-label={t("receiptHeading")}>
+                      <section className="orbit-plan-card" data-schedule={!!slot || undefined} data-state={uncertain ? "unverified" : planState} data-notice={notice} aria-busy={isApplying} aria-label={t("receiptHeading")}>
                         {flash?.id === m.id && flash.state === m.action_state && (
                           <span key={flash.state} className="action-sweep" aria-hidden="true" />
                         )}
                         <header className="orbit-plan-hd">
                           <span className="orbit-plan-status">
-                            {planState === "applied"
+                            {notice ? <TriangleAlert size={13} aria-hidden="true" /> : planState === "applied"
                               ? <Check size={13} strokeWidth={2.2} aria-hidden="true" />
                               : <span className="orbit-plan-dot" aria-hidden="true" />}
                             <strong>
-                              {planState === "applied"
+                              {uncertain ? t("planCheckNeeded") : notice === "planUndoFailed" ? t("planUndoBlocked")
+                                : notice === "planReselectProject" ? t("planProjectNeeded")
+                                : notice === "planApplyFailed" ? t("planApplyBlocked")
+                                : retry ? t(retry.scheduled ? "scheduleRetryLinked" : "scheduleRetryTask")
+                                : slot && planState !== "undone" ? t(planState === "applied" ? "chatPlanDone" : "chatPlanReady")
+                                : planState === "applied"
                                 ? t("planTitleApplied", { n: steps.length })
                                 : planState === "undone"
                                   ? t("planTitleUndone")
@@ -1480,7 +1763,7 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
                           {planState === "applied" && !!receipts?.length && (
                             <button
                               type="button"
-                              className="orbit-receipt-replay"
+                              className="orbit-receipt-replay" disabled={isApplying}
                               data-address={receipts.some((intent) => intent.action_id === "trips.focus_address")}
                               onClick={() => actionBus.enqueue(receipts, { speaker: speakerLabel, force: true, mode: "guided", onBeforeMobileJump: onClose })}
                             >
@@ -1490,8 +1773,20 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
                           )}
                         </header>
                         <ol className="orbit-plan-rows">
-                          {steps.map((st, idx) => {
+                          {slot ? <li className="orbit-plan-row">
+                            <span className="orbit-plan-ic" aria-hidden="true"><ScheduleIcon size={17} /></span>
+                            <div className="orbit-plan-main">
+                              <strong className="orbit-plan-title">{slot.title}</strong>
+                              <div className="receipt-when tnum">{slot.focus_date} · {slot.start}–{slot.end}</div>
+                              <div className="orbit-plan-sub">{[t(steps.length > 1 ? "chatScheduleBoth" : "chatScheduleTime"),
+                                steps[0].priority, steps[0].due_date].filter(Boolean).join(" · ")}</div>
+                              {slot.status === "queued" && slot.shift_until && <small className="muted">
+                                {t("chatScheduleShift", {time:slot.shift_until})}
+                              </small>}
+                            </div>
+                          </li> : steps.map((st, idx) => {
                             const info = formatStep(st);
+                            const risk = !offline && !uncertain && planState !== "undone" && st.connection_warning;
                             return (
                               <li key={idx} className="orbit-plan-row">
                                 <span className="orbit-plan-ic" aria-hidden="true"><StepIcon kind={st.kind} /></span>
@@ -1500,6 +1795,21 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
                                     {info.code && <span className="orbit-plan-code tnum">{info.code}</span>}
                                     <span className="orbit-plan-title">{info.title}</span>
                                   </div>
+                                  {st.kind === "update_trip_item" && st.kind_item === "transit" &&
+                                    <div className="orbit-plan-leg tnum" role="group" aria-label={t("stepRebook")}>
+                                      <span>{t("tripDeparture")}</span>
+                                      <strong>{String(st.date || "")} {String(st.start || "—")}</strong>
+                                      <span>{String(st.departure_offset || st.origin_tz || t("tripZoneUnknown"))}</span>
+                                      <span>{t("tripArrival")}</span>
+                                      <strong>{String(st.arrival_date || "")} {String(st.end || "—")}</strong>
+                                      <span>{String(st.arrival_offset || st.dest_tz || t("tripZoneUnknown"))}</span>
+                                    </div>}
+                                  {risk && <div className="orbit-connection-warning tnum" role="status">
+                                    <strong>{t("stepConnectionShort", {
+                                      leg: risk.badge || t("stepNextLeg"), min: risk.short_min,
+                                    })}</strong>
+                                    {risk.buffer_min > 0 && <span>{t("stepConnectionBuffer", { min: risk.buffer_min })}</span>}
+                                  </div>}
                                   {(info.kindLabel || info.meta) && (
                                     <div className="orbit-plan-sub tnum">
                                       {[info.kindLabel, info.meta].filter(Boolean).join(" · ")}
@@ -1510,43 +1820,71 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
                             );
                           })}
                         </ol>
+                        {retry && !uncertain && !retry.scheduled && (
+                          <div className="small orbit-plan-notice" data-partial="">
+                            {t("scheduleRetryPending", {
+                              date: retry.date, duration: retry.duration, start: retry.start, end: retry.until,
+                            })}
+                          </div>
+                        )}
+                        {!retry && skipped > 0 && planState !== "undone" && !uncertain && (
+                          <div className="small orbit-plan-notice" data-partial="">
+                            {t("chatActionsSkipped", { n: skipped })}
+                            {skipped === 1 && skippedSteps[0].task_focus && <> · {t("chatFocusNotScheduled")}</>}
+                          </div>
+                        )}
+                        {notice && <div className="orbit-plan-notice" role="alert">
+                          {t(notice)}
+                          {uncertain && <button type="button" className="btn sm" disabled={deciding !== null}
+                            onClick={() => void decide(m)}>{t("planCheckAgain")}</button>}
+                        </div>}
+                        {!uncertain && <div className="receipt-actions">
+                        {editTime}
                         <footer className="orbit-plan-ft">
                           {planState === "applied" ? (
                             <>
                               {!!receipts?.length && (
                                 <button
                                   type="button"
-                                  className="orbit-plan-locate"
+                                  className="orbit-plan-locate" disabled={isApplying}
                                   onClick={() => actionBus.enqueue(receipts, { speaker: speakerLabel, force: true, onBeforeMobileJump: onClose })}
                                 >
                                   <span>{window.innerWidth <= 900 ? t("receiptLocateMobile") : t("receiptLocate")}</span>
                                   <ArrowUpRight size={13} strokeWidth={1.8} aria-hidden="true" />
                                 </button>
                               )}
-                              <button type="button" className="orbit-plan-undo" disabled={deciding !== null} onClick={() => void decide(m, "dismiss")}>
+                              {!retry?.scheduled && <button type="button" className="orbit-plan-undo" disabled={offline || deciding !== null} onClick={() => void decide(m, "dismiss")}>
                                 <UndoIcon size={13} />
-                                <span>{m.action.kind === "manifest" ? t("undoManifest") : t("undo")}</span>
-                              </button>
+                                <span>{isApplying ? t("planUndoing") : steps.length > 1 ? t("undoManifest") : t("undo")}</span>
+                              </button>}
                             </>
                           ) : planState === "undone" ? (
                             <span className="muted small">{t("undone")}</span>
+                          ) : notice === "planReselectProject" ? (
+                            <button type="button" key="reselect-project" className="btn sm" autoFocus
+                              onFocus={event => event.currentTarget.closest(".orbit-plan-card")?.scrollIntoView({ block: "center", behavior: "instant" })}
+                              onClick={() => { onClose(); go("work"); }}>
+                              {t("planChooseProject")} <ArrowUpRight size={14} aria-hidden="true" />
+                            </button>
                           ) : (
-                            <button type="button" className="btn primary orbit-plan-cta" disabled={deciding !== null} onClick={() => void decide(m, "approve")}>
+                            <button type="button" className="btn primary orbit-plan-cta" disabled={offline || deciding !== null} onClick={() => void decide(m, "approve")}>
                               <Check size={14} strokeWidth={2} aria-hidden="true" />
                               <span>
                                 {isApplying
                                   ? t("planApplying")
-                                  : steps.length > 1 ? t("planApplyMulti", { n: steps.length }) : t("planApplySingle")}
+                                  : slot ? t("chatConfirmSchedule") : steps.length > 1 ? t("planApplyMulti", { n: steps.length }) : t("planApplySingle")}
                               </span>
                             </button>
                           )}
                         </footer>
+                        </div>}
                       </section>
                     );
                   }
                   return (
                     <>
                       <ActionResults message={m} />
+                      {editTime}
                       {!!receipts?.length && (
                         <div className="orbit-inline-receipts" role="region" aria-label={t("receiptHeading")}>
                           {receipts.map((intent, idx) => (
@@ -1577,6 +1915,11 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
                     </>
                   );
                 })()}
+                {prose && !bill && !m.action && !(meeting && meeting.sent) && <button className="answer-copy" type="button" title={t("chatCopyAnswer")}
+                  aria-label={t("chatCopyAnswer")} onClick={async () => {
+                    try { await navigator.clipboard.writeText(prose); toast(t("copiedGeneric")); }
+                    catch { toast(t("actionFailed")); }
+                  }}><Copy size={14} strokeWidth={1.65} aria-hidden="true" /></button>}
               </div>
             </div>
             );
@@ -1585,15 +1928,17 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
             {user && renderMessage(user)}
             {answer && renderMessage(answer)}
             {offerSkill && user?.id === skillMessage.id && <section className="shared-skill-offer" aria-label={t("sharedSkillOffer")}>
-              <p>{t("sharedSkillOffer")}</p>
+              <p>{t(previousMemory ? "sharedSkillContinue" : "sharedSkillOffer")}</p>
               <div className="shared-skill-actions">
-                <button type="button" className="btn sm" onClick={() => setSkills({ uid: state.user.id, source: { id: user.id, text: skillText } })}>{t("sharedSkillPrepare")}</button>
+                <button type="button" className="btn sm" onClick={() => setSkills({
+                  uid: state.user.id, source: { id: user.id, scope: skillScope, ...(previousMemory ? { answerId: skillReply.id } : { text: skillText }) },
+                })}>{t("sharedSkillPrepare")}</button>
                 <button type="button" className="btn sm" onClick={() => dismissSkill(user.id)}>{t("sharedSkillDecline")}</button>
               </div>
             </section>}
           </Fragment>;
         })}
-        {optimisticUser && (
+        {optimisticUser && sameDraft && (
           <div className="msg-user-turn">
             {!!optimisticUser.attachments.length && (
               <div className="msg-user-images">
@@ -1609,27 +1954,23 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
             )}
           </div>
         )}
-        {busy && (
+        {restoredJob && <div role="status" className="dock-thinking">
+          <span className="job-dot" data-running="true" aria-hidden="true" />
+          <span>{t(`chatStage_${restoredJob.stage === "responding" ? "seat_thinking" : restoredJob.stage}`, {name:lead?.name || ""})}</span>
+        </div>}
+        {busy && sameDraft && (
           <>
             {!shownDelta && (
               <div className="dock-thinking" role="status">
-                {lead && (
-                  <span className="dock-thinking-avatar">
-                    <MascotAvatar url={lead.avatar_url} name={lead.name} size={28} ring={false} status="working" />
-                  </span>
-                )}
-                <span>{t(`chatStage_${stage}`, {
-                  name: thinkingSeats.map((slug) => state.agents.find((agent) => agent.slug === slug)?.name || slug).join(" · ") || lead?.name || "",
-                })}</span>
+                <span className="job-dot" data-running="true" aria-hidden="true" />
+                <span>{t(`chatStage_${stage}`, {name: lead?.name || ""})}</span>
+                {!temporary && !stopping && <button type="button" className="background-chat" onClick={onClose}>
+                  {t("chatBackground")}
+                </button>}
               </div>
             )}
             {shownDelta && (
               <div className="msg agent">
-                <div className="msg-head">
-                  {lead && <MascotAvatar url={lead.avatar_url} name={lead.name} size={24} ring={false} status="working" />}
-                  <strong>{lead?.name}</strong>
-                  {lead && <span className="msg-role">{b(lead.role)}</span>}
-                </div>
                 <div className="msg-copy">
                   <RichChatText text={shownDelta} caret />
                 </div>
@@ -1638,187 +1979,223 @@ export function CopilotDock({ open, focusMessage, onClose, mode, setMode, target
           </>
         )}
       </div>
-      <form className="dock-composer" onSubmit={(event) => { event.preventDefault(); if (busy) stopStream(); else void send(text); }}
+      {!temporary && !history && <ExpenseDraftList key={key} rows={expenses} onCloseDock={onClose} />}
+      {history ? <footer className="dock-composer">
+        <p className="small muted">{t("chatArchiveHint")}</p>
+        <button type="button" className="btn sm" disabled={conversationLocked} onClick={() => chooseConversation("router")}>{t("chatReturn")}</button>
+      </footer> : <form className="dock-composer" onSubmit={(event) => { event.preventDefault(); submitDraft(); }}
         onPaste={(event) => {
           const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/") || isPdfFile(file));
           if (!files.length) return;
+          // Native paste inserts the caption even when the attachment cannot
+          // be accepted. Keep a mixed paste atomic, including during a reply.
+          if (filesBlocked || (sending.current && !waitingElsewhere)) {
+            event.preventDefault();
+            toast(t(temporary ? "chatEphemeralInfo" : isTemporaryDevice() ? "inputTemporaryNoUpload" : "chatPasteBusy"));
+            return;
+          }
           if (!event.clipboardData.getData("text/plain")) event.preventDefault();
+          else if (uploadActive.current.get(key)?.selecting || draft.snapshot().details.files.length + files.length > MAX_IMAGES) {
+            event.preventDefault();
+            toast(t(uploadActive.current.get(key)?.selecting ? "chatPasteBusy"
+              : sendWhenReady ? "chatPhotosUnchanged" : "chatImageCount"));
+            return;
+          }
           pickChatFiles(files);
         }}>
         <div className="dock-composer-box">
-          {receipt && <button type="button" className="today-text-link" disabled={checking || offline} onClick={() => void checkDelivery()}>{t("chatRetryCheck")}</button>}
-          {temporary && <button type="button" className="today-text-link" disabled={busy} onClick={endTemporary}>{t("chatEphemeralExit")}</button>}
-          {temporary && !!text.trim() && <span className="muted small" role="status">{t(draft.saveLabel)}</span>}
-          {!temporary && (ledger || selectedProject || offline || text.trim() || files.length || captureWaiting) && <div className="chat-destination">
-            <div><span>{ledger ? b(ledger.name) : selectedProject ? b(selectedProject.name) : recipient}</span>
-              {text.trim() || files.length
-                ? <span role="status" title={draft.saveLabel === "inputAutosaved" ? t("chatPrivateHint") : undefined}>{t(draft.saveLabel)}</span>
-                : null}
-              {offline && draft.saveLabel === "inputAutosaved" && <small role="status">{t("chatPrivateOnly")}</small>}
-              {draft.saveLabel === "inputSaveFailed" && <button type="button" className="today-text-link" disabled={disabled}
-                onClick={() => void draft.retrySave()}>{t("inputRetrySave")}</button>}
-            </div>
-            {captureWaiting ? <button type="button" className="today-text-link" disabled={disabled} onClick={() => reviewInput(true)}>{t("inputOpenCapture")}</button> : null}
-            {(text.trim() || files.length) && <button type="button" className="today-text-link" disabled={disabled || !draft.restored || !!receipt}
-              onClick={() => reviewInput()}>{t("inputReview")}</button>}
-          </div>}
-          {reviewRequired && !temporary && <p className="muted small" role="status">{t("inputReviewNeeded")}</p>}
-          {text.length > 2000 && <p className="muted small">{t("inputChatLength")}</p>}
-          {!!attachments.length && !optimisticUser && (
-            <ul className="dock-attachments">
-              {attachments.map((image) => (
-                <li key={image.id}>
-                  <AttachmentThumb image={image} onOpen={() => setPreview(image)} />
-                  <button type="button" className="chat-remove icon-btn" disabled={disabled}
-                    aria-label={t("chatRemoveImage", { name: image.filename || t("chatImage") })}
-                    onClick={() => { draft.update((current) => ({ ...current, files: current.files.filter((item) => item.uploaded?.id !== image.id) })); setError(""); }}>
-                    <CloseIcon size={12} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          {(uploadJobs.length > 0 || (pendingUpload?.scope === attachmentScope && pendingUpload.value)) && <p className="muted small">{t("uploadResumeChatHint")}</p>}
-          {!!uploadJobs.length && <div className="dock-upload-jobs" aria-live="polite">{uploadJobs.map((job) => <div key={job.id} className="dock-upload-job">
-            <UploadJobThumb job={job} /><span>{job.file.name} · {isPdfFile(job.file) ? "PDF" : t("uploadKindImage")} · {uploadStatusLabel(job, t, "chatUploadFailed")}</span>
-            {job.status === "uploading" && <progress max={100} value={job.progress} aria-label={job.file.name} />}
-            {(job.status === "failed" || (job.status === "queued" && !uploading)) && <>
-              <button type="button" className="btn sm" disabled={disabled || offline || reviewRequired} onClick={() => void addImages([job])}>{t(job.status === "failed" ? "weekRetry" : "inputUploadToChat")}</button>
-              <button type="button" className="btn sm" disabled={disabled} onClick={() => {
-                draft.update((current) => ({ ...current, files: current.files.filter((item) => item.id !== job.id) }));
-                setUploadJobs((all) => all.filter((item) => item.id !== job.id));
-              }}>{t("delete")}</button>
-            </>}
-          </div>)}</div>}
-          <textarea
-            ref={textareaRef}
-            value={text}
-            rows={1}
-            onChange={(event) => {
-              const value = event.target.value;
-              setText(value);
-              setPickerOpen(!conversationLocked && (value === "@" || value === "＠"));
-            }}
-            placeholder={t(temporary ? "chatTempPlaceholder" : "chatAsk")}
-            maxLength={Math.max(2000, text.length)}
-            aria-label={t("chatAsk")}
-            enterKeyHint="send"
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-                event.preventDefault();
-                if (!busy) void send(text);
-              }
-            }}
-          />
-          {error && <p className="chat-error" role="alert">{t(error)}</p>}
-          <div className="dock-composer-actions">
-            {!temporary && !isTemporaryDevice() && <><label
-              className="icon-btn dock-attach-btn"
-              data-disabled={(disabled || !draft.restored || attachments.length >= MAX_IMAGES) || undefined}
-              aria-label={t("chatAddFiles")}
-              title={t("chatAddFiles")}
-            >
-              <Paperclip size={18} strokeWidth={1.65} aria-hidden="true" />
-              <input
-                ref={fileRef}
-                className="dock-file-overlay"
-                type="file"
-                accept="image/*,application/pdf,.pdf"
-                multiple
-                disabled={disabled || !draft.restored || attachments.length >= MAX_IMAGES}
-                onChange={(event) => {
-                  const files = Array.from(event.currentTarget.files ?? []);
-                  event.currentTarget.value = "";
-                  pickChatFiles(files);
-                }}
-              />
-            </label>
-            <label
-              className="icon-btn dock-attach-btn dock-camera-btn"
-              data-disabled={(disabled || !draft.restored || files.length >= MAX_IMAGES) || undefined}
-              aria-label={t("cameraCapture")}
-              title={t("cameraCapture")}
-            >
-              <Camera size={17} strokeWidth={1.65} aria-hidden="true" />
-              <input
-                className="dock-file-overlay"
-                type="file"
-                accept="image/*"
-                capture="environment"
-                disabled={disabled || !draft.restored || files.length >= MAX_IMAGES}
-                onChange={(event) => {
-                  const files = Array.from(event.currentTarget.files ?? []);
-                  event.currentTarget.value = "";
-                  pickChatFiles(files);
-                }}
-              />
-            </label></>}
-            {!temporary && <button
-              type="button"
-              className="dock-web-btn"
-              data-on={webSearch}
-              aria-pressed={webSearch}
-              title={webSearch ? t("chatWebSearchOnHint") : t("chatWebSearchOffHint")}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                setWebSearch((cur) => {
-                  const next = !cur;
-                  try { localStorage.setItem("orbit.chat_web_search", next ? "1" : "0"); } catch { /* ignore */ }
-                  return next;
-                });
-              }}
-            >
-              <Globe size={13} strokeWidth={1.8} aria-hidden="true" />
-              <span>{t("chatWebSearch")}</span>
-            </button>}
-            {uploading && <span className="muted small" role="status">{t("chatUploading")}</span>}
+          <div className="dock-composer-notes">
+            {receipt && !restoring && <button type="button" className="today-text-link" disabled={checking || offline} onClick={() => void checkDelivery()}>{t("chatRetryCheck")}</button>}
+            {temporary && <button type="button" className="today-text-link" disabled={busy} onClick={endTemporary}>{t("chatEphemeralExit")}</button>}
+            {temporary && !!text.trim() && <span className="muted small" role="status">{t(draft.saveLabel)}</span>}
+            {!temporary && (hasContext || offline || hasDraft || captureWaiting) && <div className="chat-destination" data-quiet={quietSave || undefined}>
+              <div>{hasContext && <span>{selectedTask ? [selectedProject && b(selectedProject.name), b(selectedTask.title)].filter(Boolean).join(" · ")
+                : ledger ? b(ledger.name) : selectedProject && b(selectedProject.name)}</span>}
+                {text.trim() || files.length
+                  ? <span className={savedQuietly ? "dock-sr-only" : undefined} role="status" title={draft.saveLabel === "inputAutosaved" ? t("chatPrivateHint") : undefined}>{t(draft.saveLabel)}</span>
+                  : null}
+                {offline && draft.saveLabel === "inputAutosaved" && <small role="status">{t("chatPrivateOnly")}</small>}
+                {draft.saveLabel === "inputSaveFailed" && <button type="button" className="today-text-link" disabled={disabled}
+                  onClick={() => void draft.retrySave()}>{t("inputRetrySave")}</button>}
+              </div>
+              {captureWaiting ? <button type="button" className="today-text-link" disabled={reviewBlocked} onClick={() => reviewInput(true)}>{t("inputOpenCapture")}</button> : null}
+            </div>}
+            {waitingElsewhere && <span className="dock-wait-other muted small" role="status">{t("chatWaitOther")}</span>}
+            {reviewRequired && !temporary && <p className="muted small" role="status">{t("inputReviewNeeded")}</p>}
+            {text.length > 2000 && <p className="muted small">{t("inputChatLength")}</p>}
+            {!!files.length && !(optimisticUser && sameDraft) && (
+              <ul className="dock-attachments attachment-strip">
+                {files.map(({ id, file, uploaded }) => {
+                  const job = uploadJobs.find(item => item.id === id);
+                  const remove = () => removeAttachment(id);
+                  const removeLabel = t("chatRemoveImage", { name: file.name });
+                  if (uploaded) return <AttachmentTile key={id} file={file} state="done"
+                    label={file.name + " · " + t("uploadDone")} action={t("openPreview")}
+                    onAction={() => setPreview(uploaded)} removeLabel={removeLabel}
+                    onRemove={remove} disabled={checking || (busy && sameDraft)} />;
+                  if (!job) return null;
+                  const active = job.retrying || job.status === "uploading" || job.status === "processing" ||
+                    (job.status === "queued" && photoQueue?.has(id));
+                  const paused = job.reason === "uploadPaused";
+                  const state = paused ? "paused" : job.retrying ? "retrying" : job.status;
+                  const label = state === "retrying" ? t("uploadRetrying") : uploadStatusLabel(job, t, "chatUploadFailed");
+                  const action = active ? t(job.status === "processing" ? "uploadPauseWait" : "uploadPause")
+                    : job.status === "queued" ? t("inputUploadToChat") : t(paused ? "uploadResume" : "weekRetry");
+                  return <AttachmentTile key={id} file={file} state={state}
+                    progress={job.progress} label={file.name + " · " + label} action={action}
+                    onAction={active ? () => pauseImage(job)
+                      : reviewRequired || offline ? undefined : () => retryImage(job)}
+                    removeLabel={removeLabel} onRemove={remove} disabled={checking || (busy && sameDraft)} />;
+                })}
+              </ul>
+            )}
+            {!files.length && pendingUpload?.scope === attachmentScope && pendingUpload.value &&
+              <p className="muted small">{t("uploadResumeChatHint")}</p>}
+            {error && <p className="chat-error" role="alert">{t(error)}</p>}
             {dragging && <span className="muted small">{t("chatDropFiles")}</span>}
+            {busy && currentScope && !temporary && text.trim() && !offline && <div className="chat-steer">
+              {next ? <><span role="status">{t(next.kind === "supplement" ? "chatStopPending" : "chatQueuedNext")}</span>
+                {next.kind === "separate" && <button type="button" onClick={unqueue}>{t("chatUnqueue")}</button>}</> :
+                !stopping && <>
+                  <button type="button" className="chat-supplement" onClick={() => steer("supplement")}>{t("chatSupplement")}</button>
+                  <button type="button" className="chat-separate" onClick={() => steer("separate")}>{t("chatSeparate")}</button>
+                </>}
+            </div>}
+          </div>
+          <div className="dock-composer-actions">
+            {!temporary && <div className="dock-tools" ref={toolsRef}>
+              <button type="button" className="dock-more-btn" ref={moreRef}
+                aria-controls="dock-tools-panel" aria-expanded={toolsOpen}
+                aria-label={t("chatMoreTools")} title={t("chatMoreTools")}
+                onClick={() => { setPickerOpen(false); setToolsOpen(!toolsOpen); }}>
+                <Plus size={22} strokeWidth={1.65} aria-hidden="true" />
+              </button>
+              <div className="dock-tools-panel" id="dock-tools-panel" hidden={!toolsOpen}
+                role="group" aria-label={t("chatMoreTools")}>
+                {!isTemporaryDevice() && [false, true].map(camera => {
+                  const label = t(camera ? "cameraCapture" : "chatAddFiles");
+                  const Icon = camera ? Camera : Paperclip;
+                  const blocked = filesBlocked || files.length >= MAX_IMAGES;
+                  return <label key={key + label} className={camera ? "dock-attach-btn dock-camera-btn" : "dock-attach-btn"}
+                    data-disabled={blocked || undefined} title={label}>
+                    <Icon size={18} strokeWidth={1.65} aria-hidden="true" />
+                    <span>{camera ? label : t("chatFileTypes")}</span>
+                    <input className="dock-file-overlay" type="file" aria-label={label}
+                      accept={camera ? "image/*" : "image/*,application/pdf,.pdf"}
+                      multiple={!camera} capture={camera ? "environment" : undefined}
+                      disabled={blocked}
+                      onChange={(event) => {
+                        const picked = Array.from(event.currentTarget.files ?? []);
+                        event.currentTarget.value = "";
+                        closeTools();
+                        pickChatFiles(picked);
+                      }}
+                    />
+                  </label>;
+                })}
+                <div ref={setCallSlot} />
+                {hasDraft && <button type="button" disabled={reviewBlocked || !!receipt}
+                  onClick={() => { closeTools(); reviewInput(); }}>
+                  <FolderArchive size={18} strokeWidth={1.65} aria-hidden="true" />
+                  {t("inputReview")}
+                </button>}
+                <button type="button" className="dock-web-btn" disabled={busy || !!sendWhenReady} data-on={webSearch}
+                  aria-pressed={webSearch} title={t(webSearch ? "chatWebSearchOnHint" : "chatWebSearchOffHint")}
+                  onClick={() => {
+                    const next = !webSearch;
+                    setWebSearch(next);
+                    closeTools();
+                    try { localStorage.setItem("orbit.chat_web_search", next ? "1" : "0"); } catch { /* memory only */ }
+                  }}>
+                  <Globe size={18} strokeWidth={1.65} aria-hidden="true" />
+                  <span>{t("chatWebAuto")}</span>
+                  <span aria-hidden="true" className="dock-web-switch" />
+                </button>
+              </div>
+            </div>}
+            <textarea
+              ref={textareaRef}
+              readOnly={!!next && currentScope}
+              value={text}
+              rows={1}
+              onChange={(event) => {
+                const value = event.target.value;
+                setText(value);
+                if (pickerOpen) setPickerOpen(false);
+                if (toolsOpen) setToolsOpen(false);
+              }}
+              placeholder={t(temporary ? "chatTempPlaceholder" : "chatAsk")}
+              aria-label={t("chatAsk")}
+              enterKeyHint="send"
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                  event.preventDefault();
+                  submitDraft();
+                }
+              }}
+            />
             <div className="dock-composer-right">
-              {!temporary && <VoiceMicButton
-                key={key}
+              {open && !temporary && !busy && <VoiceMicButton
+                key={JSON.stringify([key, selection.task_id])}
                 compact
                 locale={locale}
                 contextHint="chat"
-                disabled={disabled || !draft.restored}
+                onActivity={setDictating}
+                disabled={offline || conversationLocked || !draft.restored}
                 t={t}
                 onTranscript={(tr) => setText((cur) => (cur ? `${cur} ${tr}` : tr))}
                 onError={(msg) => toast(msg)}
               />}
-              {open && !temporary && <OrbitCall
-                key={"call-" + key}
+              {open && !temporary && !busy && !dictating && <OrbitCall
+                launchIn={hasDraft ? callSlot : null} onLaunch={closeTools}
+                key={"call-" + conversationKey}
                 disabled={disabled || busy || !draft.restored || reviewRequired || uploading}
                 priorLength={text.trim() ? text.length + 1 : 0}
-                onText={value => setText(cur => cur.trim() ? cur + "\n" + value : value)}
+                onText={value => {
+                  setText(cur => cur.trim() ? cur + "\n" + value : value);
+                  textareaRef.current?.focus({ preventScroll: true });
+                }}
               />}
-              {busy ? (
-                <button type="button" className="btn sm dock-stop-btn" disabled={stopping} onMouseDown={(event) => event.preventDefault()} onClick={stopStream}>
-                  <Square size={11} strokeWidth={1.8} fill="currentColor" aria-hidden="true" />
-                  <span>{t(stopping ? "chatStopPending" : "stopGen")}</span>
+              {sendWhenReady ? (
+                <button key="cancel-photo-send" type="button" className="btn sm dock-stop-btn" title={t("chatCancelPhotoSend")}
+                  aria-label={t("chatCancelPhotoSend")} onClick={event => {
+                    // Never reuse the clicked node as a submit button during its default action.
+                    event.preventDefault();
+                    setSendWhenReady(undefined);
+                  }}>
+                  <Square size={12} strokeWidth={1.8} fill="currentColor" aria-hidden="true" />
                 </button>
-              ) : (
+              ) : busy && sameDraft ? (
+                <button key="stop-reply" type="button" className="btn sm dock-stop-btn" disabled={stopping} onMouseDown={(event) => event.preventDefault()} onClick={stopStream}>
+                  <Square size={12} strokeWidth={1.8} fill="currentColor" aria-hidden="true" />
+                  <span className="dock-sr-only">{t(stopping ? "chatStopPending" : "stopGen")}</span>
+                </button>
+              ) : !dictating && (hasDraft || temporary) && (
                 <button
+                  key="send-draft"
                   type="submit"
                   className="dock-send-circle"
-                  aria-label={t("send")}
-                  title={t("send")}
-                  disabled={checking || sendBlocked || (!text.trim() && !attachments.length)}
+                  aria-label={t(canWaitForPhotos && failedPhotos.length ? "chatPhotoRetrySend" : "send")}
+                  title={t(canWaitForPhotos && failedPhotos.length ? "chatPhotoRetrySend" : "send")}
+                  disabled={waitingElsewhere || (!canWaitForPhotos && (checking || sendBlocked || (!text.trim() && !attachments.length)))}
                   onMouseDown={(event) => event.preventDefault()}
                   onTouchEnd={(event) => {
-                    if (!busy && (text.trim() || attachments.length)) {
+                    if (!busy && (text.trim() || files.length)) {
                       event.preventDefault();
-                      void send(text);
+                      submitDraft();
                     }
                   }}
                 >
-                  <ArrowUp size={16} strokeWidth={2.2} aria-hidden="true" />
+                  <ArrowUp size={19} strokeWidth={2} aria-hidden="true" />
                 </button>
               )}
             </div>
           </div>
         </div>
-      </form>
-      {open && !temporary && skills?.uid === state.user.id && <SharedSkills key={skills.uid}
-        sourceText={skills.source?.text} onClose={() => setSkills(null)}
+      </form>}
+      {open && !history && !temporary && skills?.uid === state.user.id && (!skills.source || skills.source.scope === skillScope)
+        && <SharedSkills key={skills.uid + ":" + skills.source?.id}
+        sourceText={skills.source?.text} answerId={skills.source?.answerId} onClose={() => setSkills(null)}
         onPublished={() => { if (skills.source) dismissSkill(skills.source.id); }} />}
       <dialog ref={previewRef} className="chat-preview" aria-label={t("chatImagePreview")} onClose={() => setPreview(null)}
         onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>

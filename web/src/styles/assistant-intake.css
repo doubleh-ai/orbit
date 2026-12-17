@@ -7,6 +7,57 @@
 .input-route p { margin:0; overflow-wrap:anywhere; }
 .input-capture .import-shot-meta { min-width:0; overflow-wrap:anywhere; }
 .input-capture .btn { max-width:100%; }
+.input-capture .import-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.input-capture .import-sources button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--bg2);
+  color: var(--text2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.input-capture .import-sources button:is(:hover,:focus-visible) {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .input-capture .import-sources button,
+  .input-capture :is(.btn, .today-text-link, .select-btn) { min-height: 44px; }
+}
+.input-capture .upload-btn:has(input:disabled) { opacity:.5; cursor:not-allowed; }
+.input-capture .upload-btn input:disabled { cursor:not-allowed; }
+.quick-expense-review, .quick-expense-fields { min-width: 0; }
+.quick-expense-source {
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  background: var(--bg2);
+  overflow-wrap: anywhere;
+}
+.quick-expense-source summary {
+  margin-top: 4px;
+  cursor: pointer;
+  color: var(--text2);
+  font-size: 13px;
+}
+.quick-expense-source p { max-height: 16dvh; overflow: auto; white-space: pre-wrap; font-size: 13px; }
+.quick-expense-fields .expense-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.quick-expense-fields .expense-form > :first-child { grid-column: 1 / -1; }
+.quick-expense-field { display: grid; gap: 4px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.quick-expense-field > span { color: var(--text2); font-size: 12px; font-weight: 500; }
+.quick-expense-field input { width: 100%; min-width: 0; }
+.quick-expense-fields .expense-form :is(input, .select-btn), .quick-expense-review > .btn,
+.quick-expense-fields > .btn { min-height: 40px; }
 .chat-evidence {
   min-width:0;
   margin-top:6px;

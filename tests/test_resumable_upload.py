@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from server import agent_brain, app as app_mod, db as db_mod, resumable_upload, trip_hub
+from server import agent_brain, app as app_mod, db as db_mod, resumable_upload, seed, trip_document_links, trip_hub
 from test_v0140_trip_hub import make_flate_pdf
 from test_v0171_coop_fixes import _setup
 
@@ -357,3 +357,54 @@ def test_partial_expiry_releases_staging_reservation(tmp_path, monkeypatch):
     assert owner.client.post(path + "/complete", headers=first).status_code == 404
     with db_mod.get_db() as db:
         assert db.execute("SELECT COUNT(*) FROM chat_attachments WHERE upload_id=?", (first_id.hex,)).fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("vault", [False, True])
+def test_upload_receipt_cannot_confirm_a_missing_original(tmp_path, monkeypatch, vault):
+    owner, peer, trip = _setup(tmp_path, monkeypatch)
+    path = f"/api/trips/{trip}/documents" if vault else "/api/chat/attachments"
+    raw = _pdf(resumable_upload.CHUNK_BYTES + 371)
+    options = {"auto_parse": False, "visibility": "private"} if vault else {"visibility": "private"}
+    headers = _headers(owner, raw, uuid4(), **options)
+    result = _payload(owner.client.put(path, headers=_offset_headers(headers, 0), content=raw))
+    entry = result["document"] if vault else result
+    url = entry["file_url"] if vault else entry["url"]
+    assert owner.get(url).content == raw
+    next(tmp_path.rglob(f"{entry['id']}.pdf")).unlink()  # Simulate a database-only restore.
+
+    assert owner.client.post(path + "/resumable", headers=headers).status_code == 410
+    assert owner.client.post(path + "/resumable/complete", headers=headers).status_code == 410
+    assert owner.client.put(path, headers=_offset_headers(headers, 0), content=raw).status_code == 410
+
+    # A new gesture can still hit the same unavailable vault row via content deduplication.
+    fresh = _headers(owner, raw, uuid4(), **options)
+    retry = owner.client.put(path, headers=_offset_headers(fresh, 0), content=raw)
+    if vault:
+        assert retry.status_code == 409
+        with db_mod.get_db() as db:
+            assert db.execute("SELECT COUNT(*) FROM trip_upload_receipts WHERE project_id=?", (trip,)).fetchone()[0] == 1
+    else:
+        url = _payload(retry)["url"]
+        assert owner.get(url).content == raw
+        assert peer.get(url).status_code == 404
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_upload_receipt_cannot_reconfirm_unlinked_bookings(tmp_path, monkeypatch, explicit):
+    owner, _, trip = _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(app_mod.llm, "try_live_booking_parse", lambda *args, **kwargs: None)
+    path = f"/api/trips/{trip}/documents"
+    raw = _pdf(resumable_upload.CHUNK_BYTES + 371)
+    if explicit:
+        with db_mod.get_db() as db:
+            item = seed.add_trip_item(db, trip, "activity", "Demo", "Demo", day=1)
+        options = {"auto_parse": False, "trip_item_ids": [item]}
+    else:
+        options = {"auto_parse": True, "auto_commit": True}
+    headers = _headers(owner, raw, uuid4(), **options)
+    result = _payload(owner.client.put(path, headers=_offset_headers(headers, 0), content=raw))
+    assert result["document"]["trip_item_ids"]
+    with db_mod.get_db() as db:
+        trip_document_links.replace_items(db, trip, result["document"]["id"], [])
+    assert owner.client.post(path + "/resumable", headers=headers).status_code == 409
+    assert owner.client.put(path, headers=_offset_headers(headers, 0), content=raw).status_code == 409

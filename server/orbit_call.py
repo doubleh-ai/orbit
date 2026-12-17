@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -20,6 +21,7 @@ _CALLS = "https://api.openai.com/v1/realtime/calls"
 _MODEL = "gpt-realtime-mini"
 _RESPONSE_TOKENS = 160
 _STARTS_PER_HOUR = 6
+_HANGUP_LEASE = 30
 _RECEIPT_TTL = 24 * 60 * 60
 _ENABLED = "ORBIT_CALL_ENABLED"
 _API_KEY = "ORBIT_CALL_OPENAI_API_KEY"
@@ -34,6 +36,23 @@ CREATE TABLE IF NOT EXISTS orbit_voice_calls (
     expires_at REAL NOT NULL,
     provider_id TEXT
 )
+"""
+# Reference the existing irreversible session key only during a call. A deleted
+# origin is distinct from a pre-upgrade receipt that never had a session binding.
+_ORIGINS = """
+CREATE TABLE IF NOT EXISTS orbit_voice_origins (
+    operation_id TEXT PRIMARY KEY REFERENCES orbit_voice_calls(operation_id) ON DELETE CASCADE,
+    session_ref TEXT REFERENCES sessions(token_hash) ON DELETE SET NULL
+)
+"""
+_RECOVERABLE = """
+SELECT c.operation_id FROM orbit_voice_calls c
+LEFT JOIN orbit_voice_origins o ON o.operation_id=c.operation_id
+LEFT JOIN sessions s ON s.token_hash=o.session_ref AND s.user_id=c.owner_id
+JOIN users u ON u.id=c.owner_id
+WHERE c.provider_id IS NOT NULL AND (c.status='closing' OR (c.status='active' AND (
+    c.expires_at<=:now OR u.is_active=0 OR (o.operation_id IS NOT NULL AND
+    (s.token_hash IS NULL OR s.expires_at<=:now)))))
 """
 _VAD = {
     "type": "server_vad",
@@ -127,19 +146,35 @@ def _schedule(seconds: float, callback, *args):
 
 
 def _hangup(operation: str, provider_id: str, key: str, attempts: int = 2) -> str:
+    # A tab, a deadline and a recovery worker can all try to close the same provider call.
+    # Reserve briefly across workers, releasing the DB lock before provider I/O.
     with get_db() as db:
+        db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM orbit_voice_calls WHERE operation_id=? AND provider_id=? AND status='closing'",
                           (operation, provider_id)).fetchone():
             return "ended"
+        db.execute("CREATE TABLE IF NOT EXISTS orbit_voice_hangups (operation_id TEXT PRIMARY KEY "
+                   "REFERENCES orbit_voice_calls(operation_id) ON DELETE CASCADE, until_at REAL NOT NULL)")
+        now = time.time()
+        until = now + _HANGUP_LEASE
+        if not db.execute(
+            "INSERT INTO orbit_voice_hangups VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE "
+            "SET until_at=excluded.until_at WHERE until_at<=?", (operation, until, now),
+        ).rowcount:
+            return "closing"
     try:
         response = _post(f"{_CALLS}/{provider_id}/hangup", key)
-        if response.is_success or response.status_code in (404, 410):
-            with get_db() as db:
-                db.execute("UPDATE orbit_voice_calls SET status='ended', provider_id=NULL "
-                           "WHERE operation_id=? AND provider_id=? AND status='closing'", (operation, provider_id))
-            return "ended"
+        ended = response.is_success or response.status_code in (404, 410)
     except httpx.HTTPError:
-        pass
+        ended = False
+    with get_db() as db:
+        db.execute("DELETE FROM orbit_voice_hangups WHERE operation_id=? AND until_at=?", (operation, until))
+        if ended:
+            db.execute(_ORIGINS)
+            db.execute("DELETE FROM orbit_voice_origins WHERE operation_id=?", (operation,))
+            db.execute("UPDATE orbit_voice_calls SET status='ended', provider_id=NULL "
+                       "WHERE operation_id=? AND provider_id=? AND status='closing'", (operation, provider_id))
+            return "ended"
     if attempts > 1:
         _schedule(2, _hangup, operation, provider_id, key, attempts - 1)
     return "closing"
@@ -157,12 +192,20 @@ def _expire(operation: str, key: str):
         _hangup(operation, row["provider_id"], key)
 
 
-def _recover_expired(owner: int, key: str):
+def _ensure_recovery(db):
+    db.execute(_SCHEMA)
+    db.execute(_ORIGINS)
+    db.execute("CREATE INDEX IF NOT EXISTS orbit_voice_live ON orbit_voice_calls(owner_id,expires_at) "
+               "WHERE provider_id IS NOT NULL")
+    db.execute("CREATE INDEX IF NOT EXISTS orbit_voice_session_owner ON sessions(user_id)")
+
+
+def _recover_owner(owner: int, key: str):
+    """Finish a previous end request on reconnect, without interrupting a live or starting call."""
     with get_db() as db:
-        db.execute(_SCHEMA)
-        row = db.execute("SELECT operation_id FROM orbit_voice_calls WHERE owner_id=? AND expires_at<=? "
-                         "AND provider_id IS NOT NULL AND status IN ('active','closing') "
-                         "ORDER BY expires_at LIMIT 1", (owner, time.time())).fetchone()
+        _ensure_recovery(db)
+        row = db.execute(_RECOVERABLE + " AND c.owner_id=:owner ORDER BY c.expires_at LIMIT 1",
+                         {"owner": owner, "now": time.time()}).fetchone()
     if row:
         _expire(row["operation_id"], key)
 
@@ -173,23 +216,41 @@ def recover_expired_calls() -> None:
     if not key:
         return
     with get_db() as db:
-        db.execute(_SCHEMA)
+        _ensure_recovery(db)
         # Randomize the bounded batch so a provider failure cannot starve later calls.
-        operations = db.execute(
-            "SELECT operation_id FROM orbit_voice_calls WHERE provider_id IS NOT NULL "
-            "AND ((status='active' AND expires_at<=?) OR status='closing') "
-            "ORDER BY random() LIMIT 4", (time.time(),),
-        ).fetchall()
+        operations = db.execute(_RECOVERABLE + " ORDER BY random() LIMIT 4", {"now": time.time()}).fetchall()
     for row in operations:
         _expire(row["operation_id"], key)
 
 
+def _start_budget(db, owner: int, now: float) -> dict[str, int]:
+    """Share the rolling window between read-only previews and locked admission."""
+    starts = db.execute(
+        "SELECT created_at FROM orbit_voice_calls WHERE owner_id=? AND created_at>? "
+        "AND expires_at>created_at ORDER BY created_at DESC LIMIT ?",
+        (owner, now - 3600, _STARTS_PER_HOUR),
+    ).fetchall()
+    left = _STARTS_PER_HOUR - len(starts)
+    return {"starts_remaining": left,
+            "retry_after_seconds": 0 if left else max(1, math.ceil(starts[-1][0] + 3600 - now))}
+
+
 def install(app, auth):
     @app.get("/api/orbit-call/config")
-    def orbit_call_config(response: Response, _ctx=Depends(auth)):
+    def orbit_call_config(response: Response, ctx=Depends(auth)):
         response.headers.update(_NO_STORE)
+        enabled = bool(_key())
+        budget = {}
+        if enabled:
+            with get_db() as db:
+                # Only an explicit offer or cancellation creates the receipts table.
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='orbit_voice_calls'").fetchone():
+                    budget = _start_budget(db, ctx["user"]["id"], time.time())
+                else:
+                    budget = {"starts_remaining": _STARTS_PER_HOUR, "retry_after_seconds": 0}
         return {
-            "realtime": bool(_key()),
+            "realtime": enabled,
+            **budget,
             "seconds": _int_setting("ORBIT_CALL_SECONDS", 600, 30, 600),
             "turns": _int_setting("ORBIT_CALL_MAX_REPLIES", 12, 1, 24),
             "output_tokens_per_reply": _RESPONSE_TOKENS,
@@ -205,7 +266,7 @@ def install(app, auth):
             raise HTTPException(400, "invalid audio SDP")
         operation = str(body.operation_id)
         owner = ctx["user"]["id"]
-        _recover_expired(owner, key)
+        _recover_owner(owner, key)
         now = time.time()
         expires = now + _int_setting("ORBIT_CALL_SECONDS", 600, 30, 600)
         with get_db() as db:
@@ -223,12 +284,16 @@ def install(app, auth):
                 (owner, now),
             ).fetchone():
                 return {"status": "busy"}
-            started = db.execute(
-                "SELECT count(*) FROM orbit_voice_calls WHERE owner_id=? AND created_at>? AND expires_at>created_at",
-                (owner, now - 3600),
-            ).fetchone()[0]
-            if started >= _STARTS_PER_HOUR:
-                return {"status": "limited"}
+            budget = _start_budget(db, owner, now)
+            if not budget["starts_remaining"]:
+                return {"status": "limited", **budget}
+            origin = db.execute(
+                "SELECT s.token_hash FROM sessions s JOIN users u ON u.id=s.user_id "
+                "WHERE s.user_id=? AND s.csrf_token=? AND s.expires_at>? AND u.is_active=1",
+                (owner, ctx["csrf"], time.time()),
+            ).fetchone()
+            if not origin:
+                raise HTTPException(401, "session expired")
             db.execute("INSERT INTO orbit_voice_calls VALUES(?,?,'starting',?,?,NULL)",
                        (operation, owner, now, expires))
 
@@ -254,7 +319,15 @@ def install(app, auth):
                 "SELECT status FROM orbit_voice_calls WHERE operation_id=?",
                 (operation,),
             ).fetchone()
-            accepted = bool(answer and current and current["status"] == "starting" and time.time() < expires)
+            # Logout or revocation while the provider is answering must not release the SDP.
+            accepted = False
+            if answer and current and current["status"] == "starting" and time.time() < expires:
+                accepted = db.execute(
+                    "INSERT INTO orbit_voice_origins SELECT ?,s.token_hash FROM sessions s "
+                    "JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.user_id=? "
+                    "AND s.expires_at>? AND u.is_active=1",
+                    (operation, origin["token_hash"], owner, time.time()),
+                ).rowcount == 1
             if accepted:
                 status = "active"
             elif provider_id:

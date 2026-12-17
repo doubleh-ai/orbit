@@ -94,6 +94,38 @@ def test_recommendation_rechecks_review_fit_and_only_ignores_soft_preference_onc
         assert assistant_queries.recommendation(conn, user, 20, now, ignore_preference=True) is None
 
 
+def test_recommendation_respects_my_upcoming_task_blocks_only(owner):
+    peer = state(owner)['user']['id']
+    now = datetime(2035, 1, 1, 9, tzinfo=ZoneInfo('Asia/Shanghai'))
+    today, tomorrow = now.date().isoformat(), (now.date() + timedelta(days=1)).isoformat()
+    with db.get_db() as conn:
+        uid = seed.new_user(conn, 'planner', 'Planner', None)
+        user = account(conn, uid)
+        pid = seed.add_project(conn, uid, 'next-work', '交付', 'Delivery', '', '', '', members=[(peer, 'editor')])
+        task = seed.add_task(conn, pid, '核对清单', 'Check list', prio='P0')
+        other = seed.add_task(conn, pid, '核对清单', 'Check list', prio='P1')
+        theirs = seed.add_block(conn, peer, tomorrow, '08:00', '09:00', '核对清单', 'Check list', 'human', 'focus', task_id=task)
+        seed.add_block(conn, uid, today, '08:30', '09:00', '已结束', 'Ended', 'human', 'focus', task_id=task)
+        seed.add_block(conn, uid, today, '10:00', '10:30', '巡检', 'Check', 'agent', 'agent_duty', task_id=task)
+        seed.add_block(conn, uid, tomorrow, '10:00', '10:30', '未关联', 'No task', 'human', 'meeting')
+
+        def recommended(minutes=60):
+            return assistant_queries.recommendation(conn, user, minutes, now)['task_id']
+
+        assert recommended() == task
+        later = seed.add_block(conn, uid, today, '15:00', '15:30', '准备', 'Prep', 'human', 'meeting', task_id=task)
+        assert recommended() == other
+        conn.execute('DELETE FROM schedule_blocks WHERE id=?', (later,))
+        assert recommended() == task
+        future = seed.add_block(conn, uid, tomorrow, '07:00', '08:00', '准备', 'Prep', 'human', 'focus', task_id=task)
+        assert recommended() == recommended(10) == other  # Also skip the short "outline" fallback.
+        seed.add_block(conn, uid, tomorrow, '11:00', '11:30', '核对', 'Check', 'human', 'focus', task_id=other)
+        assert assistant_queries.recommendation(conn, user, 60, now) is None
+        conn.execute('DELETE FROM schedule_blocks WHERE id=?', (future,))
+        assert recommended() == task
+        assert conn.execute('SELECT task_id FROM schedule_blocks WHERE id=? AND user_id=?', (theirs, peer)).fetchone()[0] == task
+
+
 def test_explicit_habit_refusal_expires_and_keeps_other_reminders(owner):
     initial = state(owner)
     uid, day = initial['user']['id'], initial['today']

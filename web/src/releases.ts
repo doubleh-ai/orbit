@@ -1,9 +1,14 @@
 import type { Bi, Cabin } from "./types";
 
-export const CURRENT_VERSION = "v0.22.0";
-export const SEEN_RELEASE_KEY = "orbit.seen_release";
+export { CURRENT_VERSION } from "./releaseVersion";
 
 export type ReleaseVisualId =
+  | "navi_task_receipt"
+  | "photo_queue"
+  | "calendar_access"
+  | "flight_transfer"
+  | "expense_receipt"
+  | "push_receipt"
   | "ledger_personal_report"
   | "ledger_entry_split"
   | "trip_tab_layout"
@@ -89,6 +94,62 @@ export interface ReleaseEntry {
 }
 
 export const RELEASES: ReleaseEntry[] = [
+  {
+    version: "v0.23.0",
+    date: "2026-12-17",
+    headline: { zh: "和 Navi 接着聊，把事情办完", en: "Pick up where you left off with Navi" },
+    intro: { zh: "从工作切到日程，再到出行和账本，Navi 都能接着上文帮你处理。需要确认时，先看清改动再决定。", en: "Keep one conversation across work, schedules, trips and expenses. Review changes that need your approval before they take effect." },
+    features: [
+      {
+        id: "navi-across-areas",
+        tag: { zh: "个人助理", en: "Assistant" },
+        title: { zh: "一个 Navi，跨页面接着办", en: "One Navi across every page" },
+        summary: { zh: "在任务详情里交给 Navi，接着说「明早给它留半小时」。Navi 会核对空档，办完后告诉你实际排在几点。", en: "Hand a task to Navi and ask for half an hour tomorrow morning. Navi checks availability and reports the time actually booked." },
+        points: { zh: ["执行结果可以定位查看，支持撤销的操作可从回执撤回。", "OpenAI 默认模型更新为 GPT-6.3 Astra，保留你指定的模型和预算。更换形象也会保留对话。"], en: ["Open the saved item from the receipt and undo supported changes.", "GPT-6.3 Astra is the new OpenAI default. Your overrides and budget stay in place. Changing the avatar keeps your conversations."] },
+        visual: "navi_task_receipt", animated: false, jumpCabin: "work",
+      },
+      {
+        id: "navi-composer-recovery",
+        tag: { zh: "对话", en: "Chat" },
+        title: { zh: "照片并排传，消息接着写", en: "Send photos in parallel and keep typing" },
+        summary: { zh: "点加号选照片或文件。缩略图边缘显示进度，红圈表示上传异常，点图重试，点右上角取消。", en: "Add files from the plus menu. Each photo shows its progress around the edge. Tap a red outline to retry or the corner button to cancel." },
+        points: { zh: ["大文件分片续传，收到回执前先核对上传结果。", "回复按标题、列表和表格排版。通话被打断时，等你重新开启麦克风。"], en: ["Large uploads resume in chunks and check for an existing receipt before retrying.", "Replies use headings, lists and tables. Interrupted calls wait for you to turn the microphone back on."] },
+        visual: "photo_queue", animated: false, jumpCabin: "triage",
+      },
+      {
+        id: "peer-calendar-recovery",
+        tag: { zh: "协作", en: "Collaboration" },
+        title: { zh: "提议留给正确的人", en: "Keep calendar proposals with the right person" },
+        summary: { zh: "在同一标签页收起他人行程，回来时可继续编辑。共享权限变了，先重新选择成员。", en: "Reopen a shared calendar in the same tab to finish a draft. Pick the member again if access changes." },
+        points: { zh: ["返回页面时先核对权限，等待期间隐藏旧日程和草稿。", "没收到回执时，原样重试会核对同一份提议，避免重复发送。"], en: ["Previous events and drafts stay hidden while access is checked.", "After a missing receipt, retrying the same proposal checks the original request to prevent duplicates."] },
+        visual: "calendar_access", animated: false, jumpCabin: "schedule",
+      },
+      {
+        id: "rebook-and-transfer",
+        tag: { zh: "出行", en: "Trips" },
+        title: { zh: "改签后再核对接驳时间", en: "Recheck connections after a flight change" },
+        summary: { zh: "从选中的改签邮件核对本人航段，检查到达时间是否赶得上接驳。多人同行时，先确认哪些信息属于自己。", en: "Check your flight against a selected rebooking email and see if you can still make your transfer. Confirm which details are yours when traveling together." },
+        points: { zh: ["配置 Google 后可选取邮件和表格，先暂存再确认。", "按本人行程整理中英文入境资料，缺失或有歧义的内容留给你核对。"], en: ["Connect Google to stage selected emails and spreadsheet data for review.", "Prepare bilingual arrival details from your itinerary. Missing or ambiguous fields stay open for review."] },
+        visual: "flight_transfer", animated: false, jumpCabin: "trips",
+      },
+      {
+        id: "ledger-receipts-and-links",
+        tag: { zh: "账本", en: "Ledger" },
+        title: { zh: "重试记账前先查回执", en: "Check the receipt before retrying" },
+        summary: { zh: "断线后再提交同一笔费用，先检查是否已经保存。付款人和分摊名单有变化时，重新核对后再入账。", en: "After a disconnect, Orbit checks whether the expense was saved. Review changes to the payer or participants before posting." },
+        points: { zh: ["整本和个人报表可分别管理分享链接。", "账单分次退款按原单累计折算，平账建议逐笔列出。"], en: ["Manage full-book and personal report links separately.", "Partial refunds use the original purchase for rounding. Settlement suggestions list individual transfers."] },
+        visual: "expense_receipt", animated: false, jumpCabin: "ledger",
+      },
+      {
+        id: "device-delivery-status",
+        tag: { zh: "提醒", en: "Notifications" },
+        title: { zh: "按设备查看通知状态", en: "Check delivery on each device" },
+        summary: { zh: "在时区与通知中查看各设备的处理结果，区分浏览器已接受和显示失败。", en: "In Time and notifications, see which browsers accepted a notification and which reported a display failure." },
+        points: { zh: ["静默结束或恢复连接后，重新核对提醒是否仍有用。", "跨窗口处理航班变更时，过时的提醒不会覆盖最新进展。"], en: ["After quiet hours or a disconnect, Orbit checks whether reminders still apply.", "Older flight reminders no longer replace newer updates across tabs."] },
+        visual: "push_receipt", animated: false, jumpCabin: "agents",
+      },
+    ],
+  },
   {
     version: "v0.22.0",
     date: "2026-12-15",
